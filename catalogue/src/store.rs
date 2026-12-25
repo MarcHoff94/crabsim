@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 17;
+const TABLES_VERSION: i64 = 18;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -133,6 +133,16 @@ CREATE TABLE IF NOT EXISTS run_libraries (
     draft_hash TEXT
 );
 CREATE INDEX IF NOT EXISTS run_libraries_by_run ON run_libraries (run);
+CREATE TABLE IF NOT EXISTS run_table_files (
+    run TEXT NOT NULL,
+    file TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS run_table_files_by_run ON run_table_files (run);
+CREATE TABLE IF NOT EXISTS table_files (
+    hash TEXT PRIMARY KEY,
+    contents TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS performance (
     run TEXT NOT NULL,
     observation INTEGER NOT NULL,

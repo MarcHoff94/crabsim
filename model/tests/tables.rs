@@ -506,6 +506,11 @@ fn rows_are_read_from_a_csv_file_by_their_headings() {
     folder.write("times.csv", "\u{feff}Part;Weld 1;Weld 2\r\nFrame;\"45 s\";\r\nDoor;30s;35s\r\n");
     assert_eq!(folder.load(&file).unwrap_err(), ["/instances/3/attributes/process_time/table: for an MU of class `Big frame`: the cell `Cycle times[this, mu.class]` is empty"]);
 
+    // Seconds with a decimal comma, as the same Excel writes a number.
+    folder.write("times.csv", "Part;Weld 1;Weld 2\r\nFrame;47,5;50\r\nDoor;30s;35s\r\n");
+    let words = decided(&folder.load(&file).unwrap(), 400).0;
+    assert_eq!(words.iter().find(|words| words.object == "Weld 1" && words.class == "Frame").map(time_of).unwrap(), "00:00:47.500");
+
     let wrong = |text: &str| {
         folder.write("times.csv", text);
         folder.load(&file).unwrap_err()
@@ -586,4 +591,80 @@ fn a_librarys_table_is_checked_as_a_models_is() {
     assert!(found[0].starts_with("/classes/1/attributes/columns/1/object: "), "{found:#?}");
     let found = problems(&|file| file["classes"][1]["attributes"]["rows"] = json!({ "file": "times.csv" }));
     assert!(found[0].starts_with("/classes/1/attributes/rows"), "{found:#?}");
+}
+
+// ---------- Found by name ----------
+
+#[test]
+fn a_table_is_found_by_its_name_and_its_cells_by_heading_entry_or_place() {
+    let mut file = welding();
+    let attributes = &mut file["instances"][TABLE]["attributes"];
+    attributes["columns"].as_array_mut().unwrap().push(json!({ "name": "Plan", "type": "Table", "columns": [{ "name": "Step", "type": "Int" }, { "name": "Time", "type": "Time" }] }));
+    for (row, plan) in [json!([[10, "1s"], [20, "2s"]]), Value::Null].into_iter().enumerate() {
+        attributes["rows"][row].as_array_mut().unwrap().push(plan);
+    }
+    file["instances"][3]["attributes"]["times"] = json!([["Door", "9s"]]);
+    let model = model(&file);
+    let table = model.open_table("Cycle times").unwrap();
+    assert_eq!((table.instance, table.owner.as_str(), table.attribute.as_str(), table.rows.len()), (true, "Cycle times", "rows", 2));
+    assert_eq!((table.column("Weld 2"), table.column("#2")), (Ok(2), Ok(1)));
+    assert_eq!((table.row(&json!("Door")), table.row(&json!("#1"))), (Ok(1), Ok(0)));
+    assert!(table.column("Weld 3").unwrap_err().contains("did you mean `Weld"));
+    assert!(table.column("#9").unwrap_err().contains("it has 4"));
+    assert!(table.row(&json!("Lid")).unwrap_err().contains("no row has `Lid` in the row index `Part`"));
+    assert!(table.row(&json!("2")).unwrap_err().contains("the row at place 2 is `#2`"));
+    assert!(table.row(&json!("#0")).unwrap_err().contains("counted from 1"));
+
+    // In a cell, whose entries are numbers, written as one or as text.
+    let plan = model.open_table("Cycle times[Plan, Frame]").unwrap();
+    assert_eq!((plan.within.as_slice(), plan.owner.as_str()), (&[(0, Some(3))][..], "Cycle times"));
+    assert_eq!((plan.row(&json!(20)), plan.row(&json!("20"))), (Ok(1), Ok(1)));
+    assert_eq!(model.open_table("Cycle times[Plan, Door]").unwrap().rows.len(), 0, "an empty cell is an empty table");
+    assert!(model.open_table("Cycle times[Weld 1, Door]").unwrap_err().contains("of type Time"));
+
+    // In an attribute of the user's own, an instance's and its class's, and lists.
+    let own = model.open_table("Weld 2.times").unwrap();
+    assert_eq!((own.owner.as_str(), own.attribute.as_str(), own.rows.len(), own.origin), ("Weld 2", "times", 1, crabsim_model::Origin::Instance));
+    assert_eq!(model.open_table("Welder.times").unwrap().rows.len(), 2);
+    let list = model.open_table("Limits").unwrap();
+    assert!(list.is_list() && list.row(&json!("#2")) == Ok(1) && list.row(&json!("11s")).unwrap_err().contains("by place"));
+    for (name, why) in [("Weld 1", "`Weld 1` is of class Station"), ("Weld 2.shift", "is of type Int"), ("Cycle time", "did you mean `Cycle times`"), ("Limits[a, #1]", "by place alone")] {
+        let said = model.open_table(name).unwrap_err();
+        assert!(said.contains(why), "{name}: {said}");
+    }
+}
+
+#[test]
+fn a_run_keeps_what_a_csv_file_held() {
+    let folder = Folder::new("kept");
+    let mut file = welding();
+    file["instances"][TABLE]["attributes"]["rows"] = json!({ "file": "times.csv" });
+    folder.write("times.csv", "Part,Weld 1,Weld 2\nFrame,45s,50s\nDoor,30s,35s\n");
+    let model = folder.load(&file).unwrap();
+    let kept: Vec<_> = model.table_contents().into_iter().map(|(file, held)| (file.to_string(), held.unwrap().clone())).collect();
+    folder.write("times.csv", "Part,Weld 1,Weld 2\nFrame,1s,2s\nDoor,3s,4s\n");
+    let mut places = LibraryPlaces::new(&folder.0);
+    places.table_files = kept;
+    assert_eq!(load_with_libraries(&file.to_string(), &places).unwrap(), model, "read from what was kept, not from the file as it is now");
+    assert_ne!(folder.load(&file).unwrap(), model);
+
+    // What a rename doesn't reach: a heading's object and a cell's class.
+    for name in ["Weld 1", "Door"] {
+        assert_eq!(model.table_files_naming(name), [("/instances/5/attributes/rows".to_string(), "times.csv")], "{name}");
+    }
+    assert!(model.table_files_naming("Out").is_empty());
+}
+
+#[test]
+fn every_cell_of_the_wrong_type_is_found() {
+    let rows: Vec<Value> = (0..30).map(|row| json!(["Frame", row, "soon"])).collect();
+    let model = model(&welding());
+    let table = model.open_table("Cycle times").unwrap();
+    let given = model.wrong_types(Attribute::Rows, "Table", &json!(rows));
+    assert!(given.is_empty(), "the columns say what a cell is: {given:?}");
+    let wrong = model.wrong_own_value("times", &json!([["Frame", "soon"], ["Door", "2s"], ["Door", true]]));
+    assert_eq!(wrong.iter().map(|(pointer, _)| pointer.as_str()).collect::<Vec<_>>(), ["/0/1", "/2/1"]);
+    let typed = with_table(json!({ "rows": rows }));
+    let (read, _) = crabsim_model::load_what_can_be_read(&typed.to_string());
+    assert_eq!(read.wrong_cells(&read.open_table("Cycle times").unwrap().rows, &table.columns).len(), 30);
 }

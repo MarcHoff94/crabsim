@@ -66,7 +66,7 @@ pub(crate) fn load_what_can_be_read(catalogue: &Catalogue, path: Option<&str>, t
 
 /// As `load_what_can_be_read`, the texts last read being kept with their models.
 pub(crate) fn read(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Arc<ReadText> {
-    if let Some(read) = catalogue.last_read.find(text) {
+    if let Some(read) = catalogue.last_read.find(text, catalogue.folder().root()) {
         return read;
     }
     let read = Arc::new(ReadText::new(text, crabsim_model::load_with_libraries_what_can_be_read(text, &places_for(catalogue, path))));
@@ -83,10 +83,45 @@ pub(crate) fn places_of_store(connection: &rusqlite::Connection, path: Option<&s
 }
 
 /// Reads stored run `run`'s model text with its libraries, from the store's models folder, with
-/// the drafts its model file has there now.
+/// the drafts its model file has there now and its tables' CSV files as it ran with them.
 pub(crate) fn load_ran(connection: &rusqlite::Connection, run: &str, text: &str) -> Result<Model, Vec<Problem>> {
     let path: Option<String> = connection.query_row("SELECT model_path FROM runs WHERE id = ?1", [run], |row| row.get(0)).ok();
-    crabsim_model::load_with_libraries(text, &places_of_store(connection, path.as_deref()))
+    let places = LibraryPlaces { table_files: kept_tables(connection, run), ..places_of_store(connection, path.as_deref()) };
+    crabsim_model::load_with_libraries(text, &places)
+}
+
+/// CSV files with what a run kept of each (ADR 0044).
+pub(crate) type KeptTables = Vec<(String, Arc<[u8]>)>;
+
+/// The CSV files stored run `run`'s tables had their rows in, as it ran with them.
+pub(crate) fn kept_tables(connection: &rusqlite::Connection, run: &str) -> KeptTables {
+    let read = || -> rusqlite::Result<KeptTables> {
+        let mut statement = connection.prepare("SELECT file, contents FROM run_table_files JOIN table_files USING (hash) WHERE run = ?1")?;
+        let rows = statement.query_map([run], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?.into_bytes().into())))?;
+        rows.collect()
+    };
+    read().unwrap_or_default()
+}
+
+/// Keeps with run `run` the CSV files `model`'s tables have their rows in, what each held as the
+/// model was read, once however many runs had it.
+pub(crate) fn keep_tables(connection: &rusqlite::Connection, run: &str, model: &Model) -> rusqlite::Result<()> {
+    for (file, held) in model.table_contents() {
+        // A model that runs read them all, and as text.
+        let Some(contents) = held.and_then(|held| std::str::from_utf8(held).ok()) else { continue };
+        let hash = crate::reading::digest(contents.as_bytes());
+        connection.execute("INSERT OR IGNORE INTO table_files (hash, contents) VALUES (?1, ?2)", rusqlite::params![hash, contents])?;
+        connection.execute("INSERT INTO run_table_files (run, file, hash) VALUES (?1, ?2, ?3)", rusqlite::params![run, file, hash])?;
+    }
+    Ok(())
+}
+
+/// As `load`, of a model a run ran, whose tables' CSV files are read as the run kept them.
+pub(crate) fn load_kept(catalogue: &Catalogue, path: &str, text: &str, kept: KeptTables) -> Result<Model, Vec<Problem>> {
+    match kept.is_empty() {
+        true => load(catalogue, Some(path), text),
+        false => crabsim_model::load_with_libraries(text, &LibraryPlaces { table_files: kept, ..places_for(catalogue, Some(path)) }),
+    }
 }
 
 // --- Library drafts (ADR 0040, spec issue 339, PR A2) ---

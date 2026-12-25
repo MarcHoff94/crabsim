@@ -12,7 +12,6 @@ use crabsim::{ModelDescription, SimTime, SimulationRun};
 use rusqlite::{params, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -714,13 +713,20 @@ struct Swept {
     values: Vec<String>,
 }
 
-/// Reads a sweep's line, `<name>.<attribute> <values>`.
+/// Reads a sweep's line, `<name>.<attribute> <values>`, or `<table>[<column>, <row>] <values>`.
 fn swept(line: &str, place: usize) -> Result<Swept, OperationError> {
     let refused = |why: &str| OperationError::invalid_input(format!("sweep/{place} (`{line}`): {why}"));
     let line = line.trim();
-    // The address ends at the first space after its first dot, since names may hold spaces.
-    let dot = line.find('.').ok_or_else(|| refused("write it `<name>.<attribute> <values>`, such as `Buffer 1.capacity 1..10`"))?;
-    let space = line[dot..].find(' ').map(|at| dot + at).ok_or_else(|| refused("give the values after the attribute, such as `1..10` or `50s, 55s, 60s`"))?;
+    let no_values = || refused("give the values after the attribute, such as `1..10` or `50s, 55s, 60s`");
+    let space = match crate::commands::cell_address(line) {
+        Some(cell) if cell.end < line.len() => cell.end,
+        Some(_) => return Err(no_values()),
+        // The address ends at the first space after its first dot, since names may hold spaces.
+        None => {
+            let dot = line.find('.').ok_or_else(|| refused("write it `<name>.<attribute> <values>`, such as `Buffer 1.capacity 1..10`, or `<table>[<column>, <row>] <values>`"))?;
+            line[dot..].find(' ').map(|at| dot + at).ok_or_else(no_values)?
+        }
+    };
     let (address, written) = (line[..space].to_string(), line[space..].trim());
     let values: Vec<String> = if let Some((from, rest)) = written.split_once("..") {
         let (to, step) = match rest.split_once("step") {
@@ -847,7 +853,7 @@ pub const MAX_EXPERIMENT: u64 = 10_000;
 pub(crate) struct Prepared {
     pub model: crabsim_model::Model,
     pub description: ModelDescription,
-    /// Its canonical text and that text's hash, as runs record them.
+    /// Its canonical text and its hash, that text's with its tables' CSV files, as runs record them.
     pub canonical: String,
     pub hash: String,
     pub changed_outside: bool,
@@ -881,7 +887,7 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     let options = crabsim_model::crabsim_code::Options { keep_log: LOG_LINES_KEPT, ..Default::default() };
     let description = model.to_description_with_code(std::sync::Arc::new(library), options).map_err(invalid)?;
     let canonical = model.save();
-    let hash: String = Sha256::digest(canonical.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash = crate::reading::with_tables(crate::edit::hash(&canonical), &model);
     Ok(Prepared { model, description, canonical, hash, changed_outside, modules })
 }
 
@@ -976,6 +982,8 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
             params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by, draft.as_ref().map(|draft| &draft.0), draft.as_ref().map(|draft| &draft.1)],
         )?;
     }
+    // And the CSV files its tables' rows lie in, which may change after (ADR 0044).
+    crate::libraries::keep_tables(store.connection(), &format!("run-{number}"), model)?;
     // A check has a number, its run's, which an experiment hasn't.
     if launch.check.is_some() {
         store.connection().execute("UPDATE runs SET check_number = ?1 WHERE number = ?1", [number])?;

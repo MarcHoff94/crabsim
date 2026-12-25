@@ -63,7 +63,7 @@ impl Entry {
         }
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Entry::Number(number) => format!("#{number}"),
             Entry::Written(text) => text.clone(),

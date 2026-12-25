@@ -487,16 +487,16 @@ impl Operation for ExportModel {
             (None, Some(run)) => run.clone(),
             _ => return Err(OperationError::invalid_input("give either `path` or `run`, not both and not neither")),
         };
-        let (what, text, path) = model_text(catalogue, input.path, input.run)?;
-        let model = crate::libraries::load(catalogue, Some(&path), &text).map_err(|problems| {
-            let mut error = OperationError::invalid_model(&what, &problems);
+        let read = model_text(catalogue, input.path, input.run)?;
+        let model = read.load(catalogue).map_err(|problems| {
+            let mut error = OperationError::invalid_model(&read.what, &problems);
             error.message += ", so it can't be exported: fix it first";
             error
         })?;
         let graph = Graph::of(&model);
         let files: Vec<(String, String)> = match input.format {
-            Format::Cypher => vec![(format!("{stem}.cypher"), cypher(&graph, &what))],
-            Format::Graphml => vec![(format!("{stem}.graphml"), graphml(&graph, &what))],
+            Format::Cypher => vec![(format!("{stem}.cypher"), cypher(&graph, &read.what))],
+            Format::Graphml => vec![(format!("{stem}.graphml"), graphml(&graph, &read.what))],
             Format::Neo4jCsv => neo4j_csv(&graph).into_iter().map(|(name, text)| (format!("{stem}/{name}"), text)).collect(),
         };
         let mut written = Vec::new();

@@ -6,7 +6,7 @@
 //! may be changed while it has them: a change is refused only for those it adds.
 
 use crate::{ErrorKind, ModelProblem, OperationError};
-use crabsim_model::{Changeable, Model, ValueType, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, Changeable, Model, Rows, ValueType, BUILT_IN_CLASSES};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -39,11 +39,11 @@ pub(crate) fn wrong_values(json: &Value, model: &Model) -> Vec<WrongValue> {
                 None => BUILT_IN_CLASSES.to_vec(),
             };
             for (written, value) in owner.get("attributes").and_then(Value::as_object).into_iter().flatten() {
-                let Some(attribute) = crabsim_model::Attribute::ALL.into_iter().find(|attribute| attribute.name() == written) else {
+                let Some(attribute) = Attribute::ALL.into_iter().find(|attribute| attribute.name() == written) else {
                     // An attribute of the user's own, whose type its declaration gives.
-                    found.extend(model.wrong_own_value(written, value).map(|message| WrongValue {
-                        key: key(written, "", Some(value)),
-                        pointer: format!("/{list}/{place}/attributes/{}", written.replace('~', "~0").replace('/', "~1")),
+                    found.extend(model.wrong_own_value(written, value).into_iter().map(|(below, message)| WrongValue {
+                        key: key(written, &below, value.pointer(&below)),
+                        pointer: format!("/{list}/{place}/attributes/{}{below}", written.replace('~', "~0").replace('/', "~1")),
                         name: name.map(str::to_owned),
                         message,
                     }));
@@ -62,6 +62,14 @@ pub(crate) fn wrong_values(json: &Value, model: &Model) -> Vec<WrongValue> {
                     name: name.map(str::to_owned),
                     message: wrong.message,
                 }));
+                if attribute == Attribute::Rows && let Some(name) = name {
+                    found.extend(cells(model, list == "classes", name).into_iter().map(|(below, message)| WrongValue {
+                        key: key(written, &below, value.pointer(&below)),
+                        pointer: format!("/{list}/{place}/attributes/rows{below}"),
+                        name: Some(name.to_string()),
+                        message,
+                    }));
+                }
             }
         }
     }
@@ -71,6 +79,24 @@ pub(crate) fn wrong_values(json: &Value, model: &Model) -> Vec<WrongValue> {
     }
     found
 }
+
+/// The cells not of their columns' types in the rows the table `name`, an instance or a class, gives
+/// itself in the model file. What is wrong in a CSV file is a problem, as no change writes one.
+fn cells(model: &Model, class: bool, name: &str) -> Vec<(String, String)> {
+    let (own, resolved) = if class {
+        (model.classes.iter().find(|class| class.name == name).map(|class| &class.attributes), model.resolve_class(name))
+    } else {
+        let index = model.instances.iter().position(|instance| instance.name == name);
+        (index.map(|index| &model.instances[index].attributes), index.and_then(|index| model.resolve(index)))
+    };
+    match (own.and_then(|own| own.rows.as_ref()), resolved) {
+        (Some(Rows::Here(rows)), Some(resolved)) => model.wrong_cells(rows, &resolved.attributes.table_columns(resolved.built_in)),
+        _ => Vec::new(),
+    }
+}
+
+/// The most of a refusal's values told of: a pasted column of the wrong type has one for each row.
+const MOST_TOLD: usize = 50;
 
 /// The values of the wrong type in the `scenarios` of `owner`, the model or a request at `at`.
 fn scenarios(owner: &Value, at: &str, found: &mut Vec<WrongValue>) {
@@ -135,9 +161,9 @@ pub(crate) fn refuse(before: &[WrongValue], after: Vec<WrongValue>, what: &str) 
     let pointers: Vec<&str> = new.iter().map(|wrong| wrong.pointer.as_str()).collect();
     let said = match new.len() {
         1 => "a value of the wrong type, which crabsim never saves. Nothing was changed. The problem says how to write it".to_string(),
-        count => format!("{count} values of the wrong type, which crabsim never saves. Nothing was changed. The problems say how to write them"),
+        count => format!("{count} values of the wrong type, which crabsim never saves. Nothing was changed. The {}problems say how to write them", if count > MOST_TOLD { format!("first {MOST_TOLD} ") } else { String::new() }),
     };
     let mut error = OperationError::new(ErrorKind::InvalidInput, format!("{what} would leave {said}{}", crate::syntax::hint(&pointers)));
-    error.problems = new.into_iter().map(|wrong| ModelProblem { pointer: wrong.pointer, name: wrong.name, message: wrong.message, change: None, count: None, names: Vec::new() }).collect();
+    error.problems = new.into_iter().take(MOST_TOLD).map(|wrong| ModelProblem { pointer: wrong.pointer, name: wrong.name, message: wrong.message, change: None, count: None, names: Vec::new() }).collect();
     Err(error)
 }

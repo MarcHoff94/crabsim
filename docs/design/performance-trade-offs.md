@@ -16,6 +16,23 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A model is known by its tables' CSV files too, compared whole at each read (2026-12-25, ADR 0044, spec issue 403 T11)
+- **Chosen:** a model kept in memory is used again only once each CSV file its tables name has been read and compared with what it held, rather than by the file's time and size, which can stay the same over a change. A run keeps what those files held, once for all runs that had the same, so that it can be read back, compared and debugged as it ran. Each cell a change leaves is checked for its column's type before and after it, so that a wrong one is refused.
+- **Measured** through the operations in the cloud container, optimised without LTO, median of 7, on a line of three objects with a table of 2 columns:
+
+  | Operation | 10 rows | 5,000 rows | 5,000 in a CSV | 100,000 rows | 100,000 in a CSV |
+  |---|---|---|---|---|---|
+  | `validate_model` | 0.1 ms | 1.9 ms | 1.5 ms | 36 ms | 62 ms |
+  | `get_rows`, 50 of them | under 0.1 ms | 0.1 ms | under 0.1 ms | 1.2 ms | 0.4 ms |
+  | `get_attributes` | under 0.1 ms | 2.7 ms | under 0.1 ms | 55 ms | 0.4 ms |
+  | an object moved | 1.3 ms | 21 ms | 7 ms | 495 ms | 300 ms |
+  | `set_cells`, one cell | 1.7 ms | 28 ms | refused | 749 ms | refused |
+  | `get_status`, with a check | 0.7 ms | 8 ms | 6 ms | 257 ms | 325 ms |
+
+- **Cost, for the models without tables:** a model names no CSV file, so nothing more is read. Not measured on its own.
+- **Left:** any change of a model with a table of 100,000 rows loads and checks all of them, twice, and `get_status` reads the model of the last check back each time it is asked, which the window does every 3 seconds away from its drawing thread. Keeping the mark of a check beside its run, or checking only the table a change touches, would take most of both away. Worth it once a real model has a table that long.
+- **Decided by** Claude, building the spec.
+
 ### Tables in model files: checked cell by cell, and every lookup followed before the run (2026-12-25, ADR 0044, spec issue 403 T10)
 - **Chosen:** a table's cells are read into typed values and checked one by one as the model is loaded, and each lookup is held against the rows for every MU class that may arrive, so a missing cell is found before the run. The tables are indexed once for a whole check, and the attributes of every object worked out once with them, rather than at every lookup. Rows may lie in a CSV file, which a model with a very long table is quicker to open and save with, chosen over a binary file, which nobody could read or paste into.
 - **Measured** in the cloud container, release, best of several, on a table of 100,000 rows and 4 columns (2.4 MB of JSON):

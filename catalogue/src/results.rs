@@ -450,7 +450,7 @@ impl Operation for RunResults {
             }
             if class.is_empty() {
                 // A chosen object with no figures, as when every observation failed.
-                let model = crate::libraries::load(catalogue, Some(&model_path), &model_text).ok();
+                let model = crate::libraries::load_kept(catalogue, &model_path, &model_text, crate::libraries::kept_tables(connection, &id)).ok();
                 if let Some(index) = model.as_ref().and_then(|model| model.instances.iter().position(|instance| &instance.name == name)) {
                     let model = model.as_ref().expect("loaded above");
                     class = model.instances[index].class.clone();
@@ -738,9 +738,11 @@ impl Operation for ForgetRun {
         transaction.execute("DELETE FROM statistics WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM histograms WHERE run = ?1", [&input.run])?;
         transaction.execute("DELETE FROM failure_profiles WHERE run = ?1", [&input.run])?;
-        for table in ["expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines", "findings"] {
+        for table in ["expectation_values", "violations", "code_modules", "run_libraries", "run_table_files", "performance", "log_lines", "findings"] {
             transaction.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&input.run])?;
         }
+        // What a CSV file held stays while another run had the same.
+        transaction.execute("DELETE FROM table_files WHERE hash NOT IN (SELECT hash FROM run_table_files)", [])?;
         transaction.commit()?;
         Ok(ForgetRunOutput { forgotten: input.run })
     }

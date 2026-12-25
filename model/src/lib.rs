@@ -64,7 +64,7 @@ mod csv;
 pub mod lookup;
 pub use lookup::Lookup;
 pub mod tables;
-pub use tables::{Columns, Heading, OwnTable, Rows, TableColumn};
+pub use tables::{rows_json, rows_of_csv, Columns, Heading, OpenTable, OwnTable, Rows, TableColumn};
 mod shapes;
 pub use shapes::{LibraryNames, Shapes};
 pub mod types;
@@ -1619,7 +1619,7 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
     if let Some(places) = libraries {
         problems.extend(model.read_and_link_libraries(places));
     }
-    model.read_table_files(libraries.map(|places| places.models_folder.as_path()));
+    model.read_table_files(libraries);
     model.write_own_values_by_type();
     model.write_rows_by_type();
     let check = |model: &Model, broken: &read::Broken| if libraries.is_some() { model.check_with_libraries(broken) } else { check::check(model, broken) };

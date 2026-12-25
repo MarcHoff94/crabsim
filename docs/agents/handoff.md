@@ -564,6 +564,17 @@ Built on 2026-12-25 on L5's operations, for ADR 0046. What it finds and how is i
 - **Not tried:** a real DXF. The tests' files are made with ezdxf (`ui/dxf/tests/files/make.py`): the hall of L3, and a plant whose walls, pillars and areas are drawn in every way thought common.
 - **Tests:** `catalogue/tests/drawings.rs`, `ui/dxf/tests/files.rs`.
 
+### Tables in the operations (spec issue 403, PR T11)
+
+Built on 2026-12-25 on T10's model files, for ADR 0044. The operations are in `docs/design/operation-catalogue.md`, "Rows of tables".
+- **Four operations:** `get_rows` reads a page of rows or those named, and `set_cells`, `add_rows` and `remove_rows` change them, `add_rows` from a CSV file too. The command language sets a cell as a lookup writes it, `set Cycle times[Mill, Frame] 45s`, and a sweep takes one the same way.
+- **Long rows are counted, not given,** by `get_attributes` and the class tree: `count` stands in place of `value`.
+- **CSV files count as the model:** whether a check is current, what is kept in memory and `model_hash` all follow them. A run keeps what they held (`run_table_files`, `table_files`, the results store's version 18). crabsim never writes one: a table whose rows lie in one refuses changes of its cells and says to take the rows in with `add_rows`.
+- **A wrong cell is refused** as any value of a wrong type is, and at most 50 are told of.
+- **Budget:** 91,300 (from 88,150): 3,000 bytes for the four tools and 150 for cells in `run_commands`.
+- **Not there:** more functions for tables, such as finding a value, which get a design round of their own; cells among the completions of the window's command line.
+- **Tests:** `catalogue/tests/tables.rs`, `model/tests/tables.rs`.
+
 ### Holding agents to layout rules (spec issue 416, PR L8)
 
 Built on 2026-12-25 on L7's judging, for ADR 0046. The rules are in `docs/design/model-file.md`, "Layout rules", and what they keep from agents in `docs/design/layout-file.md`, "Operations".

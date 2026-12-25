@@ -40,6 +40,8 @@ pub enum SyntaxKind {
     Hall,
     // An expectation about the model itself, such as `model.curves = 0`.
     LayoutRule,
+    // A Table's or List's attributes, and the lookup that reads a cell.
+    Table,
 }
 
 impl SyntaxKind {
@@ -57,6 +59,7 @@ impl SyntaxKind {
             SyntaxKind::Types => "types",
             SyntaxKind::Hall => "hall",
             SyntaxKind::LayoutRule => "layout_rule",
+            SyntaxKind::Table => "table",
         }
     }
 
@@ -71,6 +74,8 @@ impl SyntaxKind {
             SyntaxKind::Hall
         } else if scenario {
             SyntaxKind::Scenario
+        } else if ["/attributes/rows", "/attributes/columns", "/attributes/row_index", "/attributes/value_type", "/process_time/table"].iter().any(|part| pointer.contains(part)) {
+            SyntaxKind::Table
         } else if pointer.contains("/distribution/rules") {
             SyntaxKind::DistributionRules
         } else if pointer.contains("/process_time/rules") {
@@ -121,7 +126,7 @@ pub struct Syntax;
 pub struct SyntaxInput {
     /// `on_change` is an observer's `when`, `types` the types attributes' values have, enums among
     /// them, `hall` a layout's walls, pillars and areas kept clear, `layout_rule` an expectation
-    /// about the model itself, such as no curves.
+    /// about the model itself, such as no curves, `table` a table or list and reading its cells.
     pub kind: SyntaxKind,
 }
 
@@ -419,6 +424,25 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "get_status gives each with its verdict in `layout_rule`, and a change's answer names the agreed ones the model doesn't meet.",
                 "Once agreed, an agent's change is refused if it adds a curve against a rule on curves, or gives an MU a size against one on its size. The others are only judged, since moving objects one by one can break them for a moment.",
                 "While a model has an agreed layout rule, only the user changes the layout it stands in, once that has a hall, or where the model stands in it.",
+            ]),
+        ),
+        SyntaxKind::Table => (
+            "A table or a list (ADR 0044): an instance of `Table` or `List`, or of a class derived from one, placed like any object but connected to nothing, whose rows lines and code read. A lookup reads one of its cells.",
+            "a Table's attributes: \"columns\": [{\"name\", \"object\" or \"class\": \"<heading>\", \"type\": \"<type>\"}, …][, \"row_index\": \"<heading or none>\"], \"rows\": [[<cell>, …], …] or {\"file\": \"<name>.csv\"}; a List's: \"value_type\": \"<type>\", \"rows\": [<value>, …]; a lookup: <table>[<column>, <row>], or <list>[#<place>]",
+            vec![
+                example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"object": "Mill", "type": "Time"}, {"object": "Saw", "type": "Time"}], "rows": [["Frame", "45s", "50s"], ["Door", "30s", null]]}"#, "a Table of times by MU class and Station: a Door's at Saw is empty"),
+                example(r#"{"process_time": {"table": "Cycle times[this, mu.class]", "default": "20s"}}"#, "on a Station, or once on its class: the time in the table Cycle times, in the column headed by the Station and the row of the MU's class"),
+                example(r#"{"value_type": "Time", "rows": ["30s", "45s"]}"#, "a List: `Pauses[#2]` reads its second value"),
+                example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"object": "Mill", "type": "Time"}], "rows": {"file": "times.csv"}}"#, "its rows in a CSV file in the models folder, which crabsim reads and never writes"),
+                example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"name": "Steps", "type": "Table", "columns": [{"name": "What", "type": "String"}, {"name": "Takes", "type": "Time"}], "row_index": "none"}], "rows": [["Frame", [["clean", "10s"], ["dry", "20s"]]]]}"#, "a table in each cell of Steps: `Plans[Steps, Frame][Takes, #1]` reads 10s"),
+            ],
+            notes(&[
+                "Work on rows with get_rows, set_cells, add_rows and remove_rows, or `set Cycle times[Mill, Frame] 45s` in a command: they take the table as `Cycle times`, one in an attribute of your own as `<object>.<attribute>`, and one in a cell as `Plans[Steps, Frame]`. add_rows takes a CSV file's rows into the model, with `replace` in place of those it has.",
+                "`row_index` heads the column whose entries find a row, each once: the first when left out, or `none`. A column or row is named by its heading or entry, or by its place with `#`, `#2` the second: `1001` is an entry.",
+                "A lookup names the column first, then the row, each by its text, `this` (the object whose line it is), `mu.class` (or the nearest class above it that is there), `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>` or `#<place>`. It stands in when/then lines too: `when class = Frame then Cycle times[this, mu.class]`, `when Cycle times[Mill, mu.class] > 40s then to Mill`.",
+                "A cell not of its column's type (kind `types`) is refused. A cell the model alone shows missing or empty is a problem; one only a run shows ends that run, and validate_model warns.",
+                "`columns` and `rows` are each inherited as a whole, so changing a cell of inherited rows gives the instance its own copy of all of them. Setting `columns` keeps the cells under their headings, a renamed heading in its place, and leaves new columns empty.",
+                "A renaming reaches headings, cells and lookups, but not a CSV file: the answer names it.",
             ]),
         ),
     };

@@ -145,7 +145,8 @@ impl Operation for GetDecisions {
         let until = time("to", &input.to)?.map_or(end, |to| to.min(end));
 
         crate::libraries::same_drafts(catalogue, catalogue.store()?.connection(), &id, &model_path)?;
-        let model = crate::libraries::load(catalogue, Some(&model_path), &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
+        let kept = crate::libraries::kept_tables(catalogue.store()?.connection(), &id);
+        let model = crate::libraries::load_kept(catalogue, &model_path, &model_text, kept).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
         let object = match &input.object {
             None => None,
             Some(name) => Some(

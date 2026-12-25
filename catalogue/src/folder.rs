@@ -118,6 +118,13 @@ impl ModelsFolder {
         Ok(full)
     }
 
+    /// The CSV file at `path` inside the folder, as a table's rows lie in one (ADR 0044): relative,
+    /// staying inside the folder after following links and out of `.crabsim`.
+    pub fn csv_file(&self, path: &str) -> Result<PathBuf, OperationError> {
+        let relative = relative_path(path)?;
+        self.inside(path, &relative)
+    }
+
     /// The subfolder at `path` inside the folder, or the folder itself for an empty path.
     pub fn subfolder(&self, path: &str) -> Result<PathBuf, OperationError> {
         let relative = relative_path(path)?;

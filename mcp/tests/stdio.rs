@@ -178,7 +178,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 81, "{listed}");
+    assert_eq!(tools.len(), 85, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
@@ -350,7 +350,7 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 84, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 88, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
     let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
@@ -444,8 +444,10 @@ fn the_tool_lists_size() {
 /// were paid for the same way, a third of it by `syntax`, whose kinds had a description each. `read_drawing` (spec issue 416, L10) raised it by 800, what it
 /// measures, there being no words left that are said twice. Layout rules (spec issue 416, L8) raised
 /// it by 300 without an operation of their own: which lines have no scenarios, their figures, and
-/// that they keep a layout from agents. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 88_150;
+/// that they keep a layout from agents. Tables (spec issue 403, T11) raised it by 3,150: 3,000 for
+/// their four tools, which name a table, a row and a column the same way and say how only once, in
+/// get_rows, and the rest for a cell in the command language. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 91_300;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

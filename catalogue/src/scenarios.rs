@@ -127,7 +127,8 @@ impl Checked {
         part.scenarios.clear();
         // Where it stands, which no run reads (ADR 0046).
         part.layout = None;
-        Checked { part: crate::edit::hash(&part.save()), settings, lines }
+        // With its tables' CSV files, which its text only names.
+        Checked { part: crate::reading::with_tables(crate::edit::hash(&part.save()), &part), settings, lines }
     }
 
     /// Whether a check that saw `self` is of `now`: the same model and settings, and every line
@@ -293,7 +294,7 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 let verdicts = crate::expectations::verdicts(connection, &run, &text, deterministic, length)?.into_iter().map(|result| (result.id.clone(), result)).collect();
                 let on_draft = connection.query_row("SELECT count(*) FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL", [&run], |count| count.get::<_, i64>(0))? > 0;
                 let settings = Settings { length, warm_up: SimTime::from_secs_f64(warm_up), observations };
-                let checked = crate::libraries::load(catalogue, Some(key), &text).ok().map(|model| Checked::of(&model, settings));
+                let checked = crate::libraries::load_kept(catalogue, key, &text, crate::libraries::kept_tables(connection, &run)).ok().map(|model| Checked::of(&model, settings));
                 checks.finished = Some(Finished { run, checked, change, at, verdicts, on_draft });
             }
             // Cancelled or interrupted, it checked nothing.

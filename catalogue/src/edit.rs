@@ -10,6 +10,7 @@
 
 use crate::error::{ErrorKind, OperationError};
 use crate::layouts::PlanPoint;
+use crate::tables::CellInput;
 use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{Attribute, LibraryPlaces, Origin, BUILT_IN_CLASSES};
@@ -19,7 +20,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<GetAttributes>()]
+    vec![entry::<GetAttributes>(), entry::<crate::tables::GetRows>()]
 }
 
 /// The SHA-256 of a file's text, in hex. For a file crabsim saved, which is canonical, it equals
@@ -28,7 +29,8 @@ pub(crate) fn hash(text: &str) -> String {
     crate::reading::hash_once(text, |text| Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The SHA-256 of a valid model in canonical form, as runs record it, or none for an invalid one.
+/// The hash of a valid model as runs record it, or none for an invalid one: the SHA-256 of its
+/// canonical form, with its tables' CSV files if it has any (`reading::with_tables`).
 pub(crate) fn model_hash(catalogue: &crate::Catalogue, path: Option<&str>, text: &str) -> Option<String> {
     crate::libraries::read(catalogue, path, text).model_hash().map(str::to_string)
 }
@@ -286,6 +288,19 @@ pub enum Change {
     SetAttribute { target: Target, attribute: String, value: Value },
     /// Removes an attribute set on an instance or class, so it inherits it again.
     RestoreInheritance { target: Target, attribute: String },
+    /// Sets cells of a table or values of a list (ADR 0044), found as they stood before the change.
+    SetCells { table: String, cells: Vec<CellInput> },
+    /// Adds rows to a table or values to a list, before the row `before` or last, or in place of all
+    /// it has.
+    AddRows {
+        table: String,
+        rows: Vec<Value>,
+        before: Option<Value>,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Removes rows of a table or values of a list.
+    RemoveRows { table: String, rows: Vec<Value> },
     /// Sets the model's own description, or removes it if left out.
     SetModelDescription { description: Option<String> },
     /// Has the model stand in `layout`, or in none if left out (ADR 0046): where, left out, stays
@@ -451,6 +466,9 @@ impl Change {
             Change::CopyClass { .. } => "add_classes",
             Change::SetAttribute { .. } => "set_attribute",
             Change::RestoreInheritance { .. } => "restore_inheritance",
+            Change::SetCells { .. } => "set_cells",
+            Change::AddRows { .. } => "add_rows",
+            Change::RemoveRows { .. } => "remove_rows",
             Change::SetModelDescription { .. } => "set_model_description",
             Change::UseLayout { .. } => "use_layout",
             Change::SetEnum { .. } => "set_enums",
@@ -537,12 +555,17 @@ impl Change {
                 };
                 let value = match value.as_str() {
                     Some(text) => text.to_string(),
+                    None if crate::tables::folded(value).is_some() => format!("[… {}]", crate::tables::rows_worded(value.as_array().map_or(0, Vec::len))),
                     None if observer_row(attribute).ok().flatten().is_some() => call(value).unwrap_or_else(|| value.to_string()),
                     None => value.to_string(),
                 };
                 format!("set {}.{attribute} {value}", name(target))
             }
             Change::RestoreInheritance { target, attribute } => format!("restore {}.{attribute}", name(target)),
+            Change::SetCells { table, cells } => crate::tables::cells_worded(table, cells),
+            Change::AddRows { table, rows, replace: true, .. } => format!("replace the rows of {table} with {}", crate::tables::rows_worded(rows.len())),
+            Change::AddRows { table, rows, .. } => format!("add {} to {table}", crate::tables::rows_worded(rows.len())),
+            Change::RemoveRows { table, rows } => crate::tables::removal_worded(table, rows),
             Change::SetModelDescription { description: Some(description) } => format!("describe the model as {description}"),
             Change::SetModelDescription { description: None } => "remove the model's description".to_string(),
             Change::UseLayout { layout: None, .. } => "stand in no layout".to_string(),
@@ -728,6 +751,8 @@ struct Draft {
     not_renamed: Vec<crabsim_model::NotRenamed>,
     /// The classes renamed, in the order they were, each from its name to its new one.
     renamed: Vec<(String, String)>,
+    /// The tables these changes gave rows of their own, which are for the columns they get.
+    rows_given: Vec<String>,
     /// The library whose draft the changes are to (spec issue 353, PR E6): none for a model.
     in_library: Option<String>,
 }
@@ -1260,6 +1285,9 @@ impl Draft {
         if self.built_in_of(from) == Some("Drain") {
             return Err(format!("`{from}` is a Drain, which takes MUs out of the model, so no connection can leave it"));
         }
+        if let Some(table) = [from, to].into_iter().find(|end| self.built_in_of(end).is_some_and(crabsim_model::is_table)) {
+            return Err(format!("`{table}` is a table, which MUs don't pass through: a line reads it, such as `Cycle times[this, mu.class]`"));
+        }
         self.check_place("from", from, "exit", exit, None)?;
         self.check_place("to", to, "entrance", entrance, None)?;
         let mut connection = json!({ "from": from, "to": to, "exit": 0, "entrance": 0 });
@@ -1332,6 +1360,44 @@ impl Draft {
         let fields = owner.as_object_mut().expect("an owner is an object");
         let attributes = fields.entry("attributes").or_insert_with(|| json!({})).as_object_mut().ok_or("its attributes aren't an object")?;
         Ok((attributes, what))
+    }
+
+    /// The model as the changes so far leave it, what can be read of it.
+    fn read(&self) -> crabsim_model::Model {
+        crabsim_model::load_with_libraries_what_can_be_read(&self.model.to_string(), &self.places).0
+    }
+
+    /// Makes `change` to the rows of the table or list called `name`, those it inherits copied to it
+    /// first, or with `replacing` to none.
+    fn change_rows(&mut self, name: &str, replacing: bool, change: impl FnOnce(&crabsim_model::OpenTable, &mut Vec<Value>) -> Result<(), String>) -> Result<(), Refusal> {
+        let table = self.read().open_table(name)?;
+        let target = if table.instance { Target::Instance(table.owner.clone()) } else { Target::Class(table.owner.clone()) };
+        let (attributes, _) = self.attributes(&target)?;
+        let mut its = attributes.clone();
+        change(&table, crate::tables::rows_in(&table, &mut its, replacing)?)?;
+        *attributes = its;
+        Ok(())
+    }
+
+    /// Carries each table's own rows into the columns it has now, where they aren't those it had in
+    /// `before`, the model before its or a class's `columns` changed.
+    fn carry_rows(&mut self, before: &crabsim_model::Model) {
+        let after = self.read();
+        let columns = |model: &crabsim_model::Model, class: bool, name: &str| {
+            let resolved = if class { model.resolve_class(name) } else { model.instances.iter().position(|instance| instance.name == name).and_then(|index| model.resolve(index)) };
+            resolved.filter(|resolved| resolved.built_in == "Table").map(|resolved| resolved.attributes.table_columns("Table"))
+        };
+        let given = std::mem::take(&mut self.rows_given);
+        for (list, class) in [("instances", false), ("classes", true)] {
+            for owner in self.model.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                let Some(name) = owner.get("name").and_then(Value::as_str).filter(|name| !given.iter().any(|given| given == name)).map(str::to_string) else { continue };
+                let Some(rows) = owner.get_mut("attributes").and_then(|attributes| attributes.get_mut(Attribute::Rows.name())).and_then(Value::as_array_mut) else { continue };
+                if let (Some(before), Some(after)) = (columns(before, class, &name), columns(&after, class, &name)) {
+                    crate::tables::carried(rows, &before, &after);
+                }
+            }
+        }
+        self.rows_given = given;
     }
 
     /// Removes the instance at `index` and every connection to and from it, in the order of the
@@ -1674,6 +1740,10 @@ impl Draft {
                 if let Some(problem) = crabsim_model::observe::read_only_problem(&attribute) {
                     return Err(problem);
                 }
+                let tables = (attribute == Attribute::Columns.name()).then(|| self.read());
+                if let (Target::Instance(name) | Target::Class(name), true) = (&target, attribute == Attribute::Rows.name()) {
+                    self.rows_given.push(name.clone());
+                }
                 let (attributes, _) = self.attributes(&target)?;
                 match observer_row(&attribute)? {
                     // One row of an observer (ADR 0038 amended), set in its place or added last,
@@ -1687,6 +1757,9 @@ impl Draft {
                         attributes.insert(attribute, value);
                     }
                 }
+                if let Some(before) = tables {
+                    self.carry_rows(&before);
+                }
             }
             Change::RestoreInheritance { target, attribute } => {
                 if let Target::Class(name) = &target
@@ -1696,6 +1769,7 @@ impl Draft {
                     return Err(format!("`{attribute}` isn't set on this model's class `{name}`, so it has the built-in default"));
                 }
                 let row = observer_row(&attribute)?;
+                let tables = (attribute == Attribute::Columns.name()).then(|| self.read());
                 let (attributes, what) = self.attributes(&target)?;
                 match row {
                     // One row of an observer: its own row or `off` goes, so its classes' applies.
@@ -1724,7 +1798,13 @@ impl Draft {
                 {
                     self.classes().remove(index);
                 }
+                if let Some(before) = tables {
+                    self.carry_rows(&before);
+                }
             }
+            Change::SetCells { table, cells } => self.change_rows(&table, false, |open, rows| crate::tables::set_cells(open, rows, &cells))?,
+            Change::AddRows { table, rows: given, before, replace } => self.change_rows(&table, replace, |open, rows| crate::tables::add_rows(open, rows, &given, before.as_ref()))?,
+            Change::RemoveRows { table, rows: given } => self.change_rows(&table, false, |open, rows| crate::tables::remove_rows(open, rows, &given))?,
             Change::SetStream { name, stream } => {
                 if !self.user {
                     return Err("set_stream is only for the user: crabsim gives each instance its stream when it's placed, and changing it ends pairing with earlier runs".to_string());
@@ -2524,7 +2604,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), library_names: start.read.library_names(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
+    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), library_names: start.read.library_names(), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2614,7 +2694,31 @@ pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user
         }
         return Err(error);
     }
+    draft.not_renamed.extend(renames_missed_in_files(&start.read, &plain));
     Ok(Applied { json: Some(draft.model), model, also: draft.also, also_added: draft.also_added, not_renamed: draft.not_renamed })
+}
+
+/// The CSV files that name an instance or class `changes` rename, which no rename reaches: a table's
+/// rows there still have the old name.
+fn renames_missed_in_files(before: &crabsim_model::Model, changes: &[Change]) -> Vec<crabsim_model::NotRenamed> {
+    if before.table_files().is_empty() {
+        return Vec::new();
+    }
+    let mut missed = Vec::new();
+    for change in changes {
+        let names: Vec<&str> = match change {
+            Change::RenameInstance { name, .. } => vec![name],
+            Change::RenameClass { name, .. } | Change::RenamePath { name, .. } | Change::MoveToFolder { name, .. } | Change::RenameFolder { folder: name, .. } => {
+                let inside = |class: &str| class.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(crabsim_model::PATH_SEPARATOR));
+                before.classes.iter().map(|class| class.name.as_str()).filter(|class| inside(class)).collect()
+            }
+            _ => continue,
+        };
+        for name in names {
+            missed.extend(before.table_files_naming(name).into_iter().map(|(pointer, file)| crabsim_model::NotRenamed { pointer, text: format!("`{file}` still names `{name}`: crabsim doesn't write CSV files") }));
+        }
+    }
+    missed
 }
 
 /// What class changes made of the model's draft of a library (spec issue 353, PR E6).
@@ -2646,6 +2750,7 @@ pub(crate) fn apply_to_draft(library: &str, file: &Value, (library_classes, libr
         library_names,
         not_renamed: Vec::new(),
         renamed: Vec::new(),
+        rows_given: Vec::new(),
         in_library: Some(library.to_string()),
     };
     let mut refused = Vec::new();
@@ -2751,7 +2856,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_names: self.library_names.clone(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
+        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_names: self.library_names.clone(), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();
@@ -2874,13 +2979,16 @@ pub struct AttributeValue {
     /// The words it may be, for a type that is a fixed list of them, such as `StationStart`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<String>,
-    /// Besides a fixed value, how it may be given: `lines` (when/then), `function` (of a code
-    /// module) or `strategy` (one of crabsim's own).
+    /// Besides a fixed value, how it may be given: `lines` (when/then), `table` (a cell of one),
+    /// `function` (of a code module) or `strategy` (one of crabsim's own).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub given_by: Vec<&'static str>,
-    /// As a model file writes it. Left out when not set.
+    /// As a model file writes it. Left out when not set, or for long `rows`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
+    /// How many `rows` there are, when they are too long to give here: get_rows reads them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
     pub from: ComesFrom,
     /// The class it comes from, when `from` is class.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2898,7 +3006,11 @@ pub struct OwnAttributeValue {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<String>,
     /// The value it starts a run with: `""` for a text or an object is none.
-    pub value: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// In place of a long table's or list's value, how many rows it has: get_rows reads them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
     /// `built_in` when no class gives one, so it is its type's own, such as 0 or false.
     pub from: ComesFrom,
     /// The class it comes from, when `from` is class.
@@ -2913,8 +3025,8 @@ pub struct GetAttributesOutput {
     pub path: String,
     /// SHA-256 of the file's bytes, for a change's `expected_hash`.
     pub file_hash: String,
-    /// SHA-256 of the model in canonical form, as runs record it: left out when it equals
-    /// `file_hash`, as for every file crabsim saved, unless `all` asks for it.
+    /// SHA-256 of the model in canonical form, with its tables' CSV files if it has any, as runs
+    /// record it: left out when it equals `file_hash`, unless `all` asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_hash: Option<String>,
     /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
@@ -3144,6 +3256,7 @@ impl Operation for GetAttributes {
                     (Origin::BuiltIn, None) => (ComesFrom::NotSet, None),
                 };
                 let kind = attribute.value_type(built_in);
+                let count = value.as_ref().filter(|_| attribute == Attribute::Rows).and_then(crate::tables::folded);
                 AttributeValue {
                     attribute: attribute.name().to_string(),
                     value_type: if input.all { kind.gives.to_string() } else { short_type(&kind.gives) },
@@ -3152,7 +3265,8 @@ impl Operation for GetAttributes {
                         _ => Vec::new(),
                     },
                     given_by: kind.ways.iter().map(|way| way_name(*way)).collect(),
-                    value,
+                    value: value.filter(|_| count.is_none()),
+                    count,
                     from,
                     class,
                 }
@@ -3176,6 +3290,8 @@ impl Operation for GetAttributes {
                     Origin::Class(class) => (ComesFrom::Class, Some(class.clone())),
                     Origin::BuiltIn => (ComesFrom::BuiltIn, None),
                 };
+                let value = given.get(&own.name).cloned().unwrap_or_default();
+                let count = own.table.as_ref().and_then(|_| crate::tables::folded(&value));
                 OwnAttributeValue {
                     attribute: own.name.clone(),
                     value_type: own.kind.to_string(),
@@ -3183,7 +3299,8 @@ impl Operation for GetAttributes {
                         crabsim_model::Type::Enum(name) => model.enum_words(name).unwrap_or_default(),
                         _ => Vec::new(),
                     },
-                    value: given.get(&own.name).cloned().unwrap_or_default(),
+                    value: count.is_none().then_some(value),
+                    count,
                     from,
                     class,
                     declared_by: own.declared_by.clone(),
@@ -3191,7 +3308,7 @@ impl Operation for GetAttributes {
             })
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
-        let (file_hash, model_hash) = (hash(&text), read.saved_hash().to_string());
+        let (file_hash, model_hash) = (hash(&text), read.run_hash().to_string());
         Ok(GetAttributesOutput {
             path: input.path,
             model_hash: (input.all || model_hash != file_hash).then_some(model_hash),
@@ -3284,7 +3401,7 @@ pub(crate) fn at_side(name: &str, side: &Option<String>) -> String {
 }
 
 /// The connections in `model` that can never be right, in words: one out of a Drain, one into a
-/// Source and one from an object to itself (Marcus, 2026-12-22, on spec issue 353: crabsim must
+/// Source, one from an object to itself and one to or from a table (Marcus, 2026-12-22, on spec issue 353: crabsim must
 /// not let anyone give a Drain a successor).
 pub(crate) fn never_right(model: &crabsim_model::Model) -> Vec<String> {
     let built_in = |name: &str| model.instances.iter().find(|instance| instance.name == name).and_then(|instance| model.chain(&instance.class)).map(|(_, built_in)| built_in);
@@ -3300,7 +3417,8 @@ pub(crate) fn never_right(model: &crabsim_model::Model) -> Vec<String> {
             } else if built_in(to) == Some("Source") {
                 Some(format!("`{to}` is a Source, which creates MUs and can't take any in, as `{from}` > `{to}` would have it"))
             } else {
-                None
+                let table = [from, to].into_iter().find(|end| built_in(end).is_some_and(crabsim_model::is_table))?;
+                Some(format!("`{table}` is a table, which MUs don't pass through, as `{from}` > `{to}` would have it"))
             }
         })
         .collect()

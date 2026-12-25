@@ -54,6 +54,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             let target = input["target"].as_object().and_then(|target| target.values().next()).and_then(Value::as_str).unwrap_or("?");
             same(format!("Read {target}'s values in {path}"))
         }
+        "get_rows" => same(format!("Read {}'s rows in {}", input["table"].as_str().unwrap_or("a table"), input["run"].as_str().unwrap_or(path))),
         "validate_model" => same(format!("Validated {}", input["path"].as_str().unwrap_or("a model"))),
         "get_layouts" => same(match input["path"].as_str() {
             Some(path) => format!("Read {path}"),

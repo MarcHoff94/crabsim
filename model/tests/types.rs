@@ -116,7 +116,7 @@ fn nothing_in_a_valid_file_is_of_a_wrong_type() {
             let built_in = &model.resolve_class(class).unwrap().built_in;
             for (name, value) in given["attributes"].as_object().into_iter().flatten() {
                 let Some(attribute) = Attribute::ALL.into_iter().find(|attribute| attribute.name() == name || (name == "mu_attributes" && *attribute == Attribute::OwnAttributes)) else {
-                    assert_eq!(model.wrong_own_value(name, value), None, "{}.{name} = {value}", given["name"]);
+                    assert_eq!(model.wrong_own_value(name, value), [], "{}.{name} = {value}", given["name"]);
                     continue;
                 };
                 looked_at.insert(attribute.name());

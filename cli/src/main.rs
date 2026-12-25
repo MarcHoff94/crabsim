@@ -214,7 +214,7 @@ enum Command {
     },
     /// Gives the form of one kind of line or value crabsim reads, with examples: expectation,
     /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time,
-    /// on_change, scenario, types, hall or layout_rule.
+    /// on_change, scenario, types, hall, layout_rule or table.
     Syntax {
         #[arg(long)]
         models: PathBuf,

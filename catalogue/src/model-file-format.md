@@ -220,7 +220,8 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 - **A lookup** reads a cell: `Cycle times[this, mu.class]`, the column first, then the row; a list's value is `Pauses[#2]`. Either is a heading or entry by its text, `this`, `mu.class` (the MU's class, or the nearest above it that is there), `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>`, or a number from 1, `#2`. A cell holding a table is read on: `Plans[Steps, mu.class][Time, #1]`.
 - Lookups stand in when/then lines, as a process time or on either side of a comparison (topic `rules`). A cell the model alone shows missing or empty is a problem before the run; one only the run shows ends it, and validate_model warns.
 - An attribute of your own can be one: `"times": {"type": "Table", "columns": […], "default": [rows]}` or `{"type": "List<Time>", "default": ["30s"]}`, read as `this.times[…]`, a derived class or instance giving other rows by its name. Not on MU classes.
-- Columns and rows are each inherited as a whole. Code changes cells and rows for the run; Reset takes that back unless `reset_to_default` is false. `row_limit` ends a run whose code adds more rows.
+- `get_rows` reads a table's rows a page at a time, and `set_cells`, `add_rows` (from a CSV file too) and `remove_rows` change them, each row found by its entry or `"#2"`. `set Cycle times[Mill 1, Frame] 45s` is the command.
+- Columns and rows are each inherited as a whole. New `columns` keep the cells under their headings. Code changes cells and rows for the run; Reset takes that back unless `reset_to_default` is false. `row_limit` ends a run whose code adds more rows.
 
 ## MU classes and work plans
 

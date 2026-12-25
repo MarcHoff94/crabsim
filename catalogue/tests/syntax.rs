@@ -10,7 +10,7 @@ use crabsim_model::rules::{Line, TimeLine};
 use crabsim_model::LayoutRule;
 use serde_json::{json, Value};
 
-const KINDS: [&str; 12] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types", "hall", "layout_rule"];
+const KINDS: [&str; 13] = ["expectation", "entering_mu", "distribution_rules", "process_time_rules", "failures", "work_plan", "time", "on_change", "scenario", "types", "hall", "layout_rule", "table"];
 
 fn examples(setup: &Setup, kind: &str) -> Vec<(String, String)> {
     let syntax = setup.ok("syntax", json!({ "kind": kind }));
@@ -142,6 +142,34 @@ fn every_value_it_gives_as_an_example_of_a_type_is_of_its_attributes_type() {
 }
 
 #[test]
+fn every_table_it_gives_as_an_example_is_valid_in_a_model_and_its_lookup_reads_it() {
+    let setup = Setup::new("syntax-tables");
+    setup.folder.write("times.csv", "Mill,Part\n45s,Frame\n");
+    let examples = examples(&setup, "table");
+    let first: Value = serde_json::from_str(&examples[0].0).unwrap();
+    for (text, means) in examples {
+        let attributes: Value = serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text} is JSON: {error}"));
+        let mut model: Value = serde_json::from_str(&model_with(json!([{ "at": "Saw" }]), json!([]))).unwrap();
+        model["classes"].as_array_mut().unwrap().push(json!({ "name": "Door", "parent": "MU" }));
+        let instances = model["instances"].as_array_mut().unwrap();
+        if attributes.get("process_time").is_some() {
+            instances[2]["attributes"] = attributes;
+            instances.push(json!({ "name": "Cycle times", "class": "Table", "attributes": first }));
+        } else {
+            let class = if attributes.get("value_type").is_some() { "List" } else { "Table" };
+            instances.push(json!({ "name": "Plans", "class": class, "attributes": attributes }));
+        }
+        setup.ok("write_model", json!({ "path": "line.json", "text": model.to_string(), "overwrite": true }));
+        let checked = setup.ok("validate_model", json!({ "path": "line.json" }));
+        assert_eq!(checked["problems"], json!([]), "{text} ({means})");
+        if text.contains("Steps") {
+            let steps = setup.ok("get_rows", json!({ "path": "line.json", "table": "Plans[Steps, Frame]" }));
+            assert_eq!(steps["rows"], json!([["clean", "00:00:10"], ["dry", "00:00:20"]]));
+        }
+    }
+}
+
+#[test]
 fn every_observer_it_gives_as_an_example_is_valid_on_an_object_an_instance_or_an_mu_class() {
     let setup = Setup::new("syntax-observers");
     for (text, means) in examples(&setup, "on_change") {
@@ -207,6 +235,7 @@ fn a_refused_line_or_value_names_the_kind_syntax_gives_its_form_for() {
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "failures", "value": [{ "name": "Wear", "availability": 1.5, "repair_time": { "constant": "1:00" } }] }), "failures"),
         (json!({ "change": "set_attribute", "target": { "class": "Frame" }, "attribute": "work_plan", "value": [{ "where": "Saw" }] }), "work_plan"),
         (json!({ "change": "set_attribute", "target": { "instance": "Saw" }, "attribute": "process_time", "value": "2 hours" }), "time"),
+        (json!({ "change": "set_attribute", "target": { "class": "Table" }, "attribute": "row_index", "value": "Part" }), "table"),
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "broken": { "function": "routing.report", "with": {} } } }), "on_change"),
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "code": { "function": "routing.report", "with": {} }, "when": ["state = failed"] } }), "on_change"),
     ] {

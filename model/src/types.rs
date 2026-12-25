@@ -314,17 +314,19 @@ impl Model {
 
     /// What is wrong with the type of `value`, given for the attribute of the user's own `name`, as
     /// [`Model::wrong_types`] says it for a built-in one: nothing for one no class declares, which is
-    /// a problem of its own, or an object that isn't there yet.
-    pub fn wrong_own_value(&self, name: &str, value: &Value) -> Option<String> {
+    /// a problem of its own, or an object that isn't there yet. Each with the pointer below it, which
+    /// is a cell's of a table's or list's.
+    pub fn wrong_own_value(&self, name: &str, value: &Value) -> Vec<(String, String)> {
         let table = self.attribute_table();
-        let kind = table.kind(name)?;
+        let Some(kind) = table.kind(name) else { return Vec::new() };
         if let (Type::Table | Type::List(_), Some(given)) = (kind, own_value(value)) {
             return self.wrong_rows_of(name, &given);
         }
-        match own_value(value) {
+        let wrong = match own_value(value) {
             Some(given) => self.own_value_problem(&given, kind),
             None => Some(self.own_not_a(kind, value)),
-        }
+        };
+        wrong.map(|message| (String::new(), message)).into_iter().collect()
     }
 
     /// The type an own attribute's `type` names, or why it can't have it.

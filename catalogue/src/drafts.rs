@@ -53,6 +53,21 @@ pub(crate) fn one_of<T>(
     }
 }
 
+/// What the CSV `file` holds: a draft in the agent's drafts folder, removed once the model is written,
+/// or else a file in the models folder, which stays.
+pub(crate) fn csv(catalogue: &Catalogue, file: &str) -> Result<Given<Vec<u8>>, OperationError> {
+    let draft = catalogue.drafts_agent().and_then(|agent| catalogue.folder().draft_file(&agent, file).ok());
+    let from = match &draft {
+        Some(draft) => draft.clone(),
+        None => catalogue.folder().csv_file(file)?,
+    };
+    let value = std::fs::read(&from).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => OperationError::not_found(format!("there is no `{file}` in the models folder{}", if catalogue.drafts_agent().is_some() { " or your drafts folder" } else { "" })),
+        _ => OperationError::run_error(format!("`{file}` can't be read: {error}")),
+    })?;
+    Ok(Given { value, draft })
+}
+
 /// The draft `file` in this agent's drafts folder.
 fn draft_file(catalogue: &Catalogue, file: &str) -> Result<PathBuf, OperationError> {
     let Some(agent) = catalogue.drafts_agent() else {

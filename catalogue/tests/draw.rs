@@ -154,7 +154,7 @@ fn a_table_is_drawn_as_a_grid() {
     ] });
     setup.ok("write_model", json!({ "path": "line.json", "text": text.to_string() }));
     let image = Image::of(&setup, json!({ "path": "line.json" }));
-    let across: std::collections::BTreeSet<[u8; 3]> = (0..120).map(|step| image.at(-5.95 + f64::from(step) / 10.0, 1.0)).collect();
+    let across: std::collections::BTreeSet<[u8; 3]> = (0..1190).map(|step| image.at(-5.95 + f64::from(step) / 100.0, 1.0)).collect();
     let blue = |colour: &&[u8; 3]| colour[2] > colour[0] + 60;
     assert!(across.iter().any(|colour| blue(&colour)), "its lines: {across:?}");
     assert!(across.iter().any(|colour| !blue(&colour)), "and the ground between them: {across:?}");

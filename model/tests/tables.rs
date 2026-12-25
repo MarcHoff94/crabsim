@@ -507,9 +507,9 @@ fn rows_are_read_from_a_csv_file_by_their_headings() {
     assert_eq!(folder.load(&file).unwrap_err(), ["/instances/3/attributes/process_time/table: for an MU of class `Big frame`: the cell `Cycle times[this, mu.class]` is empty"]);
 
     // Seconds with a decimal comma, as the same Excel writes a number.
-    folder.write("times.csv", "Part;Weld 1;Weld 2\r\nFrame;47,5;50\r\nDoor;30s;35s\r\n");
+    folder.write("times.csv", "Part;Weld 1;Weld 2\r\nFrame;45s;50\r\nDoor;47,5;35s\r\n");
     let words = decided(&folder.load(&file).unwrap(), 400).0;
-    assert_eq!(words.iter().find(|words| words.object == "Weld 1" && words.class == "Frame").map(time_of).unwrap(), "00:00:47.500");
+    assert_eq!(words.iter().find(|words| words.object == "Weld 1" && words.class == "Door").map(time_of).unwrap(), "00:00:47.500");
 
     let wrong = |text: &str| {
         folder.write("times.csv", text);

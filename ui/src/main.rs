@@ -16,6 +16,7 @@
 mod drawing_scene;
 mod expectation_rows;
 mod expected_section;
+mod finding_window;
 mod hall_scene;
 mod hall_section;
 mod layout_windows;
@@ -3568,6 +3569,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     object_windows(&ctx, ui, &session, windows_room, wall);
     code_windows(&ctx, ui, windows_room);
     server_windows::windows(&ctx, ui, windows_room);
+    if let Some(asked) = finding_window::window(&ctx, ui, windows_room) {
+        layout_windows::does(&ctx, ui, asked);
+    }
     if ui.workspace.has_folder() {
         while let Some(next) = ui.servers.next(ui.left.open == Some(Place::Settings)) {
             ui.workspace.ask_servers(next);
@@ -9727,15 +9731,19 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         ui.layouts.move_on_canvas(None);
         return None;
     }
+    if command == Command::Unselect && ui.layouts.finding().is_some() {
+        ui.layouts.stop_finding();
+        return None;
+    }
     // What is moved of a layout is taken back and removed there, not in the model.
     match command {
-        Command::Undo(times) | Command::Redo(times) if ui.layouts.hall_is_held() || matches!(ui.layouts.moving(), Some(crabsim_ui::layouts::Moving::Drawing(_))) => {
+        Command::Undo(times) | Command::Redo(times) if ui.layouts.alone().is_some() || ui.layouts.hall_is_held() || matches!(ui.layouts.moving(), Some(crabsim_ui::layouts::Moving::Drawing(_))) => {
             if let Some(change) = ui.layouts.step(matches!(command, Command::Undo(_)), times as usize) {
                 build(ui, Building::Layout(change));
             }
             return None;
         }
-        Command::Delete if ui.layouts.hall_is_held() => {
+        Command::Delete if ui.layouts.alone().is_some() || ui.layouts.hall_is_held() => {
             remove_from_the_hall(ui);
             return None;
         }
@@ -10320,6 +10328,9 @@ fn open_windows(ui: &Ui) -> Vec<BarOpen> {
     for window in ui.servers.windows() {
         open.push(BarOpen::new(BarWindow::McpServer(window.id), window.title()));
     }
+    if let Some(finding) = ui.layouts.finding() {
+        open.push(BarOpen::new(BarWindow::FindHall, finding_window::title(finding)));
+    }
     open
 }
 
@@ -10337,6 +10348,7 @@ fn bar_layer(ui: &Ui, window: BarWindow) -> egui::LayerId {
         BarWindow::Validation => egui::Id::new("validation"),
         BarWindow::Code(id) => code_window_id(id, ui.code.windows.by_id(id).is_some_and(|window| window.maximized)),
         BarWindow::McpServer(id) => server_windows::window_id(id),
+        BarWindow::FindHall => finding_window::window_id(),
     };
     egui::LayerId::new(egui::Order::Middle, id)
 }
@@ -10384,6 +10396,7 @@ fn close_bar_window(ui: &mut Ui, window: BarWindow) {
             }
         }
         BarWindow::McpServer(id) => ui.servers.close(id),
+        BarWindow::FindHall => ui.layouts.stop_finding(),
     }
 }
 

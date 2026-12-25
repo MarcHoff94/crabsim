@@ -82,7 +82,7 @@ pub fn draw_hall(
     }
     scene.revision = Some(ui.layouts.revision());
     let none = Hall::default();
-    let (now, stands) = ui.layouts.hall().unwrap_or((&none, None));
+    let (now, stands) = ui.layouts.hall_on_canvas().unwrap_or((&none, None));
     let chosen = ui.layouts.chosen().filter(|&item| hall::has(now, item));
     if scene.root.is_none() && now.is_empty() {
         return;

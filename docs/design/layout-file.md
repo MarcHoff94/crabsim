@@ -98,6 +98,9 @@ The Layout panel's Hall section (`ui/src/hall_section.rs`, spec issue 416, L6) s
 - **Add pillars** asks for their size and the distance between them, and fills the hall with a grid that starts one distance from its lower left corner and leaves the walls free: 72 by 48 m with one every 12 m gives 5 by 3. Without a distance it is a single pillar. Without an outline it fills what the model takes.
 - **Move on the canvas** has a press take hold of a pillar, a whole grid or an area; an object on it is not in the way. In a layout shown alone that needs no button. Meanwhile `u` and Ctrl+R step through the layout's history and Delete takes out the entry chosen.
 - **What doesn't fit** has a red outline on the canvas, says why on hover, and is listed in the section. Objects are judged where they are drawn, so an object, a pillar or the whole layout being dragged shows it at once (`OutOfPlace` in `ui/src/hall.rs`).
+- **Find it in the drawing** (`ui/src/finding.rs`, `finding_window.rs`, L11) opens a window with the drawing's layers and what each holds. The user ticks which show the walls, the pillars and the areas, and sees at each tick what was found, drawn on the canvas over the drawing and in words, with every note `read_drawing` gives. Pointing at a layer shows it alone. No layer is ticked beforehand, since a name is only a guess. **Use it as the hall** saves it as one change, which Undo takes back; Cancel, Esc and Stop looking leave everything as it was.
+  - What was found takes the place of the hall's own outline, pillars or areas, each only when something of its kind was found, and the window says what goes. A tick keeps the hall's own pillars and areas beside it instead; those found again aren't there twice, and an area whose name is taken gets a number.
+  - The clearance and the wall height stay. A pillar or area found where the hall has the same one keeps the height it was given, so a drawing can be read again after a change.
 
 ### The layout figures
 
@@ -156,7 +159,7 @@ Everything is in the layout's metres, where the drawing lies in it, so the drawi
 
 **For agents** more than 50 entries of pillars or areas are cut to the first 50 with a note, and more than 60 layers told by name alone, unless `full` is given. The window gets everything.
 
-**Cost:** the whole DXF is read at each call: 0.14 s for one of 100,000 lines, with crabsim's start, through the release CLI in the cloud container, and 0.5 s of work to look for walls, pillars and areas in all of its lines; 10,000 pillars, in a grid or anywhere, take 0.2 s (2026-12-25). A front-end that draws calls it away from its drawing thread.
+**Cost:** the whole DXF is read at each call: 0.14 s for one of 100,000 lines, with crabsim's start, through the release CLI in the cloud container, and 0.5 s of work to look for walls, pillars and areas in all of its lines; 10,000 pillars, in a grid or anywhere, take 0.2 s (2026-12-25). A front-end that draws calls it away from its drawing thread, as the window does: with 100,000 lines and 10,000 pillars it shows what was found 0.2 s after a tick, no frame waiting.
 
 **Not there:** walls drawn as several wide lines, pillars drawn as wide rings, 3D bodies, and heights, which a drawing seen from above doesn't give.
 

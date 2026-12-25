@@ -24,6 +24,8 @@ pub enum BarWindow {
     Code(u64),
     /// The window of an MCP server for agents, by the number `McpServers` gave it (spec issue 417).
     McpServer(u64),
+    /// The one finding a layout's hall in a drawing (spec issue 416, L11).
+    FindHall,
 }
 
 /// An open window as the bar shows it.

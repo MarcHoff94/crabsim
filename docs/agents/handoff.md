@@ -574,6 +574,15 @@ Built on 2026-12-25 on L7's judging, for ADR 0046. The rules are in `docs/design
 - **Not there:** undoing or redoing a step of a library's draft is judged with the draft as it is before the step. The status shows the rule not met afterwards.
 - **Tests:** `catalogue/tests/layout_rules.rs`.
 
+### Finding the hall in the window (spec issue 416, PR L11)
+
+Built on 2026-12-25 on L10's `read_drawing`, which stayed as it was. What a user does with it is in `docs/design/layout-file.md`, "In the window".
+- **A preview is the hall:** while the user looks, the canvas draws what the hall would be (`Layouts::hall_on_canvas`), and nothing is saved before it is used. The red marks on objects out of place follow the saved hall, so they come once it is used.
+- **One question at a time:** each tick asks again from the whole DXF, away from the drawing thread, and only an answer to the ticks as they are now can be used.
+- **The drawing under it can change:** another unit, place or file is read again, layers gone from the file lose their ticks, and finding ends with the drawing or the layout.
+- **Tried:** in the real window under Xvfb, the battery line in the hall of L3 and L10's plant, and the trial network with 100,000 lines and 10,000 pillars (`docs/design/performance-trade-offs.md`). Not tried: a real DXF, Windows and a real graphics card.
+- **Tests:** `ui/tests/finding.rs`, the window's widths and ticks in `finding_window.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

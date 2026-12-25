@@ -2,6 +2,7 @@ use crate::error::{InitError, MaterialflowError, RunTimeError};
 use crate::event::{EventContext, EventTemplate, EventType, ExitTicket};
 use crate::report::{Capacity, ObjectKind, ObjectState, OccurrenceKind};
 use crate::statistics::{MachineState, StatisticsKeeper};
+use crate::orders::Next;
 use crate::time::SimTime;
 use crate::materialflow_objects::OtherObjects;
 use crate::flows::{
@@ -26,7 +27,7 @@ impl Source {
 	fn pass_on(&mut self, context: &mut EventContext, others: &mut OtherObjects<'_>) -> Result<(), RunTimeError> {
 		let moved = try_to_move_to_successor(self, context, others).map_err(|_| RunTimeError {})?;
 		if self.content.is_none() {
-			// It has no MU now, so the only refusal is its limit reached (ADR 0036).
+			// It has no MU now, so the only refusal is its limit reached (ADR 0036), or no order.
 			if let Ok(next_mu_event) = self.create_mu(context) {
 				context.schedule(next_mu_event);
 			}
@@ -68,6 +69,9 @@ pub struct Source {
 	pub mu_kind: MuKindId,
 	/// How many MUs it makes before it stops for good (ADR 0036), `u32::MAX` without a limit.
 	pub limit: u32,
+	/// Whether it works off an order list (ADR 0044, `crate::orders`). Its limit is then 0, so the
+	/// check for that finds it, and a Source without one pays nothing for them.
+	orders: bool,
 	/// How many MUs it has made since Init.
 	made: u32,
 }
@@ -93,20 +97,49 @@ impl Source {
 			statistics: StatisticsKeeper::new(0),
 			mu_kind: 0,
 			limit: u32::MAX,
+			orders: false,
 			made: 0,
 		}
 	}
-	/// Makes its first MU at Init, unless its limit is 0 (ADR 0036).
+	/// Has it work off an order list, which the run has.
+	pub(crate) fn work_off_orders(&mut self) {
+		self.orders = true;
+		self.limit = 0;
+	}
+	/// Makes its first MU at Init, unless its limit is 0 (ADR 0036) or no order begins then.
 	fn first_mu(&mut self, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
 		if self.made >= self.limit {
-			return Ok(self.made_all(context));
+			return Ok(self.beyond_limit(context).ok());
 		}
 		self.create_mu(context).map(Some)
 	}
-	/// It has made all its limit allows: Idle for good.
+	/// It has made all its limit allows: Idle for good (ADR 0036), unless it works off an order list
+	/// (ADR 0044). Then it makes the next order's MU, or is Idle until one begins, which the event
+	/// this gives is for if that time is known.
 	#[cold]
 	#[inline(never)]
-	fn made_all(&mut self, context: &mut EventContext) -> Option<EventTemplate> {
+	fn beyond_limit(&mut self, context: &mut EventContext) -> Result<EventTemplate, MaterialflowError> {
+		if self.orders {
+			let source = self.base.object_id;
+			match context.next_order(source) {
+				Next::Make(kind) => {
+					let exit = self.make(kind, context);
+					if let Some(mu) = &self.content {
+						context.give_order_values(mu.id, source);
+					}
+					return Ok(exit);
+				}
+				Next::LookAfter(after) => {
+					self.become_idle(context);
+					return Ok(EventTemplate { eventtype: EventType::OrderDue, exec_time: after, object_id: source });
+				}
+				Next::Wait => {}
+			}
+		}
+		self.become_idle(context);
+		Err(MaterialflowError::NoMU)
+	}
+	fn become_idle(&mut self, context: &mut EventContext) {
 		if self.state == ProcessState::Blocked {
 			context.record(OccurrenceKind::Unblocked {
 				object_id: self.base.object_id,
@@ -114,7 +147,6 @@ impl Source {
 		}
 		self.state = ProcessState::Idle;
 		self.completion_time = None;
-		None
 	}
 	/// Gives it failures, or none with `None`.
 	pub fn set_failures(&mut self, failures: Option<FailureProfile>) {
@@ -127,16 +159,22 @@ impl Source {
 		if self.content.is_some() {
 			return Err(MaterialflowError::NoMU);
 		}
-		// Made all its limit allows (ADR 0036): Idle for good. One comparison without a limit.
+		// Made all its limit allows (ADR 0036), or working off an order list. One comparison without
+		// either.
 		if self.made >= self.limit {
-			self.made_all(context);
-			return Err(MaterialflowError::NoMU);
+			return self.beyond_limit(context);
 		}
+		Ok(self.make(self.mu_kind, context))
+	}
+	/// Makes an MU of this kind, giving the event of its exit. Inlined, so that a Source working off
+	/// an order list has it to itself on its cold path.
+	#[inline(always)]
+	fn make(&mut self, kind: MuKindId, context: &mut EventContext) -> EventTemplate {
 		let mu_id = context.new_mu_id();
 		self.made += 1;
-		let mut mu = MoveableUnit::new(mu_id, context.time, self.mu_kind);
+		let mut mu = MoveableUnit::new(mu_id, context.time, kind);
 		// Its work plan comes with its kind (ADR 0026), and it starts at the plan's first step.
-		mu.step = context.routing.first_step(self.mu_kind);
+		mu.step = context.routing.first_step(kind);
 		self.content = Some(mu);
 		self.statistics.count_mu_in();
 		log::info!("Source {} created MU {}", self.base.object_id, mu_id);
@@ -153,7 +191,7 @@ impl Source {
 		}
 		self.state = ProcessState::Processing;
 		self.completion_time = Some(context.time + self.proc_time);
-		Ok(self.exit_event(mu_id, self.proc_time))
+		self.exit_event(mu_id, self.proc_time)
 	}
 	/// Whether its MU's interval is still running, or frozen, so it isn't ready to leave.
 	fn in_interval(&self, now: SimTime) -> bool {
@@ -221,6 +259,13 @@ impl Source {
 				}
 				Ok(())
 			}
+			// Interrupted, it looks once that ends.
+			EventType::OrderDue => {
+				if context.looks_for_order(self.base.object_id) && !self.interruptions.is_interrupted() {
+					self.look_for_order(context);
+				}
+				Ok(())
+			}
 			_ => self.handle_interruption(eventtype, context, others).unwrap_or(Err(RunTimeError {})),
 		}
 	}
@@ -230,6 +275,12 @@ impl Source {
 	#[inline(always)]
 	fn update_statistics(&mut self, now: SimTime) {
 		self.statistics.observe(now, MachineState::of(self.interruptions.most_serious(), &self.state), 0);
+	}
+	/// Waiting for an order, it makes the next one's first MU if it has begun.
+	fn look_for_order(&mut self, context: &mut EventContext) {
+		if let Ok(next) = self.beyond_limit(context) {
+			context.schedule(next);
+		}
 	}
 	fn become_blocked(&mut self, context: &mut EventContext) {
 		if self.state != ProcessState::Blocked {
@@ -308,7 +359,7 @@ impl EventInterface for Source {
 			cross: None,
 			table: None,
 			joining: None,
-			made: (self.limit != u32::MAX).then_some(crate::report::SourceMade {
+			made: (self.limit != u32::MAX && !self.orders).then_some(crate::report::SourceMade {
 				made: u64::from(self.made),
 				limit: u64::from(self.limit),
 			}),
@@ -424,6 +475,8 @@ impl Interruptible for Source {
 			context.schedule(self.exit_event(mu_id, left));
 		} else if self.content.is_some() {
 			self.pass_on(context, others)?;
+		} else if self.orders && context.waits_for_order(self.base.object_id) {
+			self.look_for_order(context);
 		}
 		Ok(())
 	}

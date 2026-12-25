@@ -346,6 +346,31 @@ impl ModelDescription {
         }
     }
 
+    /// Has a Source work off an order list (ADR 0044) rather than make MUs of one kind up to a limit:
+    /// each row's count of its product's MUs, in the order of the rows, each at the Source's
+    /// interval, or none again with `None`. An order begins at its start, or as soon as the one
+    /// before is done. An MU is of the first MU kind of its class (`ClassTree::mu_kinds`), so every
+    /// class that can be a product needs one. After the last order the Source stays Idle until one is
+    /// added, or begins again. Several Sources may work off one list, each all of it.
+    ///
+    /// The list's columns are checked as a run is built, once its table has them (`set_table`).
+    pub fn set_source_orders(&mut self, id: u32, orders: Option<crate::orders::SourceOrders>) {
+        assert!(matches!(self.objects.get(id as usize), Some(ModelObject::Source(_))), "object {id} is not a Source");
+        let all = &mut self.tables.orders;
+        let at = all.binary_search_by_key(&id, |(source, _)| *source);
+        match (at, orders) {
+            (Ok(at), Some(orders)) => all[at].1 = std::sync::Arc::new(orders),
+            (Ok(at), None) => drop(all.remove(at)),
+            (Err(at), Some(orders)) => all.insert(at, (id, std::sync::Arc::new(orders))),
+            (Err(_), None) => {}
+        }
+    }
+
+    /// The order list a Source works off, if it does.
+    pub fn source_orders(&self, id: u32) -> Option<&crate::orders::SourceOrders> {
+        self.tables.orders.iter().find(|(source, _)| *source == id).map(|(_, orders)| &**orders)
+    }
+
     /// An Assembly station (ADR 0036): a Station of capacity 1 that takes a main MU, then loads
     /// parts onto it by its part entries, which wait upstream until it needs them. Its main MU's
     /// class needs the capacity for them (`set_capacity`). It reports as a Station.
@@ -773,6 +798,12 @@ impl ModelDescription {
         for object in &mut objects {
             if let ModelObject::Buffer(buffer) = object {
                 buffer.set_offers_matches(buffer.succ.iter().any(|&successor| selecting.get(successor as usize).copied().unwrap_or(false)));
+            }
+        }
+        self.tables.check_orders();
+        for (source, _) in &self.tables.orders {
+            if let ModelObject::Source(source) = &mut objects[*source as usize] {
+                source.work_off_orders();
             }
         }
         if deterministic {

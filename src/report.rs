@@ -490,6 +490,9 @@ pub struct RunState {
     /// Every table (ADR 0044), by id, its rows shared with the run rather than copied. Empty for a
     /// model without any.
     pub tables: Vec<crate::tables::TableRows>,
+    /// How far each Source working off an order list has come (ADR 0044), by id. Empty for a model
+    /// without any.
+    pub orders: Vec<crate::orders::OrderProgress>,
     /// The texts the run added to its model's, as code or a user set a text attribute to one the
     /// model doesn't have: a value past the model's texts is the place of one of these.
     pub added_texts: Vec<String>,

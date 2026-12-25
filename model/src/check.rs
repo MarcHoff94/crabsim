@@ -57,11 +57,6 @@ pub(crate) fn check_library_classes(model: &Model, broken: &Broken) -> Vec<Probl
         checker.class(index);
     }
     checker.problems.extend(model.table_problems(broken));
-    for (index, class) in model.classes.iter().enumerate().filter(|(_, class)| class.attributes.rows.as_ref().is_some_and(|rows| rows.file().is_some())) {
-        checker.problems.retain(|problem| problem.pointer != format!("/classes/{index}/attributes/rows"));
-        let message = "a library's class can't keep its rows in a file, which isn't published with it: write them in the class".into();
-        checker.problems.push(Problem { pointer: format!("/classes/{index}/attributes/rows"), name: Some(class.name.clone()), message });
-    }
     checker.problems
 }
 

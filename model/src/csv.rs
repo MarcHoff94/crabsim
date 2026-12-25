@@ -1,4 +1,4 @@
-//! Reading a table's rows from a CSV file (ADR 0044), as Excel and most programs write one: cells
+//! Reading and writing a table's rows as a CSV file (ADR 0044), as Excel and most programs do: cells
 //! parted by commas, semicolons or tabs, whichever the first line has most of, a cell holding one of
 //! those, a line break or a quote standing in quotes, a quote in it doubled.
 
@@ -59,8 +59,31 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Csv, String> {
     Ok(Csv { rows, decimal_comma: separator == ';' })
 }
 
+/// Writes lines of cells as a CSV file with a byte order mark, a cell in quotes where it holds what
+/// would part cells or lines.
+pub(crate) fn write(lines: &[Vec<String>], separator: char) -> String {
+    let mut text = String::from('\u{feff}');
+    for line in lines {
+        for (at, cell) in line.iter().enumerate() {
+            if at > 0 {
+                text.push(separator);
+            }
+            // Any of the three in a cell would count for the first line's separator.
+            if cell.contains([',', ';', '\t', '"', '\n', '\r']) {
+                text.push('"');
+                text.push_str(&cell.replace('"', "\"\""));
+                text.push('"');
+            } else {
+                text.push_str(cell);
+            }
+        }
+        text.push_str("\r\n");
+    }
+    text
+}
+
 /// What parts the cells: whichever of the three the first line has most of outside quotes.
-fn separator(text: &str) -> char {
+pub fn separator(text: &str) -> char {
     let mut quoted = false;
     let mut counts = [(',', 0), (';', 0), ('\t', 0)];
     for c in text.chars() {

@@ -433,11 +433,6 @@ impl<'m> Facts<'m> {
     /// none where the run alone knows which is read.
     pub fn missing(&self, lookup: &Lookup, found: &Found, arriving: &[Arriving]) -> Vec<Missing> {
         let mut missing = Vec::new();
-        if let TableSpot::Object(index) = found.place
-            && self.model.resolve(index).and_then(|resolved| resolved.attributes.rows).is_some_and(|rows| rows.unread())
-        {
-            return missing;
-        }
         if !lookup.by_class() {
             missing.extend(self.cell_for(lookup, found, None).err().map(|message| Missing { surely: true, message }));
         }

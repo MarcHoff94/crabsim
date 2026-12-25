@@ -640,7 +640,10 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
         fields.insert("row_index".into(), json!(index));
     }
     if let Some(rows) = &attributes.rows {
-        fields.insert("rows".into(), crate::tables::write_rows(rows));
+        fields.insert("rows".into(), crate::tables::write_cells(rows));
+    }
+    if let Some(file) = &attributes.csv_file {
+        fields.insert("csv_file".into(), json!(file));
     }
     if let Some(reset) = attributes.reset_to_default {
         fields.insert("reset_to_default".into(), json!(reset));

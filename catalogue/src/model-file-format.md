@@ -187,13 +187,13 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 | `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 50%, none | mu_classes |
 | `columns`, `row_index`, `rows` | Table | none, the first column, none | classes |
 | `value_type`, `rows` | List | `"Float"`, none | classes |
-| `reset_to_default`, `row_limit` | Table, List | true, 100000 | classes |
+| `csv_file`, `reset_to_default`, `row_limit` | Table, List | none, true, 100000 | classes |
 | `dimensions`, `description` | all | by type, none | objects |
 | `state_notes` | all but tables | none | objects |
 
 `failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits`, `parts`, `unload`, `on_entry` and `on_exit` are each inherited as a whole: setting one replaces the class's. `own_attributes` and `on_change`'s rows add up: a class has its parents' attributes and its own, an observer its classes' rows and its own.
 
-**Renaming** an instance or class (rename_instance, rename_class) renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines, expectations and tables' headings and cells, but not in a table's CSV file. Removing one something still names is refused until that goes too, or with its dependents; one only a table or a lookup names goes, and leaves a problem there.
+**Renaming** an instance or class (rename_instance, rename_class) renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines, expectations and tables' headings and cells. Removing one something still names is refused until that goes too, or with its dependents; one only a table or a lookup names goes, and leaves a problem there.
 
 **Attributes of your own** are declared on a class, for every object or MU of it:
 
@@ -216,11 +216,11 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 ```
 
 - A column is headed by a `name`, an `object` (an instance) or a `class`, and has a `type`: one an attribute of your own can have, `Class`, `Class<class>`, `List<type>`, or `Table` with `columns` of its own for the table in each cell. A row has a cell for every column in their order, `null` for an empty one.
-- `row_index` is the heading of the column whose entries find a row, each once: the first column when left out, or `"none"`. `rows` may be `{"file": "times.csv"}` instead, a CSV file in the models folder whose first line has the headings.
+- `row_index` is the heading of the column whose entries find a row, each once: the first column when left out, or `"none"`.
 - **A lookup** reads a cell: `Cycle times[this, mu.class]`, the column first, then the row; a list's value is `Pauses[#2]`. Either is a heading or entry by its text, `this`, `mu.class` (the MU's class, or the nearest above it that is there), `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>`, or a number from 1, `#2`. A cell holding a table is read on: `Plans[Steps, mu.class][Time, #1]`.
 - Lookups stand in when/then lines, as a process time or on either side of a comparison (topic `rules`). A cell the model alone shows missing or empty is a problem before the run; one only the run shows ends it, and validate_model warns.
 - An attribute of your own can be one: `"times": {"type": "Table", "columns": […], "default": [rows]}` or `{"type": "List<Time>", "default": ["30s"]}`, read as `this.times[…]`, a derived class or instance giving other rows by its name. Not on MU classes.
-- `get_rows` reads a table's rows a page at a time, and `set_cells`, `add_rows` (from a CSV file too) and `remove_rows` change them, each row found by its entry or `"#2"`. `set Cycle times[Mill 1, Frame] 45s` is the command.
+- `get_rows` reads a table's rows a page at a time, and `set_cells`, `add_rows` and `remove_rows` change them, each row found by its entry or `"#2"`. The rows are always in the model: `add_rows` with `file` and `replace` reads a CSV file into them, its first line the headings, and `write_rows` writes one, only when called. `csv_file` notes which file was read last. `set Cycle times[Mill 1, Frame] 45s` is the command.
 - Columns and rows are each inherited as a whole. New `columns` keep the cells under their headings. Code changes cells and rows for the run; Reset takes that back unless `reset_to_default` is false. `row_limit` ends a run whose code adds more rows.
 
 ## MU classes and work plans

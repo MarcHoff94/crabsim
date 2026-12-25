@@ -144,7 +144,6 @@ fn every_value_it_gives_as_an_example_of_a_type_is_of_its_attributes_type() {
 #[test]
 fn every_table_it_gives_as_an_example_is_valid_in_a_model_and_its_lookup_reads_it() {
     let setup = Setup::new("syntax-tables");
-    setup.folder.write("times.csv", "Mill,Part\n45s,Frame\n");
     let examples = examples(&setup, "table");
     let first: Value = serde_json::from_str(&examples[0].0).unwrap();
     for (text, means) in examples {

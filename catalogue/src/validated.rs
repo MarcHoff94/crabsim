@@ -2,14 +2,13 @@
 //! a model over several calls, saved with problems between them, so an agent's run or check needs
 //! a model it validated since its last change. The mark is kept per model file in the edit state
 //! (`.crabsim/editing.json`), so it lasts from one CLI command to the next: the hash of the
-//! file's text, and one over the files of its own code modules (sources and built `.wasm`), of its
-//! library drafts and of the CSV files its tables have their rows in. It is compared when asked
-//! for, so nothing has to clear it: any change to the file, a source, a build, a draft or a CSV
-//! file leaves it behind. The user's answers and draft changes
+//! file's text, and one over the files of its own code modules (sources and built `.wasm`) and of
+//! its library drafts. It is compared when asked for, so nothing has to clear it: any change to
+//! the file, a source, a build or a draft leaves it behind. The user's answers and draft changes
 //! carry it over, as they carry a claim (`Editing::carry_claim`).
 //!
 //! Cost: a mark is worked out by reading those files, a few KB of sources and each module's
-//! `.wasm`, and the model, which the caller mostly read a moment ago, for the names of its CSV files.
+//! `.wasm`; a model without code reads only its own text, which the caller already has.
 
 use std::path::Path;
 
@@ -25,15 +24,11 @@ pub(crate) struct Mark {
     pub file: String,
     /// The SHA-256 over its code's and drafts' files, `code_print`.
     pub code: String,
-    /// With its tables' CSV files, a hash of what they held, empty without any.
-    #[serde(default)]
-    pub tables: String,
 }
 
 /// The mark the model file at `path` holding `text` would have now.
 pub(crate) fn mark_of(catalogue: &Catalogue, path: &str, text: &str) -> Mark {
-    let tables = crate::reading::with_tables(String::new(), &crate::libraries::read(catalogue, Some(path), text).model);
-    Mark { file: crate::edit::hash(text), code: code_print(catalogue, path), tables }
+    Mark { file: crate::edit::hash(text), code: code_print(catalogue, path) }
 }
 
 /// The SHA-256 over every file of the model at `path`'s own code modules, their sources and their

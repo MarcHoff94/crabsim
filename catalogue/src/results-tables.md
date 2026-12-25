@@ -12,7 +12,7 @@ One row per run.
 - `id` TEXT: `'run-'` and its number, such as `'run-3'`, which the other tables' `run` hold
 - `model_path`
 - `model_text`: the canonical model file the run used
-- `model_hash`: SHA-256 of `model_text`, or for a model whose tables have their rows in CSV files of it and of what they held, so equal hashes mean the same model
+- `model_hash`: SHA-256 of `model_text`, so equal hashes mean the same model
 - `seed` TEXT
 - `length_s`, `warm_up_s`, `observations`
 - `label`
@@ -122,19 +122,6 @@ The library versions a run's model used (ADR 0040), one row each, those it named
 - `needed_by`: the library that builds on it, NULL for one the model names itself
 - `draft_file`: for a run on the model's draft of the library, the draft's `library.json` as it ran, else NULL
 - `draft_hash`: for a run on a draft, a hash of the draft's files as they ran, else NULL: its results are a draft's
-
-## run_table_files
-
-The CSV files a run's tables had their rows in (ADR 0044), one row each.
-
-- `run`, `file`: its path in the models folder
-- `hash`: SHA-256 of what it held as the run started, whose row in `table_files` has it
-
-## table_files
-
-What those files held, once however many runs had the same.
-
-- `hash`, `contents` TEXT
 
 ## performance
 

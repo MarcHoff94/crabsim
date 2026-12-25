@@ -20,7 +20,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 pub(crate) fn entries() -> Vec<Entry> {
-    vec![entry::<GetAttributes>(), entry::<crate::tables::GetRows>()]
+    vec![entry::<GetAttributes>(), entry::<crate::tables::GetRows>(), entry::<crate::tables::WriteRows>()]
 }
 
 /// The SHA-256 of a file's text, in hex. For a file crabsim saved, which is canonical, it equals
@@ -29,8 +29,7 @@ pub(crate) fn hash(text: &str) -> String {
     crate::reading::hash_once(text, |text| Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-/// The hash of a valid model as runs record it, or none for an invalid one: the SHA-256 of its
-/// canonical form, with its tables' CSV files if it has any (`reading::with_tables`).
+/// The SHA-256 of a valid model in canonical form, as runs record it, or none for an invalid one.
 pub(crate) fn model_hash(catalogue: &crate::Catalogue, path: Option<&str>, text: &str) -> Option<String> {
     crate::libraries::read(catalogue, path, text).model_hash().map(str::to_string)
 }
@@ -298,6 +297,9 @@ pub enum Change {
         before: Option<Value>,
         #[serde(default)]
         replace: bool,
+        /// The CSV file they are, noted as the table's `csv_file`.
+        #[serde(default)]
+        csv_file: Option<String>,
     },
     /// Removes rows of a table or values of a list.
     RemoveRows { table: String, rows: Vec<Value> },
@@ -563,7 +565,7 @@ impl Change {
             }
             Change::RestoreInheritance { target, attribute } => format!("restore {}.{attribute}", name(target)),
             Change::SetCells { table, cells } => crate::tables::cells_worded(table, cells),
-            Change::AddRows { table, rows, replace: true, .. } => format!("replace the rows of {table} with {}", crate::tables::rows_worded(rows.len())),
+            Change::AddRows { table, rows, replace: true, csv_file, .. } => format!("replace the rows of {table} with {}{}", crate::tables::rows_worded(rows.len()), csv_file.as_ref().map_or(String::new(), |file| format!(" from {file}"))),
             Change::AddRows { table, rows, .. } => format!("add {} to {table}", crate::tables::rows_worded(rows.len())),
             Change::RemoveRows { table, rows } => crate::tables::removal_worded(table, rows),
             Change::SetModelDescription { description: Some(description) } => format!("describe the model as {description}"),
@@ -1379,6 +1381,17 @@ impl Draft {
         Ok(())
     }
 
+    /// Notes `file` as the CSV file the table `name` was last read from. One in an attribute of the user's
+    /// own or in a cell has no such note.
+    fn note_csv_file(&mut self, name: &str, file: String) -> Result<(), Refusal> {
+        let table = self.read().open_table(name)?;
+        if table.attribute == Attribute::Rows.name() && table.within.is_empty() {
+            let target = if table.instance { Target::Instance(table.owner) } else { Target::Class(table.owner) };
+            self.attributes(&target)?.0.insert(Attribute::CsvFile.name().to_string(), json!(file));
+        }
+        Ok(())
+    }
+
     /// Carries each table's own rows into the columns it has now, where they aren't those it had in
     /// `before`, the model before its or a class's `columns` changed.
     fn carry_rows(&mut self, before: &crabsim_model::Model) {
@@ -1787,6 +1800,10 @@ impl Draft {
                         if attributes.remove(&attribute).is_none() {
                             return Err(format!("`{attribute}` isn't set on {what}, so it already inherits it"));
                         }
+                        // The CSV file the rows were read from goes with them.
+                        if attribute == Attribute::Rows.name() {
+                            attributes.remove(Attribute::CsvFile.name());
+                        }
                     }
                 }
                 let nothing_left = attributes.is_empty();
@@ -1803,7 +1820,12 @@ impl Draft {
                 }
             }
             Change::SetCells { table, cells } => self.change_rows(&table, false, |open, rows| crate::tables::set_cells(open, rows, &cells))?,
-            Change::AddRows { table, rows: given, before, replace } => self.change_rows(&table, replace, |open, rows| crate::tables::add_rows(open, rows, &given, before.as_ref()))?,
+            Change::AddRows { table, rows: given, before, replace, csv_file } => {
+                self.change_rows(&table, replace, |open, rows| crate::tables::add_rows(open, rows, &given, before.as_ref()))?;
+                if let Some(file) = csv_file {
+                    self.note_csv_file(&table, file)?;
+                }
+            }
             Change::RemoveRows { table, rows: given } => self.change_rows(&table, false, |open, rows| crate::tables::remove_rows(open, rows, &given))?,
             Change::SetStream { name, stream } => {
                 if !self.user {
@@ -2694,31 +2716,7 @@ pub(crate) fn apply_labelled(start: &Start, changes: Vec<(String, Change)>, user
         }
         return Err(error);
     }
-    draft.not_renamed.extend(renames_missed_in_files(&start.read, &plain));
     Ok(Applied { json: Some(draft.model), model, also: draft.also, also_added: draft.also_added, not_renamed: draft.not_renamed })
-}
-
-/// The CSV files that name an instance or class `changes` rename, which no rename reaches: a table's
-/// rows there still have the old name.
-fn renames_missed_in_files(before: &crabsim_model::Model, changes: &[Change]) -> Vec<crabsim_model::NotRenamed> {
-    if before.table_files().is_empty() {
-        return Vec::new();
-    }
-    let mut missed = Vec::new();
-    for change in changes {
-        let names: Vec<&str> = match change {
-            Change::RenameInstance { name, .. } => vec![name],
-            Change::RenameClass { name, .. } | Change::RenamePath { name, .. } | Change::MoveToFolder { name, .. } | Change::RenameFolder { folder: name, .. } => {
-                let inside = |class: &str| class.strip_prefix(name.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(crabsim_model::PATH_SEPARATOR));
-                before.classes.iter().map(|class| class.name.as_str()).filter(|class| inside(class)).collect()
-            }
-            _ => continue,
-        };
-        for name in names {
-            missed.extend(before.table_files_naming(name).into_iter().map(|(pointer, file)| crabsim_model::NotRenamed { pointer, text: format!("`{file}` still names `{name}`: crabsim doesn't write CSV files") }));
-        }
-    }
-    missed
 }
 
 /// What class changes made of the model's draft of a library (spec issue 353, PR E6).
@@ -3025,8 +3023,7 @@ pub struct GetAttributesOutput {
     pub path: String,
     /// SHA-256 of the file's bytes, for a change's `expected_hash`.
     pub file_hash: String,
-    /// SHA-256 of the model in canonical form, with its tables' CSV files if it has any, as runs
-    /// record it: left out when it equals `file_hash`, unless `all` asks for it.
+    /// SHA-256 of the model in canonical form, as runs record it: left out when it equals `file_hash`, unless `all` asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_hash: Option<String>,
     /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
@@ -3308,7 +3305,7 @@ impl Operation for GetAttributes {
             })
             .collect();
         let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
-        let (file_hash, model_hash) = (hash(&text), read.run_hash().to_string());
+        let (file_hash, model_hash) = (hash(&text), read.saved_hash().to_string());
         Ok(GetAttributesOutput {
             path: input.path,
             model_hash: (input.all || model_hash != file_hash).then_some(model_hash),

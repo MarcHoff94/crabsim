@@ -64,7 +64,8 @@ mod csv;
 pub mod lookup;
 pub use lookup::Lookup;
 pub mod tables;
-pub use tables::{rows_json, rows_of_csv, Columns, Heading, OpenTable, OwnTable, Rows, TableColumn};
+pub use csv::separator as csv_separator;
+pub use tables::{cells_of_csv, csv_of_rows, rows_json, rows_of_csv, Columns, Heading, OpenTable, OwnTable, TableColumn};
 mod shapes;
 pub use shapes::{LibraryNames, Shapes};
 pub mod types;
@@ -496,7 +497,12 @@ pub struct Attributes {
     /// found by number only. The first column by default.
     pub row_index: Option<String>,
     /// A Table's rows, or a List's values. None by default. Inherited as a whole.
-    pub rows: Option<Rows>,
+    pub rows: Option<std::sync::Arc<[Option<OwnValue>]>>,
+    /// The CSV file that belongs to a Table's or List's rows, a `.csv` in the models folder or by its
+    /// full path, noted when that file's rows replace the table's. None by default. Only a note:
+    /// crabsim reads and writes a file when someone asks for it, never by this. Inherited with the
+    /// rows: something with rows of its own has none from its classes.
+    pub csv_file: Option<String>,
     /// Whether Reset gives a Table or List the rows it has here back, or what code made of them
     /// stays. True by default.
     pub reset_to_default: Option<bool>,
@@ -984,6 +990,7 @@ impl Attributes {
             Attribute::ValueType => self.value_type.is_some(),
             Attribute::RowIndex => self.row_index.is_some(),
             Attribute::Rows => self.rows.is_some(),
+            Attribute::CsvFile => self.csv_file.is_some(),
             Attribute::ResetToDefault => self.reset_to_default.is_some(),
             Attribute::RowLimit => self.row_limit.is_some(),
         }
@@ -1054,6 +1061,7 @@ impl Attributes {
             Attribute::ValueType => self.value_type = from.value_type.clone(),
             Attribute::RowIndex => self.row_index = from.row_index.clone(),
             Attribute::Rows => self.rows = from.rows.clone(),
+            Attribute::CsvFile => self.csv_file = from.csv_file.clone(),
             Attribute::ResetToDefault => self.reset_to_default = from.reset_to_default,
             Attribute::RowLimit => self.row_limit = from.row_limit,
         }
@@ -1115,12 +1123,13 @@ pub enum Attribute {
     ValueType,
     RowIndex,
     Rows,
+    CsvFile,
     ResetToDefault,
     RowLimit,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 54] = [
+    pub const ALL: [Attribute; 55] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
@@ -1173,6 +1182,7 @@ impl Attribute {
         Attribute::ValueType,
         Attribute::RowIndex,
         Attribute::Rows,
+        Attribute::CsvFile,
         Attribute::ResetToDefault,
         Attribute::RowLimit,
     ];
@@ -1232,6 +1242,7 @@ impl Attribute {
             Attribute::ValueType => "value_type",
             Attribute::RowIndex => "row_index",
             Attribute::Rows => "rows",
+            Attribute::CsvFile => "csv_file",
             Attribute::ResetToDefault => "reset_to_default",
             Attribute::RowLimit => "row_limit",
         }
@@ -1251,7 +1262,7 @@ impl Attribute {
                 )
                 | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation", Attribute::OnExit)
                 | ("AssemblyStation" | "DisassemblyStation", Attribute::ProcessTime | Attribute::LoadTime | Attribute::UnloadTime | Attribute::Distribution)
-                | ("Table" | "List", Attribute::Dimensions | Attribute::Description | Attribute::Rows | Attribute::ResetToDefault | Attribute::RowLimit)
+                | ("Table" | "List", Attribute::Dimensions | Attribute::Description | Attribute::Rows | Attribute::CsvFile | Attribute::ResetToDefault | Attribute::RowLimit)
                 | ("Table", Attribute::Columns | Attribute::RowIndex)
                 | ("List", Attribute::ValueType)
                 | ("AssemblyStation", Attribute::Main | Attribute::Parts | Attribute::Start | Attribute::PartsTime)
@@ -1619,7 +1630,6 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
     if let Some(places) = libraries {
         problems.extend(model.read_and_link_libraries(places));
     }
-    model.read_table_files(libraries);
     model.write_own_values_by_type();
     model.write_rows_by_type();
     let check = |model: &Model, broken: &read::Broken| if libraries.is_some() { model.check_with_libraries(broken) } else { check::check(model, broken) };
@@ -1985,6 +1995,18 @@ impl Model {
                 Origin::BuiltIn
             };
             origins.push((attribute, origin));
+        }
+        // A class's CSV file goes with that class's rows, not with rows given nearer.
+        if attributes.csv_file.is_some() {
+            let distance = |of: Attribute| match &origins.iter().find(|(attribute, _)| *attribute == of).expect("every attribute has an origin").1 {
+                Origin::Instance => 0,
+                Origin::Class(name) => 1 + chain.iter().position(|class| class.name == *name).unwrap_or(chain.len()),
+                Origin::BuiltIn => usize::MAX,
+            };
+            if distance(Attribute::CsvFile) > distance(Attribute::Rows) {
+                attributes.csv_file = None;
+                origins.iter_mut().filter(|(attribute, _)| *attribute == Attribute::CsvFile).for_each(|(_, origin)| *origin = Origin::BuiltIn);
+            }
         }
         // An observer's rows add up along the chain (ADR 0038 amended): only those that call.
         attributes.on_change = observe::resolved_rows(&chain, own);

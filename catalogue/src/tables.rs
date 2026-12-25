@@ -4,7 +4,8 @@
 //! of rows without reading or writing them all. A row is found by its entry in the row index or by
 //! place, `#2`, a column by its heading or place, all as the table stood before the call.
 //!
-//! Rows in a CSV file are read and never written: `add_rows` takes a CSV file's rows into the model.
+//! A table's rows are always in the model. `add_rows` reads a CSV file into it and `write_rows` writes
+//! one from it, each only when called; the table's `csv_file` says which one it was last read from.
 
 use crate::drafts::Given;
 use crate::edit::{Change, ComesFrom};
@@ -15,7 +16,6 @@ use crabsim_model::{rows_json, OpenTable, Origin, OwnValue, Type};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::sync::Arc;
 
 /// The rows `get_rows` gives when not told, the most it gives, and the most cells.
 const ROWS: usize = 50;
@@ -88,9 +88,9 @@ pub struct GetRowsOutput {
     /// The `from` of the next rows, if there are more.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<usize>,
-    /// The CSV file its rows lie in, which crabsim reads and never writes.
+    /// The CSV file its rows were last read from or written to.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
+    pub csv_file: Option<String>,
     /// Where its rows come from: set on the `instance`, or from `class`.
     pub from: ComesFrom,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,6 +112,14 @@ fn shown(row: Value, list: bool) -> Value {
     }
 }
 
+/// The `table` of a model file or of the model a run ran, with that model's text.
+fn open(catalogue: &Catalogue, path: Option<String>, run: Option<String>, table: &str) -> Result<(OpenTable, String), OperationError> {
+    let (what, text, path) = model_text(catalogue, path, run)?;
+    let (model, _) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
+    let table = model.open_table(table).map_err(|why| OperationError::not_found(format!("{what}: {why}")))?;
+    Ok((table, text))
+}
+
 impl Operation for GetRows {
     const NAME: &'static str = "get_rows";
     const DESCRIPTION: &'static str = "Reads rows of a table or list with its columns and their types, a page at a time or the rows named.";
@@ -120,9 +128,7 @@ impl Operation for GetRows {
     type Output = GetRowsOutput;
 
     fn run(catalogue: &Catalogue, input: GetRowsInput) -> Result<GetRowsOutput, OperationError> {
-        let text = model_text(catalogue, input.path, input.run)?;
-        let (model, _) = text.load_what_can_be_read(catalogue);
-        let table = model.open_table(&input.table).map_err(|why| OperationError::not_found(format!("{}: {why}", text.what)))?;
+        let (table, text) = open(catalogue, input.path, input.run, &input.table)?;
         let list = table.is_list();
         let count = table.rows.len();
         let given = |range: &[Option<OwnValue>]| match rows_json(range) {
@@ -158,10 +164,10 @@ impl Operation for GetRows {
             rows,
             places,
             next,
-            file: table.file.clone(),
+            csv_file: table.csv_file.clone(),
             from,
             class,
-            file_hash: crate::edit::hash(&text.text),
+            file_hash: crate::edit::hash(&text),
         })
     }
 }
@@ -288,13 +294,9 @@ pub(crate) fn remove_rows(table: &OpenTable, rows: &mut Vec<Value>, given: &[Val
 }
 
 /// The list the rows of `table` are in `attributes`, its owner's as the file writes them, copied there
-/// first if they were inherited, or that of the table in the cell it names. `replacing` them, a table
-/// whose rows can't be changed one by one may be given others.
+/// first if they were inherited, or that of the table in the cell it names, emptied when `replacing`.
 pub(crate) fn rows_in<'a>(table: &OpenTable, attributes: &'a mut Map<String, Value>, replacing: bool) -> Result<&'a mut Vec<Value>, String> {
     let whole = replacing && table.within.is_empty();
-    if let Some(file) = table.file.as_ref().filter(|_| !whole) {
-        return Err(format!("its rows lie in `{file}`, which crabsim reads and never writes: change the file, or take its rows into the model with add_rows, `file` \"{file}\" and `replace`"));
-    }
     if whole {
         attributes.insert(table.attribute.clone(), json!([]));
     } else if !attributes.contains_key(&table.attribute) {
@@ -398,7 +400,7 @@ pub struct AddRowsInput {
     pub file: Option<String>,
     /// The row to put them before: last if left out.
     pub before: Option<Value>,
-    /// In place of the rows it has.
+    /// In place of the rows it has. A CSV file of the models folder is then the table's `csv_file`.
     #[serde(default)]
     pub replace: bool,
     pub expected_hash: Option<String>,
@@ -423,7 +425,9 @@ impl Asks for AddRows {
         if input.replace && input.before.is_some() {
             return Err(OperationError::invalid_input("give `before` or `replace`, not both: with `replace` no row stays to put them before"));
         }
-        let change = Change::AddRows { table: input.table.clone(), rows: rows.to_vec(), before: input.before.clone(), replace: input.replace };
+        // The table's from now on, once it has just what the file held.
+        let csv_file = input.file.clone().filter(|_| input.replace);
+        let change = Change::AddRows { table: input.table.clone(), rows: rows.to_vec(), before: input.before.clone(), replace: input.replace, csv_file };
         Ok(asked(&input.path, &input.expected_hash, &input.table, change, rows.len()))
     }
 
@@ -431,7 +435,10 @@ impl Asks for AddRows {
         match &input.file {
             Some(file) if input.rows.is_none() && file.to_ascii_lowercase().ends_with(".csv") => {
                 let (contents, draft) = crate::drafts::csv(catalogue, file)?.split();
-                input.rows = Some(rows_of_csv(catalogue, input, file, &contents.into())?);
+                input.rows = Some(rows_of_csv(catalogue, input, file, &contents)?);
+                if draft.is_draft() {
+                    input.file = None;
+                }
                 Ok(Some(draft))
             }
             _ => crate::edits::read_list(catalogue, "rows", &mut input.rows, &mut input.file),
@@ -440,18 +447,16 @@ impl Asks for AddRows {
 }
 
 /// The rows the CSV `file` holds for the table `input` names, or everything wrong with them.
-fn rows_of_csv(catalogue: &Catalogue, input: &AddRowsInput, file: &str, contents: &Arc<[u8]>) -> Result<Vec<Value>, OperationError> {
-    let (model, _) = model_text(catalogue, Some(input.path.clone()), None)?.load_what_can_be_read(catalogue);
-    let table = model.open_table(&input.table).map_err(|why| OperationError::invalid_input(format!("{why}. Nothing was changed")))?;
+fn rows_of_csv(catalogue: &Catalogue, input: &AddRowsInput, file: &str, contents: &[u8]) -> Result<Vec<Value>, OperationError> {
+    let (table, _) = open(catalogue, Some(input.path.clone()), None, &input.table)?;
     if table.columns.columns.is_empty() {
         return Err(OperationError::invalid_input(format!("`{}` has no columns yet, whose headings and types say how to read `{file}`: set its `columns` first", input.table)));
     }
-    let read = crabsim_model::rows_of_csv(contents, &table.columns);
-    if !read.problems.is_empty() {
-        let said: Vec<String> = read.problems.iter().map(|problem| format!("`{file}`{problem}")).collect();
-        return Err(OperationError::invalid_input(format!("{}. Nothing was changed", said.join("; "))));
-    }
-    match rows_json(&read.rows) {
+    let rows = crabsim_model::rows_of_csv(contents, &table.columns).map_err(|problems| {
+        let said: Vec<String> = problems.iter().map(|problem| format!("`{file}`{problem}")).collect();
+        OperationError::invalid_input(format!("{}. Nothing was changed", said.join("; ")))
+    })?;
+    match rows_json(&rows) {
         Value::Array(rows) => Ok(rows),
         _ => Ok(Vec::new()),
     }
@@ -486,6 +491,76 @@ impl Operation for RemoveRows {
 impl Asks for RemoveRows {
     fn asked(input: &RemoveRowsInput) -> Result<Asked, OperationError> {
         Ok(asked(&input.path, &input.expected_hash, &input.table, Change::RemoveRows { table: input.table.clone(), rows: input.rows.clone() }, input.rows.len()))
+    }
+}
+
+// --- write_rows ---
+
+pub struct WriteRows;
+
+/// What parts the cells of a CSV file.
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+pub enum Separator {
+    #[serde(rename = ",")]
+    Comma,
+    #[serde(rename = ";")]
+    Semicolon,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRowsInput {
+    /// A model file, or else `run`.
+    pub path: Option<String>,
+    /// A run, for the rows it began with.
+    pub run: Option<String>,
+    /// As get_rows takes it.
+    pub table: String,
+    /// A `.csv` in the models folder.
+    pub file: String,
+    /// Whether to replace a file that is there.
+    #[serde(default)]
+    pub overwrite: bool,
+    /// `;`, with a decimal comma, for a German Excel. As in the file there if left out, else `,`.
+    pub separator: Option<Separator>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct WriteRowsOutput {
+    pub file: String,
+    /// How many rows were written, without the headings.
+    pub count: usize,
+}
+
+impl Operation for WriteRows {
+    const NAME: &'static str = "write_rows";
+    const DESCRIPTION: &'static str = "Writes all rows of a table or list to a CSV file, its headings first, for Excel. Changes no model.";
+    const EFFECT: Effect = Effect::Destructive;
+    type Input = WriteRowsInput;
+    type Output = WriteRowsOutput;
+
+    fn run(catalogue: &Catalogue, input: WriteRowsInput) -> Result<WriteRowsOutput, OperationError> {
+        let file = &input.file;
+        if !file.to_ascii_lowercase().ends_with(".csv") {
+            return Err(OperationError::invalid_input(format!("`{file}` isn't a CSV file: name one ending in .csv, such as `times.csv`")));
+        }
+        let to = catalogue.folder().csv_file(file)?;
+        let (table, _) = open(catalogue, input.path, input.run, &input.table)?;
+        if table.columns.columns.is_empty() {
+            return Err(OperationError::invalid_input(format!("`{}` has no columns yet, so there is nothing to write", input.table)));
+        }
+        if to.exists() && !input.overwrite {
+            return Err(OperationError::invalid_input(format!("`{file}` is there already: give `overwrite` true to replace it, or another name. Nothing was written")));
+        }
+        let separator = match input.separator {
+            Some(Separator::Comma) => ',',
+            Some(Separator::Semicolon) => ';',
+            None => std::fs::read(&to).map_or(',', |there| crabsim_model::csv_separator(&String::from_utf8_lossy(&there))),
+        };
+        let text = crabsim_model::csv_of_rows(&table.rows, &table.columns, separator).map_err(|why| OperationError::invalid_input(format!("`{}`: {why}. Nothing was written", input.table)))?;
+        let written = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| crate::model_files::write(&to, &text));
+        written.map_err(|error| OperationError::run_error(format!("`{file}` can't be written, which a program that has it open, such as Excel, may prevent: {error}")))?;
+        Ok(WriteRowsOutput { count: table.rows.len(), file: input.file })
     }
 }
 

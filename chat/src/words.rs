@@ -41,6 +41,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "cancel_run" => (format!("Cancel {run}"), format!("Cancelled {run}")),
         "label_run" => (format!("Label {run}"), format!("Labelled {run}")),
         "forget_run" => (format!("Forget {run}"), format!("Forgot {run}")),
+        "write_rows" => (format!("Write {}'s rows to {}", text(input, "table"), text(input, "file")), format!("Wrote {}'s rows to {}", text(input, "table"), text(input, "file"))),
         "export_model" => (format!("Export {path}"), format!("Exported {path}")),
         "save_macro" => (format!("Save the macro {}", text(input, "name")), format!("Saved the macro {}", text(input, "name"))),
         "remove_macro" => (format!("Remove the macro {}", text(input, "name")), format!("Removed the macro {}", text(input, "name"))),

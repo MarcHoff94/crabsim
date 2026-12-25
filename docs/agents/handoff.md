@@ -567,11 +567,11 @@ Built on 2026-12-25 on L5's operations, for ADR 0046. What it finds and how is i
 ### Tables in the operations (spec issue 403, PR T11)
 
 Built on 2026-12-25 on T10's model files, for ADR 0044. The operations are in `docs/design/operation-catalogue.md`, "Rows of tables".
-- **Four operations:** `get_rows` reads a page of rows or those named, and `set_cells`, `add_rows` and `remove_rows` change them, `add_rows` from a CSV file too. The command language sets a cell as a lookup writes it, `set Cycle times[Mill, Frame] 45s`, and a sweep takes one the same way.
+- **Five operations:** `get_rows` reads a page of rows or those named, `set_cells`, `add_rows` and `remove_rows` change them, and `write_rows` writes them to a CSV file. The command language sets a cell as a lookup writes it, `set Cycle times[Mill, Frame] 45s`, and a sweep takes one the same way.
 - **Long rows are counted, not given,** by `get_attributes` and the class tree: `count` stands in place of `value`.
-- **CSV files count as the model:** whether a check is current, what is kept in memory and `model_hash` all follow them. A run keeps what they held (`run_table_files`, `table_files`, the results store's version 18). crabsim never writes one: a table whose rows lie in one refuses changes of its cells and says to take the rows in with `add_rows`.
+- **A CSV file is read and written only when asked for** (Marcus, 2026-12-25), by `add_rows` with `file` and by `write_rows`. The rows are always in the model, so a check, a run and `model_hash` go by the model alone. T10 first let a table's rows lie in a file that was read at every load, which is gone. A table notes its file as `csv_file`, set by reading one of the models folder with `replace`, so that the window can offer it again. How code reads and writes one during a run is settled in the design round on functions for tables.
 - **A wrong cell is refused** as any value of a wrong type is, and at most 50 are told of.
-- **Budget:** 91,300 (from 88,150): 3,000 bytes for the four tools and 150 for cells in `run_commands`.
+- **Budget:** 92,250 (from 88,150): 3,950 bytes for the five tools and 150 for cells in `run_commands`.
 - **Not there:** more functions for tables, such as finding a value, which get a design round of their own; cells among the completions of the window's command line.
 - **Tests:** `catalogue/tests/tables.rs`, `model/tests/tables.rs`.
 

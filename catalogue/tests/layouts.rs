@@ -261,6 +261,13 @@ fn a_check_stays_current_when_the_model_stands_in_another_layout() {
     assert_eq!(current(), true);
     setup.ok("use_layout", json!({ "path": "line.json", "layout": "hall 3", "position": { "x": 4, "y": 0 } }));
     assert_eq!(current(), true);
+    // Nor the note of a table's CSV file (ADR 0044).
+    setup.ok("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Pauses", "class": "List", "attributes": { "value_type": "Time", "rows": ["30s"] } }] }));
+    setup.ok("run_scenarios", json!({ "path": "line.json", "names": ["Without breakdowns"] }));
+    setup.catalogue.wait_for_runs();
+    assert_eq!(current(), true);
+    setup.ok("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Pauses", "attribute": "csv_file", "value": "pauses.csv" }] }));
+    assert_eq!(current(), true);
     setup.ok("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "In", "attribute": "interval", "value": "30" }] }));
     assert_eq!(current(), false);
 }

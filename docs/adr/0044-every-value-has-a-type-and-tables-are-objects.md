@@ -30,7 +30,7 @@ What we knew before deciding:
 - **A cell may hold a list or a table,** to any depth. A column has one type, so the tables in it all have the same columns.
 - **Code may change a table during a run.** Reset takes that back while the table's `reset_to_default` is true, its default. Set to false, every change is permanent: it is saved to the model and stays until the user puts the table back.
 - **A change by hand** is a change to the model and stays: it cuts inheritance. The user can put a table back to its class's rows at any time, by hand or by code, when their use case needs it.
-- **Data gets in** by typing, by pasting from Excel or by an operation. It is kept in the model file, or for a long table in a CSV file beside it.
+- **Data gets in** by typing, by pasting from Excel or by an operation. It is always kept in the model file. A CSV file is read into a table, or written from one, only when the user, an agent or code asks for it, never by itself. The table notes the file's name, so that the next time takes one click. (Changed on 2026-12-25: a long table was to stay in a CSV file read whenever the model was loaded. The owner wants both to be triggered by hand.)
 - **A Source may work off an order list,** a table of which product, how many and from when.
 - **A scenario's changed values look like a table,** a row for each object or class and a column for each attribute, with exceptions unfolding under their class. What a row means stays as ADR 0043 says. A scenario may give an object another table.
 

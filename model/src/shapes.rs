@@ -3,7 +3,7 @@
 //! lookup's entry names an object only where its column says so, so a rename first works out the
 //! columns of every table there is, [`Shapes`].
 
-use crate::tables::{Columns, Heading, Rows, TableColumn};
+use crate::tables::{Columns, Heading, TableColumn};
 use crate::types::in_type;
 use crate::using::LinkedLibrary;
 use crate::{Attributes, Model, OwnValue, Type, PATH_SEPARATOR};
@@ -439,7 +439,7 @@ impl Attributes {
     /// `its` the columns they have: a table's own, and those of its attributes by name.
     pub(crate) fn rename_class_in_tables(&mut self, from: &str, to: &str, its: &ClassShapes) {
         let what = What::Class;
-        if let (Some(Rows::Here(rows)), Some(columns)) = (&mut self.rows, &its.columns) {
+        if let (Some(rows), Some(columns)) = (&mut self.rows, &its.columns) {
             rename_rows(rows, columns, what, from, to);
         }
         for (name, value) in &mut self.own_values {

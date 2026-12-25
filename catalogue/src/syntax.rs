@@ -428,21 +428,21 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
         ),
         SyntaxKind::Table => (
             "A table or a list (ADR 0044): an instance of `Table` or `List`, or of a class derived from one, placed like any object but connected to nothing, whose rows lines and code read. A lookup reads one of its cells.",
-            "a Table's attributes: \"columns\": [{\"name\", \"object\" or \"class\": \"<heading>\", \"type\": \"<type>\"}, …][, \"row_index\": \"<heading or none>\"], \"rows\": [[<cell>, …], …] or {\"file\": \"<name>.csv\"}; a List's: \"value_type\": \"<type>\", \"rows\": [<value>, …]; a lookup: <table>[<column>, <row>], or <list>[#<place>]",
+            "a Table's attributes: \"columns\": [{\"name\", \"object\" or \"class\": \"<heading>\", \"type\": \"<type>\"}, …][, \"row_index\": \"<heading or none>\"], \"rows\": [[<cell>, …], …]; a List's: \"value_type\": \"<type>\", \"rows\": [<value>, …]; a lookup: <table>[<column>, <row>], or <list>[#<place>]",
             vec![
                 example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"object": "Mill", "type": "Time"}, {"object": "Saw", "type": "Time"}], "rows": [["Frame", "45s", "50s"], ["Door", "30s", null]]}"#, "a Table of times by MU class and Station: a Door's at Saw is empty"),
                 example(r#"{"process_time": {"table": "Cycle times[this, mu.class]", "default": "20s"}}"#, "on a Station, or once on its class: the time in the table Cycle times, in the column headed by the Station and the row of the MU's class"),
                 example(r#"{"value_type": "Time", "rows": ["30s", "45s"]}"#, "a List: `Pauses[#2]` reads its second value"),
-                example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"object": "Mill", "type": "Time"}], "rows": {"file": "times.csv"}}"#, "its rows in a CSV file in the models folder, which crabsim reads and never writes"),
                 example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"name": "Steps", "type": "Table", "columns": [{"name": "What", "type": "String"}, {"name": "Takes", "type": "Time"}], "row_index": "none"}], "rows": [["Frame", [["clean", "10s"], ["dry", "20s"]]]]}"#, "a table in each cell of Steps: `Plans[Steps, Frame][Takes, #1]` reads 10s"),
             ],
             notes(&[
-                "Work on rows with get_rows, set_cells, add_rows and remove_rows, or `set Cycle times[Mill, Frame] 45s` in a command: they take the table as `Cycle times`, one in an attribute of your own as `<object>.<attribute>`, and one in a cell as `Plans[Steps, Frame]`. add_rows takes a CSV file's rows into the model, with `replace` in place of those it has.",
+                "Work on rows with get_rows, set_cells, add_rows and remove_rows, or `set Cycle times[Mill, Frame] 45s` in a command: they take the table as `Cycle times`, one in an attribute of your own as `<object>.<attribute>`, and one in a cell as `Plans[Steps, Frame]`. ",
+                "The rows are always in the model. add_rows with `file` and `replace` reads a CSV file into them and write_rows writes one, in the models folder, only when called. `csv_file` notes which file was read: tell the user before reading one again, as it replaces what was changed here since.",
                 "`row_index` heads the column whose entries find a row, each once: the first when left out, or `none`. A column or row is named by its heading or entry, or by its place with `#`, `#2` the second: `1001` is an entry.",
                 "A lookup names the column first, then the row, each by its text, `this` (the object whose line it is), `mu.class` (or the nearest class above it that is there), `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>` or `#<place>`. It stands in when/then lines too: `when class = Frame then Cycle times[this, mu.class]`, `when Cycle times[Mill, mu.class] > 40s then to Mill`.",
                 "A cell not of its column's type (kind `types`) is refused. A cell the model alone shows missing or empty is a problem; one only a run shows ends that run, and validate_model warns.",
                 "`columns` and `rows` are each inherited as a whole, so changing a cell of inherited rows gives the instance its own copy of all of them. Setting `columns` keeps the cells under their headings, a renamed heading in its place, and leaves new columns empty.",
-                "A renaming reaches headings, cells and lookups, but not a CSV file: the answer names it.",
+                "A renaming reaches headings, cells and lookups, but not a CSV file written before.",
             ]),
         ),
     };

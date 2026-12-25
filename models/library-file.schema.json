@@ -403,8 +403,16 @@
           "type": "string"
         },
         "rows": {
-          "description": "Table: its rows, each a list with a cell for each column, `null` for an empty one. List: its values. Or either in a CSV file of the models folder. A derived class or an instance that gives its own replaces them all.",
-          "$ref": "#/$defs/RowsFile"
+          "description": "Table: its rows, each a list with a cell for each column, `null` for an empty one. List: its values. A derived class or an instance that gives its own replaces them all.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CellFile"
+          }
+        },
+        "csv_file": {
+          "description": "Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one. Only a note: crabsim reads or writes a file when asked, never by this.",
+          "type": "string",
+          "pattern": "\\.[cC][sS][vV]$"
         },
         "reset_to_default": {
           "description": "Table, List: whether Reset takes back what code changed in it. True by default. False keeps every change in the model.",
@@ -1896,34 +1904,6 @@
       "type": "string",
       "enum": [
         "off"
-      ]
-    },
-    "RowsFile": {
-      "anyOf": [
-        {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/CellFile"
-          }
-        },
-        {
-          "$ref": "#/$defs/CsvFile"
-        }
-      ]
-    },
-    "CsvFile": {
-      "description": "A CSV file in the models folder: a table's first line has its columns' headings, in any order, a list's file only values.",
-      "type": "object",
-      "properties": {
-        "file": {
-          "description": "Its path in the models folder, such as `orders.csv`.",
-          "type": "string",
-          "pattern": "\\.[cC][sS][vV]$"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "file"
       ]
     },
     "MoveFile": {

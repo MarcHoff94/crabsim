@@ -67,63 +67,6 @@ fn a_table_is_added_changed_and_renamed_in_as_any_object() {
     assert_eq!(setup.ok("validate_model", json!({ "path": "line.json" }))["valid"], true);
 }
 
-/// `milling` with the Cycle times' rows in the CSV file `times.csv` and one scenario to check.
-fn milling_from_csv(name: &str, time: &str) -> Setup {
-    let setup = milling(name);
-    setup.folder.write("times.csv", &format!("Part,Mill\nFrame,{time}\n"));
-    setup.ok("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Cycle times", "attribute": "rows", "value": { "file": "times.csv" } }] }));
-    setup
-}
-
-#[test]
-fn a_check_and_the_models_hash_go_by_what_its_csv_files_hold() {
-    let setup = milling_from_csv("tables-csv-check", "45s");
-    setup.ok("add_expectations", json!({ "path": "line.json", "expectations": [{ "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }));
-    let current = |status: &Value| status["scenarios"][0]["current"] == true;
-    let checked = setup.ok("run_scenarios", json!({ "path": "line.json", "wait": 60 }));
-    assert!(current(&checked["status"]), "{checked:#}");
-    let hash = setup.ok("read_model", json!({ "path": "line.json" }))["model_hash"].clone();
-    let status = || setup.ok("get_status", json!({ "path": "line.json" }));
-    assert!(current(&status()));
-
-    setup.folder.write("times.csv", "Part,Mill\nFrame,50s\n");
-    assert!(!current(&status()), "the file holds another time");
-    assert_ne!(setup.ok("read_model", json!({ "path": "line.json" }))["model_hash"], hash);
-    let again = setup.ok("run_scenarios", json!({ "path": "line.json", "wait": 60 }));
-    assert_eq!(again["started"], json!(["Without breakdowns", "With breakdowns"]));
-    assert!(current(&again["status"]));
-
-    // A file that makes the model wrong shows at once, though the model file didn't change.
-    setup.folder.write("times.csv", "Part,Mill\nFrame,often\n");
-    assert_eq!(setup.ok("validate_model", json!({ "path": "line.json" }))["valid"], false);
-    setup.folder.write("times.csv", "Part,Mill\nFrame,45s\n");
-    assert_eq!(setup.ok("read_model", json!({ "path": "line.json" }))["model_hash"], hash, "what it held at first gives the hash of then");
-}
-
-#[test]
-fn a_run_keeps_the_csv_files_it_ran_with_until_it_is_forgotten() {
-    let setup = milling_from_csv("tables-csv-runs", "45s");
-    let run = setup.start(json!({ "model": "line.json", "length": "1h", "observations": 1 }));
-    setup.finished(&run);
-    let same = setup.start(json!({ "model": "line.json", "length": "1h", "observations": 1, "label": "same" }));
-    setup.finished(&same);
-    let kept = |of: &str| setup.ok("query_results", json!({ "sql": format!("SELECT count(*) FROM {of}") }))["rows"][0][0].clone();
-    assert_eq!((kept("run_table_files"), kept("table_files")), (json!(2), json!(1)), "two runs of the same file keep it once");
-    let model = |run: &str| setup.ok("query_model", json!({ "run": run, "query": { "kind": "find_instances", "class": "Table" } }));
-    let before = model(&run);
-
-    std::fs::remove_file(setup.folder.join("times.csv")).unwrap();
-    assert_eq!(model(&run), before);
-    let decisions = setup.ok("get_decisions", json!({ "run": run, "object": "In", "limit": 2 }));
-    assert!(decisions.get("model_changed").is_none(), "{decisions:#}");
-    setup.err("start_run", json!({ "model": "line.json", "length": "1h" }));
-
-    setup.ok("forget_run", json!({ "run": run }));
-    assert_eq!((kept("run_table_files"), kept("table_files")), (json!(1), json!(1)));
-    setup.ok("forget_run", json!({ "run": same }));
-    assert_eq!((kept("run_table_files"), kept("table_files")), (json!(0), json!(0)));
-}
-
 fn rows(setup: &Setup, input: Value) -> Value {
     let mut asked = json!({ "path": "line.json" });
     asked.as_object_mut().unwrap().extend(input.as_object().unwrap().clone());
@@ -256,24 +199,55 @@ fn new_columns_keep_the_cells_under_their_headings() {
 }
 
 #[test]
-fn a_csv_files_rows_are_taken_into_the_model_and_never_written() {
-    let setup = milling_from_csv("tables-csv-import", "45s");
-    let refused = setup.err("set_cells", json!({ "path": "line.json", "table": "Cycle times", "cells": [{ "column": "Mill", "row": "Frame", "value": "50s" }] }));
-    assert!(refused["message"].as_str().unwrap().contains("its rows lie in `times.csv`") && refused["message"].as_str().unwrap().contains("add_rows"), "{refused}");
-    assert_eq!(rows(&setup, json!({ "table": "Cycle times" }))["file"], "times.csv");
-    let renamed = setup.ok("rename_class", json!({ "path": "line.json", "name": "Frame", "to": "Frame A" }));
-    assert_eq!((&renamed["not_renamed"][0]["text"], &renamed["valid"]), (&json!("`times.csv` still names `Frame`: crabsim doesn't write CSV files"), &json!(false)));
-    setup.folder.write("times.csv", "Mill;Part\n47,5;Frame A\n");
-    setup.ok("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "times.csv", "replace": true }));
+fn a_csv_file_is_read_and_written_only_when_asked() {
+    let setup = milling("tables-csv");
+    let write = |more: Value| {
+        let mut asked = json!({ "path": "line.json", "table": "Cycle times", "file": "data/times.csv" });
+        asked.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        asked
+    };
+    let model = setup.folder.read("line.json");
+    assert_eq!(setup.ok("write_rows", write(json!({ "separator": ";" }))), json!({ "file": "data/times.csv", "count": 1 }));
+    assert_eq!(setup.folder.read("data/times.csv"), "\u{feff}Part;Mill\r\nFrame;00:00:45\r\n");
+    assert_eq!(setup.folder.read("line.json"), model, "writing a file changes no model");
+    let refused = setup.err("write_rows", write(json!({})));
+    assert!(refused["message"].as_str().unwrap().contains("is there already"), "{refused}");
+
+    // Changed outside, it changes nothing here until it is read.
+    setup.folder.write("data/times.csv", "Mill;Part\n47,5;Frame\n");
+    assert_eq!(rows(&setup, json!({ "table": "Cycle times" }))["rows"], json!([["Frame", "00:00:45"]]));
+    setup.ok("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "data/times.csv", "replace": true }));
     let read = rows(&setup, json!({ "table": "Cycle times" }));
-    assert_eq!((&read["rows"], read.get("file")), (&json!([["Frame A", "00:00:47.500"]]), None));
-    assert!(setup.folder.join("times.csv").exists(), "a file of the models folder stays");
-    setup.folder.write("bad.csv", "Part,Mill\nFrame A,soon\n");
+    assert_eq!((&read["rows"], &read["csv_file"]), (&json!([["Frame", "00:00:47.500"]]), &json!("data/times.csv")));
+    assert!(setup.folder.join("data/times.csv").exists(), "a file of the models folder stays");
+    // The note goes with the rows.
+    setup.ok("run_commands", json!({ "path": "line.json", "commands": "restore Cycle times.rows" }));
+    assert_eq!(rows(&setup, json!({ "table": "Cycle times" })).get("csv_file"), None);
+    setup.ok("undo_model", json!({ "path": "line.json" }));
+    setup.ok("undo_model", json!({ "path": "line.json" }));
+    let back = rows(&setup, json!({ "table": "Cycle times" }));
+    assert_eq!((&back["rows"], back.get("csv_file")), (&json!([["Frame", "00:00:45"]]), None), "one step");
+
+    // The separator there stays.
+    setup.ok("write_rows", write(json!({ "overwrite": true })));
+    assert_eq!(setup.folder.read("data/times.csv"), "\u{feff}Part;Mill\r\nFrame;00:00:45\r\n");
+    let run = setup.start(json!({ "model": "line.json", "length": "1h", "observations": 1 }));
+    setup.finished(&run);
+    setup.ok("write_rows", json!({ "run": run, "table": "Pauses", "file": "pauses.csv" }));
+    assert_eq!(setup.folder.read("pauses.csv"), "\u{feff}00:00:30\r\n");
+
+    setup.folder.write("bad.csv", "Part,Mill\nFrame,soon\n");
     let refused = setup.err("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "bad.csv" }));
     assert!(refused["message"].as_str().unwrap().contains("`bad.csv`, line 2, column `Mill`"), "{refused}");
-    for outside in ["../times.csv", ".crabsim/times.csv", "gone.csv"] {
+    for outside in ["../times.csv", ".crabsim/times.csv", "line.json"] {
         setup.err("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": outside }));
+        setup.err("write_rows", json!({ "path": "line.json", "table": "Cycle times", "file": outside, "overwrite": true }));
     }
+    // Rows added to those there aren't what the file held, so it isn't noted.
+    setup.folder.write("more.csv", "Part,Mill\nMU,5s\n");
+    setup.ok("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "more.csv" }));
+    let more = rows(&setup, json!({ "table": "Cycle times" }));
+    assert_eq!((&more["count"], more.get("csv_file")), (&json!(2), None));
 }
 
 #[test]

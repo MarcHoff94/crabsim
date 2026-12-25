@@ -6,6 +6,9 @@ use crabsim::Position;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::NoKind;
 use crabsim_ui::flaws::{fix_first, placeholder_label, why_placeholder};
+use crabsim_ui::table_columns::ColumnsForm;
+use crabsim_ui::run_tables::Shown;
+use crabsim_ui::tables::{self, copy, Cell, Opened, Selection};
 use crabsim_ui::view::{Control, JumpProblem, MarkedOn, ViewState};
 use crabsim_ui::workspace::{ModelChange, Refusal, Workspace};
 use serde_json::{json, Value};
@@ -560,9 +563,23 @@ fn broken_everywhere(model: &Value) -> Vec<Value> {
     broken
 }
 
-/// A model with each kind of object, classes, rules, a path and a work plan.
+/// What a table's window reads of it, its cells, its columns' form and a copy of it all.
+fn read_table(workspace: &Workspace, name: &str) {
+    let Ok(opened) = Opened::read(workspace.model(), name) else { return };
+    let (rows, width) = (Shown::Model(opened.rows.clone()), opened.columns.columns.len());
+    for row in 0..rows.count() {
+        for column in 0..width {
+            rows.text(&opened, Cell { row, column });
+        }
+    }
+    copy(&opened.rows, &opened.columns, Selection { from: Cell { row: 0, column: 0 }, to: Cell { row: rows.count(), column: width } });
+    let _ = ColumnsForm::of(&opened.columns).columns(&tables::Names::new(workspace.model()));
+}
+
+/// A model with each kind of object, tables, classes, rules, a path and a work plan.
 const VARIED: &str = r#"{"format_version":3,
-  "classes":[{"name":"Mill","parent":"Station","attributes":{"capacity":2}},{"name":"Fine mill","parent":"Mill"},{"name":"Car","parent":"MU","attributes":{"length":1.5}}],
+  "classes":[{"name":"Mill","parent":"Station","attributes":{"capacity":2}},{"name":"Fine mill","parent":"Mill"},{"name":"Car","parent":"MU","attributes":{"length":1.5}},
+    {"name":"Press","parent":"Station","attributes":{"own_attributes":{"times":{"type":"Table","columns":[{"name":"Part","type":"Class<MU>"},{"name":"Time","type":"Time"}],"default":[["Car","20s"]]}}}}],
   "instances":[
   {"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10","mu_class":"Car"}},
   {"name":"Belt","class":"Conveyor","position":{"x":3,"y":0},"attributes":{"path":[{"straight":4},{"arc":90,"radius":1}],"speed":0.5}},
@@ -570,6 +587,9 @@ const VARIED: &str = r#"{"format_version":3,
   {"name":"Work","class":"Fine mill","position":{"x":9,"y":5},"attributes":{"process_time":"8","failures":{"availability":95,"mttr":"300"}}},
   {"name":"Store","class":"Buffer","position":{"x":14,"y":5}},
   {"name":"Table","class":"IndexingTable","position":{"x":18,"y":5}},
+  {"name":"Forge","class":"Press","position":{"x":18,"y":12},"attributes":{"times":[["Car","25s"]],"process_time":{"table":"Cycle times[this, mu.class]","default":"5s"}}},
+  {"name":"Cycle times","class":"Table","position":{"x":0,"y":12},"attributes":{"columns":[{"name":"Part","type":"Class<MU>"},{"object":"Forge","type":"Time"},{"name":"Steps","type":"Table","columns":[{"name":"At","type":"Object"}],"row_index":"none"}],"rows":[["Car","50s",[["Work"]]]],"row_index":"Part","reset_to_default":false}},
+  {"name":"Pauses","class":"List","position":{"x":4,"y":12},"attributes":{"value_type":"Time","rows":["30s"]}},
   {"name":"Out","class":"Drain","position":{"x":22,"y":0}}],
   "connections":[
   {"from":"In","to":"Belt","exit":1,"entrance":1},
@@ -586,6 +606,8 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
     let model: Value = serde_json::from_str(VARIED).unwrap();
     std::fs::write(folder.0.join("any.json"), VARIED).unwrap();
     let mut workspace = Workspace::open(&folder.0);
+    assert!(workspace.open_model("any.json"));
+    assert_eq!(Opened::read(workspace.model(), "Cycle times").unwrap().rows.len(), 1, "whole, its tables are read");
     let all = broken_everywhere(&model);
     assert!(all.len() > 500, "{}", all.len());
     let mut flawed = 0;
@@ -607,14 +629,21 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
         for class in &workspace.model().classes {
             crabsim_ui::libraries::family(workspace.model(), &class.name);
             let _ = (workspace.built_in_of(&class.name), workspace.class_attributes(&class.name));
+            read_table(&workspace, &format!("{}.times", class.name));
         }
         for id in 0..drawn as u32 {
             view.select(Some(id));
             let _ = (view.hover_text(id), view.inspection_of(id), view.handle_of(id));
             let object = &view.objects()[id as usize];
             object.dashed_outline();
+            for table in [object.name.clone(), format!("{}.times", object.name)] {
+                read_table(&workspace, &table);
+            }
             if let Some(attribute) = workspace.attributes(&object.name).ok().as_ref().and_then(|all| all.first()) {
                 crabsim_ui::attributes::Form::for_attribute(&attribute.attribute, attribute.value.as_ref(), &[], &workspace.names());
+            }
+            if let Some(time) = workspace.attributes(&object.name).ok().and_then(|all| all.into_iter().find(|view| view.attribute == "process_time")) {
+                crabsim_ui::attributes::Form::for_attribute("process_time", time.value.as_ref(), &[], &workspace.names_of_instance(&object.name));
             }
         }
     }

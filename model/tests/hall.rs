@@ -264,3 +264,23 @@ fn an_empty_hall_has_nothing_out_of_place() {
     let model = model(json!([station("Mill", (1.0, 1.0), (2.0, 2.0), 0.0)]));
     assert_eq!(model.misfits(&LayoutUse::new("hall 3"), &Hall::default()), []);
 }
+
+#[test]
+fn pillars_one_by_one_are_what_a_grid_of_them_is() {
+    // Stations and conveyors at odd angles over, beside and far from the pillars.
+    let instances: Vec<Value> = (0..60)
+        .map(|k| {
+            let (x, y, turn) = (f64::from(k * 7 % 61), f64::from(k * 11 % 43), f64::from(k * 23 % 90));
+            match k % 3 {
+                0 => conveyor(&format!("C{k}"), (x, y, 0.0), turn, json!([{ "straight": 4 }, { "arc": { "radius": 2, "angle": 90 } }, { "straight": 3 }])),
+                _ => station(&format!("S{k}"), (x, y), (3.0, 1.5), turn),
+            }
+        })
+        .collect();
+    let model = model(json!(instances));
+    let found = |pillars: Value| model.misfits(model.layout.as_ref().unwrap(), &layout(json!({ "pillars": pillars, "clearance": 0.4 })).hall);
+    let grid = found(json!([{ "size": [0.5, 0.3], "every": [6, 6], "from": [6, 6], "to": [54, 36] }]));
+    let single: Vec<Value> = (1..=6).flat_map(|row| (1..=9).map(move |column| json!({ "size": [0.5, 0.3], "at": [column * 6, row * 6] }))).collect();
+    assert!(grid.len() > 10 && grid.len() < 60, "{} of 60", grid.len());
+    assert_eq!(found(json!(single)), grid);
+}

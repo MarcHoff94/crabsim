@@ -4,10 +4,11 @@
 //! away from the drawing thread (`read`, `drawing_files`). Plain Rust with no egui or Bevy types.
 
 use crate::drawing_files::{Contents, DrawingFiles, Ready, Standing};
+use crate::hall::{self, Held, Item, NewPillars};
 use crate::view::{Point, Rect};
 use crabsim_catalogue::Catalogue;
 use crabsim_model::layout::{drawing_file_problem, drawing_path, layout_name_problem, layout_path, LengthUnit, Point as PlanPoint, Scale, DRAWINGS_FOLDER};
-use crabsim_model::{load_layout, Drawing, Layout, LayoutUse, LAYOUTS_FOLDER};
+use crabsim_model::{load_layout, Drawing, Hall, Layout, LayoutUse, LAYOUTS_FOLDER};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -176,6 +177,16 @@ pub enum Moving {
     Drawing(String),
     /// The layout under the open model.
     Layout,
+    /// The hall's pillars and areas, whichever is pressed.
+    Hall,
+}
+
+/// What the canvas is to show whole.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Whole {
+    /// A drawing, by its file, once it is read.
+    Drawing(String),
+    Hall,
 }
 
 /// The DXF being added.
@@ -261,8 +272,18 @@ pub struct Layouts {
     pub naming: Option<Naming>,
     /// The layout to delete, once the user confirms it.
     pub deleting: Option<String>,
-    /// The drawing the canvas is to show whole once it is read, by layout and file.
-    show_whole: Option<(String, String)>,
+    /// What the canvas is to show whole, by its layout.
+    show_whole: Option<(String, Whole)>,
+    /// The entry of the hall whose values the panel shows.
+    chosen: Option<Item>,
+    /// The entry being dragged on the canvas.
+    held: Option<Held>,
+    /// The pillars being added.
+    pub new_pillars: Option<NewPillars>,
+    /// The outline's size as far as it is typed, while the hall has none.
+    pub new_outline: [f64; 2],
+    /// The name of the chosen area as it is being typed.
+    pub area_typed: Option<String>,
     /// What the lists of layers are narrowed to.
     pub find_layer: String,
     /// The scale as it is being typed, by file.
@@ -282,8 +303,16 @@ impl Layouts {
             if self.model.as_ref().map(|model| &model.name) != use_.map(|use_| &use_.name) {
                 self.model_moved = None;
                 self.moving = None;
+                if self.alone.is_none() {
+                    self.leave_the_hall();
+                }
             }
             self.model = use_.cloned();
+            // Put under the model, a layout shown alone shows there, whichever way it came to it,
+            // such as after the model file was adopted first.
+            if self.alone.as_ref().is_some_and(|alone| use_.is_some_and(|use_| same(&use_.name, alone))) {
+                self.show_alone(None);
+            }
             self.list_read = None;
             self.revision += 1;
         }
@@ -317,6 +346,7 @@ impl Layouts {
         if self.alone.as_deref() != layout {
             self.alone = layout.map(str::to_string);
             self.moving = None;
+            self.leave_the_hall();
             self.find_layer.clear();
             self.revision += 1;
         }
@@ -413,7 +443,8 @@ impl Layouts {
             Answered::One(name, read) => {
                 let known = name.to_lowercase();
                 let Some((edits, stamp)) = self.asked.remove(&known) else { return };
-                if self.loaded.get(&known).is_some_and(|loaded| loaded.edits != edits || loaded.unsaved > 0) {
+                // One read while a pillar is dragged is read again once it is let go.
+                if self.held.is_some() || self.loaded.get(&known).is_some_and(|loaded| loaded.edits != edits || loaded.unsaved > 0) {
                     return;
                 }
                 let (read, layout) = match read {
@@ -423,6 +454,9 @@ impl Layouts {
                 self.loaded.insert(known, Loaded { read, shown: layout.clone(), asked: layout, stamp, unsaved: 0, edits });
                 self.revision += 1;
                 self.read_anew = true;
+                if self.chosen.is_some_and(|item| !self.hall().is_some_and(|(hall, _)| hall::has(hall, item))) {
+                    self.choose(None);
+                }
             }
         }
     }
@@ -486,8 +520,26 @@ impl Layouts {
         self.model_use().filter(|use_| same(&use_.name, name) && !self.alone.as_ref().is_some_and(|alone| same(alone, name)))
     }
 
-    /// The rectangle around the selected layout's drawings on the canvas, or around one of them.
-    pub fn extent(&self, file: Option<&str>) -> Option<Rect> {
+    /// The rectangle around the selected layout on the canvas, its drawings and its hall, or around
+    /// one of them.
+    pub fn extent(&self, of: Option<&Whole>) -> Option<Rect> {
+        let file = match of {
+            None => None,
+            Some(Whole::Drawing(file)) => Some(file.as_str()),
+            Some(Whole::Hall) => return self.halls_extent(),
+        };
+        let drawings = self.drawings_extent(file);
+        let hall = self.halls_extent().filter(|_| of.is_none());
+        let corners = drawings.iter().chain(&hall).flat_map(|rect| [rect.min, rect.max]);
+        hall::around(corners.map(|at| PlanPoint { x: at.x, y: at.y }))
+    }
+
+    fn halls_extent(&self) -> Option<Rect> {
+        let (hall, stands) = self.hall()?;
+        hall::around(hall::corners_of(hall::extent(hall)?).into_iter().map(|corner| stands.map_or(corner, |stands| stands.in_model(corner))))
+    }
+
+    fn drawings_extent(&self, file: Option<&str>) -> Option<Rect> {
         let (root, name) = (self.root.as_ref()?, self.selected()?);
         let loaded = self.loaded(name)?;
         let mut around: Option<Rect> = None;
@@ -507,19 +559,21 @@ impl Layouts {
 
     /// The rectangle the canvas is to show now, once the drawing asked for is read.
     pub fn take_show_whole(&mut self) -> Option<Rect> {
-        let (layout, file) = self.show_whole.clone()?;
+        let (layout, whole) = self.show_whole.clone()?;
         if !self.selected().is_some_and(|selected| same(selected, &layout)) {
             // The model is still to be put in it.
             return None;
         }
-        let extent = self.extent(Some(&file))?;
-        self.show_whole = None;
-        Some(extent)
+        let extent = self.extent(Some(&whole));
+        if extent.is_some() || whole == Whole::Hall {
+            self.show_whole = None;
+        }
+        extent
     }
 
-    /// Has the canvas show a drawing of the selected layout whole.
-    pub fn show_whole(&mut self, file: &str) {
-        self.show_whole = self.selected().map(|selected| (selected.to_string(), file.to_string()));
+    /// Has the canvas show a drawing of the selected layout whole, or its hall.
+    pub fn show_whole(&mut self, whole: Whole) {
+        self.show_whole = self.selected().map(|selected| (selected.to_string(), whole));
     }
 
     /// How a drawing's file stands.
@@ -557,6 +611,107 @@ impl Layouts {
                 drawing.layers_off.extend(layers.iter().cloned());
             }
         });
+    }
+
+    // ---------- The hall ----------
+
+    /// The selected layout's hall as it is being set, and where it lies under the open model, none
+    /// when it shows alone.
+    pub fn hall(&self) -> Option<(&Hall, Option<&LayoutUse>)> {
+        let name = self.selected()?;
+        let loaded = self.loaded(name).filter(|loaded| loaded.read.is_ok())?;
+        Some((&loaded.shown.hall, self.use_of(name)))
+    }
+
+    /// The hall the open model stands in, and where, also while another layout shows alone.
+    pub fn models_hall(&self) -> Option<(&Hall, &LayoutUse)> {
+        let use_ = self.model_use()?;
+        let loaded = self.loaded(&use_.name).filter(|loaded| loaded.read.is_ok())?;
+        Some((&loaded.shown.hall, use_))
+    }
+
+    /// Shows the selected layout's hall as `set` makes it. `save` saves it.
+    pub fn edit_hall(&mut self, set: impl FnOnce(&mut Hall)) {
+        let Some(loaded) = self.selected_loaded() else { return };
+        set(&mut loaded.shown.hall);
+        self.revision += 1;
+    }
+
+    /// The entry of the hall whose values the panel shows, and which the canvas marks.
+    pub fn chosen(&self) -> Option<Item> {
+        self.chosen
+    }
+
+    pub fn choose(&mut self, item: Option<Item>) {
+        self.new_pillars = None;
+        if self.chosen != item {
+            self.chosen = item;
+            self.area_typed = None;
+            self.revision += 1;
+        }
+    }
+
+    fn leave_the_hall(&mut self) {
+        self.choose(None);
+        self.held = None;
+        self.new_outline = [0.0; 2];
+    }
+
+    /// Takes the chosen entry out of the hall.
+    pub fn remove_chosen(&mut self) -> Option<LayoutChange> {
+        let item = self.chosen?;
+        self.held = None;
+        self.edit_hall(|hall| hall::remove(hall, item));
+        self.choose(None);
+        self.save()
+    }
+
+    /// Adds pillars, or an area, and chooses what was added.
+    pub fn add_to_hall(&mut self, add: impl FnOnce(&mut Hall) -> Item) -> Option<LayoutChange> {
+        let mut added = None;
+        self.edit_hall(|hall| added = Some(add(hall)));
+        self.choose(added);
+        self.save()
+    }
+
+    /// Whether a press on the canvas takes hold of the hall's pillars and areas: while they are
+    /// being placed, and always in a layout shown alone, where there is nothing else to press.
+    pub fn hall_is_held(&self) -> bool {
+        match self.moving {
+            Some(Moving::Hall) => true,
+            Some(_) => false,
+            None => self.alone.is_some(),
+        }
+    }
+
+    /// What of the hall lies at `at` on the canvas, for a press `within` so many metres of it.
+    pub fn under(&self, at: Point, within: f64) -> Option<Item> {
+        let (hall, stands) = self.hall().filter(|_| self.hall_is_held())?;
+        hall::item_under(hall, in_layout(at, stands), within)
+    }
+
+    /// Takes hold of what lies at `at` on the canvas, choosing it, or lets go of what was chosen.
+    pub fn press(&mut self, at: Point, within: f64) {
+        self.held = self.hall().filter(|_| self.hall_is_held()).and_then(|(hall, stands)| Held::at(hall, in_layout(at, stands), within));
+        self.choose(self.held.as_ref().map(|held| held.item));
+    }
+
+    /// Drags what was taken hold of to `to` on the canvas.
+    pub fn drag(&mut self, to: Point) {
+        let Some(held) = &self.held else { return };
+        let dragged = held.dragged(in_layout(to, self.hall().and_then(|(_, stands)| stands)));
+        self.edit_hall(|hall| *hall = dragged);
+    }
+
+    /// Whether something of the hall is being dragged.
+    pub fn holds(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Lets go of it. What saves its new place, if it has one.
+    pub fn let_go(&mut self) -> Option<LayoutChange> {
+        self.held.take()?;
+        self.save()
     }
 
     /// What saves everything set in the selected layout since it was last saved, if anything.
@@ -598,15 +753,24 @@ impl Layouts {
             }
             drawings.push(set);
         }
-        if drawings.is_empty() {
+        let hall = hall::changes(&loaded.shown.hall, &loaded.asked.hall);
+        if drawings.is_empty() && hall.is_empty() {
             return None;
         }
         loaded.asked = loaded.shown.clone();
         let what = match drawings.as_slice() {
-            [one] => format!("Changing {} in the layout {name}", one["file"].as_str().unwrap_or_default()),
+            [] => format!("Changing the hall of the layout {name}"),
+            [one] if hall.is_empty() => format!("Changing {} in the layout {name}", one["file"].as_str().unwrap_or_default()),
             _ => format!("Changing the layout {name}"),
         };
-        Some(self.asks(LayoutChange::new("set_layout", &name, json!({ "path": path_of(&name), "drawings": drawings }), what)))
+        let mut input = json!({ "path": path_of(&name) });
+        if !drawings.is_empty() {
+            input["drawings"] = json!(drawings);
+        }
+        if !hall.is_empty() {
+            input["hall"] = Value::Object(hall);
+        }
+        Some(self.asks(LayoutChange::new("set_layout", &name, input, what)))
     }
 
     /// Notes that `change` is asked for.
@@ -635,11 +799,12 @@ impl Layouts {
         self.asks(LayoutChange::new("delete_model", name, json!({ "path": path_of(name) }), format!("Deleting the layout {name}")))
     }
 
-    /// Takes back the selected layout's last change, or brings back what was taken back.
-    pub fn step(&mut self, back: bool) -> Option<LayoutChange> {
+    /// Takes back the selected layout's last changes, or brings back what was taken back.
+    pub fn step(&mut self, back: bool, steps: usize) -> Option<LayoutChange> {
         let name = self.selected()?.to_string();
         let (operation, what) = if back { ("undo_model", "Undoing") } else { ("redo_model", "Redoing") };
-        Some(self.asks(LayoutChange::new(operation, &name, json!({ "path": path_of(&name), "steps": 1 }), format!("{what} the last change to the layout {name}"))))
+        let last = if steps == 1 { "the last change".to_string() } else { format!("the last {steps} changes") };
+        Some(self.asks(LayoutChange::new(operation, &name, json!({ "path": path_of(&name), "steps": steps }), format!("{what} {last} to the layout {name}"))))
     }
 
     /// Accepts the selected layout's file as someone changed it outside crabsim.
@@ -679,7 +844,7 @@ impl Layouts {
         if let (Some((from, file)), Some(root)) = (&change.copies, self.root.clone()) {
             self.files.copied(from, &drawing_path(&root, file));
             self.adding = None;
-            self.show_whole = Some((change.layout.clone(), file.clone()));
+            self.show_whole = Some((change.layout.clone(), Whole::Drawing(file.clone())));
         }
         match change.operation {
             "delete_model" => {
@@ -754,6 +919,7 @@ impl Layouts {
 
     pub fn move_on_canvas(&mut self, moving: Option<Moving>) {
         self.moving = moving;
+        self.held = None;
     }
 
     /// Moves what is being placed by so many metres on the canvas.
@@ -768,7 +934,7 @@ impl Layouts {
                     drawing.position.y += by.x * sin + by.y * cos;
                 });
             }
-            None => {}
+            Some(Moving::Hall) | None => {}
         }
     }
 
@@ -929,6 +1095,12 @@ impl Layouts {
         let taken = |name: &str| self.row(name).is_some() || self.loaded(name).is_some();
         (1..).map(|number| if number == 1 { wanted.to_string() } else { format!("{wanted} {number}") }).find(|name| !taken(name)).expect("some number is free")
     }
+}
+
+/// Where a point of the canvas lies in a layout, which stands under the model or shows alone.
+pub fn in_layout(at: Point, stands: Option<&LayoutUse>) -> PlanPoint {
+    let at = PlanPoint { x: at.x, y: at.y };
+    stands.map_or(at, |stands| stands.in_layout(at))
 }
 
 /// Where the drawing's origin lies on the canvas; none without a unit.

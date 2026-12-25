@@ -543,6 +543,17 @@ Built on 2026-12-25 on L4's hall, for ADR 0046. What each operation does is in `
 - **Tried:** the first battery trial's model in its 72 by 48 m hall warns of S05B, S08C and the conveyor CV_S07A_S08A. The picture was compared by eye with the window's canvas on the example models.
 - **Tests:** `catalogue/tests/draw.rs`, `catalogue/tests/layouts.rs`, `ui/top-view/tests/top_view.rs`, `mcp/tests/stdio.rs`, `cli/tests/cli.rs`.
 
+### The hall in the window (spec issue 416, PR L6)
+
+Built on 2026-12-25 in the window, on L5's operations, which stayed as they were. What a user does with it is in `docs/design/layout-file.md`, "In the window".
+- **The hall on the canvas** comes from `PlacedHall`, in the colours of agents' picture. It lies in the layout's own coordinates under one entity, so moving the layout moves only that, and each part is drawn again only when it changed.
+- **Dragging** follows the drawings' way: what is dragged shows at once and is saved as one change of the layout when the button is up. A file changed by someone else in the meantime is read after that.
+- **Judging a dragged object** moves the hall the other way for `Model::misfits_of`, so the model needn't change. At most 4 ms a frame go into judging, the rest waiting for the next frames.
+- **In `crabsim-model`:** `Pillars::counts` and `Model::misfit_warning` are public, and pillars far from an object are passed over before anything is worked out: 5,000 objects against 10,000 single pillars take 56 ms, 719 before.
+- **Fixed on the way:** a layout shown alone stayed so, its button doing nothing, when the model had to be adopted before it was put in it.
+- **Tried:** the first battery trial's model by hand in the real window under Xvfb; frame times on the trial network and on 5,000 Stations with 10,000 pillars (`docs/design/performance-trade-offs.md`). Not tried: Windows and a real graphics card.
+- **Tests:** `ui/tests/hall.rs`, the panel's widths in `hall_section.rs`, `model/tests/hall.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

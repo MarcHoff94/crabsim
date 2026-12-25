@@ -16,6 +16,8 @@
 mod drawing_scene;
 mod expectation_rows;
 mod expected_section;
+mod hall_scene;
+mod hall_section;
 mod layout_windows;
 mod must_do;
 mod pick_field;
@@ -468,6 +470,7 @@ fn main() {
             validate_again: false,
             servers: crabsim_ui::mcp_servers::McpServers::default(),
             layouts: crabsim_ui::layouts::Layouts::default(),
+            out_of_place: crabsim_ui::hall::OutOfPlace::default(),
             layouts_drawn: 0,
             alone_shown: None,
             model_camera: None,
@@ -519,6 +522,7 @@ fn main() {
         })
         .insert_resource(Session(Mutex::new(session)))
         .init_resource::<drawing_scene::DrawingScene>()
+        .init_resource::<hall_scene::HallScene>()
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
         .init_resource::<ChatWindow>()
         .init_resource::<PerformanceWindowOwn>()
@@ -537,6 +541,8 @@ fn main() {
                 apply_shades,
                 canvas_input.run_if(not(egui_wants_any_pointer_input)),
                 place_camera,
+                hall_scene::draw_hall,
+                judge_the_hall,
                 draw_connections,
                 place_mus,
             )
@@ -1192,6 +1198,8 @@ struct Ui {
     view: ViewState,
     /// The folder's layouts and the drawings the canvas shows (`layout_windows`).
     layouts: crabsim_ui::layouts::Layouts,
+    /// The objects that don't fit in the hall of the open model's layout.
+    out_of_place: crabsim_ui::hall::OutOfPlace,
     /// `Layouts::revision` as the last frame left it.
     layouts_drawn: u64,
     /// The layout shown alone when the camera was last set for it, and the camera and whether it
@@ -1993,6 +2001,9 @@ const PREFERRED: Color = Color::srgb(0.55, 0.9, 0.55);
 /// A press that moves less than this, in logical pixels, is a click rather than a drag.
 const CLICK_SLOP: f32 = 4.0;
 const SELECTION: Color = Color::srgb(1.0, 1.0, 1.0);
+/// How long a frame may judge objects against the hall. A few hundred take one frame.
+const JUDGING: std::time::Duration = std::time::Duration::from_millis(4);
+const MISFIT: Color = seen_through(look::MISFIT);
 const BELT_DIRECTION: Color = seen_through(look::BELT_DIRECTION);
 const STRAIGHT_WAY: Color = seen_through(look::STRAIGHT_WAY);
 
@@ -2300,20 +2311,35 @@ fn canvas_input(
     // With a layout alone on it, or something being placed under the model, the canvas is theirs:
     // a press reaches no object.
     if ui.layouts.alone().is_some() || ui.layouts.moving().is_some() {
-        if buttons.just_pressed(MouseButton::Left) && ui.layouts.moving().is_some() {
-            ui.placing_from = ui.pointer_floor;
+        ui.press = ui.press.take().filter(|_| buttons.pressed(MouseButton::Left)).map(|(at, travelled)| (at, travelled + motion.delta.length()));
+        if buttons.just_pressed(MouseButton::Left)
+            && let Some(at) = ui.pointer_floor
+        {
+            if ui.layouts.hall_is_held() {
+                ui.layouts.press(at, within(CLICK_PIXELS));
+            }
+            if ui.layouts.moving().is_some() || ui.layouts.holds() {
+                ui.press = window.cursor_position().map(|at| (at, 0.0));
+                ui.placing_from = Some(at);
+                // The view stays where it is, or it would follow what is dragged.
+                ui.camera_moved = true;
+            }
         }
         if let (Some(from), Some(to)) = (ui.placing_from, window.cursor_position().map(floor))
             && motion.delta != Vec2::ZERO
         {
-            ui.layouts.move_by(Point { x: to.x - from.x, y: to.y - from.y });
+            if !ui.layouts.holds() {
+                ui.layouts.move_by(Point { x: to.x - from.x, y: to.y - from.y });
+            } else if ui.press.is_some_and(|(_, travelled)| travelled >= CLICK_SLOP) {
+                // A click only chooses it.
+                ui.layouts.drag(to);
+            }
             ui.placing_from = Some(to);
         }
         // Let go over a panel too, as a drag of an object.
         if !buttons.pressed(MouseButton::Left) && ui.placing_from.take().is_some() {
             layout_windows::placed(ui);
         }
-        ui.press = None;
         ui.pointer_floor = None;
         pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
         return;
@@ -2675,6 +2701,20 @@ fn place_mus(
     }
     pool.shown = markers.len();
 }
+/// Finds the objects that don't fit in the hall as they are drawn now: every one after a change of
+/// the model or the hall, and otherwise only those dragged.
+fn judge_the_hall(mut ui: ResMut<Ui>) {
+    let ui = &mut *ui;
+    let drawn = crabsim_ui::hall::Drawn {
+        model: ui.workspace.model(),
+        description: ui.workspace.description(),
+        objects: ui.view.objects(),
+        generation: ui.model_generation,
+        can_be_judged: ui.workspace.flaws().is_none(),
+    };
+    ui.out_of_place.follow(drawn, &ui.layouts, JUDGING);
+}
+
 fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
     // Each conveyor's direction, along its middle.
     for (start, end) in ui.view.top().belt_directions() {
@@ -2715,6 +2755,11 @@ fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
         let start = Vec3::new(connection.start.x as f32, connection.start.y as f32, 0.0);
         let end = Vec3::new(connection.end.x as f32, connection.end.y as f32, 0.0);
         gizmos.arrow(start, end, CONNECTION).with_tip_length(0.4);
+    }
+    // What doesn't fit in the hall, close around it, inside the outline of what is selected.
+    for object in ui.out_of_place.ids().filter_map(|id| ui.view.objects().get(id as usize)) {
+        let outline = object.outline(0.0);
+        gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.06)), MISFIT);
     }
     for &id in ui.view.selection() {
         let outline = ui.view.objects()[id as usize].outline(0.15);
@@ -2823,6 +2868,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // What the chat's agent sent since the last frame, and its requests as cards.
     if ui.workspace.poll_chat() | ui.workspace.sync_requests() {
+        ctx.request_repaint();
+    }
+    // Objects still to be judged against the hall, a few in each frame.
+    if ui.out_of_place.unfinished() {
         ctx.request_repaint();
     }
     // The runs the agent started, for their progress bars, read again each second while they go
@@ -3406,7 +3455,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
     let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
-    if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+    // While the hall's pillars and areas are moved, it is the one chosen of them.
+    if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+        remove_from_the_hall(ui);
+        ui.view.commanded(wall);
+    } else if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
     }
@@ -3749,6 +3802,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             egui::FontId::proportional(18.0),
             egui::Color32::from_gray(150),
         );
+    }
+    if let Some(camera) = ui.camera {
+        hall_section::names(&ctx, &ui.layouts, &camera, canvas);
     }
     if let Some((camera, size)) = ui.camera.filter(|_| !on_its_own).and_then(|camera| Some((camera, label_size(&camera)?))) {
         labels(&ctx, &ui.view, &camera, canvas, size as f32, ui.labels);
@@ -6594,6 +6650,11 @@ fn hover_tooltip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) {
                     frame.set_max_width(HOVER_WIDTH);
                     prose_in(frame, &mark.hover(), c32(pal().problem));
                 }
+                let out_of_place = ui.out_of_place.why(ui.workspace.model(), id);
+                if !out_of_place.is_empty() {
+                    frame.set_max_width(HOVER_WIDTH);
+                    out_of_place.iter().for_each(|why| drop(prose_in(frame, why, c32(pal().note))));
+                }
                 if let Some(class) = class.filter(|class| own_name(class) != *class) {
                     frame.label(egui::RichText::new(class).weak().small());
                 }
@@ -9419,6 +9480,13 @@ fn focus_if_wanted(ui: &egui::Ui, field: &egui::Response, key: &str) {
     }
 }
 
+/// Takes the pillars or the area chosen out of the hall.
+fn remove_from_the_hall(ui: &mut Ui) {
+    if let Some(change) = ui.layouts.remove_chosen() {
+        build(ui, Building::Layout(change));
+    }
+}
+
 /// Removes what is selected, as Delete and `d` do: a class of the model's own, a connection, or
 /// the objects selected, asking first where more goes with it.
 fn delete_what_is_selected(ui: &mut Ui) {
@@ -9658,6 +9726,20 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
     if command == Command::Unselect && ui.layouts.moving().is_some() {
         ui.layouts.move_on_canvas(None);
         return None;
+    }
+    // What is moved of a layout is taken back and removed there, not in the model.
+    match command {
+        Command::Undo(times) | Command::Redo(times) if ui.layouts.hall_is_held() || matches!(ui.layouts.moving(), Some(crabsim_ui::layouts::Moving::Drawing(_))) => {
+            if let Some(change) = ui.layouts.step(matches!(command, Command::Undo(_)), times as usize) {
+                build(ui, Building::Layout(change));
+            }
+            return None;
+        }
+        Command::Delete if ui.layouts.hall_is_held() => {
+            remove_from_the_hall(ui);
+            return None;
+        }
+        _ => {}
     }
     let looks = matches!(command, Command::Pan(_) | Command::Zoom { .. } | Command::Fit | Command::ToggleChat | Command::Tab(_) | Command::Help | Command::Prefill(_))
         || matches!(command, Command::Prompted(..) | Command::Complete(..) | Command::PromptClosed(_));

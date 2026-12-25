@@ -691,11 +691,12 @@ fn a_long_table_keeps_the_window_smooth() {
     let text = copy(&table.rows, &table.columns, Selection { from: at(0, 0), to: at(ROWS - 1, 3) });
     let names_new = least(&mut || drop(Names::new(workspace.latest()).offered(&Type::Object(None))));
     let pasted = least(&mut || drop(paste(&[], &table.columns, Selection::at(at(0, 0)), &cells_of(&text), &Names::new(workspace.latest())).unwrap()));
+    let window = least(&mut || drop(workspace.attributes("Long").unwrap()));
     let forms = least(&mut || drop(workspace.names_of_instance("Weld 1")));
     let saved = Instant::now();
     edit(&mut workspace, "Long", typed.clone()).unwrap();
     let saved = saved.elapsed().as_secs_f64() * 1e3;
-    println!("opening it {open:.1} ms, a frame of 40 rows {frame:.2} ms, a cell checked {cell:.2} ms and shown {optimistic:.1} ms, an entry of the row index checked {index:.0} ms, all of it copied {copied:.0} ms and pasted {pasted:.0} ms, a cell saved away from the drawing thread {saved:.0} ms; the names of objects {names_new:.1} ms, a Station's fields {forms:.1} ms");
+    println!("opening it {open:.1} ms, a frame of 40 rows {frame:.2} ms, a cell checked {cell:.2} ms and shown {optimistic:.1} ms, an entry of the row index checked {index:.0} ms, all of it copied {copied:.0} ms and pasted {pasted:.0} ms, a cell saved away from the drawing thread {saved:.0} ms; the names of objects {names_new:.1} ms, a Station's fields {forms:.1} ms, the attributes of its window {window:.1} ms");
     if !cfg!(debug_assertions) {
         assert!(open < 30.0 && frame < 2.0 && cell < 2.0 && optimistic < 30.0 && names_new < 10.0, "the drawing thread waits");
     }

@@ -474,13 +474,7 @@ pub fn same_entries(rows: &[Row], columns: &Columns) -> Option<String> {
     for row in 0..rows.len() {
         let Some(entry) = cell(rows, false, Cell { row, column: index }) else { continue };
         if let Some(first) = known.insert(copied(kind, Some(entry)), row) {
-            return Some(format!(
-                "Rows {} and {} would both have {} in the column {}, whose entries each find one row",
-                first + 1,
-                row + 1,
-                shown(kind, entry),
-                columns.columns[index].heading.text()
-            ));
+            return Some(twice(first, row, entry, &columns.columns[index]));
         }
     }
     None
@@ -500,7 +494,22 @@ pub fn refused(edit: &Edit, rows: &[Row], columns: &Columns, limit: Option<u64>)
     if after > rows.len() && after as u64 > limit {
         return Some(format!("It would have {}, and its row limit is {limit}", count_words(after, columns.is_list())));
     }
-    touches_index(edit, columns).then(|| same_entries(&edit.made(rows, (!columns.is_list()).then_some(columns.columns.len())), columns)).flatten()
+    if !touches_index(edit, columns) {
+        return None;
+    }
+    let after = edit.made(rows, Some(columns.columns.len()));
+    // One typed is compared with each row, which costs far less than looking all of them up.
+    match edit.set.as_slice() {
+        [(at, Some(entry))] if edit.add.is_none() && edit.remove.is_empty() => {
+            let twin = (0..after.len()).find(|&row| row != at.row && cell(&after, false, Cell { row, column: at.column }) == Some(entry))?;
+            Some(twice(twin.min(at.row), twin.max(at.row), entry, &columns.columns[at.column]))
+        }
+        _ => same_entries(&after, columns),
+    }
+}
+
+fn twice(first: usize, second: usize, entry: &OwnValue, column: &TableColumn) -> String {
+    format!("Rows {} and {} would both have {} in the column {}, whose entries each find one row", first + 1, second + 1, shown(&column.kind, entry), column.heading.text())
 }
 
 /// A row with nothing in it but the cell at `column`.

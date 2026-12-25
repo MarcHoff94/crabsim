@@ -97,4 +97,4 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - What the canvas draws from a model file goes into `TopView::of` (`ui/top-view/`) too, or agents' `draw_model` lacks it (#416 L5, 2026-12-25).
 - An object's position isn't always its middle: a conveyor's is its entry, `ObjectView::centre` its middle. How far one was dragged is measured from `description().position(id)` (#416 L6, 2026-12-25).
 - A number field given the keyboard by `request_focus` doesn't select its text as a click or Tab does, so what is typed lands behind "not set" and is lost: `focus_all` in `hall_section.rs` (2026-12-25).
-- What is being looked at can be drawn where the real thing goes (`Layouts::hall_on_canvas`): one place decides, so the marks and names follow. A window about something on the canvas fits it beside itself, or it covers it (#416 L11, 2026-12-25).
+- What is being looked at can be drawn where the real thing goes (`Layouts::hall_on_canvas`): one place decides, so its names follow. A window about something on the canvas fits it beside itself, or it covers it (#416 L11, 2026-12-25).

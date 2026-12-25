@@ -75,7 +75,9 @@ impl Opened {
             }
         }
         let above = if table.instance { place().map(|index| model.instances[index].class.as_str()) } else { model.class(&table.owner).map(|class| class.parent.as_str()) };
-        let class_gives = own || above.is_some_and(|class| model.class(class).is_some());
+        // One of the user's own has its class's, but for the class that declares it.
+        let declares = !table.instance && columns_from == Some(Origin::Class(table.owner.clone()));
+        let class_gives = if own { !declares } else { above.is_some_and(|class| model.class(class).is_some()) };
         // What a class sets itself is set here, as on an instance.
         let here = |origin: Origin| if origin == Origin::Class(table.owner.clone()) && !table.instance { Origin::Instance } else { origin };
         Ok(Opened {
@@ -997,8 +999,9 @@ pub enum TableChange {
     Rows { table: String, edits: Vec<Edit>, by_entry: Option<Seen> },
     /// Every row anew.
     Replace { table: String, rows: Rows },
-    /// Other columns, with the rows as those columns have them where the table has rows of its own.
-    Columns { table: String, columns: Columns, rows: Option<Rows> },
+    /// Other columns, with where each stood before, and the rows as those columns have them where the
+    /// table has rows of its own.
+    Columns { table: String, columns: Columns, from: Vec<Option<usize>>, rows: Option<Rows> },
     /// The type of a list's values, with those it has of its own.
     ValueType { table: String, kind: Type, rows: Option<Rows> },
     /// The rows of its CSV file, from now on the model's.

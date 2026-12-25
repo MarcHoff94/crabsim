@@ -179,6 +179,7 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
         "mu_values" => Some(crate::attributes::mu_values_summary(value)),
         "own_attributes" => value.as_object().map(|declared| {
             let words = |(name, declared): (&String, &Value)| match declared.get("default") {
+                Some(Value::Array(rows)) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::tables::count_words(rows.len(), declared["type"] != "Table")),
                 Some(default) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::attributes::summary(default)),
                 None => format!("{name} {}", declared["type"].as_str().unwrap_or("?")),
             };

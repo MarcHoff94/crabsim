@@ -330,7 +330,8 @@ fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &s
             if opened.class_gives && of_class && *origin == Origin::Instance && restores(row, "Take its class's again. Cells that don't fit them would be a problem") {
                 asked.push(Ask::Restore { table: name.to_string(), attribute: if opened.is_list() { Attribute::ValueType } else { Attribute::Columns } });
             }
-            if of_class {
+            // An own attribute's columns are given where it is declared.
+            if of_class || (opened.is_own() && !opened.nested && *origin == Origin::Instance) {
                 let words = if opened.is_list() { "Change its type" } else { "Change columns" };
                 let can = locked.is_none() && !source.running;
                 let button = row.add_enabled(can, egui::Button::new(words).small().selected(view.changing.is_some())).on_disabled_hover_text(locked.unwrap_or(RESET_FIRST));
@@ -1248,22 +1249,25 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
         Ask::Step { redo } => step_history(ui, redo, 1, false),
         Ask::Edit { table, edit, run: Some((id, seen)) } => edit_in_run(ui, session, table, edit, (id, seen), wall),
         Ask::Edit { table, edit, run: None } => save_edit(ui, table, edit),
-        Ask::Make { table, made } => change(ui, table.clone(), move |_| Ok(Some(TableChange::Columns { table, columns: made.columns, rows: Some(made.rows) }))),
+        Ask::Make { table, made } => change(ui, table.clone(), move |_| Ok(Some(TableChange::Columns { table, from: vec![None; made.columns.columns.len()], columns: made.columns, rows: Some(made.rows) }))),
         Ask::TakeIn { table, file } => change(ui, table.clone(), move |_| Ok(Some(TableChange::TakeIn { table, file }))),
         Ask::Restore { table, attribute } => restore(ui, &table, attribute),
         Ask::Columns { table, columns, from, sure } => {
+            if let Some(view) = ui.tables.views.get_mut(&table) {
+                view.said = None;
+            }
             let of = table.clone();
             change(ui, table, move |workspace| {
                 let opened = Opened::read(workspace.latest(), &of).map_err(Refusal::Invalid)?;
                 // Rows in a file are read by the new columns' headings.
                 if opened.rows.is_empty() || opened.file.is_some() {
-                    return Ok(Some(TableChange::Columns { table: of, columns, rows: None }));
+                    return Ok(Some(TableChange::Columns { table: of, columns, from, rows: None }));
                 }
                 let carried = tables::carry(&opened.rows, &opened.columns, &columns, &from, &Names::new(workspace.latest()));
                 if carried.emptied > 0 && !sure {
                     return Err(Refusal::Invalid(format!("{EMPTIES}{}", carried.emptied)));
                 }
-                Ok(Some(TableChange::Columns { table: of, columns, rows: Some(carried.rows.into()) }))
+                Ok(Some(TableChange::Columns { table: of, columns, from, rows: Some(carried.rows.into()) }))
             });
         }
         Ask::ValueType { table, kind, sure } => {

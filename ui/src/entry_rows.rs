@@ -37,6 +37,11 @@ fn of_type(label: impl Into<String>, kind: &Type, offers: &Entries, value: Optio
     if offers.is_empty() { part } else { part.offering(offers) }
 }
 
+/// Whether the type called `name` holds more than one value.
+fn is_collection(name: &str) -> bool {
+    name == "Table" || name.starts_with("List<")
+}
+
 /// What an attribute of one's own is where nothing gives it a value, in words.
 pub fn nothing_given(kind: &Type, first_word: Option<&str>) -> String {
     match kind {
@@ -106,6 +111,13 @@ pub struct EntryRows {
     /// The model's object classes, each with its objects, which one of type Object can be of.
     object_classes: Arc<Vec<(String, Entries)>>,
     objects: Entries,
+    /// Whether an attribute of one's own can be a table or a list, which one of an MU can't.
+    collections: bool,
+    /// For each row, what a file declares of a table or list beside its name and type: its columns,
+    /// its rows and how they are treated, which its own window shows and changes.
+    declared: Vec<Option<Value>>,
+    /// The table whose window a click asked for.
+    pub opens: Option<String>,
 }
 
 /// What a type of an attribute of one's own is, in a few words beside it, where its name alone
@@ -118,6 +130,8 @@ pub fn type_says(name: &str) -> &'static str {
         "Share" => "a percentage",
         "String" => "any text",
         "Object" => "any object of the model",
+        "Table" => "rows and columns",
+        _ if is_collection(name) => "a list of values",
         _ => "",
     }
 }
@@ -126,13 +140,25 @@ impl EntryRows {
     /// The rows of a value as a model file writes it: none without one.
     pub fn from_value(of: Of, value: Option<&Value>, names: &Names) -> EntryRows {
         let attribute_names = names.known_attributes.iter().map(|field| Entry::new(field.name.clone(), field.kind.to_string())).collect();
-        let mut rows = EntryRows { of, rows: Vec::new(), classes: names.mu_classes.clone(), attributes: names.known_attributes.clone(), attribute_names: Arc::new(attribute_names), enums: names.enums.clone(), object_classes: names.object_classes.clone(), objects: names.instances.clone() };
+        let mut rows = EntryRows { of, rows: Vec::new(), classes: names.mu_classes.clone(), attributes: names.known_attributes.clone(), attribute_names: Arc::new(attribute_names), enums: names.enums.clone(), object_classes: names.object_classes.clone(), objects: names.instances.clone(), collections: names.built_in != BUILT_IN_MU_CLASS, declared: Vec::new(), opens: None };
         rows.rows = match value {
             Some(Value::Array(entries)) => entries.iter().map(|entry| rows.row(entry)).collect(),
             Some(Value::Object(declared)) if of == Of::OwnAttributes => declared.iter().map(|(name, declared)| rows.declared(name, declared)).collect(),
             _ => Vec::new(),
         };
+        rows.declared = match value {
+            Some(Value::Object(declared)) if of == Of::OwnAttributes => declared.values().map(|declared| is_collection(declared["type"].as_str().unwrap_or_default()).then(|| declared.clone())).collect(),
+            _ => vec![None; rows.rows.len()],
+        };
         rows
+    }
+
+    /// What the row at `place` declares, if it is a table or a list saved as it stands here: how
+    /// many rows it starts with, in words.
+    pub fn table(&self, place: usize) -> Option<String> {
+        let (row, declared) = (&self.rows[place], self.declared.get(place)?.as_ref()?);
+        let count = declared.get("default").and_then(Value::as_array).map_or(0, Vec::len);
+        (declared["type"] == row[1].text).then(|| crate::tables::count_words(count, row[1].text != "Table"))
     }
 
     fn row(&self, entry: &Value) -> Vec<Part> {
@@ -175,12 +201,14 @@ impl EntryRows {
         let enums = self.enums.iter().map(|(name, offers)| Entry::new(name.clone(), words(offers)));
         let of_classes = self.object_classes.iter().map(|(class, _)| Entry::new(Type::Object(Some(class.clone())).to_string(), "an object of this class"));
         // One of a few in a menu, or picked by typing where the model has many enums and classes.
-        let types = OWN_ATTRIBUTE_TYPES.into_iter().map(|name| Entry::new(name, type_says(name))).chain(enums).chain(of_classes);
+        let collections = ["Table", "List<String>", "List<Int>", "List<Float>", "List<Time>", "List<Object>"].into_iter().filter(|_| self.collections);
+        let types = OWN_ATTRIBUTE_TYPES.into_iter().chain(collections).map(|name| Entry::new(name, type_says(name))).chain(enums).chain(of_classes);
         let mut kind = Part::new("type", Type::Enum("type".into()), declared.get("type")).offering(&Arc::new(types.collect()));
         if kind.is_empty() {
             kind.text = "String".to_string();
         }
-        let default = self.default_field(&kind.text, declared.get("default"));
+        // A table's rows are its window's to show.
+        let default = if is_collection(&kind.text) { Part::new("", Type::Table, None) } else { self.default_field(&kind.text, declared.get("default")) };
         vec![Part::new("name", Type::String, Some(&json!(name))), kind, default]
     }
 
@@ -203,11 +231,12 @@ impl EntryRows {
         let Some(fields) = self.rows.get(row) else { return };
         let (place, fresh) = match self.of {
             Of::Unload => (2, self.compared(fields[1].text.trim(), None)),
+            Of::OwnAttributes if is_collection(&fields[1].text) => (2, Part::new("", Type::Table, None)),
             Of::OwnAttributes => (2, self.default_field(&fields[1].text, None)),
             _ => return,
         };
         let field = &mut self.rows[row][place];
-        if field.kind != fresh.kind || field.offers != fresh.offers {
+        if field.kind != fresh.kind || field.label != fresh.label || field.offers != fresh.offers {
             let typed = std::mem::replace(field, fresh).text;
             let kept = Part { text: typed, ..field.clone() };
             if kept.read().is_ok_and(|value| value.is_some_and(|value| kept.offers.is_empty() || kept.offers.iter().any(|entry| value == json!(entry.value)))) {
@@ -223,11 +252,13 @@ impl EntryRows {
             row[0].text.clear();
         }
         self.rows.push(row);
+        self.declared.push(None);
     }
 
     pub fn remove(&mut self, place: usize) {
         if place < self.rows.len() {
             self.rows.remove(place);
+            self.declared.remove(place);
         }
     }
 
@@ -235,13 +266,14 @@ impl EntryRows {
     pub fn swap_with_next(&mut self, place: usize) {
         if place + 1 < self.rows.len() {
             self.rows.swap(place, place + 1);
+            self.declared.swap(place, place + 1);
         }
     }
 
     /// Whether an entry was added and isn't whole yet, so nothing is wrong, only unfinished.
     pub fn unfinished(&self) -> bool {
         let one_of = |row: &[Part]| matches!(self.of, Of::Parts | Of::Unload) && row[0].is_empty() && row[1].is_empty();
-        self.rows.iter().any(|row| one_of(row) || row.iter().any(|field| field.is_empty() && field.empty.is_none()))
+        self.rows.iter().any(|row| one_of(row) || row.iter().any(|field| field.is_empty() && field.empty.is_none() && !field.label.is_empty()))
     }
 
     /// Takes the names offered from `fresh`, made for the same value.
@@ -255,8 +287,8 @@ impl EntryRows {
                 _ => {}
             }
         }
-        let rows = std::mem::take(&mut self.rows);
-        *self = EntryRows { rows, ..fresh };
+        let (rows, declared) = (std::mem::take(&mut self.rows), std::mem::take(&mut self.declared));
+        *self = EntryRows { rows, declared, ..fresh };
     }
 
     /// The value a model file writes, or what is wrong with the first entry that isn't whole.
@@ -267,7 +299,7 @@ impl EntryRows {
         for (place, row) in self.rows.iter().enumerate() {
             let wrong = |problem: String| format!("{} {}: {problem}", self.of.entry(), place + 1);
             let mut fields = Map::new();
-            for field in row {
+            for field in row.iter().filter(|field| !field.label.is_empty()) {
                 let value = match (self.of, field.label.as_str()) {
                     // A count is a number, or in words `mu.doors`, `up to 3` or `all`.
                     (Of::Parts | Of::Unload, "count") => field.read().map(|count| count.map(|count| count.as_str().and_then(|text| text.parse::<u64>().ok()).map_or(count.clone(), |n| json!(n)))),
@@ -295,7 +327,7 @@ impl EntryRows {
                     if declared.contains_key(&name) {
                         return Err(format!("two attributes are named `{name}`"));
                     }
-                    declared.insert(name, Value::Object(std::mem::take(&mut fields)));
+                    declared.insert(name, self.with_declared(place, std::mem::take(&mut fields)));
                     continue;
                 }
                 _ => {}
@@ -307,6 +339,19 @@ impl EntryRows {
             Of::OwnAttributes => Value::Object(declared),
             _ => Value::Array(list),
         })
+    }
+
+    /// The declaration of the row at `place` with what a table or list has beside its type, a table
+    /// become a list or a list of another type starting without rows.
+    fn with_declared(&self, place: usize, mut fields: Map<String, Value>) -> Value {
+        if is_collection(&self.rows[place][1].text)
+            && let Some(Value::Object(was)) = self.declared.get(place).and_then(Option::as_ref)
+        {
+            let same = was.get("type") == fields.get("type");
+            let stays = |key: &str| same || matches!(key, "reset_to_default" | "row_limit");
+            fields.extend(was.iter().filter(|(key, _)| *key != "type" && stays(key)).map(|(key, value)| (key.clone(), value.clone())));
+        }
+        Value::Object(fields)
     }
 
     /// What is typed into every field.

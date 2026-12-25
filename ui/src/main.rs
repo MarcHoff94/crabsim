@@ -8848,6 +8848,13 @@ fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
                 entries.follow(place);
                 commit = true;
             }
+            if let Some(words) = entries.table(place) {
+                ui.indent((key, "table", place), |table| {
+                    if table.link(words).on_hover_text("Open it in a window, where its columns and rows are changed").clicked() {
+                        entries.opens = Some(entries.rows[place][0].text.trim().to_string());
+                    }
+                });
+            }
         }
     }
     match action {
@@ -9368,6 +9375,9 @@ fn attributes_section(
                     }
                 } else {
                     commit = ui.scope(|fields| form_fields(fields, form, limits, &key)).inner;
+                }
+                if let Some(table) = form.entries.as_mut().and_then(|entries| entries.opens.take()) {
+                    asked = Some((AttributeChange::OpenTable(table), false));
                 }
                 form.look(view.value.as_ref());
                 let applying = ui.cursor().top();

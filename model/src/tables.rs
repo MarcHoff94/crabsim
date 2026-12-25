@@ -320,8 +320,19 @@ fn read_csv(contents: &[u8], columns: &Columns, list: bool) -> FileRows {
         }
         columns.columns.iter().map(place).collect()
     };
-    let (mut rows, mut its_lines, mut wrong) = (Vec::with_capacity(csv.rows.len()), Vec::with_capacity(csv.rows.len()), 0);
+    // A cell no column has is told of, never left out: `47,5` is two cells where commas part them.
+    let headed: Vec<bool> = if list { vec![true] } else { csv.rows[0].1.iter().map(|heading| !heading.trim().is_empty()).collect() };
+    let stray = |given: &[String]| given.iter().enumerate().position(|(place, cell)| !cell.trim().is_empty() && !headed.get(place).copied().unwrap_or(false)).map(|place| given[place].trim().to_string());
+    let (mut rows, mut its_lines, mut wrong, mut strays) = (Vec::with_capacity(csv.rows.len()), Vec::with_capacity(csv.rows.len()), 0, 0);
     for (line, given) in lines {
+        if let Some(cell) = stray(given) {
+            strays += 1;
+            if strays <= MOST_TOLD {
+                let beside = if list { "a list has one value a line" } else { "no heading stands above it" };
+                let comma = if csv.decimal_comma { "" } else { ", and a number is written with a decimal point, such as `47.5`" };
+                problems.push(format!(", line {line}: `{cell}` belongs to no column: {beside}{comma}"));
+            }
+        }
         let mut cells = columns.columns.iter().zip(&places).map(|(column, place)| {
             let text = place.and_then(|place| given.get(place)).map_or("", String::as_str);
             from_text(text, &column.kind, csv.decimal_comma).unwrap_or_else(|()| {
@@ -338,6 +349,9 @@ fn read_csv(contents: &[u8], columns: &Columns, list: bool) -> FileRows {
     }
     if wrong > MOST_TOLD {
         problems.push(format!(": {} more cells aren't of their columns' types", wrong - MOST_TOLD));
+    }
+    if strays > MOST_TOLD {
+        problems.push(format!(": {} more lines have cells that belong to no column", strays - MOST_TOLD));
     }
     FileRows { rows: rows.into(), problems, contents: None, lines: its_lines }
 }
@@ -836,6 +850,9 @@ impl OpenTable {
             return place;
         }
         columns.iter().position(|column| column.heading.text() == wanted.trim()).ok_or_else(|| {
+            if columns.is_empty() {
+                return format!("there is no column `{wanted}`: it has no columns yet");
+            }
             let headings = || columns.iter().map(|column| column.heading.text());
             let listed = headings().take(MOST_TOLD).map(|heading| format!("`{heading}`")).collect::<Vec<_>>().join(", ");
             let more = if columns.len() > MOST_TOLD { ", …" } else { "" };
@@ -857,11 +874,11 @@ impl OpenTable {
         // A number may come as text, and an entry that is a text as a number.
         let as_text = crate::coerce(&OwnValue::Text(written.clone()), &column.kind);
         let as_json = || crate::coerce(&crate::types::own_value(&serde_json::from_str(&written).ok()?)?, &column.kind);
+        let entry = |row: &Option<OwnValue>| match row {
+            Some(OwnValue::List(cells)) => cells.get(index)?.as_ref().map(entry_key),
+            _ => None,
+        };
         let entries = self.entries.get_or_init(|| {
-            let entry = |row: &Option<OwnValue>| match row {
-                Some(OwnValue::List(cells)) => cells.get(index)?.as_ref().map(entry_key),
-                _ => None,
-            };
             let mut entries = HashMap::with_capacity(self.rows.len());
             for (place, key) in self.rows.iter().enumerate().filter_map(|(place, row)| Some((place, entry(row)?))) {
                 entries.entry(key).or_insert(place);
@@ -871,8 +888,10 @@ impl OpenTable {
         if let Some(found) = as_text.or_else(as_json).and_then(|entry| entries.get(&entry_key(&entry))) {
             return Ok(*found);
         }
+        // In the rows' order, so that of two as close the first is always the one named.
+        let written_in_order: Vec<String> = self.rows.iter().filter_map(entry).collect();
         let place = written.parse::<usize>().ok().filter(|place| (1..=self.rows.len()).contains(place)).map(|place| format!(", and the row at place {place} is `#{place}`")).unwrap_or_default();
-        Err(format!("no row has `{written}` in the row index `{}`{}{place}", column.heading.text(), crate::suggest::did_you_mean(&written, entries.keys().map(String::as_str))))
+        Err(format!("no row has `{written}` in the row index `{}`{}{place}", column.heading.text(), crate::suggest::did_you_mean(&written, written_in_order.iter().map(String::as_str))))
     }
 
     /// The value of a cell, none for an empty one.
@@ -958,8 +977,17 @@ impl Model {
             (Some(built_in), _) => format!("`{name}` is of class {built_in}, not a table or a list"),
             (None, Some(kind)) => format!("`{name}` is of type {kind}, not a table or a list"),
             (None, None) => {
-                let tables = || self.instances.iter().filter(|instance| self.is_table_class(&instance.class)).map(|instance| instance.name.as_str());
-                format!("there is no table or list `{name}`{}: name one of the model's, one in an attribute as `<object>.<attribute>`, or one in a cell as `<table>[<column>, <row>]`", crate::suggest::did_you_mean(name, tables()))
+                let objects = self.instances.iter().filter(|instance| self.is_table_class(&instance.class)).map(|instance| instance.name.clone());
+                let classes = self.classes.iter().filter(|class| self.is_table_class(&class.name)).map(|class| class.name.clone());
+                // Those in the attributes of the object or class before a dot.
+                let owned = name.match_indices('.').flat_map(|(at, _)| {
+                    let owner = &name[..at];
+                    let resolved = place(owner).and_then(|index| self.resolve(index)).or_else(|| self.resolve_class(owner));
+                    let own = resolved.map(|resolved| resolved.own).unwrap_or_default();
+                    own.into_iter().filter(|own| matches!(own.kind, Type::Table | Type::List(_))).map(move |own| format!("{owner}.{}", own.name)).collect::<Vec<_>>()
+                });
+                let tables: Vec<String> = objects.chain(classes).chain(owned).collect();
+                format!("there is no table or list `{name}`{}: name one of the model's, one in an attribute as `<object>.<attribute>`, or one in a cell as `<table>[<column>, <row>]`", crate::suggest::did_you_mean(name, tables.iter().map(String::as_str)))
             }
         })
     }

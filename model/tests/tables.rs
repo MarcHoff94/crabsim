@@ -511,6 +511,16 @@ fn rows_are_read_from_a_csv_file_by_their_headings() {
     let words = decided(&folder.load(&file).unwrap(), 400).0;
     assert_eq!(words.iter().find(|words| words.object == "Weld 1" && words.class == "Door").map(time_of).unwrap(), "00:00:47.500");
 
+    // With commas between the cells it is two of them, told of rather than cut off, in a List's too.
+    folder.write("times.csv", "Part,Weld 1,Weld 2\nFrame,45s,47,5\nDoor,30s,35s\n");
+    let found = folder.load(&file).unwrap_err();
+    assert!(found.len() == 1 && found[0].contains("line 2: `5` belongs to no column") && found[0].contains("47.5"), "{found:?}");
+    folder.write("pauses.csv", "47,5\n50\n");
+    let mut listed = welding();
+    listed["instances"].as_array_mut().unwrap().push(json!({ "name": "Rests", "class": "List", "attributes": { "value_type": "Time", "rows": { "file": "pauses.csv" } } }));
+    let found = folder.load(&listed).unwrap_err();
+    assert!(found.len() == 1 && found[0].contains("line 1: `5` belongs to no column: a list has one value a line"), "{found:?}");
+
     let wrong = |text: &str| {
         folder.write("times.csv", text);
         folder.load(&file).unwrap_err()
@@ -628,7 +638,7 @@ fn a_table_is_found_by_its_name_and_its_cells_by_heading_entry_or_place() {
     assert_eq!(model.open_table("Welder.times").unwrap().rows.len(), 2);
     let list = model.open_table("Limits").unwrap();
     assert!(list.is_list() && list.row(&json!("#2")) == Ok(1) && list.row(&json!("11s")).unwrap_err().contains("by place"));
-    for (name, why) in [("Weld 1", "`Weld 1` is of class Station"), ("Weld 2.shift", "is of type Int"), ("Cycle time", "did you mean `Cycle times`"), ("Limits[a, #1]", "by place alone")] {
+    for (name, why) in [("Weld 1", "`Weld 1` is of class Station"), ("Weld 2.shift", "is of type Int"), ("Cycle time", "did you mean `Cycle times`"), ("Weld 2.tims", "did you mean `Weld 2.times`"), ("Cycle times[Weld 3, Frame]", "did you mean `Weld 1`"), ("Cycle times[Weld 1, Dor]", "did you mean `Door`"), ("Limits[a, #1]", "by place alone")] {
         let said = model.open_table(name).unwrap_err();
         assert!(said.contains(why), "{name}: {said}");
     }

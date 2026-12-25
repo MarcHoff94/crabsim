@@ -214,10 +214,17 @@ pub(crate) fn removal_worded(table: &str, rows: &[Value]) -> String {
     format!("remove from {table} the row{} {}{more}", if rows.len() == 1 { "" } else { "s" }, named.join(", "))
 }
 
+/// The most cells that can't be set a refusal names, each looked for among all the rows.
+const WRONG_MOST: usize = 20;
+
 /// Puts `cells` into `rows`, the rows of `table` as its file writes them.
 pub(crate) fn set_cells(table: &OpenTable, rows: &mut [Value], cells: &[CellInput]) -> Result<(), String> {
     let mut wrong = Vec::new();
     for cell in cells {
+        if wrong.len() == WRONG_MOST {
+            wrong.push("the cells after these weren't looked at".to_string());
+            break;
+        }
         let place = match (&cell.column, table.is_list()) {
             (Some(column), false) => table.column(column).map(Some),
             (None, true) => Ok(None),

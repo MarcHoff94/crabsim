@@ -46,6 +46,8 @@ pub struct Opened {
     pub rows_from: Origin,
     /// Where its columns, or the type of a list's values, are given: none for a table in a cell.
     pub columns_from: Option<Origin>,
+    /// Whether a class of the user's own stands above it, which Restore goes back to.
+    pub class_gives: bool,
     /// Whether Reset takes back what code did to its rows.
     pub reset_to_default: bool,
 }
@@ -72,6 +74,8 @@ impl Opened {
                 }
             }
         }
+        let above = if table.instance { place().map(|index| model.instances[index].class.as_str()) } else { model.class(&table.owner).map(|class| class.parent.as_str()) };
+        let class_gives = own || above.is_some_and(|class| model.class(class).is_some());
         // What a class sets itself is set here, as on an instance.
         let here = |origin: Origin| if origin == Origin::Class(table.owner.clone()) && !table.instance { Origin::Instance } else { origin };
         Ok(Opened {
@@ -79,6 +83,7 @@ impl Opened {
             nested,
             rows_from: here(table.origin.clone()),
             columns_from: columns_from.filter(|_| !nested).map(here),
+            class_gives,
             reset_to_default,
             file_problems,
             owner: table.owner,
@@ -1067,9 +1072,7 @@ fn converted(value: &OwnValue, before: &TableColumn, after: &TableColumn, names:
             (Some(OwnValue::List(carried.rows.into())), carried.emptied)
         }
         (OwnValue::List(values), Type::List(from), Type::List(to)) => {
-            let mut emptied = 0;
-            let values = values.iter().map(|value| value.as_ref().and_then(|value| as_type(value, from, to, names).or_else(|| { emptied += 1; None })));
-            let values: Arc<[Row]> = values.collect();
+            let (values, emptied) = values_as(values, from, to, names);
             (Some(OwnValue::List(values)), emptied)
         }
         (OwnValue::List(rows), ..) => (None, usize::from(!rows.is_empty())),
@@ -1078,6 +1081,19 @@ fn converted(value: &OwnValue, before: &TableColumn, after: &TableColumn, names:
             None => (None, 1),
         },
     }
+}
+
+/// A list's values as ones of another type, and how many can't be, now empty.
+pub fn values_as(rows: &[Row], from: &Type, to: &Type, names: &Names) -> (Rows, usize) {
+    let mut emptied = 0;
+    let values = rows.iter().map(|value| {
+        let value = value.as_ref()?;
+        let read = as_type(value, from, to, names);
+        emptied += usize::from(read.is_none());
+        read
+    });
+    let values: Rows = values.collect();
+    (values, emptied)
 }
 
 fn as_type(value: &OwnValue, from: &Type, to: &Type, names: &Names) -> Option<OwnValue> {

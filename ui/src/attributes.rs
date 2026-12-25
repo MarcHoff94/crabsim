@@ -920,6 +920,15 @@ pub struct ProfileForm {
 }
 
 impl Form {
+    /// Whether it is a table or list of the user's own, changed in its window: a list if so.
+    pub fn table(&self) -> Option<bool> {
+        match self.parts.first()?.kind {
+            Type::Table => Some(false),
+            Type::List(_) => Some(true),
+            _ => None,
+        }
+    }
+
     /// Adds a failure profile, 95 % available with a constant repair of a minute, named so no
     /// other has its name, with a stream after every other's.
     pub fn add_profile(&mut self) {

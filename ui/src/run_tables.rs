@@ -19,9 +19,9 @@ pub struct Run<'r> {
     pub state: &'r RunState,
 }
 
-impl Run<'_> {
+impl<'r> Run<'r> {
     /// The run's table by its id.
-    pub fn table(&self, id: TableId) -> Option<&TableRows> {
+    pub fn table(&self, id: TableId) -> Option<&'r TableRows> {
         self.state.tables.get(id as usize)
     }
 

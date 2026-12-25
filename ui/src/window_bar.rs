@@ -26,6 +26,9 @@ pub enum BarWindow {
     McpServer(u64),
     /// The one finding a layout's hall in a drawing (spec issue 416, L11).
     FindHall,
+    /// The window of a table that is an attribute of the user's own or lies in a cell of another, by
+    /// the number `TableViews` gave it (spec issue 403, T12).
+    Table(u64),
 }
 
 /// An open window as the bar shows it.

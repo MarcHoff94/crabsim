@@ -2604,11 +2604,14 @@ impl Workspace {
             }
             TableChange::Columns { table, columns, rows, .. } => {
                 let opened = open(self, table)?;
-                let index = columns.row_index.as_deref().map_or(Value::Null, |index| json!(index));
+                // The first column finds rows unless it is said otherwise, as here it may be by a class.
+                let first = columns.columns.first().map(|column| column.heading.text());
+                let index = columns.row_index.as_deref().or(first.filter(|_| opened.columns.row_index.is_some()));
                 if opened.is_own() || opened.nested {
                     return Err(Refusal::Invalid("its columns are given where it is declared, on its class".into()));
                 }
-                let mut set = vec![("columns", crate::tables::columns_json(&columns.columns)), ("row_index", index)];
+                let mut set = vec![("columns", crate::tables::columns_json(&columns.columns))];
+                set.extend(index.map(|index| ("row_index", json!(index))));
                 set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
                 return self.set_on_owner(&opened, set, take_over).map(|()| 0);
             }

@@ -18,12 +18,14 @@ use std::collections::HashMap;
 pub enum AttributeChange {
     Set(String, serde_json::Value),
     Restore(String),
+    /// No change: opens the table or list that an attribute of the user's own is, in its window.
+    OpenTable(String),
 }
 
 impl AttributeChange {
     pub fn attribute(&self) -> &str {
         match self {
-            AttributeChange::Set(attribute, _) | AttributeChange::Restore(attribute) => attribute,
+            AttributeChange::Set(attribute, _) | AttributeChange::Restore(attribute) | AttributeChange::OpenTable(attribute) => attribute,
         }
     }
 }

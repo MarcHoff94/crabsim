@@ -2103,6 +2103,12 @@ impl ViewState {
         self.commanded(wall);
     }
 
+    /// A table was changed by hand, so its rows are asked for again.
+    pub fn table_changed(&mut self, wall: Duration) {
+        self.details_stale = true;
+        self.commanded(wall);
+    }
+
     /// Every intervention still in the run, oldest first.
     pub fn marks(&self) -> &[Mark] {
         self.marks.all()

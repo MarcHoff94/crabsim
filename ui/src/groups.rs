@@ -103,6 +103,10 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
     }
 }
 
+/// What the window of a Table or List shows as its grid and its columns' form rather than among its
+/// attributes.
+pub const IN_THE_GRID: [&str; 4] = ["columns", "value_type", "row_index", "rows"];
+
 /// Whether crabsim has the attribute, rather than a class of the model declaring it.
 pub fn is_built_in(attribute: &str) -> bool {
     Attribute::ALL.iter().any(|known| known.name() == attribute)
@@ -113,7 +117,7 @@ pub fn is_built_in(attribute: &str) -> bool {
 pub fn grouped<'a>(attributes: &'a [AttributeView], built_in: &str) -> Vec<(Group, Vec<&'a AttributeView>)> {
     Group::ALL
         .iter()
-        .map(|&group| (group, attributes.iter().filter(|view| group_of(&view.attribute, built_in) == group).collect::<Vec<_>>()))
+        .map(|&group| (group, attributes.iter().filter(|view| group_of(&view.attribute, built_in) == group && !(crabsim_model::is_table(built_in) && IN_THE_GRID.contains(&view.attribute.as_str()))).collect::<Vec<_>>()))
         .filter(|(group, views)| !views.is_empty() || *group == Group::Own)
         .collect()
 }

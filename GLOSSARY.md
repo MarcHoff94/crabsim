@@ -408,6 +408,14 @@ _Avoid_: Array, queue
 The column of a table whose entries find its rows, the first unless another is chosen, each entry in it only once. With the columns' headings it finds a cell without searching: `Cycle times[this, mu.class]`, column first. A place by number is written with `#`.
 _Avoid_: Key, primary key
 
+**Condition** (on rows):
+What a search in a table compares each row with, such as `Status = open and Due < 8:00`. It may name any column, unlike a lookup, which reads one cell by index, and it costs more the longer the table is (ADR 0047).
+_Avoid_: Filter, query
+
+**CSV file** (of a table):
+A file in the models folder whose rows are read into a table, or written from it, only when the user, an agent or code asks for it. The rows always lie in the model, and the table remembers the file's name. A run keeps the content its code read until Reset (ADR 0047).
+_Avoid_: Linked file, data source
+
 **Order list**:
 A table a Source works off: which MU class, how many and from when, in the order of its rows.
 _Avoid_: Delivery table, schedule

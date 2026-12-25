@@ -51,7 +51,7 @@ What we knew before deciding:
 
 - **A run may change the model it ran,** which the user switches on per table. The same model and seed still give the same result, but after such a run the model is another one: its scenarios need checking again, and the next run begins with other data.
 - **Runs outside the window write nothing back.** Headless runs, experiments and scenarios begin with the tables the model has, the permanent changes included. Their observations run side by side, so none of them could be the one that counts.
-- **More functions for tables and lists,** such as finding a value in the cells, get a design round of their own once the first version is built.
+- **More functions for tables and lists,** such as finding a value in the cells, were left for a design round of their own once the first version was built: ADR 0047.
 - **Not everything on the canvas handles MUs any more.** A table has no connections, no MUs and no statistics, so what walks over all objects has to leave it out.
 - **The model file becomes format version 5.** Older ones are read and converted.
 - **The code interface gains an addition:** a function declares what it gives back. Modules built before still run.

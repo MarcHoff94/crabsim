@@ -421,6 +421,8 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Ideas
 
+- **An index on further columns of a table** (ADR 0047, spec issue 447, 2026-12-25): a value in any marked column would be found in about 4 ns, as in the row index, rather than by a search of 0.15 µs for 1,000 rows and about 10 µs for 100,000. The cost: every change of a row keeps each index up to date, and deleting a row moves the places of those after it in every index. Entries may repeat there, so it can't be the row index's array as it is. Left at the owner's agreement until a real model searches long tables for each MU.
+
 - **Bounds of a line in one pass:** where nothing upstream of an object splits its MUs between successors, the maximum flow into it is the least of the paces on the way, plus what is held, which one pass in flow order gives for every object at once. It would take `every` over a long line from about 1.1 s for 3,000 Stations to a few milliseconds (spec issue 162, PR 4). Worth it if a real model is that large and the status or validation feels slow.
 
 - **Pooling or copy-on-write memory for code's instances,** asked to be explored by the owner on 2026-11-27.

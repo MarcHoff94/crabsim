@@ -654,22 +654,19 @@ pub fn copy(rows: &[Row], columns: &Columns, selection: Selection) -> String {
 pub fn cells_of(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let (mut row, mut cell) = (Vec::new(), String::new());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
         match c {
             '"' if cell.is_empty() => {
                 // One that nothing closes is a character like any other.
-                let rest: String = chars.clone().collect();
-                let Some(inside) = quoted(&rest) else {
+                let Some((inside, end)) = quoted(&text[at + 1..]) else {
                     cell.push('"');
                     continue;
                 };
-                cell = inside.0;
-                for _ in 0..inside.1 {
-                    chars.next();
-                }
+                cell = inside;
+                while chars.next_if(|(next, _)| *next < at + 1 + end).is_some() {}
             }
-            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' if chars.peek().is_some_and(|(_, next)| *next == '\n') => {}
             '\n' | '\r' => {
                 row.push(std::mem::take(&mut cell));
                 rows.push(std::mem::take(&mut row));
@@ -688,11 +685,11 @@ pub fn cells_of(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-/// What stands in quotes at the start of `rest`, the first quote gone, and how many characters it
-/// and its last quote take.
+/// What stands in quotes at the start of `rest`, the first quote gone, and how many bytes it and its
+/// last quote take.
 fn quoted(rest: &str) -> Option<(String, usize)> {
     let mut inside = String::new();
-    let mut chars = rest.chars().enumerate().peekable();
+    let mut chars = rest.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         if c != '"' {
             inside.push(c);

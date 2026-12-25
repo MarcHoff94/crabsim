@@ -16,6 +16,8 @@ const OFFERED_HEIGHT: f32 = 160.0;
 #[derive(Default)]
 pub struct CsvAsk {
     asked: Option<CsvForm>,
+    /// Whether its field is still to be given the keyboard.
+    begins: bool,
     /// Whether the file is being read or written.
     working: bool,
     for_run: Option<(String, Rows)>,
@@ -30,7 +32,7 @@ impl CsvAsk {
 /// Asks for a file to read into `table`, or with `writes` to write it to.
 pub fn ask(ui: &mut Ui, table: &str, writes: bool) {
     let Ok(opened) = Opened::read(ui.workspace.latest(), table) else { return };
-    ui.csv = CsvAsk { asked: Some(CsvForm::new(&ui.workspace, table, &opened, writes)), ..CsvAsk::default() };
+    ui.csv = CsvAsk { asked: Some(CsvForm::new(&ui.workspace, table, &opened, writes)), begins: true, ..CsvAsk::default() };
 }
 
 /// Reads `file` into `table`: into the model, and into the run that goes on.
@@ -54,6 +56,7 @@ pub fn read(ui: &mut Ui, table: String, file: String) {
                 if let TableChange::Read { rows, columns: None, .. } = read.change
                     && !ui.view.reloads_now()
                 {
+                    ui.workspace.given_to_run(&table);
                     ui.csv.for_run = Some((table, rows));
                 }
             }
@@ -146,6 +149,9 @@ pub fn csv_dialog(ctx: &egui::Context, ui: &mut Ui, session: &Session, wall: Dur
             });
         }
         let field = modal.add(egui::TextEdit::singleline(&mut form.file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).hint_text("a name in the models folder, or a full path"));
+        if std::mem::take(&mut ui.csv.begins) {
+            field.request_focus();
+        }
         let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
         form.look(&ui.workspace);
         if form.writes {

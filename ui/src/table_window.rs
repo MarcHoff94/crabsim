@@ -341,9 +341,9 @@ fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &s
             }
         });
     }
-    // One in a cell has its rows with the cell.
-    if !opened.nested {
-        ui.horizontal_wrapped(|row| {
+    ui.horizontal_wrapped(|row| {
+        // One in a cell has its rows with the cell.
+        if !opened.nested {
             if opened.rows_from == Origin::BuiltIn && opened.rows.is_empty() {
                 row.label("No rows yet");
             } else {
@@ -352,8 +352,9 @@ fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &s
             if opened.class_gives && opened.rows_from == Origin::Instance && restores(row, "Take its class's rows again. Undo brings back these") {
                 asked.push(Ask::Restore { table: name.to_string(), attribute: Attribute::Rows });
             }
-        });
-    }
+        }
+        csv_buttons(row, name, opened, locked, source.running, asked);
+    });
     if let Some(why) = locked {
         ui.label(egui::RichText::new(why).weak());
     }
@@ -528,7 +529,6 @@ fn no_columns(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, w
         ui.vertical_centered(|ui| ui.label(egui::RichText::new(words).weak()));
         ui.add_space(18.0);
     });
-    ui.horizontal(|row| csv_buttons(row, what, asked));
     let id = ui.make_persistent_id(("table grid", what.name));
     let zone = ui.interact(shown.response.rect, id, egui::Sense::click());
     if zone.clicked() || takes_keyboard(ui, view) {
@@ -559,7 +559,7 @@ fn no_columns(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, w
 /// The buttons over a grid: how many rows it has, and rows put in and taken out.
 fn toolbar(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, asked: &mut Vec<Ask>) {
     let (rows, list) = (what.shown.count(), what.opened.is_list());
-    ui.horizontal_wrapped(|row| {
+    ui.horizontal(|row| {
         row.label(egui::RichText::new(count_words(rows, list)).weak());
         let chosen = view.selection.map(|selection| *selection.rows().start()..(*selection.rows().end() + 1).min(rows)).filter(|chosen| !chosen.is_empty());
         let many = chosen.as_ref().map_or(1, std::iter::ExactSizeIterator::len);
@@ -577,30 +577,30 @@ fn toolbar(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, asked: &mut Ve
         if what.in_run.is_some() {
             row.label(egui::RichText::new("As the run has it now").weak()).on_hover_text("What you change stays after Reset. What code changed goes, unless the table keeps it");
         }
-        csv_buttons(row, what, asked);
     });
 }
 
 /// The buttons that read a CSV file into a table and write one of it. crabsim does neither on its own.
-fn csv_buttons(row: &mut egui::Ui, what: &Drawn, asked: &mut Vec<Ask>) {
-    let (bare, no_csv) = (what.opened.columns.columns.is_empty(), no_csv(what.opened));
-    let why = no_csv.or(what.locked).or((bare && what.source.running).then_some(RESET_FIRST));
+fn csv_buttons(row: &mut egui::Ui, name: &str, opened: &Opened, locked: Locked, running: bool, asked: &mut Vec<Ask>) {
+    let (bare, no_csv) = (opened.columns.columns.is_empty(), no_csv(opened));
+    let why = no_csv.or(locked).or((bare && running).then_some(RESET_FIRST));
     let mut button = |words: &str, hint: &str, why: Option<&str>| {
         let button = row.add_enabled(why.is_none(), egui::Button::new(words).small());
         button.on_hover_text(hint).on_disabled_hover_text(why.unwrap_or_default()).clicked()
     };
-    let table = || what.name.to_string();
-    if let Some(file) = &what.opened.file {
+    let table = || name.to_string();
+    if let Some(file) = &opened.file {
         let short = file.rsplit(['/', '\\']).next().unwrap_or(file);
         if button(&format!("Read {short}"), &format!("Reads {file} again, whose rows take the place of these. Undo brings these back"), why) {
             asked.push(Ask::ReadAgain { table: table(), file: file.clone() });
         }
     }
-    let words = if what.opened.file.is_some() { "Read another\u{2026}" } else { "Read a CSV file\u{2026}" };
+    let words = if opened.file.is_some() { "Read another\u{2026}" } else { "Read a CSV file\u{2026}" };
     if button(words, "Its rows take the place of these. Undo brings these back", why) {
         asked.push(Ask::Csv { table: table(), writes: false });
     }
-    if !bare && button("Write a CSV file\u{2026}", "The rows as they are here, for Excel or another program", no_csv) {
+    let words = if opened.file.is_some() { "Write\u{2026}" } else { "Write a CSV file\u{2026}" };
+    if !bare && button(words, "A CSV file of the rows as they are here, for Excel or another program", no_csv) {
         asked.push(Ask::Csv { table: table(), writes: true });
     }
 }
@@ -1417,7 +1417,7 @@ fn edit_in_run(ui: &mut Ui, session: &Session, table: String, edit: Edit, (id, s
     }
     let change = TableChange::Rows { table: table.clone(), edits: vec![edit], by_entry: Some(seen) };
     let work = move |workspace: &mut Workspace| workspace.change_table(&change, false).map_err(|refusal| Box::new((refusal, change)));
-    save_change(ui, &format!("Changing {table}"), false, work, move |ui, done| match done.map_err(|refused| *refused) {
+    save_change(ui, &format!("Changing {table}"), false, work, move |ui, done| match done.map_err(|refused| *refused).inspect(|_| ui.workspace.given_to_run(&table)) {
         Ok(0) => ui.history = None,
         Ok(_) if keeps => ui.tables.say(&table, "Reset saves this to the model, with what code changed: the table keeps its changes".to_string(), false),
         Ok(missing) => ui.tables.say(&table, format!("Changed for this run only: the model has no such {}, which code made", if missing == 1 { "row" } else { "rows" }), false),

@@ -39,7 +39,7 @@ use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
 use crabsim_model::tables::{rows_json, Columns};
 use crabsim_model::{own_name, Attribute, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -363,6 +363,9 @@ pub struct Workspace {
     code_read: Option<(u64, std::time::Instant)>,
     /// The lines the last rename couldn't be carried into, until the window says so.
     not_renamed: Vec<String>,
+    /// Rows changed by hand during a run, which has them too: by object and attribute, as the model
+    /// was given them.
+    given_to_run: HashMap<(String, String), crate::tables::Rows>,
     /// The names its decisions are worded with (ADR 0030's decision record), worked out the first
     /// time an MU's decisions are shown.
     decision_names: std::sync::OnceLock<crabsim_model::DecisionNames>,
@@ -526,6 +529,7 @@ impl Workspace {
             flaws: None,
             code_read: None,
             not_renamed: Vec::new(),
+            given_to_run: HashMap::new(),
             decision_names: std::sync::OnceLock::new(),
             attribute_table: std::sync::OnceLock::new(),
             opened: None,
@@ -663,6 +667,7 @@ impl Workspace {
     }
 
     fn use_loaded(&mut self, loaded: Loaded) {
+        self.given_to_run.clear();
         // The scenario played goes on being played as the model has it now, and one that is gone
         // leaves the model as it is.
         let playing = self.playing.as_ref().and_then(|playing| known_as(&playing.name, &self.model, &loaded.model));
@@ -1251,8 +1256,37 @@ impl Workspace {
         let Some(loaded) = &self.pending else { return false };
         let new = &loaded.model;
         let Model { schema: _, description: _, layout: _, enums, classes, folders: _, instances, connections, hooks, libraries, expectations: _, requests: _, scenarios, linked, version_choices, meetings } = &self.model;
-        (enums, classes, instances, connections, hooks, scenarios) != (&new.enums, &new.classes, &new.instances, &new.connections, &new.hooks, &new.scenarios)
+        let same_instances = instances.len() == new.instances.len() && instances.iter().zip(&new.instances).all(|(before, after)| before == after || self.runs_alike(before, after));
+        !same_instances
+            || (enums, classes, connections, hooks, scenarios) != (&new.enums, &new.classes, &new.connections, &new.hooks, &new.scenarios)
             || (libraries, linked, version_choices, meetings) != (&new.libraries, &new.linked, &new.version_choices, &new.meetings)
+    }
+
+    /// Whether an object that changed is the same to the run: rows changed by hand are in both, and
+    /// which CSV file a table remembers is nothing to a run.
+    fn runs_alike(&self, before: &crabsim_model::Instance, after: &crabsim_model::Instance) -> bool {
+        let (mut before, mut after) = (before.clone(), after.clone());
+        for ((_, attribute), given) in self.given_to_run.iter().filter(|((object, _), _)| *object == after.name) {
+            if attribute == crabsim_model::Attribute::Rows.name() {
+                if after.attributes.rows.as_ref() == Some(given) {
+                    (before.attributes.rows, after.attributes.rows) = (None, None);
+                }
+            } else if after.attributes.own_values.iter().any(|(name, value)| name == attribute && matches!(value, OwnValue::List(rows) if rows == given)) {
+                before.attributes.own_values.retain(|(name, _)| name != attribute);
+                after.attributes.own_values.retain(|(name, _)| name != attribute);
+            }
+        }
+        (before.attributes.csv_file, after.attributes.csv_file) = (None, None);
+        before == after
+    }
+
+    /// Notes that the run that goes on has the rows the model has of `table` now, both changed by
+    /// hand.
+    pub fn given_to_run(&mut self, table: &str) {
+        let Ok(open) = self.latest().open_table(table) else { return };
+        if open.instance {
+            self.given_to_run.insert((open.owner, open.attribute), open.whole);
+        }
     }
 
     /// Uses the changed model: `description` and `session` give it from now on. Gives the

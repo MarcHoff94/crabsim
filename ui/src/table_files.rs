@@ -14,8 +14,8 @@ const PROBLEMS_NAMED: usize = 5;
 
 /// What parts a file's cells, as the window offers it.
 pub const SEPARATORS: [(char, &str, &str); 2] = [
-    (',', "Commas", "times.csv as crabsim and most programs write it"),
-    (';', "Semicolons", "With decimal commas, as a German Excel opens it"),
+    (',', "Commas", "As crabsim and most programs write it"),
+    (';', "Semicolons, for a German Excel", "Numbers get a decimal comma: 47,5"),
 ];
 
 /// What the user is asked about a file: which one, and how it is written.

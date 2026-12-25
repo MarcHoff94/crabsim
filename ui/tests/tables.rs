@@ -624,6 +624,13 @@ fn a_change_by_hand_in_a_run_goes_to_the_same_row_of_the_model() {
     assert_eq!(grid_in(&workspace, &watched, "Orders"), ["2 | 6 | b", "3 | 70 | c", "4 | 71 | new"]);
     assert_eq!(missing, [0, 1], "the model has no order 4, which code made");
     workspace.check();
+    // The run has it too, so there is nothing that only Reset would bring.
+    assert!(workspace.pending_runs_differently());
+    workspace.given_to_run("Orders");
+    assert!(!workspace.pending_runs_differently());
+    workspace.remember_csv("Orders", "orders.csv").unwrap();
+    workspace.check();
+    assert!(!workspace.pending_runs_differently(), "nor is the file it remembers");
     workspace.apply_pending();
     assert_eq!(grid(&workspace, "Orders"), ["1 | 5 | a", "2 | 6 | b", "3 | 70 | c"]);
 }

@@ -43,6 +43,7 @@ mod folder;
 mod graph;
 mod history;
 mod jobs;
+mod layout_rules;
 mod layouts;
 mod libraries;
 mod mcp_servers;

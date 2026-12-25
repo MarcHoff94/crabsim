@@ -208,13 +208,13 @@ enum Command {
     Figures {
         #[arg(long)]
         models: PathBuf,
-        /// Only one built-in class's figures, such as Station, or `model` or `MU`.
+        /// Only one built-in class's figures, such as Station, or `model`, `MU` or `layout`.
         #[arg(long)]
         of: Option<String>,
     },
     /// Gives the form of one kind of line or value crabsim reads, with examples: expectation,
     /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time,
-    /// on_change, scenario, types or hall.
+    /// on_change, scenario, types, hall or layout_rule.
     Syntax {
         #[arg(long)]
         models: PathBuf,
@@ -653,6 +653,11 @@ fn main() -> ExitCode {
             catalogue.wait_for_runs();
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
+            // Checked whole, the model must meet its layout rules too, which no scenario holds.
+            let rules = || status["expectations"].as_array().into_iter().flatten().any(|line| line["layout_rule"].is_object() && line["verdict"] != "met");
+            if scenarios.is_empty() && rules() {
+                return Ok(false);
+            }
             // One without an agreed line has no verdict, and nothing in it is unmet.
             let unmet = |scenario: &&Value| names.contains(&scenario["name"]) && scenario["verdict"].as_str().is_some_and(|verdict| verdict != "met");
             Ok(!status["scenarios"].as_array().into_iter().flatten().any(|scenario| unmet(&scenario)))

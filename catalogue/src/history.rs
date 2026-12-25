@@ -754,6 +754,11 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
     let (_, agent) = editing.author();
     let write = |text: &str| {
         crate::agreeing::guard(catalogue, &input.path, Some(&current), Some(text))?;
+        if !catalogue.source().is_user() {
+            // With the model's drafts of libraries as they are: they are put back after it.
+            let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+            crate::layout_rules::guard(catalogue, &input.path, &read(&current), &read(text), |_| None)?;
+        }
         std::fs::write(&file, text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))
     };
     let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write, &InModelsFolder(catalogue)))?;

@@ -28,6 +28,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Left:** a flag of its own for time lines would take the 4% away, at the price of one more thing to keep right on the hot path.
 - **Decided by** Claude, building #403's T5.
 
+### Layout rules judged with each change an agent makes (2026-12-25, ADR 0046, spec issue 416 L8)
+- **Chosen:** each change by an agent or in the CLI judges a model's agreed layout rules before it answers, rather than only when the status is asked for, so the agent learns at once what its change broke. The rules it may not break even for a moment are judged on the model before the change too, but only where one isn't met after it. The verdicts are kept for the last 8 models by their text and their layout's, so the change's answer and the status after it judge once. The window's own changes judge nothing.
+- **Cost:** nothing for a model without a layout rule, and nothing in a run. With all seven kinds of rule 8 ms a change on the trial network of 197 objects (L7's measurement of the judging, optimised build), most of it for the MU class's size. A model with libraries is judged each time, since a library's draft changes without the model's text.
+- **Decided by** Claude, building #416's L8.
+
 ### The whole DXF read again at each tick of a layer (2026-12-25, ADR 0046, spec issue 416 L11)
 - **Chosen:** finding a hall in the window calls `read_drawing` at each tick, which reads the file from its start, on a thread of its own. Chosen over keeping the drawing's parts between ticks, which would hold a copy of every shape while the window is open and add a second way to find a hall beside the agents' one.
 - **Cost:** what was found shows about 0.2 s after a tick for 100,000 lines and 10,000 pillars, and up to 0.6 s when walls, pillars and areas are looked for in every layer (measured for `read_drawing`, L10). No frame waits. Measured in the cloud container on the trial network (3.6 MB) with that drawing, frames of the real window (`First` to `Last`, software rendering), the longest of each: opening the window 17 ms, pointing at layers one after another 11, ticking 25, using 10,000 pillars as the hall 37, saving them 26, undoing it 29.

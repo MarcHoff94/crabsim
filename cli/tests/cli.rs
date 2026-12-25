@@ -903,6 +903,29 @@ fn the_user_sees_the_status_answers_and_checks() {
 }
 
 #[test]
+fn the_status_gives_a_layout_rule_a_row_and_a_check_fails_on_one_not_met() {
+    let models = Models::new("layout-rule");
+    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
+    let user = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), operation, input]);
+    let agreed = user("add_expectations", r#"{"path": "demo.json", "expectations": [{"id": "line", "text": "model.curves = 0"}, {"id": "out", "text": "model.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"]}]}"#);
+    assert!(agreed.status.success(), "{agreed:?}");
+    let row = |printed: &str, starts: &str, holds: &str| printed.lines().any(|line| line.starts_with(starts) && line.contains(holds));
+    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    assert!(checked.status.success(), "{checked:?}");
+    let printed = stdout(&checked);
+    assert!(printed.starts_with("demo.json: 1 of 1 scenario met, 1 of 1 layout rule met"), "{printed}");
+    assert!(row(&printed, "line  ", "layout rule         met"), "{printed}");
+    let tight = user("set_expectation", r#"{"path": "demo.json", "id": "line", "text": "model.curves >= 1"}"#);
+    assert!(tight.status.success(), "{tight:?}");
+    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    assert!(!checked.status.success(), "{checked:?}");
+    assert!(row(&stdout(&checked), "line  ", "not met"), "{checked:?}");
+    // Asked for one scenario, only that one is judged.
+    let one = crabsim(&["check", "--models", models.arg(), "demo.json", "--scenario", "Without breakdowns"]);
+    assert!(one.status.success(), "{one:?}");
+}
+
+#[test]
 fn the_status_says_which_expectation_cant_be_met_before_anything_runs() {
     let models = Models::new("bounds");
     assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());

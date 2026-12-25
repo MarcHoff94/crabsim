@@ -357,7 +357,7 @@ fn describe_model_gives_the_floor_a_model_takes_and_how_many_objects_are_out_of_
     assert_eq!((&floor["layout"], floor.get("out_of_place"), &floor["floor_length_m"]), (&json!("hall 3"), None, &json!(22.0)), "{floor}");
     setup.ok("set_layout", json!({ "path": HALL, "hall": hall() }));
     let floor = setup.ok("describe_model", json!({ "path": "row.json" }))["floor"].clone();
-    assert_eq!((&floor["out_of_place"], &floor["overlaps"], floor.get("without_position")), (&json!(1), &json!(0), None), "{floor}");
+    assert_eq!((&floor["out_of_place"], &floor["overlaps"], &floor["collisions"], floor.get("without_position")), (&json!(1), &json!(0), &json!(0), None), "{floor}");
     let area = floor["floor_length_m"].as_f64().unwrap() * floor["floor_width_m"].as_f64().unwrap();
     assert!((floor["floor_space_m2"].as_f64().unwrap() - area).abs() < 0.02, "{floor}");
 }

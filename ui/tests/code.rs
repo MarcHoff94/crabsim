@@ -198,7 +198,7 @@ mod fields {
         assert_eq!(offered(&hook), ["lines.tally", "lines.note", "old.anything"]);
         assert_eq!(hook.note(), None);
         let mut time = Form::for_attribute("process_time", Some(&json!("5s")), &[], &names());
-        assert_eq!(GivenBy::of(&time.label.ways), [GivenBy::Value, GivenBy::Lines, GivenBy::Function]);
+        assert_eq!(GivenBy::of(&time.label.ways), [GivenBy::Value, GivenBy::Lines, GivenBy::Table, GivenBy::Function]);
         time.give_by(GivenBy::Function);
         let code = time.time_code.as_ref().unwrap();
         assert_eq!(offered(code), ["times.with_setup"]);

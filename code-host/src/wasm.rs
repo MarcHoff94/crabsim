@@ -11,15 +11,17 @@ use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, E
 /// The import module's name.
 const IMPORTS: &str = "crabsim";
 /// Every function crabsim offers a module.
-const IMPORT_NAMES: [&str; 48] = [
+const IMPORT_NAMES: [&str; 69] = [
     "now", "object_count", "object_kind", "object_name", "find_object", "successor_count", "successor", "predecessor_count", "predecessor", "process_time",
     "object_state", "mus_held", "content", "statistic", "mu_kind", "mu_class_name", "mu_location", "mu_left_source", "param_int", "param_float", "param_text", "change_int", "change_float", "change_text",
     "random", "move_mu", "place_mu", "set_process_time", "set_work_time", "pause", "stop", "call_at", "refusal", "log", "fail",
     "find_attribute", "mu_value", "set_mu_value", "load_count", "load_mu", "load_onto", "unload_to",
     "object_value", "set_object_value", "text", "text_value", "give_int", "give_float",
+    "table_of", "table_rows", "table_columns", "column_named", "column_of_object", "column_of_class", "column_of_mu", "row_of", "row_named", "row_of_mu", "cell", "read_column", "read_row",
+    "set_cell", "append_row", "delete_row", "restore_table", "find_class", "class_name", "class_of_mu", "class_of_object",
 ];
 /// The custom section holding the functions a module declares, a line each, every line beginning
-/// with the interface version it was built against: `1.3|every_nth(n:Int,left:Object)->Answer`.
+/// with the interface version it was built against: `1.4|every_nth(n:Int,left:Object)->Answer`.
 const FUNCTIONS_SECTION: &str = "crabsim-functions";
 /// What a hook function's export is called: this, then the function's name.
 pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
@@ -126,6 +128,31 @@ fn write_text(caller: &mut Caller<'_, StoreData>, ptr: i32, cap: i32, text: &str
     let target = memory.data_mut(&mut *caller).get_mut(start..start + n).ok_or_else(|| wasmtime::Error::msg("room outside the module's memory"))?;
     target.copy_from_slice(&text.as_bytes()[..n]);
     Ok(text.len() as i32)
+}
+
+/// A place or an id as the interface gives it, -1 for none.
+fn or_none(id: Option<u32>) -> i32 {
+    id.map_or(-1, |id| id as i32)
+}
+
+/// Writes as many numbers as `cap` leaves room for at `ptr`, eight bytes each, and returns how
+/// many there are, as `write_text` does a text's length.
+fn write_numbers(caller: &mut Caller<'_, StoreData>, ptr: i32, cap: i32, numbers: impl ExactSizeIterator<Item = f64>) -> wasmtime::Result<i32> {
+    let memory = memory(caller)?;
+    let count = numbers.len();
+    let (start, n) = (ptr as u32 as usize, count.min(cap as u32 as usize));
+    let target = memory.data_mut(&mut *caller).get_mut(start..start + n * 8).ok_or_else(|| wasmtime::Error::msg("room outside the module's memory"))?;
+    for (bytes, number) in target.as_chunks_mut().0.iter_mut().zip(numbers) {
+        *bytes = number.to_le_bytes();
+    }
+    Ok(count as i32)
+}
+
+fn read_numbers(caller: &mut Caller<'_, StoreData>, ptr: i32, count: i32) -> wasmtime::Result<Vec<f64>> {
+    let memory = memory(caller)?;
+    let (start, count) = (ptr as u32 as usize, count as u32 as usize);
+    let bytes = memory.data(&caller).get(start..start + count * 8).ok_or_else(|| wasmtime::Error::msg("numbers outside the module's memory"))?;
+    Ok(bytes.as_chunks().0.iter().map(|&bytes| f64::from_le_bytes(bytes)).collect())
 }
 
 impl Runtime {
@@ -533,6 +560,51 @@ fn define_imports(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         unsafe { host(&caller) }.give_float(value);
         Ok(())
     });
+    import!("table_of", |caller, o: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.table_of(o as u32))) });
+    import!("table_rows", |caller, t: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.table_size(t as u32).map(|(rows, _)| rows))) });
+    import!("table_columns", |caller, t: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.table_size(t as u32).map(|(_, columns)| columns))) });
+    import!("column_named", |caller, t: i32, ptr: i32, len: i32| -> i32 {
+        let name = read_text(&mut caller, ptr, len)?;
+        Ok(or_none(unsafe { host(&caller) }.column_named(t as u32, &name)))
+    });
+    import!("column_of_object", |caller, t: i32, o: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.column_of_object(t as u32, o as u32))) });
+    import!("column_of_class", |caller, t: i32, class: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.column_of_class(t as u32, class as u32))) });
+    import!("column_of_mu", |caller, t: i32, mu: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.column_of_mu(t as u32, mu as u32))) });
+    import!("row_of", |caller, t: i32, what: i32, entry: f64| -> i32 { Ok(or_none(unsafe { host(&caller) }.row_of(t as u32, what, entry))) });
+    import!("row_named", |caller, t: i32, ptr: i32, len: i32| -> i32 {
+        let name = read_text(&mut caller, ptr, len)?;
+        Ok(or_none(unsafe { host(&caller) }.row_named(t as u32, &name)))
+    });
+    import!("row_of_mu", |caller, t: i32, mu: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.row_of_mu(t as u32, mu as u32))) });
+    import!("cell", |caller, t: i32, column: i32, row: i32| -> f64 { Ok(unsafe { host(&caller) }.cell(t as u32, column as u32, row as u32)) });
+    import!("read_column", |caller, t: i32, column: i32, ptr: i32, cap: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        write_numbers(&mut caller, ptr, cap, host.column(t as u32, column as u32).iter().copied())
+    });
+    import!("read_row", |caller, t: i32, row: i32, ptr: i32, cap: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        write_numbers(&mut caller, ptr, cap, host.row(t as u32, row as u32))
+    });
+    import!("set_cell", |caller, t: i32, column: i32, row: i32, value: f64| -> i32 { Ok(unsafe { host(&caller) }.set_cell(t as u32, column as u32, row as u32, value) as i32) });
+    import!("append_row", |caller, t: i32, ptr: i32, count: i32| -> i32 {
+        let values = read_numbers(&mut caller, ptr, count)?;
+        Ok(unsafe { host(&caller) }.append_row(t as u32, &values) as i32)
+    });
+    import!("delete_row", |caller, t: i32, row: i32| -> i32 { Ok(unsafe { host(&caller) }.delete_row(t as u32, row as u32) as i32) });
+    import!("restore_table", |caller, t: i32| -> i32 { Ok(unsafe { host(&caller) }.restore_table(t as u32) as i32) });
+    import!("find_class", |caller, ptr: i32, len: i32| -> i32 {
+        let name = read_text(&mut caller, ptr, len)?;
+        Ok(or_none(unsafe { host(&caller) }.find_class(&name)))
+    });
+    import!("class_name", |caller, class: i32, ptr: i32, cap: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        match host.class_name(class as u32) {
+            Some(name) => write_text(&mut caller, ptr, cap, name),
+            None => Ok(-1),
+        }
+    });
+    import!("class_of_mu", |caller, mu: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.class_of_mu(mu as u32))) });
+    import!("class_of_object", |caller, o: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.class_of_object(o as u32))) });
     import!("load_count", |caller, mu: i32| -> i32 { Ok(unsafe { host(&caller) }.load_count(mu as u32) as i32) });
     import!("load_mu", |caller, mu: i32, at: i32| -> i64 { Ok(unsafe { host(&caller) }.load_mu(mu as u32, at as u32).map_or(-1, i64::from)) });
     import!("load_onto", |caller, mu: i32, carrier: i32, place: i32| -> i32 { Ok(unsafe { host(&caller) }.load_onto(mu as u32, carrier as u32, place) as i32) });

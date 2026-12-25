@@ -1218,9 +1218,76 @@ pub struct AttributesFile {
     /// the same attribute, and "off" switches it off.
     #[schemars(extend("minProperties" = 1))]
     pub on_change: Option<std::collections::BTreeMap<String, ObserverRowFile>>,
+    /// Table: its columns, in order. A derived class or an instance that gives its own replaces them
+    /// all, and has to give `rows` that go with them.
+    pub columns: Option<Vec<ColumnFile>>,
+    /// List: the type of its values, as a column's `type`, but no table. Float by default.
+    pub value_type: Option<CellTypeFile>,
+    /// Table: the heading of the column whose entries find a row, each entry there once, or
+    /// `none`, which leaves its rows to be found by their number. The first column by default.
+    pub row_index: Option<String>,
+    /// Table: its rows, each a list with a cell for each column, `null` for an empty one. List: its
+    /// values. A derived class or an instance that gives its own replaces them all.
+    pub rows: Option<Vec<CellFile>>,
+    /// Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one.
+    /// Only a note: crabsim reads or writes a file when asked, never by this.
+    #[schemars(extend("pattern" = r"\.[cC][sS][vV]$"))]
+    pub csv_file: Option<String>,
+    /// Table, List: whether Reset takes back what code changed in it. True by default. False keeps
+    /// every change in the model.
+    pub reset_to_default: Option<bool>,
+    /// Table, List: how many rows it may have while code adds some, 100,000 by default. A run that
+    /// would pass it ends.
+    #[schemars(range(min = 1, max = 4294967295_u64))]
+    pub row_limit: Option<u64>,
     /// Attributes of the user's own that the class or one it derives from declares, each by its name.
     #[serde(flatten)]
-    pub own_values: std::collections::BTreeMap<String, OwnValueFile>,
+    pub own_values: std::collections::BTreeMap<String, OwnGivenFile>,
+}
+
+/// One of a table's columns: its heading, one of `name`, `object` and `class`, and the type of its
+/// cells.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnFile {
+    /// A heading of its own, such as `Part`. Not `this`, `mu.class` or `none`, no `#` at its start
+    /// and no `,`, `[` or `]` in it.
+    pub name: Option<String>,
+    /// An instance, which finds the column by `this` or its name.
+    pub object: Option<String>,
+    /// A class or MU class. `mu.class` finds it for its MUs and for those of classes derived from
+    /// it that have no column of their own.
+    pub class: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: CellTypeFile,
+    /// With type `Table`: the columns of the table in each of its cells.
+    pub columns: Option<Vec<ColumnFile>>,
+    /// With type `Table`: the row index of the table in each of its cells.
+    pub row_index: Option<String>,
+}
+
+/// The type of a column's cells: one an attribute of the user's own can have, `Class`, any class, or
+/// `Class<class>`, that one or one derived from it, or `Table` or `List<Time>`, a table or list in each
+/// cell.
+#[derive(JsonSchema)]
+#[schemars(extend("pattern" = r"^\s*(([Oo]bject|[Cc]lass|[Ll]ist)\s*<.+>|([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\s*$"))]
+pub struct CellTypeFile(pub String);
+
+/// A table's row, a list with a cell for each column, or a cell or a list's value: one of its type,
+/// written as an attribute's, a class's name for a Class, `null` for none, or a list, the rows or
+/// values of the table or list in it.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum CellFile {
+    // `tidy` takes a type of null out of every choice, where a file leaves the field out.
+    #[schemars(schema_with = "no_value")]
+    Empty,
+    Value(OwnValueFile),
+    Cells(Vec<CellFile>),
+}
+
+fn no_value(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "const": null })
 }
 
 /// One of an Indexing table's places.
@@ -1401,25 +1468,44 @@ pub enum OwnValueFile {
     Text(String),
 }
 
+/// What an attribute of the user's own starts with: a value, or for a `Table` its rows and for a
+/// `List` its values.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum OwnGivenFile {
+    Value(OwnValueFile),
+    Rows(Vec<CellFile>),
+}
+
 /// An attribute of the user's own that a class declares.
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OwnAttributeFile {
     #[serde(rename = "type")]
     pub kind: OwnAttributeTypeFile,
+    /// Type `Table`: its columns, as a Table's.
+    pub columns: Option<Vec<ColumnFile>>,
+    /// Type `Table`: its row index, as a Table's.
+    pub row_index: Option<String>,
+    /// Types `Table` and `List`: as a Table's.
+    pub reset_to_default: Option<bool>,
+    /// Types `Table` and `List`: as a Table's.
+    #[schemars(range(min = 1, max = 4294967295_u64))]
+    pub row_limit: Option<u64>,
     /// The value it starts a run with on every object or MU of the class, unless a derived class,
     /// an instance or a Source gives another. 0, false, 0 s, no text, no object or an enum's first
     /// word by default. Reset puts it back.
-    pub default: Option<OwnValueFile>,
+    pub default: Option<OwnGivenFile>,
 }
 
 /// The type of an attribute of the user's own (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `Length`,
 /// `Speed`, `Share`, `Angle`, `String`, `Object`, an instance, or `Object<class>`, one of that class
-/// or derived from it, or the name of an enum the model or a library it uses defines, such as
-/// `Colour` or `conveyors/Colour`. Read in any case, and `text`, its name before version 5, as
+/// or derived from it, `Table`, `List<Time>` or a list of another of these but the last two, or the
+/// name of an enum the model or a library it uses defines, such as `Colour` or `conveyors/Colour`.
+/// An MU class's is no table or list. Read in any case, and `text`, its name before version 5, as
 /// `String`.
 #[derive(JsonSchema)]
-#[schemars(extend("pattern" = r"^\s*([Oo]bject\s*<[^<>]+>|([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\s*$"))]
+#[schemars(extend("pattern" = r"^\s*([Oo]bject\s*<[^<>]+>|[Ll]ist\s*<.+>|([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\s*$"))]
 pub struct OwnAttributeTypeFile(pub String);
 
 /// The MUs an Assembly station's main MU or a part entry takes: those coming in by an entrance,
@@ -1584,6 +1670,19 @@ pub enum ProcessTimeFile {
     Time(Time),
     Rules(ProcessTimeRulesFile),
     Code(ProcessTimeCodeFile),
+    Table(ProcessTimeTableFile),
+}
+
+/// A Station's process time from a table's cell (ADR 0044), read once for each MU as it enters. A
+/// work plan step's own time wins for an MU on plan.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessTimeTableFile {
+    /// The cell, `<table>[<column>, <row>]`, such as `Cycle times[this, mu.class]`, or `<list>[#2]`. A column is one's heading, a row an entry of the row index, both also `this`, `mu.class`, `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>` or a number from 1, `#2`. The table is an instance, or an attribute, `this.<attribute>`. A cell holding a table is read on in it: `[<column>, <row>][<column>, <row>]`.
+    pub table: String,
+    /// The Station's own time: what a weighted strategy weighs, and what applies to an MU the
+    /// Station starts with.
+    pub default: Time,
 }
 
 /// A Station's process time by a code function (ADR 0044), asked once for each MU as it enters,

@@ -257,6 +257,8 @@ pub enum ObjectKind {
     Conveyor,
     /// A conveyor with four sides that turns MUs by where they go (spec issue 148).
     CrossConveyor,
+    /// A table or a list (ADR 0044), which takes part in nothing.
+    Table,
 }
 
 /// How many MUs an object can hold.
@@ -485,6 +487,9 @@ pub struct RunState {
     /// Every object with attributes of its own and their values, by id (ADR 0044). Empty for a
     /// model that declares none.
     pub object_attributes: Vec<crate::attributes::ObjectAttributes>,
+    /// Every table (ADR 0044), by id, its rows shared with the run rather than copied. Empty for a
+    /// model without any.
+    pub tables: Vec<crate::tables::TableRows>,
     /// The texts the run added to its model's, as code or a user set a text attribute to one the
     /// model doesn't have: a value past the model's texts is the place of one of these.
     pub added_texts: Vec<String>,

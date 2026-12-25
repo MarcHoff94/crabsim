@@ -154,7 +154,8 @@ fn connect(description: &mut ModelDescription, connections: &[SketchedConnection
             Some(side) => !taken.contains(&(id, side)),
             None => kind(id) != Some("CrossConveyor"),
         };
-        let fits = from != to && kind(from) != Some("Drain") && kind(to) != Some("Source") && sided(from, from_side) && sided(to, to_side);
+        let table = |id: u32| kind(id).is_some_and(crate::is_table);
+        let fits = from != to && !table(from) && !table(to) && kind(from) != Some("Drain") && kind(to) != Some("Source") && sided(from, from_side) && sided(to, to_side);
         if fits && joined.insert((from, to)) {
             taken.extend(from_side.map(|side| (from, side)));
             taken.extend(to_side.map(|side| (to, side)));
@@ -190,6 +191,7 @@ fn add(description: &mut ModelDescription, resolved: &Resolved) -> u32 {
             buffer
         }
         "Drain" => description.add_drain(),
+        "Table" | "List" => description.add_table(crate::tables::no_rows("")).0,
         "IndexingTable" => description.add_indexing_table(indexing(attributes), never_fails()),
         "Conveyor" => description.add_conveyor(measure(attributes.path.as_deref().map(crate::path_length), 5.0), measure(attributes.width, 0.6), measure(attributes.speed, 0.5)),
         "CrossConveyor" => description.add_cross_conveyor(measure(attributes.length, 0.6), measure(attributes.width, 0.6), measure(attributes.speed, 0.5)),

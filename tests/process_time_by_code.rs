@@ -196,7 +196,7 @@ fn code_wins_over_the_stations_lines_which_an_answer_of_default_leaves() {
         _ => Ok(None),
     });
     let (mut model, mill) = line(&code);
-    model.set_time_rules(mill, TimeRules { lines: vec![TimeLine { when: Vec::new(), then: Some(secs(50)) }] });
+    model.set_time_rules(mill, TimeRules { lines: vec![TimeLine { when: Vec::new(), then: Some(secs(50).into()) }] });
     let (_, occurrences) = run(&model, 1000);
     for (mu, entered, finished) in worked(&occurrences, mill) {
         assert_eq!(finished - entered, if mu % 2 == 0 { 3 } else { 50 }, "MU {mu}");
@@ -380,7 +380,7 @@ fn an_mu_code_unloads_into_a_station_is_given_its_time() {
     };
     assert!(finished_after(&model).iter().all(|&took| took == 20));
     // The Station's lines give it a time as they do any MU that enters, and so does its code.
-    model.set_time_rules(mill, TimeRules { lines: vec![TimeLine { when: Vec::new(), then: Some(secs(11)) }] });
+    model.set_time_rules(mill, TimeRules { lines: vec![TimeLine { when: Vec::new(), then: Some(secs(11).into()) }] });
     assert!(finished_after(&model).iter().all(|&took| took == 11));
     model.set_object_hooks(mill, by_code());
     assert!(finished_after(&model).iter().all(|&took| took == 33));

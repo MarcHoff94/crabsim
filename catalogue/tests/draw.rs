@@ -143,3 +143,19 @@ fn names_that_have_no_room_are_left_out_and_counted() {
     let close = Image::of(&setup, json!({ "path": "many.json", "around": ["Station with a long name 210"] }));
     assert!(close.said.get("names_left_out").is_none_or(|left_out| left_out.as_u64() < Some(9)), "{}", close.said);
 }
+
+/// A table is drawn as the canvas draws it: a grid of lines over its ground.
+#[test]
+fn a_table_is_drawn_as_a_grid() {
+    let setup = Setup::new("draw-table");
+    let text = json!({ "format_version": 5, "instances": [
+        { "name": "Times", "class": "Table", "position": { "x": 0, "y": 0 }, "attributes": { "dimensions": { "length": 12, "width": 12, "height": 1 } } },
+        { "name": "Saw", "class": "Station", "position": { "x": 20, "y": 0 } }
+    ] });
+    setup.ok("write_model", json!({ "path": "line.json", "text": text.to_string() }));
+    let image = Image::of(&setup, json!({ "path": "line.json" }));
+    let across: std::collections::BTreeSet<[u8; 3]> = (0..1190).map(|step| image.at(-5.95 + f64::from(step) / 100.0, 1.0)).collect();
+    let blue = |colour: &&[u8; 3]| colour[2] > colour[0] + 60;
+    assert!(across.iter().any(|colour| blue(&colour)), "its lines: {across:?}");
+    assert!(across.iter().any(|colour| !blue(&colour)), "and the ground between them: {across:?}");
+}

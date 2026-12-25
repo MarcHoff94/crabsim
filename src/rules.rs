@@ -22,6 +22,7 @@ use crate::figures::{Figure, Unit};
 use crate::materialflow_objects::flows::{DestinationId, MoveableUnit, MuKindId};
 use crate::materialflow_objects::{ModelObject, OtherObjects};
 use crate::statistics::{MachineState, ObjectStatistics, StatisticsKeeper};
+use crate::tables::Missing;
 use crate::time::SimTime;
 use crate::ObjectKind;
 use std::sync::Arc;
@@ -80,6 +81,9 @@ pub enum Operand {
     Object { object: u32, attribute: crate::attributes::AttributeId },
     /// The MU's value of an attribute (`mu.<attribute>`), as the run holds it.
     Mu(crate::attributes::AttributeId),
+    /// A cell of a table (ADR 0044, `Cycle times[this, mu.class]`), by its place among the model's
+    /// lookups. One without a value ends the run.
+    Cell(crate::tables::LookupId),
 }
 
 /// A state a rule compares an object's with, as the statistics keep it: a stop by hand is failed.
@@ -147,12 +151,15 @@ pub enum Condition {
 }
 
 /// What a rule reads beyond the MU and the objects themselves, in a run that has them: the MU's
-/// attributes and its load (ADR 0036), and objects' own attributes (ADR 0044).
+/// attributes and its load (ADR 0036), objects' own attributes, and tables with the texts that
+/// their headings and entries may be (ADR 0044).
 #[derive(Clone, Copy, Default)]
 pub struct MuFacts<'a> {
     pub values: Option<&'a crate::attributes::MuValues>,
     pub loads: Option<&'a crate::loads::Loads>,
     pub objects: Option<&'a crate::attributes::ObjectValues>,
+    pub tables: Option<&'a crate::tables::Tables>,
+    pub texts: Option<&'a crate::attributes::Texts>,
 }
 
 impl MuFacts<'_> {
@@ -417,8 +424,8 @@ impl Ruled {
     /// `now`, reading the objects in `others` and the deciding object's successors.
     #[inline]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn decide(&mut self, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Decided {
-        self.decide_noting(mu, facts, destination, crosswise, successors, others, now, &mut ()).1
+    pub(crate) fn decide(&mut self, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime) -> Result<Decided, Missing> {
+        self.decide_noting(mu, facts, destination, crosswise, successors, others, now, &mut ()).map(|(_, decided)| decided)
     }
 
     /// Decides as `decide` does, and records the decision for the MU `object` passes on, with what
@@ -426,9 +433,9 @@ impl Ruled {
     #[cold]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Decided {
+    pub(crate) fn decide_recorded(&mut self, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, context: &mut crate::event::EventContext, object: u32) -> Result<Decided, Missing> {
         let mut noting = crate::decisions::Noting::default();
-        let (line, decided) = self.decide_noting(mu, context.mu_facts(), destination, crosswise, successors, others, context.time, &mut noting);
+        let (line, decided) = self.decide_noting(mu, context.mu_facts(), destination, crosswise, successors, others, context.time, &mut noting)?;
         let allowed = |mask: &[bool]| successors.iter().enumerate().filter(|&(exit, _)| mask.get(exit).copied().unwrap_or(false)).map(|(_, &successor)| successor).collect();
         let answer = match decided {
             Decided::Listed => crate::decisions::Answer::Offered(self.order.iter().filter_map(|&exit| successors.get(exit).copied()).collect()),
@@ -438,24 +445,24 @@ impl Ruled {
         };
         let decision = crate::decisions::RecordedDecision { object, mu: mu.id, kind: mu.kind(), step: destination, by: crate::decisions::DecidedBy::Rules, line, read: noting.read, answer };
         context.record_decision(decision);
-        decided
+        Ok(decided)
     }
 
     /// Decides, noting what it reads in `note`, and gives the line that held, if one did.
     #[allow(clippy::too_many_arguments)]
-    fn decide_noting(&mut self, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> (Option<usize>, Decided) {
+    fn decide_noting(&mut self, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, successors: &[u32], others: &OtherObjects<'_>, now: SimTime, note: &mut impl Note) -> Result<(Option<usize>, Decided), Missing> {
         let mut held = None;
         for (at, line) in self.rules.lines.iter().enumerate() {
             note.line(at);
-            if line_holds(&line.when, mu, facts, destination, crosswise, others, now, &self.stretches, note) {
+            if line_holds(&line.when, mu, facts, destination, crosswise, others, now, &self.stretches, note)? {
                 held = Some(at);
                 break;
             }
         }
         let Some(at) = held else {
-            return (None, Decided::Default);
+            return Ok((None, Decided::Default));
         };
-        (Some(at), self.act(at, successors, others, now, note))
+        Ok((Some(at), self.act(at, successors, others, now, note)))
     }
 
     /// What the line at `at`, which held, does with the MU.
@@ -538,18 +545,27 @@ impl Reads for Peers<'_> {
 }
 
 /// Whether a line's conditions hold for the MU at `now`: one group of them all holding, or none
-/// at all, as for `otherwise`. Notes what each condition it reads finds, in the order read.
+/// at all, as for `otherwise`. Notes what each condition it reads finds, in the order read. A cell
+/// without a value decides nothing: the run ends.
 #[allow(clippy::too_many_arguments)]
-fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
-    when.is_empty() || when.iter().any(|group| group.iter().all(|condition| holds(condition, mu, facts, destination, crosswise, reads, now, stretches, note)))
+fn line_holds(when: &[Vec<Condition>], mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> Result<bool, Missing> {
+    'groups: for group in when {
+        for condition in group {
+            if !holds(condition, mu, facts, destination, crosswise, reads, now, stretches, note)? {
+                continue 'groups;
+            }
+        }
+        return Ok(true);
+    }
+    Ok(when.is_empty())
 }
 
 /// Whether one condition holds for the MU, whose next destination is `destination` and which lies
 /// crosswise or not, at `now`.
 #[allow(clippy::too_many_arguments)]
-fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> bool {
+fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destination: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, stretches: &[Stretch], note: &mut impl Note) -> Result<bool, Missing> {
     use crate::decisions::Readout;
-    let mut value = |operand: &Operand| match *operand {
+    let mut value = |operand: &Operand| Ok(match *operand {
         Operand::Number(value) => Some(value),
         Operand::Figure(reading) => {
             let value = read(reads, reading.object, reading.figure, reading.scope, now, stretches);
@@ -566,8 +582,9 @@ fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destinati
             note.note(|| Readout::Attribute { attribute, value });
             value
         }
-    };
-    match condition {
+        Operand::Cell(lookup) => Some(cell(lookup, mu, facts, note)?),
+    });
+    Ok(match condition {
         Condition::Class { kinds, equal } => {
             note.note(|| Readout::Class(mu.kind()));
             kinds.contains(&mu.kind()) == *equal
@@ -591,11 +608,11 @@ fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destinati
             compare.holds(of_day as f64, time.as_millis() as f64)
         }
         Condition::Compare { left, compare, right } => {
-            let (left, right) = (value(&Operand::Figure(*left)), value(right));
+            let (left, right) = (value(&Operand::Figure(*left))?, value(right)?);
             matches!((left, right), (Some(left), Some(right)) if compare.holds(left, right))
         }
         Condition::Values { left, compare, right } => {
-            let (left, right) = (value(left), value(right));
+            let (left, right) = (value(left)?, value(right)?);
             matches!((left, right), (Some(left), Some(right)) if compare.holds(left, right))
         }
         Condition::State { object, state, equal } => {
@@ -613,7 +630,19 @@ fn holds(condition: &Condition, mu: &MoveableUnit, facts: MuFacts<'_>, destinati
             note.note(|| Readout::Load { kinds: kinds.clone(), count });
             compare.holds(f64::from(count), *value)
         }
-    }
+    })
+}
+
+/// The value of a table's cell a line reads for the MU, noting where it stands.
+#[inline]
+fn cell(lookup: crate::tables::LookupId, mu: &MoveableUnit, facts: MuFacts<'_>, note: &mut impl Note) -> Result<f64, Missing> {
+    let tables = facts.tables.ok_or(Missing(lookup))?;
+    let value = tables.read(lookup, mu, facts)?;
+    note.note(|| {
+        let found = tables.read_noting(lookup, mu, facts).expect("it was just read");
+        crate::decisions::Readout::Cell { table: found.table, column: found.column, row: found.row, value: found.value }
+    });
+    Ok(value)
 }
 
 /// A figure of the object `id` at `now`, over `scope`, or `None` where it has no value.
@@ -633,12 +662,27 @@ fn read(reads: &impl Reads, id: u32, figure: Figure, scope: RuleScope, now: SimT
 // ---------- A Station's process time by MU ----------
 
 /// One line of a Station's process time by MU (ADR 0030): `when` the conditions hold, as a
-/// distribution rule's do, `then` this time, or with `None` (`default`) the Station's own.
+/// distribution rule's do, `then` this time, or with `None` (`default`) the Station's own. A
+/// process time that is a table's cell is one line without conditions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimeLine {
     /// Conditions joined by `or` between groups and `and` within one. Empty for `otherwise`.
     pub when: Vec<Vec<Condition>>,
-    pub then: Option<SimTime>,
+    pub then: Option<LineTime>,
+}
+
+/// The time a line gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineTime {
+    Time(SimTime),
+    /// A table's cell (ADR 0044), of a column of type `Time`. One without a value ends the run.
+    Cell(crate::tables::LookupId),
+}
+
+impl From<SimTime> for LineTime {
+    fn from(time: SimTime) -> LineTime {
+        LineTime::Time(time)
+    }
 }
 
 /// A Station's process time as lines, read in order as an MU enters, the first that holds
@@ -674,21 +718,26 @@ impl Timed {
     /// The time the first line that holds gives the MU, whose current step is `step`, at `now`:
     /// `None` for the Station's own, by `default` or with no line holding.
     #[inline]
-    pub(crate) fn decide(&self, mu: &MoveableUnit, facts: MuFacts<'_>, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime) -> Option<SimTime> {
-        self.decide_noting(mu, facts, step, crosswise, reads, now, &mut ()).1
+    pub(crate) fn decide(&self, mu: &MoveableUnit, facts: MuFacts<'_>, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime) -> Result<Option<SimTime>, Missing> {
+        self.decide_noting(mu, facts, step, crosswise, reads, now, &mut ()).map(|(_, time)| time)
     }
 
     /// Decides as `decide` does, noting what it reads in `note`, and gives the line that held, if
     /// one did.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, facts: MuFacts<'_>, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> (Option<usize>, Option<SimTime>) {
+    pub(crate) fn decide_noting(&self, mu: &MoveableUnit, facts: MuFacts<'_>, step: DestinationId, crosswise: bool, reads: &impl Reads, now: SimTime, note: &mut impl Note) -> Result<(Option<usize>, Option<SimTime>), Missing> {
         for (at, line) in self.rules.lines.iter().enumerate() {
             note.line(at);
-            if line_holds(&line.when, mu, facts, step, crosswise, reads, now, &self.stretches, note) {
-                return (Some(at), line.then);
+            if line_holds(&line.when, mu, facts, step, crosswise, reads, now, &self.stretches, note)? {
+                let time = match line.then {
+                    Some(LineTime::Time(time)) => Some(time),
+                    Some(LineTime::Cell(lookup)) => Some(SimTime::from_millis(cell(lookup, mu, facts, note)? as u64)),
+                    None => None,
+                };
+                return Ok((Some(at), time));
             }
         }
-        (None, None)
+        Ok((None, None))
     }
 
     /// Keeps every stretch's buckets up to `now`, giving when the next boundary is.

@@ -189,5 +189,36 @@ pub fn valid_files() -> Vec<Value> {
         "expectations": [{ "id": "worn", "text": "every Press.tool_wear now <= 80%", "scenarios": ["Normal"] }, { "id": "spare", "text": "Press 1.spare now = Press 2", "scenarios": ["Normal"] }],
         "scenarios": [{ "name": "Normal" }]
     });
-    vec![demo, everything, cross, code, older, folders, joining, typed, layout_rules]
+    // Tables and lists as objects, attributes and cells, and lines that read them (ADR 0044).
+    let tables = json!({
+        "format_version": 5,
+        "enums": { "Colour": ["red", "light blue"] },
+        "classes": [
+            { "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "order": { "type": "Int", "default": 1 }, "colour": { "type": "Colour" } } } },
+            { "name": "Parts/Frame", "parent": "Part" },
+            { "name": "Welder", "parent": "Station", "attributes": { "own_attributes": {
+                "limits": { "type": "List<Time>", "reset_to_default": false, "default": ["30s", "45s"] },
+                "times": { "type": "Table", "columns": [{ "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }], "row_index": "Part", "row_limit": 20, "default": [["Part", "10s"], ["Parts/Frame", null]] }
+            } } },
+            { "name": "Tables/Orders", "parent": "Table", "attributes": { "columns": [{ "name": "Order", "type": "Int" }, { "class": "Part", "type": "Colour" }], "rows": [[1, "red"]] } }
+        ],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "60", "mu_class": "Parts/Frame" } },
+            { "name": "Weld 1", "class": "Welder", "attributes": { "process_time": { "table": "Cycle times[this, mu.class]", "default": "20" }, "times": [["Part", "1min"]],
+                "distribution": { "rules": ["when Orders[Part, mu.order] = light blue then to Weld 3", "otherwise to Weld 2"], "default": "round_robin" } } },
+            { "name": "Weld 2", "class": "Welder", "attributes": { "process_time": { "rules": ["when Orders[Part, #1] = red then this.times[Time, Part]", "when mu.order > 3 then Limits[#2]", "otherwise default"], "default": "20" }, "limits": [] } },
+            { "name": "Weld 3", "class": "Station" },
+            { "name": "Out", "class": "Drain" },
+            { "name": "Cycle times", "class": "Table", "position": { "x": 2, "y": 8 }, "attributes": {
+                "columns": [{ "name": "Part", "type": "Class<MU>" }, { "object": "Weld 1", "type": "Time" }, { "class": "Welder", "type": "Object<Welder>" },
+                    { "name": "Steps", "type": "Table", "columns": [{ "name": "At", "type": "Object" }, { "name": "Colour", "type": "Colour" }], "row_index": "none" }, { "name": "Waits", "type": "List<Time>" }],
+                "row_index": "Part", "csv_file": "data/times.csv", "reset_to_default": false, "row_limit": 500, "description": "how long each part takes",
+                "rows": [["Part", "45s", "Weld 2", [["Weld 1", "red"], ["Out", null]], ["1min", null]], ["Parts/Frame", 50, null, null, []]] } },
+            { "name": "Orders", "class": "Tables/Orders", "attributes": { "rows": [[1, "red"], [2, "light blue"]] } },
+            { "name": "Limits", "class": "List", "attributes": { "value_type": "Time", "rows": ["11s", 12] } }
+        ],
+        "connections": [{ "from": "In", "to": "Weld 1", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Weld 2", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Weld 3", "exit": 2, "entrance": 1 },
+            { "from": "Weld 2", "to": "Out", "exit": 1, "entrance": 1 }, { "from": "Weld 3", "to": "Out", "exit": 1, "entrance": 2 }]
+    });
+    vec![demo, everything, cross, code, older, folders, joining, typed, layout_rules, tables]
 }

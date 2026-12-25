@@ -140,7 +140,8 @@ impl Operation for ExperimentTable {
         }
         drop(statement);
         let base = runs.first().filter(|run| run.id == experiment).ok_or_else(|| OperationError::not_found(format!("the experiment's base run `{experiment}` was forgotten")))?;
-        let base_model = crate::libraries::load(catalogue, Some(&base.model_path), &base.model_text).map_err(|_| OperationError::run_error(format!("the model `{experiment}` ran can't be read back")))?;
+        let model_of = |run: &Stored| crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text);
+        let base_model = model_of(base).map_err(|_| OperationError::run_error(format!("the model `{experiment}` ran can't be read back")))?;
 
         // The columns: what was asked for, or each Drain's throughput.
         let figures: Vec<String> = match input.figures {
@@ -158,9 +159,12 @@ impl Operation for ExperimentTable {
             if !STATISTICS.contains(&statistic) {
                 return Err(OperationError::invalid_input(format!("`{statistic}` in `{figure}` isn't a statistic the store keeps: they are {}", STATISTICS.join(", "))));
             }
-            let in_some = runs.iter().any(|run| crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text).is_ok_and(|model| model.instances.iter().any(|instance| instance.name == object)));
-            if !in_some {
-                return Err(OperationError::not_found(format!("no model of `{experiment}`'s experiment has an instance called `{object}`")));
+            // Whether it is a table in the first model that has it, which may be a variant alone.
+            let is_table = |model: &crabsim_model::Model| model.instances.iter().find(|instance| instance.name == object).map(|instance| model.is_table_class(&instance.class));
+            match is_table(&base_model).or_else(|| runs.iter().find_map(|run| is_table(&model_of(run).ok()?))) {
+                Some(false) => {}
+                Some(true) => return Err(crate::results::a_table(object)),
+                None => return Err(OperationError::not_found(format!("no model of `{experiment}`'s experiment has an instance called `{object}`"))),
             }
             columns.push((object.to_string(), statistic.to_string()));
         }
@@ -180,7 +184,7 @@ impl Operation for ExperimentTable {
         let mut rows = Vec::new();
         for run in &runs {
             let is_base = run.id == experiment;
-            let model = crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text).ok();
+            let model = model_of(run).ok();
             let observed = ended(&run.id)?;
             let mut cells = Vec::new();
             for (column, (object, statistic)) in columns.iter().enumerate() {

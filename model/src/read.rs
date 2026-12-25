@@ -50,6 +50,9 @@ pub(crate) struct Broken {
     pub own_values: Vec<(bool, usize, String, Value)>,
     /// Classes, by index, that declare their attributes under the name before ADR 0044.
     pub older_names: HashSet<usize>,
+    /// Process times, by pointer, given as one line that reads a table's cell whatever holds, which a
+    /// saved file has as `{"table": …}`.
+    pub lines_of_tables: HashSet<String>,
     /// What of a layout's hall couldn't be read, by its pointer.
     pub hall: HashSet<String>,
     /// Enums, by name, whose words couldn't all be read.
@@ -1546,6 +1549,10 @@ impl Reader {
                     attributes.process_time = Some(default);
                     attributes.process_time_code = Some(code);
                 }),
+                "process_time" if value.get("table").is_some() => self.process_time_table(value, &at, name).map(|(line, default)| {
+                    attributes.process_time = Some(default);
+                    attributes.process_time_rules = Some(vec![line]);
+                }),
                 "process_time" if value.is_object() => self.process_time_rules(value, &at, name).map(|(lines, default)| {
                     attributes.process_time = Some(default);
                     attributes.process_time_rules = Some(lines);
@@ -1602,6 +1609,13 @@ impl Reader {
                 "on_entry" => self.code_hook(value, &at, name).map(|hook| attributes.on_entry = Some(hook)),
                 "on_exit" => self.code_hook(value, &at, name).map(|hook| attributes.on_exit = Some(hook)),
                 "on_change" => self.change_hook(value, &at, name).map(|hook| attributes.on_change = Some(hook)),
+                "columns" => self.columns(value, &at, name).map(|columns| attributes.columns = Some(columns)),
+                "value_type" => self.cell_type(Some(value), &at, name).filter(|kind| self.no_table_in_a_list(kind, &at, name)).map(|kind| attributes.value_type = Some(kind)),
+                "row_index" => self.text(value, &at, name).map(|index| attributes.row_index = Some(index)),
+                "rows" => self.cells(value, &at, name).map(|rows| attributes.rows = Some(rows)),
+                "csv_file" => self.text(value, &at, name).map(|file| attributes.csv_file = Some(file)),
+                "reset_to_default" => self.yes_or_no(value, &at, name).map(|reset| attributes.reset_to_default = Some(reset)),
+                "row_limit" => self.count(value, &at, name).map(|limit| attributes.row_limit = Some(limit)),
                 _ => unreachable!("every attribute is read"),
             };
             if read.is_none() {
@@ -1827,7 +1841,7 @@ impl Reader {
     /// A value of an own attribute as written, its type checked later: a number, true or false,
     /// or text, which a time attribute reads as a time.
     fn mu_value(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::OwnValue> {
-        let read = crate::types::own_value(value);
+        let read = crate::types::own_value(value).filter(|_| !value.is_array());
         if read.is_none() {
             self.problem(pointer.to_owned(), name, format!("{value} should be an attribute's value: a number, true or false, a time or text"));
         }
@@ -1891,13 +1905,25 @@ impl Reader {
                     continue;
                 }
                 None => {
-                    self.problem(at.clone(), name, "`type` is missing: Int, Float, Bool, Time, Length, Speed, Share, Angle, String, Object or the name of an enum");
+                    self.problem(at.clone(), name, "`type` is missing: Int, Float, Bool, Time, Length, Speed, Share, Angle, String, Object, Table, List<Time> or the name of an enum");
                     ok = false;
                     continue;
                 }
             };
+            let Some(table) = self.own_table(declaration, &kind, &at, name) else {
+                ok = false;
+                continue;
+            };
             let default = match declaration.get("default") {
                 None => None,
+                Some(value) if table.is_some() => match self.cells(value, &format!("{at}/default"), name) {
+                    // What is of its type is checked once every column's is known.
+                    Some(rows) => Some(crate::OwnValue::List(rows)),
+                    None => {
+                        ok = false;
+                        continue;
+                    }
+                },
                 Some(value) => {
                     let pointer = format!("{at}/default");
                     match self.mu_value(value, &pointer, name).map(|read| crate::coerce(&read, &kind)) {
@@ -1914,9 +1940,136 @@ impl Reader {
                     }
                 }
             };
-            declared.push(crate::OwnAttribute { name: attribute.clone(), kind, default });
+            declared.push(crate::OwnAttribute { name: attribute.clone(), kind, default, table: table.map(std::sync::Arc::new) });
         }
         ok.then_some(declared)
+    }
+
+    /// What an attribute of type `Table` or `List` declares beside its type, `None` inside for one of
+    /// another, which has none of it.
+    fn own_table(&mut self, declaration: &Map<String, Value>, kind: &Type, at: &str, name: Option<&str>) -> Option<Option<crate::OwnTable>> {
+        let fits = |key: &str| match kind {
+            Type::Table => true,
+            Type::List(_) => matches!(key, "reset_to_default" | "row_limit"),
+            _ => false,
+        };
+        let mut ok = true;
+        for key in ["columns", "row_index", "reset_to_default", "row_limit"].into_iter().filter(|key| declaration.contains_key(*key) && !fits(key)) {
+            let whose = if matches!(kind, Type::List(_)) || matches!(key, "columns" | "row_index") { "a Table" } else { "a Table or a List" };
+            self.problem(format!("{at}/{key}"), name, format!("only {whose} has `{key}`, and this is {}", crate::types::with_article(kind)));
+            ok = false;
+        }
+        if !matches!(kind, Type::Table | Type::List(_)) {
+            return ok.then_some(None);
+        }
+        let mut table = crate::OwnTable::default();
+        for (key, value) in declaration {
+            let at = format!("{at}/{key}");
+            ok &= match key.as_str() {
+                "columns" if fits(key) => self.columns(value, &at, name).map(|columns| table.columns.columns = columns).is_some(),
+                "row_index" if fits(key) => self.text(value, &at, name).map(|index| table.columns.row_index = Some(index)).is_some(),
+                "reset_to_default" => self.yes_or_no(value, &at, name).map(|reset| table.reset_to_default = Some(reset)).is_some(),
+                "row_limit" => self.count(value, &at, name).map(|limit| table.row_limit = Some(limit)).is_some(),
+                _ => true,
+            };
+        }
+        ok.then_some(Some(table))
+    }
+
+    /// A table's columns, each headed by a name, an object or a class, with the type of its cells and,
+    /// for a column of tables, their columns.
+    fn columns(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<std::sync::Arc<[crate::TableColumn]>> {
+        const SAY: &str = "a table's columns are a list, each with its heading and the type of its cells, such as [{\"name\": \"Part\", \"type\": \"Class<MU>\"}, {\"object\": \"Weld 1\", \"type\": \"Time\"}]";
+        let Some(given) = value.as_array() else {
+            self.problem(pointer.to_owned(), name, SAY);
+            return None;
+        };
+        let columns: Vec<Option<crate::TableColumn>> = given.iter().enumerate().map(|(place, column)| self.column(column, &format!("{pointer}/{place}"), name)).collect();
+        columns.into_iter().collect()
+    }
+
+    fn column(&mut self, value: &Value, at: &str, name: Option<&str>) -> Option<crate::TableColumn> {
+        let fields = self.object(value, at, name, "a table's column", &COLUMN)?;
+        let mut heading = None;
+        for (key, headed) in [("name", crate::Heading::Name as fn(String) -> crate::Heading), ("object", crate::Heading::Object), ("class", crate::Heading::Class)] {
+            let Some(value) = fields.get(key) else { continue };
+            if heading.is_some() {
+                self.problem(format!("{at}/{key}"), name, "a column has one heading: a `name`, an `object` or a `class`");
+                return None;
+            }
+            heading = Some(headed(self.text(value, &format!("{at}/{key}"), name)?));
+        }
+        if heading.is_none() {
+            self.problem(at.to_owned(), name, "a column needs its heading: a `name`, an `object` or a `class`, such as {\"name\": \"Part\", \"type\": \"Class<MU>\"}");
+        }
+        let kind = self.cell_type(fields.get("type"), &format!("{at}/type"), name)?;
+        let inner = match (&kind, fields.get("columns"), fields.get("row_index")) {
+            (Type::Table, columns, index) => {
+                let columns = match columns {
+                    Some(columns) => self.columns(columns, &format!("{at}/columns"), name)?,
+                    None => [].into(),
+                };
+                let row_index = match index {
+                    Some(index) => Some(self.text(index, &format!("{at}/row_index"), name)?),
+                    None => None,
+                };
+                Some(std::sync::Arc::new(crate::Columns { columns, row_index }))
+            }
+            (_, None, None) => None,
+            (kind, columns, _) => {
+                let key = if columns.is_some() { "columns" } else { "row_index" };
+                self.problem(format!("{at}/{key}"), name, format!("only a column of type Table has `{key}`, and this one's cells are each {}", crate::types::with_article(kind)));
+                return None;
+            }
+        };
+        Some(crate::TableColumn { heading: heading?, kind, inner })
+    }
+
+    /// The type of a column's cells or a list's values.
+    fn cell_type(&mut self, value: Option<&Value>, at: &str, name: Option<&str>) -> Option<Type> {
+        let read = match value {
+            Some(Value::String(kind)) => {
+                let enums: Vec<&str> = self.enums.iter().map(String::as_str).collect();
+                crate::types::cell_type(kind, &enums)
+            }
+            Some(kind) => Err(format!("{kind} is not a type's name: write it as text, such as \"Time\"")),
+            None => Err("`type` is missing: what every cell of the column is, such as \"Time\"".to_string()),
+        };
+        match read {
+            Ok(kind) => Some(kind),
+            Err(message) => {
+                // One missing is said of the column.
+                let at = if value.is_none() { at.trim_end_matches("/type") } else { at };
+                self.problem(at.to_owned(), name, message);
+                None
+            }
+        }
+    }
+
+    fn no_table_in_a_list(&mut self, kind: &Type, at: &str, name: Option<&str>) -> bool {
+        let one = !matches!(kind, Type::Table | Type::List(_));
+        if !one {
+            self.problem(at.to_owned(), name, format!("a List's values can't each be {}: a Table's column can", crate::types::with_article(kind)));
+        }
+        one
+    }
+
+    /// Rows or values as written, each cell's type checked once the columns are known.
+    fn cells(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<std::sync::Arc<[Option<crate::OwnValue>]>> {
+        let Some(given) = value.as_array() else {
+            self.problem(pointer.to_owned(), name, format!("{value} should be a list: a Table's rows, each a list of its cells, such as [[\"Frame\", \"45s\"]], or a List's values, such as [\"30s\", \"45s\"]"));
+            return None;
+        };
+        let mut cells = Vec::with_capacity(given.len());
+        for (place, value) in given.iter().enumerate() {
+            match value {
+                Value::Null => cells.push(None),
+                Value::Object(_) => self.problem(format!("{pointer}/{place}"), name, format!("{value} is no cell: a number, true or false, text, or the rows of a table or values of a list in a list")),
+                Value::Array(_) => cells.extend(self.cells(value, &format!("{pointer}/{place}"), name).map(|values| Some(crate::OwnValue::List(values)))),
+                value => cells.push(crate::types::own_value(value)),
+            }
+        }
+        (cells.len() == given.len()).then(|| cells.into())
     }
 
     /// An Assembly station's main MU or a part entry's choice: `{"entrance": 2}` or
@@ -2387,7 +2540,11 @@ impl Reader {
                     let Some(text) = self.text(line, &format!("{at}/{place}"), name) else { continue };
                     match crate::rules::Line::parse(&text) {
                         Ok(line) => read.push(line.text()),
-                        Err(message) => self.problem(format!("{at}/{place}"), name, message),
+                        // Kept, so that the lines after it keep their places.
+                        Err(message) => {
+                            self.problem(format!("{at}/{place}"), name, message);
+                            read.push(text);
+                        }
                     }
                 }
                 read
@@ -2423,8 +2580,17 @@ impl Reader {
                     let Some(text) = self.text(line, &format!("{at}/{place}"), name) else { continue };
                     match crate::rules::TimeLine::parse(&text) {
                         Ok(line) => read.push(line.text()),
-                        Err(message) => self.problem(format!("{at}/{place}"), name, message),
+                        // Kept, so that the lines after it keep their places.
+                        Err(message) => {
+                            self.problem(format!("{at}/{place}"), name, message);
+                            read.push(text);
+                        }
                     }
+                }
+                if let [line] = &read[..]
+                    && crate::tables::always_reads(line).is_some()
+                {
+                    self.broken.lines_of_tables.insert(pointer.to_string());
                 }
                 Some(read)
             }
@@ -2441,6 +2607,34 @@ impl Reader {
             }
         };
         Some((lines?, default?))
+    }
+
+    /// A Station's process time from a table's cell, `{"table": "Cycle times[this, mu.class]",
+    /// "default": "20"}` (ADR 0044): the line that reads it for every MU, and the Station's own time.
+    fn process_time_table(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<(String, SimTime)> {
+        for key in ["rules", "code"].into_iter().filter(|key| value.get(key).is_some()) {
+            self.problem(format!("{pointer}/{key}"), name, format!("a process time is given by a `table`'s cell or by `{key}`, not both: a line can read a cell too, such as `otherwise Cycle times[this, mu.class]`"));
+        }
+        let fields = self.object(value, pointer, name, "a process time from a table", &["table", "default", "rules", "code"])?;
+        let at = format!("{pointer}/table");
+        let line = self.text(fields.get("table").expect("looked for"), &at, name).and_then(|text| {
+            let read = crate::Lookup::parse(&text).unwrap_or_else(|| Err(format!("`{text}` is no cell of a table: write `<table>[<column>, <row>]`, such as `Cycle times[this, mu.class]`")));
+            match read {
+                Ok(lookup) => Some(format!("otherwise {}", lookup.text())),
+                Err(message) => {
+                    self.problem(at, name, message);
+                    None
+                }
+            }
+        });
+        let default = match fields.get("default") {
+            Some(default) => self.time(default, &format!("{pointer}/default"), name),
+            None => {
+                self.problem(format!("{pointer}/default"), name, "`default` is the Station's own time, which MUs it starts with take, such as \"20\"");
+                None
+            }
+        };
+        Some((line?, default?))
     }
 
     /// A Station's process time by code, `{"code": {…}, "default": "20"}` (ADR 0044): the function

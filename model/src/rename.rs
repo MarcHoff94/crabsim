@@ -5,10 +5,11 @@
 //! (ADR 0041).
 
 use crate::carrying::OLDER_NAME;
-use crate::rules::{Cond, Line, TimeLine};
-use crate::{Attributes, Choose, DistributionStrategy, Model, RequestState, Type, UnloadChoose, WorkStep, PATH_SEPARATOR};
+use crate::rules::{rename_in_cells, Cond, Line, TimeLine};
+use crate::shapes::{rename_columns_in_json, rename_enum_in_columns, rename_rows_in_json, rename_type_in_json, ClassShapes, LibraryNames, Shapes, What};
+use crate::{Attributes, Choose, DistributionStrategy, Lookup, Model, RequestState, Type, UnloadChoose, WorkStep, PATH_SEPARATOR};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Renames `from` to `to` where `name` is it.
 fn rename(name: &mut String, from: &str, to: &str) {
@@ -23,17 +24,17 @@ fn rename_steps(plan: &mut Option<Vec<WorkStep>>, from: &str, to: &str) {
     }
 }
 
-fn rename_distribution(strategy: &mut DistributionStrategy, from: &str, to: &str) {
+fn rename_distribution(strategy: &mut DistributionStrategy, from: &str, to: &str, shapes: &Shapes) {
     match strategy {
         DistributionStrategy::Rules(rules) => {
             for text in &mut rules.lines {
-                if let Some(renamed) = Line::parse(text).ok().and_then(|line| line.renamed(from, to, true)) {
+                if let Some(renamed) = Line::parse(text).ok().and_then(|line| line.renamed_with(from, to, true, shapes)) {
                     *text = renamed.text();
                 }
             }
-            rename_distribution(&mut rules.default, from, to);
+            rename_distribution(&mut rules.default, from, to, shapes);
         }
-        DistributionStrategy::Code(code) => rename_distribution(&mut code.default, from, to),
+        DistributionStrategy::Code(code) => rename_distribution(&mut code.default, from, to, shapes),
         _ => {}
     }
 }
@@ -44,13 +45,15 @@ impl Attributes {
     /// station's main MU and parts, a Disassembly station's unloading, the type of an attribute of
     /// the user's own that is an object of it, and the lines of rules and process times by MU. A line that doesn't read is left for the model's check.
     pub fn rename_class(&mut self, from: &str, to: &str) {
+        self.rename_class_with(from, to, &ClassShapes::default(), &Shapes::default());
+    }
+
+    /// The same with the tables these attributes give, whose columns `its` has, and the lines reading
+    /// tables with the columns of `shapes`.
+    fn rename_class_with(&mut self, from: &str, to: &str, its: &ClassShapes, shapes: &Shapes) {
+        self.rename_class_in_tables(from, to, its);
         if let Some(class) = &mut self.mu_class {
             rename(class, from, to);
-        }
-        for attribute in self.own_attributes.iter_mut().flatten() {
-            if let Type::Object(Some(class)) = &mut attribute.kind {
-                rename(class, from, to);
-            }
         }
         rename_steps(&mut self.work_plan, from, to);
         if let Some(values) = &mut self.mu_values {
@@ -76,10 +79,10 @@ impl Attributes {
             }
         }
         if let Some(strategy) = &mut self.distribution {
-            rename_distribution(strategy, from, to);
+            rename_distribution(strategy, from, to, shapes);
         }
         for text in self.process_time_rules.iter_mut().flatten() {
-            if let Some(renamed) = TimeLine::parse(text).ok().and_then(|line| line.renamed(from, to, true)) {
+            if let Some(renamed) = TimeLine::parse(text).ok().and_then(|line| line.renamed_with(from, to, true, shapes)) {
                 *text = renamed.text();
             }
         }
@@ -93,17 +96,25 @@ impl Model {
     /// requests' drafts. An answered request's drafts are its record and stay as they were. A class of a
     /// library the model uses is renamed too, so upgrading can apply a library's moves.
     pub fn rename_class(&mut self, from: &str, to: &str) {
+        self.rename_class_beyond(from, to, &Shapes::default());
+    }
+
+    /// The same in a model that holds only some of its classes, `beyond` the columns of the tables of
+    /// those they derive from.
+    pub(crate) fn rename_class_beyond(&mut self, from: &str, to: &str, beyond: &Shapes) {
         // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless
         // an instance has the name, which the line is then about.
         let mu_class = !self.instances.iter().any(|instance| instance.name == from);
+        // By the names there were, which say what a table's cells and a lookup's entries name.
+        let shapes = Shapes::of(self, false, beyond);
         for class in &mut self.classes {
+            class.attributes.rename_class_with(from, to, &shapes.given(&class.name, &class.name, false), &shapes);
             rename(&mut class.name, from, to);
             rename(&mut class.parent, from, to);
-            class.attributes.rename_class(from, to);
         }
         for instance in &mut self.instances {
+            instance.attributes.rename_class_with(from, to, &shapes.given(&instance.name, &instance.class, true), &shapes);
             rename(&mut instance.class, from, to);
-            instance.attributes.rename_class(from, to);
         }
         let rename_line = |text: &mut String| {
             if let Some(rule) = crate::LayoutRule::parse(text) {
@@ -222,17 +233,12 @@ pub struct NotRenamed {
 /// problem of its own, the first is renamed, and what names them follows it, as a view draws
 /// their connections at the first.
 pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> Vec<NotRenamed> {
-    rename_in(file, what, from, to, &[])
+    rename_in_file_with(file, what, from, to, &LibraryNames::default())
 }
 
-/// Renames the instance `from` as [`rename_in_file`] does, in a file whose libraries' classes
-/// declare the attributes `held` holding objects ([`Model::library_object_attributes`]), which the
-/// file itself doesn't say.
-pub fn rename_instance_in_file(file: &mut Value, from: &str, to: &str, held: &[String]) -> Vec<NotRenamed> {
-    rename_in(file, Renamed::Instance, from, to, held)
-}
-
-fn rename_in(file: &mut Value, what: Renamed, from: &str, to: &str, held: &[String]) -> Vec<NotRenamed> {
+/// Renames as [`rename_in_file`] does, in a file whose libraries' classes declare `libraries`
+/// ([`Model::library_names`]), which the file itself doesn't say.
+pub fn rename_in_file_with(file: &mut Value, what: Renamed, from: &str, to: &str, libraries: &LibraryNames) -> Vec<NotRenamed> {
     if from == to {
         return Vec::new();
     }
@@ -240,6 +246,8 @@ fn rename_in(file: &mut Value, what: Renamed, from: &str, to: &str, held: &[Stri
         rename_scenario_in_file(file, from, to);
         return Vec::new();
     }
+    // By the names there were.
+    let (shapes, given) = tables_in(file, &libraries.tables);
     let pairs = match what {
         Renamed::Folder => rename_folder(file, from, to),
         _ => {
@@ -255,11 +263,11 @@ fn rename_in(file: &mut Value, what: Renamed, from: &str, to: &str, held: &[Stri
     // instance has the name, which the line is then about.
     let instances: HashSet<String> = items(file, "instances").filter_map(|(_, instance)| Some(instance.get("name")?.as_str()?.to_owned())).collect();
     // The attributes of the user's own holding objects (ADR 0044), whose values name instances.
-    let mut objects: HashSet<String> = held.iter().cloned().collect();
+    let mut objects: HashSet<String> = libraries.objects.iter().cloned().collect();
     for (_, owner) in items(file, "classes").filter(|_| !class) {
-        objects.extend(own_attributes(owner).filter(|(_, declared)| declared.get("type").and_then(Value::as_str).is_some_and(|kind| object_of(kind).is_some())).map(|(name, _)| name.clone()));
+        objects.extend(own_attributes(owner).filter(|(_, declared)| declared.get("type").and_then(Value::as_str).is_some_and(holds_objects)).map(|(name, _)| name.clone()));
     }
-    let mut renaming = FileRenaming { pairs: &pairs, class, instances, objects, folder: (what == Renamed::Folder).then_some(from), not_renamed: Vec::new() };
+    let mut renaming = FileRenaming { pairs: &pairs, class, instances, objects, shapes, folder: (what == Renamed::Folder).then_some(from), not_renamed: Vec::new() };
     if class {
         for (_, owner) in items(file, "classes") {
             renaming.value(owner.get_mut("parent"));
@@ -277,6 +285,7 @@ fn rename_in(file: &mut Value, what: Renamed, from: &str, to: &str, held: &[Stri
         for (index, owner) in items(file, list) {
             if let Some(attributes) = owner.get_mut("attributes") {
                 renaming.attributes(attributes, &format!("/{list}/{index}/attributes"));
+                renaming.tables(attributes, given.get(&(list, index)));
             }
         }
     }
@@ -296,8 +305,25 @@ fn rename_in(file: &mut Value, what: Renamed, from: &str, to: &str, held: &[Stri
     renaming.not_renamed
 }
 
+/// The columns of a file's tables, and those of the tables each class and instance gives, by its list
+/// and place, where it gives any.
+fn tables_in(file: &Value, libraries: &Shapes) -> (Shapes, HashMap<(&'static str, usize), ClassShapes>) {
+    let shapes = Shapes::of_file(file, libraries);
+    let mut given = HashMap::new();
+    for list in ["classes", "instances"] {
+        for (index, owner) in file.get(list).and_then(Value::as_array).into_iter().flatten().enumerate() {
+            let text = |key: &str| owner.get(key).and_then(Value::as_str).unwrap_or_default();
+            let its = if list == "classes" { shapes.given(text("name"), text("name"), false) } else { shapes.given(text("name"), text("class"), true) };
+            if its != ClassShapes::default() {
+                given.insert((list, index), its);
+            }
+        }
+    }
+    (shapes, given)
+}
+
 /// Renames the enum `from` of a model file's own to `to` in the file's JSON (ADR 0044): in `enums`,
-/// at its place there, and as the type of every attribute of it. Whether there is such an enum,
+/// at its place there, and as the type of every attribute, column and list of it. Whether there is such an enum,
 /// whether `to` is free and whether it can be a name ([`crate::types::enum_name_problem`]) is the
 /// caller's to look after.
 pub fn rename_enum_in_file(file: &mut Value, from: &str, to: &str) {
@@ -305,31 +331,39 @@ pub fn rename_enum_in_file(file: &mut Value, from: &str, to: &str) {
     if let Some(enums) = file.get_mut("enums").and_then(Value::as_object_mut) {
         *enums = std::mem::take(enums).into_iter().map(|(name, words)| (if name == from { to.to_owned() } else { name }, words)).collect();
     }
-    for (_, class) in items(file, "classes") {
-        for (_, declared) in own_attributes(class) {
-            if let Some(kind) = declared.get_mut("type").filter(|kind| names_enum(kind, from, &enums)) {
-                *kind = to.into();
+    let new = |name: &str| names_enum(name, from, &enums).then(|| to.to_owned());
+    for list in ["classes", "instances"] {
+        for (_, owner) in items(file, list) {
+            for (_, declared) in own_attributes(owner) {
+                rename_type_in_json(declared.get_mut("type"), &new, true);
+                rename_enum_in_columns(declared, &new);
+            }
+            if let Some(attributes) = owner.get_mut("attributes") {
+                rename_type_in_json(attributes.get_mut("value_type"), &new, true);
+                rename_enum_in_columns(attributes, &new);
             }
         }
     }
 }
 
 /// Renames the word `from` of the enum `name`, a model file's own, to `to` in the file's JSON
-/// (ADR 0044): in `enums`, as the value of every attribute of the enum, and in every line
-/// comparing one with it. An answered request's drafts stay as they were, and a line crabsim can't
+/// (ADR 0044): in `enums`, as the value of every attribute and table's cell of the enum, and in every
+/// line comparing one with it or looking a row up by it. An answered request's drafts stay as they were, and a line crabsim can't
 /// read is given back when it holds the word, as by [`rename_in_file`]. Whether `to` is free and
 /// can stand in a line ([`crate::types::enum_word_problem`]) is the caller's to look after: a line
 /// given a word that can't no longer reads.
 pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &str) -> Vec<NotRenamed> {
     let pairs = [(from.to_string(), to.to_string())];
-    let mut renaming = FileRenaming { pairs: &pairs, class: false, instances: HashSet::new(), objects: HashSet::new(), folder: None, not_renamed: Vec::new() };
+    let (shapes, given) = tables_in(file, &Shapes::default());
+    let mut renaming = FileRenaming { pairs: &pairs, class: false, instances: HashSet::new(), objects: HashSet::new(), shapes: Shapes::default(), folder: None, not_renamed: Vec::new() };
+    let what = What::Word(name);
     renaming.values(file.get_mut("enums").and_then(|enums| enums.get_mut(name)));
     let enums = enum_names(file);
     // The attributes of the enum: an attribute has one type in the whole model.
     let mut its: HashSet<String> = HashSet::new();
     for (_, class) in items(file, "classes") {
         for (attribute, declared) in own_attributes(class) {
-            if declared.get("type").is_some_and(|kind| names_enum(kind, name, &enums)) {
+            if declared.get("type").and_then(Value::as_str).is_some_and(|kind| names_enum(kind, name, &enums)) {
                 its.insert(attribute.clone());
                 renaming.value(declared.get_mut("default"));
             }
@@ -341,6 +375,7 @@ pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &s
             for attribute in &its {
                 renaming.value(attributes.get_mut(attribute));
             }
+            renaming.rows(attributes, given.get(&(list, index)), what);
             for (_, value) in attributes.get_mut("mu_values").and_then(Value::as_object_mut).into_iter().flatten().filter(|(attribute, _)| its.contains(*attribute)) {
                 renaming.value(Some(value));
             }
@@ -353,15 +388,18 @@ pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &s
             for (index, line) in attributes.get_mut("process_time").into_iter().flat_map(|time| items(time, "rules")) {
                 renaming.line(line, || format!("{pointer}/process_time/rules/{index}"), |text, from, to| {
                     let mut line = TimeLine::parse(text).map_err(drop)?;
-                    Ok(rename_word(&mut line.when, &its, from, to).then(|| line.text()))
+                    let changed = line.rename_in_cells(from, to, what, &shapes);
+                    Ok((rename_word(&mut line.when, &its, from, to) || changed).then(|| line.text()))
                 });
             }
+            renaming.time_table(attributes, &pointer, what, &shapes);
             if let Some(distribution) = attributes.get_mut("distribution") {
                 each_strategy(distribution, &format!("{pointer}/distribution"), &mut |strategy, pointer| {
                     for (index, line) in items(strategy, "rules") {
                         renaming.line(line, || format!("{pointer}/rules/{index}"), |text, from, to| {
                             let mut line = Line::parse(text).map_err(drop)?;
-                            Ok(rename_word(&mut line.when, &its, from, to).then(|| line.text()))
+                            let changed = rename_in_cells(&mut line.when, from, to, what, &shapes);
+                            Ok((rename_word(&mut line.when, &its, from, to) || changed).then(|| line.text()))
                         });
                     }
                 });
@@ -402,12 +440,9 @@ fn rename_target(check: &mut crate::expect::Check, its: &HashSet<String>, from: 
     }
 }
 
-/// The class a file's `type` of an attribute, `Object` or `Object<class>`, asks for, if it is one.
-fn object_of(kind: &str) -> Option<Option<String>> {
-    match Type::read(kind, &|_: &str| None) {
-        Some(Type::Object(class)) => Some(class),
-        _ => None,
-    }
+/// Whether a file's `type` of an attribute is an object, `Object` or `Object<class>`.
+fn holds_objects(kind: &str) -> bool {
+    matches!(Type::read(kind, &|_: &str| None), Some(Type::Object(_)))
 }
 
 /// Renames the word `from` where a condition compares one of the attributes `its` with it.
@@ -435,13 +470,33 @@ fn own_attributes(class: &mut Value) -> impl Iterator<Item = (&String, &mut Valu
 /// The key of the attributes a class declares.
 const OWN: &str = "own_attributes";
 
-/// The attributes of the enum `name` in a file's JSON, each by its class and its name.
+/// What is of the enum `name` in a file's JSON, each by its class or instance and the name of its
+/// attribute: one of the user's own, a table's `columns` or a list's `value_type`.
 pub fn enum_attributes_in_file(file: &mut Value, name: &str) -> Vec<(String, String)> {
     let enums = enum_names(file);
+    let of_it = |kind: Option<&Value>| {
+        let mut found = false;
+        if let Some(mut kind) = kind.and_then(Value::as_str).and_then(|kind| Type::read(kind, &|name| Some(name.to_string()))) {
+            crate::types::in_type(&mut kind, &mut |kind| found |= matches!(kind, Type::Enum(kind) if names_enum(kind, name, &enums)));
+        }
+        found
+    };
+    fn in_columns(owner: &Value, of_it: &dyn Fn(Option<&Value>) -> bool) -> bool {
+        owner.get("columns").and_then(Value::as_array).into_iter().flatten().any(|column| of_it(column.get("type")) || in_columns(column, of_it))
+    }
     let mut found = Vec::new();
-    for (_, class) in items(file, "classes") {
-        let owner = class.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
-        found.extend(own_attributes(class).filter(|(_, declared)| declared.get("type").is_some_and(|kind| names_enum(kind, name, &enums))).map(|(attribute, _)| (owner.clone(), attribute.clone())));
+    for list in ["classes", "instances"] {
+        for (_, item) in items(file, list) {
+            let owner = item.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+            found.extend(own_attributes(item).filter(|(_, declared)| of_it(declared.get("type")) || in_columns(declared, &of_it)).map(|(attribute, _)| (owner.clone(), attribute.clone())));
+            let Some(attributes) = item.get("attributes") else { continue };
+            if in_columns(attributes, &of_it) {
+                found.push((owner.clone(), "columns".into()));
+            }
+            if of_it(attributes.get("value_type")) {
+                found.push((owner, "value_type".into()));
+            }
+        }
     }
     found
 }
@@ -453,8 +508,8 @@ fn enum_names(file: &Value) -> Vec<String> {
 
 /// Whether an attribute's `type` names the enum `name` of `enums`, as reading takes it: the one
 /// of exactly that name, or else the first of it in other capitals.
-fn names_enum(kind: &Value, name: &str, enums: &[String]) -> bool {
-    let Some(kind) = kind.as_str().map(str::trim) else { return false };
+fn names_enum(kind: &str, name: &str, enums: &[String]) -> bool {
+    let kind = kind.trim();
     enums.iter().find(|known| *known == kind).or_else(|| enums.iter().find(|known| known.eq_ignore_ascii_case(kind))).is_some_and(|known| known == name)
 }
 
@@ -553,6 +608,8 @@ struct FileRenaming<'r> {
     instances: HashSet<String>,
     /// For an instance, the attributes of the user's own that hold objects.
     objects: HashSet<String>,
+    /// The columns of the file's tables, by their names before the rename.
+    shapes: Shapes,
     /// The folder renamed, if one is.
     folder: Option<&'r str>,
     not_renamed: Vec<NotRenamed>,
@@ -562,9 +619,9 @@ impl FileRenaming<'_> {
     /// Renames a value that is a name as a whole.
     fn value(&self, value: Option<&mut Value>) {
         if let Some(value) = value
-            && let Some((_, to)) = value.as_str().and_then(|name| self.pairs.iter().find(|(from, _)| from == name))
+            && let Some(to) = value.as_str().and_then(|name| self.new_name(name))
         {
-            *value = to.as_str().into();
+            *value = to.into();
         }
     }
 
@@ -639,16 +696,63 @@ impl FileRenaming<'_> {
         if let Some(distribution) = attributes.get_mut("distribution") {
             each_strategy(distribution, &format!("{pointer}/distribution"), &mut |strategy, pointer| self.distribution(strategy, pointer));
         }
+        let shapes = std::mem::take(&mut self.shapes);
+        self.time_table(attributes, pointer, self.what(), &shapes);
         let (class, objects) = (self.class, std::mem::take(&mut self.objects));
         for (index, line) in attributes.get_mut("process_time").into_iter().flat_map(|time| items(time, "rules")) {
             self.line(line, || format!("{pointer}/process_time/rules/{index}"), |text, from, to| {
                 let line = TimeLine::parse(text).map_err(drop)?;
-                let renamed = line.renamed(from, to, class);
+                let renamed = line.renamed_with(from, to, class, &shapes);
                 let mut line = renamed.clone().unwrap_or(line);
                 Ok((rename_word(&mut line.when, &objects, from, to) || renamed.is_some()).then(|| line.text()))
             });
         }
-        self.objects = objects;
+        (self.objects, self.shapes) = (objects, shapes);
+    }
+
+    fn what(&self) -> What<'static> {
+        if self.class { What::Class } else { What::Object }
+    }
+
+    /// Renames in the tables that attributes give: their columns' headings and types, a list's type and
+    /// the cells naming it, `its` the columns those have.
+    fn tables(&self, attributes: &mut Value, its: Option<&ClassShapes>) {
+        let what = self.what();
+        self.rows(attributes, its, what);
+        let new = |name: &str| self.new_name(name);
+        rename_columns_in_json(attributes, what, &new);
+        for (_, declared) in attributes.get_mut(OWN).and_then(Value::as_object_mut).into_iter().flatten() {
+            rename_columns_in_json(declared, what, &new);
+        }
+        if self.class {
+            rename_type_in_json(attributes.get_mut("value_type"), &new, false);
+        }
+    }
+
+    /// Renames in the rows that attributes give, their own or a value of the user's own.
+    fn rows(&self, attributes: &mut Value, its: Option<&ClassShapes>, what: What<'_>) {
+        let Some(its) = its else { return };
+        let new = |name: &str| self.new_name(name);
+        if let Some(columns) = &its.columns {
+            rename_rows_in_json(attributes.get_mut("rows"), columns, what, &new);
+        }
+        for (name, columns) in &its.own {
+            rename_rows_in_json(attributes.get_mut(name), columns, what, &new);
+            rename_rows_in_json(attributes.get_mut(OWN).and_then(|own| own.get_mut(name)).and_then(|declared| declared.get_mut("default")), columns, what, &new);
+        }
+    }
+
+    /// Renames in the table's cell a process time is read from.
+    fn time_table(&mut self, attributes: &mut Value, pointer: &str, what: What<'_>, shapes: &Shapes) {
+        let Some(cell) = attributes.get_mut("process_time").and_then(|time| time.get_mut("table")) else { return };
+        self.line(cell, || format!("{pointer}/process_time/table"), |text, from, to| {
+            let mut lookup = Lookup::parse(text).and_then(Result::ok).ok_or(())?;
+            Ok(lookup.rename(from, to, what, shapes).then(|| lookup.text()))
+        });
+    }
+
+    fn new_name(&self, name: &str) -> Option<String> {
+        self.pairs.iter().find(|(from, _)| from == name).map(|(_, to)| to.clone())
     }
 
     /// Renames in the attributes of the user's own (ADR 0044): a class as the type of one declared,
@@ -660,9 +764,8 @@ impl FileRenaming<'_> {
                 if self.objects.contains(name) {
                     self.value(declared.get_mut("default"));
                 }
-                let of = declared.get("type").and_then(Value::as_str).and_then(object_of).flatten().filter(|_| self.class);
-                if let Some((_, to)) = of.and_then(|class| self.pairs.iter().find(|(from, _)| *from == class)) {
-                    declared["type"] = format!("Object<{to}>").into();
+                if self.class {
+                    rename_type_in_json(declared.get_mut("type"), &|name| self.new_name(name), false);
                 }
             }
         }
@@ -679,16 +782,16 @@ impl FileRenaming<'_> {
 
     /// Renames in one distribution, not in those within it.
     fn distribution(&mut self, strategy: &mut Value, pointer: &str) {
-        let (class, objects) = (self.class, std::mem::take(&mut self.objects));
+        let (class, objects, shapes) = (self.class, std::mem::take(&mut self.objects), std::mem::take(&mut self.shapes));
         for (index, line) in items(strategy, "rules") {
             self.line(line, || format!("{pointer}/rules/{index}"), |text, from, to| {
                 let line = Line::parse(text).map_err(drop)?;
-                let renamed = line.renamed(from, to, class);
+                let renamed = line.renamed_with(from, to, class, &shapes);
                 let mut line = renamed.clone().unwrap_or(line);
                 Ok((rename_word(&mut line.when, &objects, from, to) || renamed.is_some()).then(|| line.text()))
             });
         }
-        self.objects = objects;
+        (self.objects, self.shapes) = (objects, shapes);
         if !class {
             self.values(strategy.get_mut("weighted").and_then(|weighted| weighted.get_mut("drains")));
         }

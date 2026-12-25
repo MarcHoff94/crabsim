@@ -46,38 +46,54 @@ impl AttributeTable {
     /// A value of type `kind` as a run holds it: a text not among the model's, no object and one the
     /// model doesn't have are -1, a text equal to none.
     pub fn engine_value(&self, value: &OwnValue, kind: &Type) -> f64 {
-        let place = |names: &[String], name: &str| names.iter().position(|known| known == name).map_or(-1.0, |at| at as f64);
         match value {
             OwnValue::Number(value) | OwnValue::Share(value) => *value,
             OwnValue::Bool(value) => f64::from(u8::from(*value)),
             OwnValue::Time(time) => time.as_millis() as f64,
-            OwnValue::Text(name) if matches!(kind, Type::Object(_)) => place(&self.objects, name),
-            OwnValue::Text(text) => place(&self.texts, text),
+            OwnValue::Text(name) if matches!(kind, Type::Object(_)) => self.objects.iter().position(|known| known == name).map_or(-1.0, |at| at as f64),
+            OwnValue::Text(text) => self.texts.binary_search(text).map_or(-1.0, |at| at as f64),
+            // Tables are numbered as they are built.
+            OwnValue::List(_) => crabsim::tables::EMPTY,
         }
     }
 
     /// A value a run holds of the attribute `id`, read back by its type: `None` for an id the model
-    /// has no attribute of, and for a text it doesn't know.
+    /// has no attribute of, for a text it doesn't know, and for a table or list, whose rows the run's
+    /// tables have.
     pub fn value(&self, id: AttributeId, value: f64) -> Option<OwnValue> {
+        self.value_of(self.kinds.get(usize::from(id))?, value)
+    }
+
+    /// The same of any value of type `kind`, such as a table's cell; a class is `None` too, which the
+    /// run numbers.
+    fn value_of(&self, kind: &Type, value: f64) -> Option<OwnValue> {
         let named = |names: &[String]| names.get(value as usize).filter(|_| value >= 0.0).cloned();
-        Some(match self.kinds.get(usize::from(id))? {
+        Some(match kind {
             Type::Bool => OwnValue::Bool(value != 0.0),
             Type::Time => OwnValue::Time(crabsim::SimTime::from_millis(value.max(0.0) as u64)),
             Type::Share => OwnValue::Share(value),
             Type::String | Type::Enum(_) => OwnValue::Text(named(&self.texts)?),
             Type::Object(_) => OwnValue::Text(named(&self.objects).unwrap_or_default()),
+            Type::Table | Type::List(_) | Type::Class(_) => return None,
             _ => OwnValue::Number(value),
         })
     }
 
     /// A value a run holds of the attribute `id`, in words by its type: `true`, `0:01:30`, `red`.
     pub fn word(&self, id: AttributeId, value: f64) -> String {
-        match (self.value(id, value), self.kinds.get(usize::from(id))) {
+        self.kinds.get(usize::from(id)).map_or_else(|| value.to_string(), |kind| self.word_of(kind, value))
+    }
+
+    /// The same of any value of type `kind`.
+    pub fn word_of(&self, kind: &Type, value: f64) -> String {
+        match (self.value_of(kind, value), kind) {
+            _ if value.is_nan() => "empty".to_string(),
             (Some(OwnValue::Time(time)), _) => crabsim::time::format_time_exact(time),
-            (Some(OwnValue::Text(name)), Some(Type::Object(_))) if name.is_empty() => "none".to_string(),
+            (Some(OwnValue::Text(name)), Type::Object(_)) if name.is_empty() => "none".to_string(),
             (Some(read), _) => read.written(),
-            (None, Some(_)) => format!("text {value}"),
-            (None, None) => value.to_string(),
+            (None, Type::Table) => "a table".to_string(),
+            (None, Type::List(_)) => "a list".to_string(),
+            (None, _) => format!("text {value}"),
         }
     }
 }
@@ -171,7 +187,8 @@ impl Model {
                 texts.extend(self.enum_named(own).into_iter().flat_map(|own| own.words.iter().cloned()));
             }
         }
-        if kinds.is_empty() {
+        let tables = self.has_tables();
+        if kinds.is_empty() && !tables {
             return AttributeTable { texts: vec![String::new()], ..AttributeTable::default() };
         }
         texts.extend(self.given_values().filter_map(|(name, value)| match (kinds.get(name), value) {
@@ -180,33 +197,52 @@ impl Model {
         }));
         // Code may give a String any text, so one a line compares it with has its place too.
         let strings = |name: &str| kinds.get(name) == Some(&Type::String);
-        if kinds.values().any(|kind| *kind == Type::String) && self.has_code() {
+        if (tables || kinds.values().any(|kind| *kind == Type::String)) && self.has_code() {
             texts.extend(self.texts_compared(&strings));
+        }
+        if tables {
+            texts.extend(self.texts_in_tables());
         }
         texts.sort();
         texts.dedup();
         texts.retain(|text| !text.is_empty());
         texts.insert(0, String::new());
-        let objects = if kinds.values().any(|kind| matches!(kind, Type::Object(_))) { self.instances.iter().map(|instance| instance.name.clone()).collect() } else { Vec::new() };
+        let objects = if tables || kinds.values().any(|kind| matches!(kind, Type::Object(_))) { self.instances.iter().map(|instance| instance.name.clone()).collect() } else { Vec::new() };
         let (names, kinds) = kinds.into_iter().unzip();
         AttributeTable { names, kinds, texts, objects }
     }
 
-    /// Every text a line, an unload entry or an expectation compares one of the attributes `of` with.
+    /// Every text a line, an unload entry or an expectation compares one of the attributes `of` with,
+    /// and every one a line compares a table's cell with or looks a row up by, which code may write
+    /// there.
     fn texts_compared(&self, of: &dyn Fn(&str) -> bool) -> Vec<String> {
         use crate::expect::{Check, Target};
+        use crate::rules::Cond;
+        // What it is compared with, and the rows it looks up if it is a table's cell.
+        let value_texts = |value: String| match crate::Lookup::parse(&value) {
+            Some(Ok(lookup)) => lookup.rows_written().into_iter().chain([value]).collect(),
+            _ => vec![value],
+        };
         let mut texts = Vec::new();
         for attributes in self.classes.iter().map(|class| &class.attributes).chain(self.instances.iter().map(|instance| &instance.attributes)) {
-            let time_lines = attributes.process_time_rules.iter().flatten().filter_map(|text| Some(crate::rules::TimeLine::parse(text).ok()?.when));
+            let time_lines: Vec<_> = attributes.process_time_rules.iter().flatten().filter_map(|text| crate::rules::TimeLine::parse(text).ok()).collect();
+            texts.extend(time_lines.iter().filter_map(|line| line.cell()).flat_map(crate::Lookup::rows_written));
             let rules = match &attributes.distribution {
                 Some(crate::DistributionStrategy::Rules(rules)) => &rules.lines[..],
                 _ => &[],
             };
-            let when = rules.iter().filter_map(|text| Some(crate::rules::Line::parse(text).ok()?.when)).chain(time_lines);
-            texts.extend(when.flatten().flatten().filter_map(|condition| match condition {
-                crate::rules::Cond::Attribute { name, value, .. } | crate::rules::Cond::Own { name, value, .. } if of(&name) => Some(value),
-                _ => None,
-            }));
+            let when = rules.iter().filter_map(|text| Some(crate::rules::Line::parse(text).ok()?.when)).chain(time_lines.into_iter().map(|line| line.when));
+            for condition in when.flatten().flatten() {
+                match condition {
+                    Cond::Cell { lookup, value, .. } => {
+                        texts.extend(lookup.rows_written());
+                        texts.extend(value_texts(value));
+                    }
+                    Cond::Attribute { name, value, .. } | Cond::Own { name, value, .. } => texts.extend(value_texts(value).into_iter().filter(|text| of(&name) || text.ends_with(']'))),
+                    Cond::Compare { right: crate::rules::Against::Cell(lookup), .. } => texts.extend(lookup.rows_written()),
+                    _ => {}
+                }
+            }
             texts.extend(attributes.unload.iter().flatten().filter_map(|line| match &line.choose {
                 UnloadChoose::Where { attribute, equals: OwnValue::Text(text) } if of(attribute) => Some(text.clone()),
                 _ => None,
@@ -263,7 +299,9 @@ impl Model {
                     problems.push(Problem { pointer: format!("{pointer}/type"), name, message });
                     continue;
                 }
-                if let Some(message) = attribute.default.as_ref().and_then(|value| self.unfit_value(value, &attribute.kind)) {
+                if matches!(attribute.kind, Type::Table | Type::List(_)) {
+                    problems.extend(self.own_table_problems(attribute, built_in).into_iter().map(|(at, message)| Problem { pointer: format!("{pointer}{at}"), name: name.clone(), message }));
+                } else if let Some(message) = attribute.default.as_ref().and_then(|value| self.unfit_value(value, &attribute.kind)) {
                     problems.push(Problem { pointer: format!("{pointer}/default"), name, message });
                     continue;
                 }
@@ -293,7 +331,7 @@ impl Model {
     pub(crate) fn given_problems(&self, own: &Attributes, chain: Option<&[&crate::Class]>, built_in: Option<&str>, unread: &[(String, serde_json::Value)]) -> Vec<(String, String)> {
         let mut problems = Vec::new();
         let declared: Vec<&OwnAttribute> = chain.into_iter().flatten().flat_map(|class| class.attributes.own_attributes.iter().flatten()).collect();
-        let mut problem = |name: &str, message: String| problems.push((format!("/{}", crate::escape(name)), message));
+        let mut problem = |name: &str, message: String| problems.push((format!("/{name}"), message));
         let unknown = |name: &str| {
             if let Some(message) = crate::observe::read_only_problem(name) {
                 return Some(message);
@@ -311,26 +349,31 @@ impl Model {
         for (name, value) in &own.own_values {
             match declared.iter().find(|attribute| &attribute.name == name) {
                 Some(_) if own.own_attributes.iter().flatten().any(|attribute| &attribute.name == name) => {
-                    problem(name, format!("this class declares `{name}` itself: give its value as the `default` there"));
+                    problem(&crate::escape(name), format!("this class declares `{name}` itself: give its value as the `default` there"));
+                }
+                Some(attribute) if matches!(attribute.kind, Type::Table | Type::List(_)) => {
+                    for (at, message) in self.table_value_problems(value, &attribute.kind, attribute.table.as_deref()) {
+                        problem(&format!("{}{at}", crate::escape(name)), message);
+                    }
                 }
                 Some(attribute) => {
                     if let Some(message) = self.unfit_value(value, &attribute.kind) {
-                        problem(name, message);
+                        problem(&crate::escape(name), message);
                     }
                 }
                 None => {
                     if let Some(message) = unknown(name) {
-                        problem(name, message);
+                        problem(&crate::escape(name), message);
                     }
                 }
             }
         }
         for (name, written) in unread {
             match declared.iter().find(|attribute| &attribute.name == name) {
-                Some(attribute) => problem(name, self.own_not_a(&attribute.kind, written)),
+                Some(attribute) => problem(&crate::escape(name), self.own_not_a(&attribute.kind, written)),
                 None => {
                     if let Some(message) = unknown(name) {
-                        problem(name, message);
+                        problem(&crate::escape(name), message);
                     }
                 }
             }
@@ -338,10 +381,27 @@ impl Model {
         problems
     }
 
+    /// What is wrong with an attribute of type `Table` or `List` as a class declares it, each with the
+    /// pointer below the declaration.
+    fn own_table_problems(&self, attribute: &OwnAttribute, built_in: Option<&str>) -> Vec<(String, String)> {
+        let table = attribute.table.as_deref().cloned().unwrap_or_default();
+        if built_in == Some(BUILT_IN_MU_CLASS) {
+            return vec![("/type".into(), format!("an MU's attribute can't be {}: give an object one, or the model a table of its own, and the MU the entry it is looked up by", with_article(&attribute.kind)))];
+        }
+        let mut problems = self.column_problems(&table.columns);
+        problems.extend(table.row_limit.and_then(crate::tables::row_limit_problem).map(|message| ("/row_limit".into(), message)));
+        if problems.is_empty()
+            && let Some(rows) = &attribute.default
+        {
+            problems.extend(self.table_value_problems(rows, &attribute.kind, Some(&table)).into_iter().map(|(at, message)| (format!("/default{at}"), message)));
+        }
+        problems
+    }
+
     /// Why `value` can't be given for an attribute of type `kind`, `None` when it can: it isn't of
-    /// it, or names an object the model doesn't have.
+    /// it, or names an object or class the model doesn't have.
     pub fn unfit_value(&self, value: &OwnValue, kind: &Type) -> Option<String> {
-        self.own_value_problem(value, kind).or_else(|| self.object_problem(value, kind))
+        self.own_value_problem(value, kind).or_else(|| self.object_problem(value, kind)).or_else(|| self.class_problem(value, kind))
     }
 
     /// Why the object `value` names can't be one of type `kind`: there is none of that name, or it is
@@ -359,6 +419,17 @@ impl Model {
         };
         let class = class.as_ref()?;
         (&instance.class != class && !self.is_of_class(&instance.class, class)).then(|| format!("`{name}` is of class `{}`, not {}", instance.class, with_article(kind)))
+    }
+
+    /// Why the class `value` names can't be one of type `kind`: there is none of that name, or it isn't
+    /// the one asked for or derived from it.
+    fn class_problem(&self, value: &OwnValue, kind: &Type) -> Option<String> {
+        let (Type::Class(of), OwnValue::Text(name)) = (kind, value) else { return None };
+        if let Some(message) = self.no_class(name) {
+            return Some(message);
+        }
+        let of = of.as_ref().filter(|of| *of != name && !self.is_of_class(name, of))?;
+        Some(if of == BUILT_IN_MU_CLASS { not_an_mu_class(self, name) } else { format!("`{name}` is not `{of}` or a class derived from it") })
     }
 
     /// A Source's values for attributes its MU class has, each of its type.

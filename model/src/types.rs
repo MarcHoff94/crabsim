@@ -233,6 +233,14 @@ impl Model {
     /// Why `value` isn't a value of type `kind`, `None` when it is: `"green" is not a Colour
     /// (red or blue)`. An enum the model doesn't have, which is a problem of its own, takes any word.
     pub fn own_value_problem(&self, value: &OwnValue, kind: &Type) -> Option<String> {
+        if let (Type::List(of), OwnValue::List(values)) = (kind, value) {
+            let wrong = |(place, value): (usize, &Option<OwnValue>)| Some(format!("value {} of the list: {}", place + 1, self.own_value_problem(value.as_ref()?, of)?));
+            return values.iter().enumerate().find_map(wrong);
+        }
+        // A table's cells are held against its columns (`Model::rows_problems`).
+        if value.fits(kind) && *kind == Type::Table {
+            return None;
+        }
         let written = crate::write::own_value(value);
         if let Type::Enum(name) = kind {
             let words = &self.enum_named(name)?.words;
@@ -282,6 +290,10 @@ impl Model {
                 for (name, declared) in value.as_object().into_iter().flatten() {
                     let kind = declared.get("type").and_then(Value::as_str).and_then(|name| self.own_attribute_type(name).ok());
                     if let Some(default) = declared.get("default") {
+                        // Rows are held against the columns declared beside them as the file is read.
+                        if kind == Some(Type::Table) && default.is_array() {
+                            continue;
+                        }
                         own(format!("/{}/default", crate::escape(name)), kind.as_ref(), default);
                     }
                 }
@@ -302,14 +314,19 @@ impl Model {
 
     /// What is wrong with the type of `value`, given for the attribute of the user's own `name`, as
     /// [`Model::wrong_types`] says it for a built-in one: nothing for one no class declares, which is
-    /// a problem of its own, or an object that isn't there yet.
-    pub fn wrong_own_value(&self, name: &str, value: &Value) -> Option<String> {
+    /// a problem of its own, or an object that isn't there yet. Each with the pointer below it, which
+    /// is a cell's of a table's or list's.
+    pub fn wrong_own_value(&self, name: &str, value: &Value) -> Vec<(String, String)> {
         let table = self.attribute_table();
-        let kind = table.kind(name)?;
-        match own_value(value) {
+        let Some(kind) = table.kind(name) else { return Vec::new() };
+        if let (Type::Table | Type::List(_), Some(given)) = (kind, own_value(value)) {
+            return self.wrong_rows_of(name, &given);
+        }
+        let wrong = match own_value(value) {
             Some(given) => self.own_value_problem(&given, kind),
             None => Some(self.own_not_a(kind, value)),
-        }
+        };
+        wrong.map(|message| (String::new(), message)).into_iter().collect()
     }
 
     /// The type an own attribute's `type` names, or why it can't have it.
@@ -319,11 +336,18 @@ impl Model {
         self.unknown_type(&kind).map_or(Ok(kind), Err)
     }
 
-    /// Why an own attribute can't be of this type, when it is an enum or names a class of objects
-    /// the model doesn't have.
+    /// Why an own attribute or a table's column can't be of this type, when it is an enum or names a
+    /// class the model doesn't have.
     pub(crate) fn unknown_type(&self, kind: &Type) -> Option<String> {
+        if let Type::List(of) = kind {
+            return self.unknown_type(of);
+        }
+        if let Type::Class(Some(class)) = kind {
+            let known = || crate::BUILT_IN_CLASSES.into_iter().chain(self.classes.iter().map(|class| class.name.as_str()));
+            return (!known().any(|known| known == class)).then(|| format!("there is no class `{class}`{}", crate::suggest::did_you_mean(class, known())));
+        }
         if let Type::Object(Some(class)) = kind {
-            let known = || crate::BUILT_IN_OBJECT_CLASSES.into_iter().chain(self.classes.iter().map(|class| class.name.as_str()).filter(|class| !self.is_mu_class(class)));
+            let known = || crate::BUILT_IN_OBJECT_CLASSES.into_iter().chain(crate::BUILT_IN_TABLE_CLASSES).chain(self.classes.iter().map(|class| class.name.as_str()).filter(|class| !self.is_mu_class(class)));
             return if self.is_mu_class(class) {
                 Some(format!("`{class}` is an MU class, not a class of objects"))
             } else {
@@ -342,15 +366,18 @@ impl Model {
         Some(format!("there is no type `{name}`: an attribute of your own is an {}, or an enum defined in `enums`, such as \"enums\": {{\"Colour\": [\"red\", \"blue\"]}}", listed(&OWN_ATTRIBUTE_TYPES)))
     }
 
-    /// Gives an enum another name in the model, and every own attribute of it.
+    /// Gives an enum another name in the model, and every own attribute and table's column of it.
     pub(crate) fn rename_enum(&mut self, from: &str, to: &str) {
         for found in self.enums.iter_mut().filter(|found| found.name == from) {
             found.name = to.to_string();
         }
-        for attribute in self.classes.iter_mut().flat_map(|class| class.attributes.own_attributes.iter_mut().flatten()) {
-            if attribute.kind == Type::Enum(from.to_string()) {
-                attribute.kind = Type::Enum(to.to_string());
+        let mut rename = |kind: &mut Type| in_type(kind, &mut |kind| {
+            if matches!(kind, Type::Enum(name) if name == from) {
+                *kind = Type::Enum(to.to_string());
             }
+        });
+        for attributes in self.classes.iter_mut().map(|class| &mut class.attributes).chain(self.instances.iter_mut().map(|instance| &mut instance.attributes)) {
+            attributes.each_type(&mut rename);
         }
     }
 }
@@ -359,28 +386,65 @@ impl Model {
 /// one class: every type that is a single value, but for a function or a class.
 pub const OWN_ATTRIBUTE_TYPES: [&str; 10] = ["Int", "Float", "Bool", "Time", "Length", "Speed", "Share", "Angle", "String", "Object"];
 
+/// The types that hold more than one value, which an attribute of the user's own on objects and a
+/// table's column can have too: a list's values are of one of [`OWN_ATTRIBUTE_TYPES`], an enum or
+/// `Class`, `List<Time>`.
+pub const COLLECTION_TYPES: [&str; 2] = ["Table", "List"];
+
+/// Gives `change` the type itself, or of a list that of its values.
+pub(crate) fn in_type(kind: &mut Type, change: &mut dyn FnMut(&mut Type)) {
+    match kind {
+        Type::List(of) => in_type(of, change),
+        kind => change(kind),
+    }
+}
+
+/// The type a table's column names, or a `List`'s values: what an attribute of the user's own may
+/// have, and a class.
+pub(crate) fn cell_type(name: &str, enums: &[&str]) -> Result<Type, String> {
+    match read_type(name, enums) {
+        Some(kind @ Type::Class(_)) => Ok(kind),
+        _ => own_attribute_type(name, enums),
+    }
+}
+
 /// The type an own attribute's `type` names, in any case, a name that is no type taken as an enum
 /// of that name, or as the one of `enums` it is in another case: whether the model has it is
 /// checked once its libraries are linked.
 pub(crate) fn own_attribute_type(name: &str, enums: &[&str]) -> Result<Type, String> {
-    let known = |name: &str| enums.iter().find(|known| **known == name).or_else(|| enums.iter().find(|known| known.eq_ignore_ascii_case(name))).map(|known| known.to_string());
-    // An enum's name, with its library's in front when it is one's.
-    let is_enum = |name: &str| crate::rules::is_name(name.rsplit(crate::PATH_SEPARATOR).next().unwrap_or(name));
-    match Type::read(name, &|name| known(name).or_else(|| is_enum(name).then(|| name.to_string()))) {
-        Some(kind @ (Type::Int | Type::Float | Type::Bool | Type::Time | Type::Length | Type::Speed | Type::Share | Type::Angle | Type::String | Type::Object(_))) => Ok(kind),
-        Some(Type::Enum(own)) if own_enum_words(&own).is_none() => Ok(Type::Enum(own)),
+    let one = |kind: &Type| match kind {
+        Type::Int | Type::Float | Type::Bool | Type::Time | Type::Length | Type::Speed | Type::Share | Type::Angle | Type::String | Type::Object(_) => true,
+        Type::Enum(own) => own_enum_words(own).is_none(),
+        _ => false,
+    };
+    match read_type(name, enums) {
+        Some(Type::Table) => Ok(Type::Table),
+        Some(Type::List(of)) if one(&of) || matches!(*of, Type::Class(_)) => Ok(Type::List(of)),
+        Some(Type::List(of)) => Err(format!("a list can't hold {}: its values are each {} or of an enum of your own", with_article(&of), listed(&OWN_ATTRIBUTE_TYPES))),
+        Some(kind) if one(&kind) => Ok(kind),
         Some(kind) => Err(format!("an attribute of your own can't be {} yet: use {} or an enum of your own", with_article(&kind), listed(&OWN_ATTRIBUTE_TYPES))),
+        None if name.trim().eq_ignore_ascii_case("list") => Err("a List says what its values are, such as `List<Time>`".into()),
         None => Err(format!("`{name}` is not a type: use {} or the name of an enum in `enums`", listed(&OWN_ATTRIBUTE_TYPES))),
     }
 }
 
+/// A type as a file names it, `Type::read`, an enum's name in the case `enums` has it.
+fn read_type(name: &str, enums: &[&str]) -> Option<Type> {
+    let known = |name: &str| enums.iter().find(|known| **known == name).or_else(|| enums.iter().find(|known| known.eq_ignore_ascii_case(name))).map(|known| known.to_string());
+    // An enum's name, with its library's in front when it is one's.
+    let is_enum = |name: &str| crate::rules::is_name(name.rsplit(crate::PATH_SEPARATOR).next().unwrap_or(name));
+    Type::read(name, &|name| known(name).or_else(|| is_enum(name).then(|| name.to_string())))
+}
+
 /// A value of a file as one an own attribute may have, whatever its type: a number, true or false,
-/// or text. None for a list or a group of fields.
+/// text, or a list of them, null for none, as a table's rows and cells are. None for a group of
+/// fields.
 pub(crate) fn own_value(value: &Value) -> Option<OwnValue> {
     match value {
         Value::Number(number) => number.as_f64().map(OwnValue::Number),
         Value::Bool(answer) => Some(OwnValue::Bool(*answer)),
         Value::String(text) => Some(OwnValue::Text(text.clone())),
+        Value::Array(values) => values.iter().map(|value| if value.is_null() { Some(None) } else { own_value(value).map(Some) }).collect::<Option<_>>().map(OwnValue::List),
         _ => None,
     }
 }
@@ -411,6 +475,8 @@ pub enum ValueType {
 pub enum Way {
     /// When/then lines, read for each MU.
     Lines,
+    /// A table's cell, read for each MU.
+    Table,
     /// A function of a code module, called for each MU.
     Function,
     /// One of crabsim's own strategies, such as round robin.
@@ -459,6 +525,17 @@ fn mu_class() -> ValueType {
 
 fn call() -> ValueType {
     fields([("function", one(Type::Function)), ("with", ValueType::Declared("the function's parameters"))])
+}
+
+fn columns() -> ValueType {
+    list(fields([
+        ("name", one(Type::String)),
+        ("object", one(Type::Object(None))),
+        ("class", one(Type::Class(None))),
+        ("type", one(Type::String)),
+        ("columns", ValueType::Declared("a column of type Table")),
+        ("row_index", one(Type::String)),
+    ]))
 }
 
 fn work_plan() -> ValueType {
@@ -528,7 +605,7 @@ impl Attribute {
             Interval | ProcessTime | LoadTime | UnloadTime | IndexTime | DwellingTime | SwitchTime | ReleaseTime | TurnTime => time(),
             StartingMus | Limit | LoadPlace | UnloadPlace | HistogramBarWidth => one(Type::Int),
             Capacity if built_in == BUILT_IN_MU_CLASS => fields([("x", one(Type::Int)), ("y", one(Type::Int)), ("z", one(Type::Int))]),
-            Capacity if built_in == "Buffer" => ValueType::OneOf(vec![one(Type::Int), ValueType::Word("unlimited")]),
+            Capacity if built_in == "Buffer" => self::ValueType::OneOf(vec![one(Type::Int), self::ValueType::Word("unlimited")]),
             Capacity => one(Type::Int),
             Start if built_in == "AssemblyStation" => own("AssemblyStart"),
             Start => own("StationStart"),
@@ -546,45 +623,57 @@ impl Attribute {
             WorkPlan => work_plan(),
             Path => path(),
             Failures => list(failures()),
-            OwnAttributes => ValueType::Fields(Vec::new(), Some(Box::new(fields([("type", one(Type::String)), ("default", ValueType::Declared("its type"))])))),
+            OwnAttributes => self::ValueType::Fields(Vec::new(), Some(Box::new(fields([
+                ("type", one(Type::String)),
+                ("columns", columns()),
+                ("row_index", one(Type::String)),
+                ("reset_to_default", one(Type::Bool)),
+                ("row_limit", one(Type::Int)),
+                ("default", self::ValueType::Declared("its type")),
+            ])))),
             Main => fields([("entrance", one(Type::Int)), ("class", mu_class())]),
             Parts => list(fields([
                 ("entrance", one(Type::Int)),
                 ("class", mu_class()),
                 // A number, or `mu.<attribute>`.
-                ("count", ValueType::OneOf(vec![one(Type::Int), one(Type::String)])),
+                ("count", self::ValueType::OneOf(vec![one(Type::Int), one(Type::String)])),
                 ("process_time", time()),
                 ("match", one(Type::String)),
             ])),
             Unload => list(fields([
                 ("class", mu_class()),
-                ("where", fields([("attribute", one(Type::String)), ("equals", ValueType::Declared("the attribute"))])),
+                ("where", fields([("attribute", one(Type::String)), ("equals", self::ValueType::Declared("the attribute"))])),
                 // 1, `up to 3` or `all`.
-                ("count", ValueType::OneOf(vec![one(Type::Int), one(Type::String)])),
+                ("count", self::ValueType::OneOf(vec![one(Type::Int), one(Type::String)])),
                 ("exit", one(Type::Int)),
             ])),
             Places => list(fields([("process_time", time())])),
             Dimensions => fields([("length", length()), ("width", length()), ("height", length()), ("rotation_degrees", one(Type::Angle))]),
-            StateNotes => ValueType::Fields(crate::State::ALL.iter().map(|state| (state.name(), one(Type::String))).collect(), None),
-            MuValues => ValueType::Fields(
+            StateNotes => self::ValueType::Fields(crate::State::ALL.iter().map(|state| (state.name(), one(Type::String))).collect(), None),
+            MuValues => self::ValueType::Fields(
                 vec![("length", length()), ("width", length()), ("booking_point", one(Type::Share)), ("work_plan", work_plan())],
-                Some(Box::new(ValueType::Declared("the MU class"))),
+                Some(Box::new(self::ValueType::Declared("the MU class"))),
             ),
             Turns => list(own("Side")),
-            Exits => ValueType::Fields(crabsim::Side::ALL.iter().map(|side| (side.name(), list(one(Type::Object(None))))).collect(), None),
+            Exits => self::ValueType::Fields(crabsim::Side::ALL.iter().map(|side| (side.name(), list(one(Type::Object(None))))).collect(), None),
             OnEntry | OnExit => fields([("code", call()), ("at", list(own("TriggerPoint")))]),
-            OnChange => ValueType::Fields(Vec::new(), Some(Box::new(ValueType::OneOf(vec![call(), ValueType::Word("off")])))),
+            OnChange => self::ValueType::Fields(Vec::new(), Some(Box::new(self::ValueType::OneOf(vec![call(), self::ValueType::Word("off")])))),
             Distribution => distribution(),
+            Columns => columns(),
+            ValueType | RowIndex | CsvFile => one(Type::String),
+            Rows => list(self::ValueType::Declared("its column")),
+            ResetToDefault => one(Type::Bool),
+            RowLimit => one(Type::Int),
         };
         match self {
             ProcessTime => {
-                // By lines or by code, each with the Station's own time.
-                let by_mu = fields([("rules", list(one(Type::String))), ("code", call()), ("default", time())]);
-                AttributeType { gives: time(), ways: &[Way::Lines, Way::Function], written: ValueType::OneOf(vec![time(), by_mu]) }
+                // By lines, from a table or by code, each with the Station's own time.
+                let by_mu = fields([("rules", list(one(Type::String))), ("table", one(Type::String)), ("code", call()), ("default", time())]);
+                AttributeType { gives: time(), ways: &[Way::Lines, Way::Table, Way::Function], written: self::ValueType::OneOf(vec![time(), by_mu]) }
             }
             Distribution => AttributeType { gives: one(Type::Object(None)), ways: &[Way::Strategy, Way::Lines, Way::Function], written },
             // One profile alone is read as a list of one.
-            Failures => AttributeType { gives: written.clone(), ways: &[], written: ValueType::OneOf(vec![written, failures()]) },
+            Failures => AttributeType { gives: written.clone(), ways: &[], written: self::ValueType::OneOf(vec![written, failures()]) },
             OnEntry | OnExit | OnChange => AttributeType { gives: one(Type::Function), ways: &[], written },
             _ => AttributeType { gives: written.clone(), ways: &[], written },
         }
@@ -706,7 +795,7 @@ fn is_a(kind: &Type, value: &Value) -> bool {
         Type::Time => value.as_str().and_then(crabsim::time::parse_time).is_some(),
         Type::Length | Type::Speed | Type::Angle | Type::Share => read_number(kind, value).is_some(),
         Type::List(of) => value.as_array().is_some_and(|items| items.iter().all(|item| is_a(of, item))),
-        Type::Table => value.is_object(),
+        Type::Table => value.as_array().is_some_and(|rows| rows.iter().all(Value::is_array)),
     }
 }
 
@@ -735,7 +824,7 @@ pub fn not_a(kind: &Type, value: &Value) -> String {
         Type::Class(_) => "write a class's name as text".to_string(),
         Type::Function => "write a function as \"<module>.<function>\", such as \"routing.every_nth\"".to_string(),
         Type::List(_) => "write a list, [...]".to_string(),
-        Type::Table => "write a table".to_string(),
+        Type::Table => "write its rows, each a list of its cells, such as [[\"Frame\", \"45s\"]]".to_string(),
     };
     format!("{value} is not {}: {write}", with_article(kind))
 }

@@ -27,7 +27,7 @@ cargo run --release --bin crabsim -- status --models my-models line.json
 cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
 cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
 
-# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change, scenario, types, hall or layout_rule
+# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change, scenario, types, hall, layout_rule or table
 cargo run --release --bin crabsim -- syntax --models my-models entering_mu
 
 # Why MU 4711 went where it went in run-3: the decision record, read by running its observation again
@@ -62,6 +62,10 @@ cargo test --release --test simulation_run -- --ignored --nocapture the_demo_mod
 
 # Run the benchmark (about five minutes)
 cargo bench --bench reference
+
+# What reading a table by index costs, by each kind of entry on tables of 10 to 100,000 rows, from lines and from code (under a minute each)
+cargo bench --bench tables
+cargo bench -p crabsim-code --bench tables
 
 # Build the MCP server, then run it as `crabsim-mcp --models <folder>` from a harness, over stdio.
 # Rebuild it after pulling: nothing else does, and a running one locks its .exe on Windows

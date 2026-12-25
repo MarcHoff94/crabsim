@@ -425,7 +425,7 @@ fn get_attributes_gives_every_attribute_with_its_value_and_origin() {
     );
     let of = |name: &str| attributes.iter().find(|(n, _)| n == name).unwrap().1.clone();
     assert_eq!(of("distribution"), json!({ "attribute": "distribution", "type": "Object", "given_by": ["strategy", "lines", "function"], "from": "not_set" }), "round robin by default, set nowhere");
-    assert_eq!(of("process_time"), json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "function"], "value": "00:00:50", "from": "instance" }));
+    assert_eq!(of("process_time"), json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "table", "function"], "value": "00:00:50", "from": "instance" }));
     assert_eq!(of("failures"), json!({ "attribute": "failures", "type": type_of("failures", "Station"), "value": [{ "name": "Failures", "availability": "90%", "repair_time": { "constant": "00:01:00" } }], "from": "class", "class": "Mill" }));
     assert_eq!(of("starting_mus"), json!({ "attribute": "starting_mus", "type": "Int", "value": 0, "from": "built_in" }));
     assert_eq!(of("capacity"), json!({ "attribute": "capacity", "type": "Int", "value": 1, "from": "built_in" }));
@@ -457,7 +457,7 @@ fn get_attributes_of_a_class_and_of_a_source_without_a_value() {
     assert_eq!(mill["chain"], json!(["Station"]));
     assert!(mill.get("position").is_none() && mill.get("successors").is_none() && mill.get("predecessors").is_none());
     let process_time = mill["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "process_time").unwrap().clone();
-    assert_eq!(process_time, json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "function"], "value": "00:00:45", "from": "class", "class": "Mill" }));
+    assert_eq!(process_time, json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "table", "function"], "value": "00:00:45", "from": "class", "class": "Mill" }));
 
     let source = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "class": "Source" }, "all": true }));
     let interval = source["attributes"].as_array().unwrap().iter().find(|a| a["attribute"] == "interval").unwrap().clone();

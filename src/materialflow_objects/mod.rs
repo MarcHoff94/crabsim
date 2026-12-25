@@ -9,6 +9,7 @@ pub mod multi_station;
 pub mod records_then_fails;
 pub mod source;
 pub mod station;
+pub mod table;
 pub mod buffer;
 
 pub use conveyor::Conveyor;
@@ -22,4 +23,5 @@ pub use station::SingleStation;
 pub use station::joining::{Assembly, Disassembly, PartCount, PartEntry, PartsTime, Select, Start, UnloadCount, UnloadEntry, UnloadSelect};
 pub use multi_station::{Indexing, MultiStation, StartMode};
 pub use source::Source;
+pub use table::TableObject;
 pub use buffer::{Buffer, ExitStrategy};

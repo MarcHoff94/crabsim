@@ -19,7 +19,7 @@ fn secs(secs: u64) -> SimTime {
 }
 
 fn line(when: Vec<Vec<Condition>>, then: Option<u64>) -> TimeLine {
-    TimeLine { when, then: then.map(secs) }
+    TimeLine { when, then: then.map(|time| secs(time).into()) }
 }
 
 fn run(model: &ModelDescription, until: u64) -> (SimulationRun, Vec<Occurrence>) {

@@ -41,7 +41,8 @@ impl Model {
     pub(crate) fn shape(&self, index: usize) -> Option<Shape> {
         let instance = &self.instances[index];
         let position = instance.position?;
-        let resolved = self.resolve(index)?;
+        // A table is an icon on the canvas and takes no floor (ADR 0044).
+        let resolved = self.resolve(index).filter(|resolved| !crate::is_table(resolved.built_in))?;
         let height = resolved.attributes.dimensions.map_or(0.0, |size| size.height);
         if let Some((segments, laid)) = crate::conveyor_laid(&resolved, position) {
             if !segments.iter().all(|&segment| path::sound(segment)) {

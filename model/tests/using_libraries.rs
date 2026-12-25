@@ -394,6 +394,54 @@ fn a_kept_version_is_a_separate_set_of_classes_named_with_its_version() {
     assert!(!events.is_empty(), "it runs");
 }
 
+/// A library of tables, and one building on it whose table class, instance attribute and cells name
+/// its own MU class, the columns and types declared in the first.
+fn tables_across_libraries(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    for version in [1, 2] {
+        folder.library("libraries", json!({
+            "format_version": 1, "name": "base", "version": version,
+            "classes": [
+                { "name": "Times", "parent": "Table", "attributes": { "columns": [{ "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }] } },
+                { "name": "Press", "parent": "Station", "attributes": { "own_attributes": { "takes": { "type": "Table", "columns": [{ "name": "Part", "type": "Class<MU>" }] } } } }
+            ]
+        }));
+    }
+    folder.library("libraries", json!({
+        "format_version": 1, "name": "cells", "version": 1, "libraries": { "base": 1 },
+        "classes": [
+            { "name": "Frame", "parent": "MU" },
+            { "name": "Cell times", "parent": "base/Times", "attributes": { "rows": [["Frame", "00:00:30"]] } },
+            { "name": "Big press", "parent": "base/Press", "attributes": { "takes": [["Frame"]] } }
+        ]
+    }));
+    folder
+}
+
+#[test]
+fn a_librarys_tables_name_its_classes_though_another_library_gave_them_their_columns() {
+    let folder = tables_across_libraries("tables");
+    let mut file = json!({
+        "format_version": 5, "libraries": { "cells": 1 },
+        "instances": [{ "name": "Times", "class": "cells/Cell times" }, { "name": "Press", "class": "cells/Big press" }],
+        "connections": []
+    });
+    let rows = |model: &Model, class: &str| crabsim_model::Class::clone(model.class(class).unwrap()).attributes;
+    let model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    let text = format!("{:?} {:?}", rows(&model, "cells/Cell times").rows, rows(&model, "cells/Big press").own_values);
+    assert_eq!(text.matches("cells/Frame").count(), 2, "{text}");
+    // At a kept version, too, where the class it derives from has another name in the model.
+    file["libraries"] = json!({ "base": { "version": 2, "kept": [1] }, "cells": 1 });
+    let mut model = load_with_libraries(&file.to_string(), &folder.places()).unwrap();
+    assert_eq!(model.class("cells/Cell times").unwrap().parent, "base@1/Times");
+    // A class copied into the model names the copy only where it is one.
+    model.copy_into_model("cells/Frame").unwrap();
+    model.copy_into_model("cells/Cell times").unwrap();
+    let text = format!("{:?}", rows(&model, "Cell times").rows);
+    assert!(text.contains("cells/Frame"), "{text}");
+    assert_eq!(load_with_libraries(&model.save(), &folder.places()).unwrap(), model);
+}
+
 #[test]
 fn a_library_and_what_it_brings_can_use_another_version_in_place_of_the_one_pinned() {
     let folder = meeting_folder("uses");

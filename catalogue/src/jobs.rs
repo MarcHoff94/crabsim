@@ -12,7 +12,6 @@ use crabsim::{ModelDescription, SimTime, SimulationRun};
 use rusqlite::{params, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -549,7 +548,8 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
         )?;
         let mut insert_bar = transaction.prepare("INSERT INTO histograms (run, observation, object, from_mus, to_mus, time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
         let mut insert_profile = transaction.prepare("INSERT INTO failure_profiles (run, observation, object, profile, failures, failed_s, time_basis, availability) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
-        for (object, info) in outcome.state.objects.iter().zip(&plan.objects) {
+        // A table has no figures (ADR 0044).
+        for (object, info) in outcome.state.objects.iter().zip(&plan.objects).filter(|(object, _)| object.kind != crabsim::ObjectKind::Table) {
             for profile in &object.failure_profiles {
                 insert_profile.execute(params![
                     plan.id,
@@ -713,13 +713,20 @@ struct Swept {
     values: Vec<String>,
 }
 
-/// Reads a sweep's line, `<name>.<attribute> <values>`.
+/// Reads a sweep's line, `<name>.<attribute> <values>`, or `<table>[<column>, <row>] <values>`.
 fn swept(line: &str, place: usize) -> Result<Swept, OperationError> {
     let refused = |why: &str| OperationError::invalid_input(format!("sweep/{place} (`{line}`): {why}"));
     let line = line.trim();
-    // The address ends at the first space after its first dot, since names may hold spaces.
-    let dot = line.find('.').ok_or_else(|| refused("write it `<name>.<attribute> <values>`, such as `Buffer 1.capacity 1..10`"))?;
-    let space = line[dot..].find(' ').map(|at| dot + at).ok_or_else(|| refused("give the values after the attribute, such as `1..10` or `50s, 55s, 60s`"))?;
+    let no_values = || refused("give the values after the attribute, such as `1..10` or `50s, 55s, 60s`");
+    let space = match crate::commands::cell_address(line) {
+        Some(cell) if cell.end < line.len() => cell.end,
+        Some(_) => return Err(no_values()),
+        // The address ends at the first space after its first dot, since names may hold spaces.
+        None => {
+            let dot = line.find('.').ok_or_else(|| refused("write it `<name>.<attribute> <values>`, such as `Buffer 1.capacity 1..10`, or `<table>[<column>, <row>] <values>`"))?;
+            line[dot..].find(' ').map(|at| dot + at).ok_or_else(no_values)?
+        }
+    };
     let (address, written) = (line[..space].to_string(), line[space..].trim());
     let values: Vec<String> = if let Some((from, rest)) = written.split_once("..") {
         let (to, step) = match rest.split_once("step") {
@@ -880,7 +887,7 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     let options = crabsim_model::crabsim_code::Options { keep_log: LOG_LINES_KEPT, ..Default::default() };
     let description = model.to_description_with_code(std::sync::Arc::new(library), options).map_err(invalid)?;
     let canonical = model.save();
-    let hash: String = Sha256::digest(canonical.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let hash = crate::edit::hash(&canonical);
     Ok(Prepared { model, description, canonical, hash, changed_outside, modules })
 }
 

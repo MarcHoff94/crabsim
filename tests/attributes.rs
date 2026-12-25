@@ -206,7 +206,7 @@ fn a_process_time_line_reads_the_mus_attribute() {
     let mut s = split();
     let odd_late = Condition::Attribute { attribute: ORDER, compare: Compare::Above, value: 2.0 };
     s.model.set_rules(s.split, Rules { lines: vec![RuleLine { when: Vec::new(), then: Action::To(0) }] });
-    s.model.set_time_rules(s.a, TimeRules { lines: vec![TimeLine { when: vec![vec![odd_late]], then: Some(secs(7)) }] });
+    s.model.set_time_rules(s.a, TimeRules { lines: vec![TimeLine { when: vec![vec![odd_late]], then: Some(secs(7).into()) }] });
     let (_, occurrences) = run_to(&s.model, 60);
     let worked: Vec<u64> = occurrences
         .iter()

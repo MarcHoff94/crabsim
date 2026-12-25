@@ -33,11 +33,12 @@ pub const INTERFACE_VERSION: u32 = 1;
 /// works without (`docs/design/code-interface.md`): 1, observers' calls (ADR 0038); 2, observers'
 /// rows, each call giving its attribute's old and new value (`Change<T>`, ADR 0038 as amended on
 /// 2026-12-17); 3, functions declaring what they give back and giving values, a process time by
-/// code, the types `Length`, `Speed`, `Share` and `Angle`, and objects' own attributes (ADR 0044).
+/// code, the types `Length`, `Speed`, `Share` and `Angle`, and objects' own attributes; 4, tables
+/// and classes (ADR 0044).
 /// A module declares its functions with `1.<addition>`, or `1` for none, and a
 /// function of a module built before an addition can't be named where it would get that
 /// addition's calls.
-pub const INTERFACE_ADDITION: u32 = 3;
+pub const INTERFACE_ADDITION: u32 = 4;
 
 /// The addition an observer's function needs (`CallKind::Changed` with old and new values): a
 /// module built with addition 1 read an observer's call as an entry and a truth.

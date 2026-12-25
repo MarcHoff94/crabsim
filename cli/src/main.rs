@@ -214,7 +214,7 @@ enum Command {
     },
     /// Gives the form of one kind of line or value crabsim reads, with examples: expectation,
     /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time,
-    /// on_change, scenario, types, hall or layout_rule.
+    /// on_change, scenario, types, hall, layout_rule or table.
     Syntax {
         #[arg(long)]
         models: PathBuf,
@@ -1387,14 +1387,15 @@ fn model_code(path: &std::path::Path) -> Vec<(String, String)> {
     library.modules().iter().map(|module| (module.name().to_string(), module.hash().to_string())).collect()
 }
 
-/// Each object's statistics as a table, then what only Drains keep.
+/// Each object's statistics as a table, those of a model's tables left out, which have none (ADR
+/// 0044), then what only Drains keep.
 fn report(model: &ModelDescription, state: &RunState) -> String {
     let mut text = format!("\nStatistics from {} to {}\n", crabsim::time::format_time(state.statistics_since), format_time_exact(state.time));
     text += &format!(
         "{:>4}  {:<12} {:<13} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9} {:>8} {:>8} {:>9} {:>13}\n",
         "ID", "Name", "Type", "MUs in", "MUs out", "Working", "Blocked", "Idle", "Receiving", "Failed", "Paused", "Failures", "Availability"
     );
-    for object in &state.objects {
+    for object in state.objects.iter().filter(|object| object.kind != ObjectKind::Table) {
         let statistics = &object.statistics;
         let measured = statistics.measured_time();
         let share = |time: SimTime| match measured.as_millis() {
@@ -1498,6 +1499,7 @@ fn kind(kind: ObjectKind) -> &'static str {
         ObjectKind::Drain => "Drain",
         ObjectKind::Conveyor => "Conveyor",
         ObjectKind::CrossConveyor => "CrossConveyor",
+        ObjectKind::Table => "Table",
     }
 }
 

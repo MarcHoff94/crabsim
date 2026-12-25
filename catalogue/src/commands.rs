@@ -259,6 +259,7 @@ fn own_value(kind: &Type, typed: &str, names: &Names, model: &Model) -> Result<V
     Ok(match kind {
         Type::Object(_) if text.is_empty() => json!(""),
         Type::Object(_) => json!(names.instance(text)?),
+        Type::Class(_) if !text.is_empty() => json!(names.class(text)?),
         Type::Enum(name) => {
             let words = model.enum_words(name).unwrap_or_default();
             json!(words.iter().find(|word| *word == text).or_else(|| words.iter().find(|word| word.eq_ignore_ascii_case(text))).map_or(text, String::as_str))
@@ -299,8 +300,8 @@ fn value(attribute: Attribute, typed: &str, names: &Names) -> Result<Value, Stri
     Ok(serde_json::from_str(typed).unwrap_or_else(|_| json!(typed)))
 }
 
-/// A Station's process time as typed after `set …process_time` (ADR 0030): a time; its lines
-/// between `|`, each `when … then <time or default>` or `otherwise …`, with `default <time>` for
+/// A Station's process time as typed after `set …process_time` (ADR 0030): a time; a table's cell
+/// (ADR 0044), `Cycle times[this, mu.class]`; its lines between `|`, each `when … then <time or default>` or `otherwise …`, with `default <time>` for
 /// the Station's own time, which stays what the target has now when left out; or JSON. Each line is
 /// read here, so one that doesn't read is named by its place; the model's own check reads the rest
 /// against the model.
@@ -313,11 +314,15 @@ fn process_time(typed: &str, target: &Value, model: &Model) -> Result<Value, Str
     }
     let pieces: Vec<&str> = typed.split('|').map(str::trim).collect();
     let is_line = |piece: &str| piece.starts_with("when ") || piece.starts_with("otherwise");
-    if !pieces.iter().any(|piece| is_line(piece) || piece.starts_with("default")) {
+    let table = pieces.first().filter(|piece| !is_line(piece) && crabsim_model::Lookup::parse(piece).is_some());
+    if table.is_none() && !pieces.iter().any(|piece| is_line(piece) || piece.starts_with("default")) {
         return Ok(json!(typed));
     }
+    if let Some(table) = table {
+        crabsim_model::Lookup::parse(table).expect("just parsed").map_err(|why| format!("`{table}`: {why}"))?;
+    }
     let (mut lines, mut default) = (Vec::new(), None);
-    for piece in pieces {
+    for piece in pieces.iter().skip(usize::from(table.is_some())) {
         if let Some(time) = piece.strip_prefix("default").filter(|rest| rest.is_empty() || rest.starts_with(' ')) {
             let time = time.trim();
             if time.is_empty() {
@@ -328,12 +333,14 @@ fn process_time(typed: &str, target: &Value, model: &Model) -> Result<Value, Str
             }
             parse_time(time).ok_or_else(|| format!("`default {time}`: `{time}` isn't a time, such as 20s, 1:30 or 2min"))?;
             default = Some(time.to_string());
+        } else if table.is_some() {
+            return Err(format!("`{piece}`: only `default <time>` follows a table's cell: to read one under a condition, write lines, such as when class = Frame then Cycle times[this, mu.class]"));
         } else {
             crabsim_model::rules::TimeLine::parse(piece).map_err(|why| format!("line {} (`{piece}`): {why}", lines.len() + 1))?;
             lines.push(piece.to_string());
         }
     }
-    if lines.is_empty() {
+    if lines.is_empty() && table.is_none() {
         return Err("write a line before `default`, such as when class = Frame then 30s | default 20s".to_string());
     }
     let default = match default {
@@ -347,7 +354,10 @@ fn process_time(typed: &str, target: &Value, model: &Model) -> Result<Value, Str
             crabsim::time::format_time_exact(resolved.and_then(|resolved| resolved.attributes.process_time).unwrap_or(SimTime::ZERO))
         }
     };
-    Ok(json!({ "rules": lines, "default": default }))
+    Ok(match table {
+        Some(table) => json!({ "table": table, "default": default }),
+        None => json!({ "rules": lines, "default": default }),
+    })
 }
 
 /// A work plan from its short form: steps by comma, each a place in the model with its process
@@ -699,6 +709,8 @@ fn read_command(command: &str, model: &Model, context: &Context, names: &mut Nam
             };
             Ok(planned(vec![change]))
         }
+        "set" if let Some(cell) = cell_address(rest) => Ok(planned(vec![set_cell(&cell, names, model)?])),
+        "restore" if cell_address(rest).is_some() => Err("a cell isn't inherited on its own: a table's rows are, all together, as restore <table>.rows".to_string()),
         "set" if let Some(problem) = read_only_address(rest, names) => Err(problem),
         "set" | "restore" if exits_address(rest, names).is_some() => {
             let (target, side, typed) = exits_address(rest, names).expect("checked")?;
@@ -1124,6 +1136,70 @@ fn address(text: &str, names: &Names, model: &Model) -> Result<(Value, Named, St
     Err(no_name.or(no_attribute).or(neither).unwrap_or_else(|| "write it as name.attribute, such as Station 3.process_time".to_string()))
 }
 
+/// A table's cell a command names, `Cycle times[Weld 1, Frame] 45s`.
+pub(crate) struct CellAddress<'a> {
+    /// The table's name with nothing in brackets.
+    name: &'a str,
+    /// The cells of the tables it lies in, in brackets, empty for none.
+    within: &'a str,
+    /// What is in the last brackets: the column and row, or a list's row.
+    cell: &'a str,
+    /// Where the address ends in the text, and what follows.
+    pub end: usize,
+    typed: &'a str,
+}
+
+/// The cell `text` begins with, if it does: brackets right after a table's name or after an attribute
+/// of the user's own, rather than in a value, as in `Mill.process_time Cycle times[this, mu.class]`.
+pub(crate) fn cell_address(text: &str) -> Option<CellAddress<'_>> {
+    let first = text.find('[')?;
+    let name = &text[..first];
+    let of_attribute = name.rsplit_once('.').is_some_and(|(_, attribute)| attribute.contains(char::is_whitespace));
+    if name.trim().is_empty() || name.ends_with(char::is_whitespace) || of_attribute {
+        return None;
+    }
+    let (mut from, mut end) = (first, first);
+    while text[end..].starts_with('[') {
+        from = end;
+        end += text[end..].find(']')? + 1;
+    }
+    let typed = &text[end..];
+    (typed.is_empty() || typed.starts_with(char::is_whitespace)).then(|| CellAddress { name: name.trim(), within: &text[first..from], cell: &text[from + 1..end - 1], end, typed: typed.trim() })
+}
+
+/// The change `set <table>[<column>, <row>] <value>` makes.
+fn set_cell(address: &CellAddress, names: &Names, model: &Model) -> Result<Value, String> {
+    // Its name, or an attribute of the user's own that is a table.
+    let own = address.name.match_indices('.').find_map(|(at, _)| {
+        let target = target_of(&address.name[..at], names).ok()?;
+        let wanted = address.name[at + 1..].trim();
+        let (attribute, _) = names.own_attributes(&target, model).into_iter().find(|(name, _)| name == wanted)?;
+        Some(format!("{}.{attribute}", target_name(&target)))
+    });
+    let name = match own {
+        Some(own) => own,
+        None => target_name(&target_of(address.name, names)?).to_string(),
+    };
+    let table = format!("{name}{}", address.within);
+    if address.typed.is_empty() {
+        return Err(format!("set it to what? Write it as set {table}[{}] 45s, or null to empty the cell", address.cell));
+    }
+    let (column, row) = match address.cell.split_once(',') {
+        Some((column, row)) => (Some(column.trim()), row.trim()),
+        None => (None, address.cell.trim()),
+    };
+    let value = match crate::tables::cell_type(model, &table, column) {
+        _ if address.typed == "null" => Value::Null,
+        Some(kind) => own_value(&kind, address.typed, names, model)?,
+        None => serde_json::from_str(address.typed).unwrap_or_else(|_| json!(address.typed)),
+    };
+    let mut cell = json!({ "row": row, "value": value });
+    if let Some(column) = column {
+        cell["column"] = json!(column);
+    }
+    Ok(json!({ "change": "set_cells", "table": table, "cells": [cell] }))
+}
+
 /// An end of a connection: an instance's name, and for a cross conveyor the side after a dot, as
 /// `Cross.left`. A name holding a dot is read whole first.
 fn end(text: &str, names: &Names) -> Result<(String, Option<crabsim_model::Side>), String> {
@@ -1539,7 +1615,7 @@ pub struct RunCommandsOutput {
 
 impl Operation for RunCommands {
     const NAME: &'static str = "run_commands";
-    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one step, all or nothing, saving the model even with problems, which its answer counts as the change operations' do. The line is `commands`, or `file`, a file in your drafts folder (`.crabsim/drafts/<your name>/`) with one command a line, removed once the model is written. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [between exponential|constant|erlang <k>] [on working time] or add failure <profile> to <a> every <8h> repair <2:00> [on working time] (a constant repair time; the time between failures exponential unless between gives its shape, its mean following from the availability, or every gives it whole with its mean in place of the availability; on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces). Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for the change operations.";
+    const DESCRIPTION: &'static str = "Changes a model file with a line of commands in people's words, the same language as the window's : line, applied as one step, all or nothing, saving the model even with problems, which its answer counts as the change operations' do. The line is `commands`, or `file`, a file in your drafts folder (`.crabsim/drafts/<your name>/`) with one command a line, removed once the model is written. Commands are separated by ; and are: add <class> [as <name>] [at <x> <y>] (placed beside `selected` or the instance added before it in the line, its length plus 2 m to the right, else at `at`; a new Station's process time starts at 10 s as in the window); connect <a> > <b>; disconnect <a> > <b>; rename <a> to <b>; remove <a> (with its connections); set <name>.<attribute> <value> (on an instance, or else a class, a value written as in a model file, such as 0:45); restore <name>.<attribute>; move <a> to <x> <y> or by <dx> <dy> (metres); attach <a> to <b> (moves and turns a, and sets its height, so its end meets b's along their connection: a conveyor's start onto the end of the one before it, or an object's centre half its length past a conveyor's end; one of them must be a conveyor), attach <a> (to its one neighbour) or attach <a>, <b>, <c> (lined up in flow order, the first staying put); set <name>.process_time with when/then lines between |, such as when class = Frame then 30s | otherwise default | default 20s (default the Station's own time, kept as it is when left out; syntax kind process_time_rules); set <name>.path in the short form, such as 4, arc 1.5 90, transition 1 to 2, helix 1.2 2 rise 3, 2 rise 0.5 (negative angles, radii and turns go right); derive <class> as <name>; class rename <a> to <b>; class duplicate <a> as <b>; class remove <a> (with what depends on it); make class <name> from <instance>; add failure <profile> to <a>[, <b>…] availability <95%> repair <2:00> [between exponential|constant|erlang <k>] [on working time] or add failure <profile> to <a> every <8h> repair <2:00> [on working time] (a constant repair time; the time between failures exponential unless between gives its shape, its mean following from the availability, or every gives it whole with its mean in place of the availability; on simulation time unless it says on working or on processing time; each instance gets its own copy, with a stream of its own, and one inheriting its class's profiles gets a copy of them first, said in notes); remove failure <profile> from <a>[, <b>…]; rename failure <profile> of <a>[, <b>…] to <name> (a profile's name in quotes if it has spaces); set <table>[<column>, <row>] <value> (a cell, or with [#2] a list's value; null empties it), and set <name>.process_time <table>[this, mu.class] to read one. Names are matched exactly, or by a part only one name holds, ignoring case, and attributes by part of their name, such as proc for process_time. A command that can't apply refuses the line naming it by place, such as 3rd command. goto, speed, seed, open and validate are for the window: use start_run, read_model or validate_model instead. An agent needs its claim, as for the change operations.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = RunCommandsInput;

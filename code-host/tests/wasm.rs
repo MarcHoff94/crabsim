@@ -425,7 +425,7 @@ fn a_module_built_before_an_addition_loads_and_says_so() {
         assert_eq!(old.function("f").unwrap().gives, Gives::Unknown);
     }
     let message = Library::new().load_wasm("new", &wat::parse_str(module("1.9")).unwrap()).unwrap_err();
-    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.3"), "{message}");
+    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.4"), "{message}");
 }
 
 #[test]

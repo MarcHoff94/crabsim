@@ -8,6 +8,7 @@
 use crate::drafts::Given;
 use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, ChangedValueInput, Changed, DraftInput, ScenarioDraftInput, ScenarioInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
 use crate::layouts::PlanPoint;
+use crate::tables::{AddRows, RemoveRows, SetCells};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -77,6 +78,9 @@ change_operations!(
     AddScenario,
     SetScenario,
     RemoveScenario,
+    SetCells,
+    AddRows,
+    RemoveRows,
     SetStream,
 );
 
@@ -257,7 +261,7 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    fn new(path: &str, expected_hash: &Option<String>, labelled: Vec<(String, Change)>, items: usize) -> Asked {
+    pub(crate) fn new(path: &str, expected_hash: &Option<String>, labelled: Vec<(String, Change)>, items: usize) -> Asked {
         Asked { path: path.to_string(), expected_hash: expected_hash.clone(), labelled, items, library: None }
     }
 
@@ -274,7 +278,7 @@ impl Asked {
 
 /// A change operation: what its input asks for as the change core's changes, so a call is applied
 /// and worded alike.
-trait Asks: Operation<Output = ChangeOutput> {
+pub(crate) trait Asks: Operation<Output = ChangeOutput> {
     /// The changes `input` asks for. A list given as a draft `file` has been read into the input
     /// by `read_draft` for a call.
     fn asked(input: &Self::Input) -> Result<Asked, OperationError>;
@@ -292,7 +296,7 @@ trait Asks: Operation<Output = ChangeOutput> {
 }
 
 /// A call of the change operation `O`.
-fn perform<O: Asks>(catalogue: &Catalogue, mut input: O::Input) -> Result<ChangeOutput, OperationError> {
+pub(crate) fn perform<O: Asks>(catalogue: &Catalogue, mut input: O::Input) -> Result<ChangeOutput, OperationError> {
     let draft = O::read_draft(catalogue, &mut input)?;
     let asked = O::asked(&input)?;
     let output = apply(catalogue, O::NAME, &asked, O::for_user(catalogue))?;
@@ -317,14 +321,14 @@ fn worded<O: Asks>(input: &Value) -> Option<Vec<String>> {
 }
 
 /// The list `field` of a call, read from its draft `file` where it gave one.
-fn read_list<T: DeserializeOwned + Clone>(catalogue: &Catalogue, field: &'static str, items: &mut Option<Vec<T>>, file: &mut Option<String>) -> Result<Option<Given<()>>, OperationError> {
+pub(crate) fn read_list<T: DeserializeOwned + Clone>(catalogue: &Catalogue, field: &'static str, items: &mut Option<Vec<T>>, file: &mut Option<String>) -> Result<Option<Given<()>>, OperationError> {
     let (value, draft) = list(catalogue, field, items.take(), file.take().as_deref())?.split();
     *items = Some(value);
     Ok(Some(draft))
 }
 
 /// The list `field` of an input, which a draft file gives only to a call.
-fn inline<'a, T>(field: &str, items: &'a Option<Vec<T>>) -> Result<&'a [T], OperationError> {
+pub(crate) fn inline<'a, T>(field: &str, items: &'a Option<Vec<T>>) -> Result<&'a [T], OperationError> {
     items.as_deref().ok_or_else(|| OperationError::invalid_input(format!("`{field}` is in a draft file, read only by the call")))
 }
 

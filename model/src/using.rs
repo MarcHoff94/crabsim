@@ -12,6 +12,7 @@
 //! phase 4's code library, `code/lib/<name>/v<N>.wasm`, is read as a library holding only code.
 
 use crate::library::{load_library, Library, Move, LIBRARY_FILE};
+use crate::shapes::Shapes;
 use crate::{escape, Model, Problem, PATH_SEPARATOR, VERSION_MARK};
 use std::path::{Path, PathBuf};
 
@@ -134,6 +135,18 @@ pub struct LinkedLibrary {
     /// The libraries it builds on, each by its name and its name in the model, which differ where
     /// it uses a kept version. One whose versions meet unanswered is left out.
     pub builds_on: Vec<(String, String)>,
+}
+
+impl LinkedLibrary {
+    /// The libraries it builds on among `linked`, each with the names its classes may give it: the
+    /// library's and the one in the model.
+    pub(crate) fn building_on<'a>(&'a self, linked: &'a [LinkedLibrary]) -> impl Iterator<Item = (Vec<&'a str>, &'a LinkedLibrary)> {
+        self.builds_on.iter().filter_map(|(name, in_model)| {
+            let mut names = vec![name.as_str(), in_model.as_str()];
+            names.dedup();
+            Some((names, linked.iter().find(|linked| linked.name_in_model == *in_model)?))
+        })
+    }
 }
 
 /// A kept version's name in a model (ADR 0040, spec issue 339, question 1): `conveyors@3`.
@@ -350,6 +363,18 @@ impl Model {
         self.linked.iter().find(|linked| linked.name_in_model == name)
     }
 
+    /// The libraries a draft of the model's builds on, by the name it gives each, at the version the
+    /// model has it use, which need not be the one it pins.
+    pub fn built_on_by<'a>(&'a self, draft: &'a Library) -> Vec<(&'a str, &'a LinkedLibrary)> {
+        let of_draft = self.linked.iter().find(|linked| linked.name_in_model == draft.name);
+        let used = |name: &str| {
+            let (_, in_model) = of_draft?.builds_on.iter().find(|(library, _)| library == name)?;
+            self.linked.iter().find(|linked| linked.name_in_model == *in_model)
+        };
+        let pinned = |name: &str, version: u32| self.linked.iter().find(|linked| linked.library.name == name && linked.library.version == version);
+        draft.libraries.iter().filter_map(|(name, version)| Some((name.as_str(), used(name).or_else(|| pinned(name, *version))?))).collect()
+    }
+
     /// Every library version the model uses and the versions they build on, found in `places`,
     /// each once, the model's first in the order it names them, then its kept versions; with a
     /// problem at the model's `libraries` entry for each that can't be found or read, a cycle, a
@@ -427,10 +452,13 @@ impl Model {
     pub fn link(&mut self, linked: Vec<LinkedLibrary>) {
         self.classes.retain(|class| class.library.is_none());
         self.enums.retain(|own| own.library.is_none());
+        // A table's cells name classes where its columns say so, which may lie in a library it builds on.
+        let with_tables = linked.iter().flat_map(|linked| &linked.library.classes).any(gives_a_table);
         for library in &linked {
             let mut classes = Model { enums: library.library.enums.clone(), classes: library.library.classes.clone(), ..Model::default() };
+            let beyond = if with_tables { Shapes::beyond(library.building_on(&linked), &linked, 0) } else { Shapes::default() };
             for path in library.library.classes.iter().map(|class| class.name.clone()) {
-                classes.rename_class(&path, &format!("{}{PATH_SEPARATOR}{path}", library.name_in_model));
+                classes.rename_class_beyond(&path, &format!("{}{PATH_SEPARATOR}{path}", library.name_in_model), &beyond);
             }
             for own in &library.library.enums {
                 classes.rename_enum(&own.name, &format!("{}{PATH_SEPARATOR}{}", library.name_in_model, own.name));
@@ -439,7 +467,7 @@ impl Model {
             for (name, in_model) in library.builds_on.iter().filter(|(name, in_model)| name != in_model) {
                 if let Some(built_on) = linked.iter().find(|linked| linked.name_in_model == *in_model) {
                     for path in built_on.library.classes.iter().map(|class| &class.name) {
-                        classes.rename_class(&format!("{name}{PATH_SEPARATOR}{path}"), &format!("{in_model}{PATH_SEPARATOR}{path}"));
+                        classes.rename_class_beyond(&format!("{name}{PATH_SEPARATOR}{path}"), &format!("{in_model}{PATH_SEPARATOR}{path}"), &beyond);
                     }
                     for own in &built_on.library.enums {
                         classes.rename_enum(&format!("{name}{PATH_SEPARATOR}{}", own.name), &format!("{in_model}{PATH_SEPARATOR}{}", own.name));
@@ -659,8 +687,9 @@ impl Model {
             return Err(format!("the model already has a class `{taken}`: rename it before copying `{class}` into the model"));
         }
         let mut copied = Model { classes: chain.iter().filter_map(|path| self.class(path).cloned()).collect(), ..Model::default() };
+        let beyond = Shapes::of(self, true, &Shapes::default());
         for (from, to) in chain.iter().zip(&copies) {
-            copied.rename_class(from, to);
+            copied.rename_class_beyond(from, to, &beyond);
         }
         for mut copy in copied.classes {
             copy.library = None;
@@ -669,6 +698,12 @@ impl Model {
         }
         Ok(copies)
     }
+}
+
+/// Whether the class is one of tables, derived from the built-in one itself, or declares an attribute
+/// that is a table or list.
+fn gives_a_table(class: &crate::Class) -> bool {
+    crate::is_table(&class.parent) || class.attributes.own_attributes.iter().flatten().any(|own| matches!(own.kind, crate::Type::Table | crate::Type::List(_)))
 }
 
 /// The pointer's class index, for `/classes/<index>...`.

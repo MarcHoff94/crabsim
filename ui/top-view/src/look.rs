@@ -8,6 +8,9 @@ pub type Colour = [f32; 4];
 pub const CANVAS: [u8; 3] = [0x12, 0x14, 0x18];
 /// An object while no run gives it a state.
 pub const NO_STATE: [f32; 3] = [0.380, 0.416, 0.459];
+/// A Table's or List's icon: the ground of its cells, and the grid over them.
+pub const TABLE: [f32; 3] = [0.106, 0.180, 0.263];
+pub const TABLE_GRID: Colour = [0.400, 0.690, 1.0, 1.0];
 /// A connection's arrow.
 pub const CONNECTION: Colour = [0.65, 0.67, 0.75, 0.6];
 /// The arrow along a conveyor saying which way it goes: faint, under its MUs.

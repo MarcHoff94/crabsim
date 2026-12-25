@@ -1264,6 +1264,9 @@ impl Model {
             return Ok(());
         };
         let Some(kind) = kind_of(built_in) else {
+            if crate::is_table(built_in) {
+                return Err(format!("`{name}` is a table, which has no figures: an expectation names an object MUs go through, a class of them or the model"));
+            }
             return Err(format!("`{name}` is an MU class: an expectation names an object, a class of objects or the model"));
         };
         if check.on_entry() {
@@ -1389,13 +1392,6 @@ impl Model {
             && check.read.as_deref().is_some_and(|name| self.classes.iter().flat_map(|class| class.attributes.own_attributes.iter().flatten()).any(|own| own.name == name && matches!(own.kind, crate::Type::Object(_))))
     }
 
-    /// The attributes holding objects that the classes of the model's libraries declare, by name,
-    /// which its file doesn't say ([`crate::rename_instance_in_file`]).
-    pub fn library_object_attributes(&self) -> Vec<String> {
-        let declared = self.classes.iter().filter(|class| class.library.is_some()).flat_map(|class| class.attributes.own_attributes.iter().flatten());
-        declared.filter(|own| matches!(own.kind, crate::Type::Object(_))).map(|own| own.name.clone()).collect()
-    }
-
     /// The value a line about an object's own attribute (ADR 0044) compares it with, read by the
     /// attribute's type, or why it can't be: the subject's class declares no such attribute, or the
     /// value isn't one of its type.
@@ -1413,6 +1409,9 @@ impl Model {
             let guess = crate::suggest::did_you_mean(read, figures.iter().copied().chain(resolved.own.iter().map(|own| own.name.as_str())));
             return Err(format!("`{subject}` has no `{read}`{guess}: it is no figure of {} {}, which are {}, and no class declares it in `own_attributes`", crate::article(resolved.built_in), resolved.built_in, figures.join(", ")));
         };
+        if matches!(own.kind, crate::Type::Table | crate::Type::List(_)) {
+            return Err(format!("`{read}` is {}, which isn't one value to compare", crate::types::with_article(&own.kind)));
+        }
         let held = self.value_compared(&format!("{subject}.{read}"), &own.kind, check.comparison, value, &table)?;
         let mut target = OwnTarget { attribute, kind: own.kind.clone(), value: held, written: value.clone() };
         if target.is_one_of() && check.aggregate == Aggregate::Mean {

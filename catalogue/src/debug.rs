@@ -1139,6 +1139,11 @@ fn action_words(taken: &crabsim::ActionTaken, names: &DecisionNames) -> String {
         Action::CallAt { after, data, .. } => format!("call again after {} with {data}", format_time_exact(*after)),
         Action::SetValue { mu, attribute, value } => format!("set MU {mu}'s {} to {}", names.attribute(*attribute), names.attribute_value(*attribute, *value)),
         Action::SetObjectValue { object: id, attribute, value } => format!("set {}'s {} to {}", object(*id), names.attribute(*attribute), names.attribute_value(*attribute, *value)),
+        // By their places, counted from 1 as in `Cycle times[#2, #5]`.
+        Action::SetCell { table, column, row, value } => format!("set table #{}[#{}, #{}] to {value}", table + 1, column + 1, row + 1),
+        Action::AppendRow { table, values } => format!("append a row of {} values to table #{}", values.len(), table + 1),
+        Action::DeleteRow { table, row } => format!("delete row #{} of table #{}", row + 1, table + 1),
+        Action::RestoreTable { table } => format!("give table #{} its class's rows again", table + 1),
         Action::LoadOnto { mu, carrier, place: Some(place) } => format!("load MU {mu} onto MU {carrier} at place {place}"),
         Action::LoadOnto { mu, carrier, place: None } => format!("load MU {mu} onto MU {carrier}"),
         Action::UnloadTo { mu, to } => format!("unload MU {mu} into {}", object(*to)),

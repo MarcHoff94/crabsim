@@ -1,0 +1,14 @@
+# Code that reads and changes tables, for crabsim-code's tests and its benchmark of lookups.
+[package]
+name = "tables"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crabsim-guest = { path = "../../../../guest" }
+
+[workspace]

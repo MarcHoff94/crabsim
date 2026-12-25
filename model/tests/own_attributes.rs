@@ -499,7 +499,7 @@ fn a_scenario_sets_a_time_over_code_but_no_share_of_it() {
 fn an_own_attribute_is_no_built_in_one() {
     assert!(Attribute::ALL.iter().any(|attribute| attribute.name() == "own_attributes"));
     let model = load(&presses().to_string()).unwrap();
-    assert_eq!(model.wrong_own_value("tool_wear", &json!("50%")), None);
-    assert!(model.wrong_own_value("tool_wear", &json!(true)).unwrap().contains("is not a Share"));
-    assert_eq!(model.wrong_own_value("nothing", &json!(true)), None, "an unknown one is a problem of its own");
+    assert_eq!(model.wrong_own_value("tool_wear", &json!("50%")), []);
+    assert!(model.wrong_own_value("tool_wear", &json!(true))[0].1.contains("is not a Share"));
+    assert_eq!(model.wrong_own_value("nothing", &json!(true)), [], "an unknown one is a problem of its own");
 }

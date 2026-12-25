@@ -144,7 +144,7 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 { "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
 ```
 
-- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor`, `IndexingTable`, `AssemblyStation` and `DisassemblyStation` (topic `carriers`), and `MU` for MU classes (topic `mu_classes`), which are never placed.
+- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor`, `IndexingTable`, `AssemblyStation` and `DisassemblyStation` (topic `carriers`), `Table` and `List`, which hold data no MU goes through, and `MU` for MU classes (topic `mu_classes`), which are never placed.
 - A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `set_class_values` makes it when a value is set on the built-in class's name.
 - Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
 
@@ -162,7 +162,7 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 | `mu_class` | Source | `"MU"` | mu_classes |
 | `mu_values` | Source | none | mu_classes, carriers |
 | `limit` | Source | none | objects, carriers |
-| `process_time` | Station, AssemblyStation, DisassemblyStation | 0 | objects, rules |
+| `process_time` | Station, AssemblyStation, DisassemblyStation | 0 | objects, rules, classes |
 | `capacity` | Station, Buffer, MU class | 1 for a Station, `"unlimited"` for a Buffer, none for an MU class | objects, carriers |
 | `start` | Station, AssemblyStation | `"individual"`, `"all_parts"` | objects, carriers |
 | `load_time`, `unload_time` | Station of capacity 1, AssemblyStation, DisassemblyStation | 0 | objects, carriers |
@@ -185,11 +185,15 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 | `path`, `direction`, `min_radius`, `max_incline`, `width`, `speed`, `gap`, `accumulating` | Conveyor | see topic | conveyors |
 | `length`, `width`, `speed`, `switch_time`, `release_time`, `exits`, `turns`, `turn_time` | CrossConveyor | see topic | conveyors |
 | `length`, `width`, `booking_point`, `work_plan` | MU class | 0.6, 0.4, 50%, none | mu_classes |
-| `dimensions`, `description`, `state_notes` | all | by type, none, none | objects |
+| `columns`, `row_index`, `rows` | Table | none, the first column, none | classes |
+| `value_type`, `rows` | List | `"Float"`, none | classes |
+| `csv_file`, `reset_to_default`, `row_limit` | Table, List | none, true, 100000 | classes |
+| `dimensions`, `description` | all | by type, none | objects |
+| `state_notes` | all but tables | none | objects |
 
 `failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits`, `parts`, `unload`, `on_entry` and `on_exit` are each inherited as a whole: setting one replaces the class's. `own_attributes` and `on_change`'s rows add up: a class has its parents' attributes and its own, an observer its classes' rows and its own.
 
-**Renaming** an instance or class (rename_instance, rename_class) renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines and expectations. Removing one something still names is refused until that goes too, or with its dependents.
+**Renaming** an instance or class (rename_instance, rename_class) renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines, expectations and tables' headings and cells. Removing one something still names is refused until that goes too, or with its dependents; one only a table or a lookup names goes, and leaves a problem there.
 
 **Attributes of your own** are declared on a class, for every object or MU of it:
 
@@ -201,6 +205,23 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 - `type` is `Int`, `Float`, `Bool`, `String`, `Time`, `Length`, `Speed`, `Share`, `Angle`, `Object`, `Object<class>` or an enum's name. `default` is where it starts: 0, false, no text, no object or an enum's first word when left out.
 - A derived class or an instance gives another value by the attribute's name, as for crabsim's own, through set_class_values, set_instance_values or `set Press 1.tool_wear 12%`; one of another type is refused. One name has one type in the whole model, and none is a built-in attribute's, a state's or a figure's name.
 - Lines read them as `this.<attribute>` or `<instance>.<attribute>` (topic `rules`), expectations as they are at the run's end, observers at every change, and code reads and sets them with `value` and `set_value` (topic `code`). Reset puts them back.
+
+**Tables and lists** are instances of `Table` and `List`, or of classes derived from them, placed like any other but connected to nothing: they hold data that lines and code read, and have no figures.
+
+```json
+{ "name": "Cycle times", "class": "Table", "attributes": {
+  "columns": [{ "name": "Part", "type": "Class<MU>" }, { "object": "Mill 1", "type": "Time" }, { "object": "Mill 2", "type": "Time" }],
+  "rows": [["Frame", "45s", "50s"], ["Door", "30s", null]] } },
+{ "name": "Pauses", "class": "List", "attributes": { "value_type": "Time", "rows": ["30s", "45s"] } }
+```
+
+- A column is headed by a `name`, an `object` (an instance) or a `class`, and has a `type`: one an attribute of your own can have, `Class`, `Class<class>`, `List<type>`, or `Table` with `columns` of its own for the table in each cell. A row has a cell for every column in their order, `null` for an empty one.
+- `row_index` is the heading of the column whose entries find a row, each once: the first column when left out, or `"none"`.
+- **A lookup** reads a cell: `Cycle times[this, mu.class]`, the column first, then the row; a list's value is `Pauses[#2]`. Either is a heading or entry by its text, `this`, `mu.class` (the MU's class, or the nearest above it that is there), `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>`, or a number from 1, `#2`. A cell holding a table is read on: `Plans[Steps, mu.class][Time, #1]`.
+- Lookups stand in when/then lines, as a process time or on either side of a comparison (topic `rules`). A cell the model alone shows missing or empty is a problem before the run; one only the run shows ends it, and validate_model warns.
+- An attribute of your own can be one: `"times": {"type": "Table", "columns": […], "default": [rows]}` or `{"type": "List<Time>", "default": ["30s"]}`, read as `this.times[…]`, a derived class or instance giving other rows by its name. Not on MU classes.
+- `get_rows` reads a table's rows a page at a time, and `set_cells`, `add_rows` and `remove_rows` change them, each row found by its entry or `"#2"`. The rows are always in the model: `add_rows` with `file` and `replace` reads a CSV file into them, its first line the headings, and `write_rows` writes one, only when called. `csv_file` notes which file was read last. `set Cycle times[Mill 1, Frame] 45s` is the command.
+- Columns and rows are each inherited as a whole. New `columns` keep the cells under their headings. Code changes cells and rows for the run; Reset takes that back unless `reset_to_default` is false. `row_limit` ends a run whose code adds more rows.
 
 ## MU classes and work plans
 
@@ -409,6 +430,7 @@ A layout is what a model stands in: a file of its own, `layouts/<name>.json`, wh
 
 - The lines are read in order as an MU enters the Station; the first that holds gives its time, or `default`. With none holding, the Station's own time.
 - `default` is required: the Station's own time, which an intervention changes and a weighted strategy weighs. The whole value is inherited as one: a plain time set below a class's lines cuts them off.
+- A time can be a table's cell (topic `classes`): `when class = Frame then Cycle times[this, mu.class]`. For every MU alike it is `"process_time": {"table": "Cycle times[this, mu.class]", "default": "20"}`.
 - The conditions are a distribution rule's, without `destination`. A line reading another object reads it as the MU is handed over, the giver having already counted the MU out.
 - A work plan step's own time wins for an MU on plan at the Station; the lines decide for the rest. A Station with capacity decides each MU's time as it enters, even in batch mode. Starting MUs take the Station's own time.
 - In the command language: `set Mill.process_time when class = Frame then 30s | otherwise default | default 20s`.

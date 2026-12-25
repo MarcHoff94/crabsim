@@ -49,6 +49,27 @@ mod imports {
         pub fn text_value(ptr: i32, len: i32) -> i32;
         pub fn give_int(value: i64);
         pub fn give_float(value: f64);
+        pub fn table_of(o: i32) -> i32;
+        pub fn table_rows(table: i32) -> i32;
+        pub fn table_columns(table: i32) -> i32;
+        pub fn column_named(table: i32, ptr: i32, len: i32) -> i32;
+        pub fn column_of_object(table: i32, o: i32) -> i32;
+        pub fn column_of_class(table: i32, class: i32) -> i32;
+        pub fn column_of_mu(table: i32, mu: i32) -> i32;
+        pub fn row_of(table: i32, what: i32, entry: f64) -> i32;
+        pub fn row_named(table: i32, ptr: i32, len: i32) -> i32;
+        pub fn row_of_mu(table: i32, mu: i32) -> i32;
+        pub fn cell(table: i32, column: i32, row: i32) -> f64;
+        pub fn read_column(table: i32, column: i32, ptr: i32, cap: i32) -> i32;
+        pub fn read_row(table: i32, row: i32, ptr: i32, cap: i32) -> i32;
+        pub fn set_cell(table: i32, column: i32, row: i32, value: f64) -> i32;
+        pub fn append_row(table: i32, ptr: i32, count: i32) -> i32;
+        pub fn delete_row(table: i32, row: i32) -> i32;
+        pub fn restore_table(table: i32) -> i32;
+        pub fn find_class(ptr: i32, len: i32) -> i32;
+        pub fn class_name(class: i32, ptr: i32, cap: i32) -> i32;
+        pub fn class_of_mu(mu: i32) -> i32;
+        pub fn class_of_object(o: i32) -> i32;
         pub fn load_count(mu: i32) -> i32;
         pub fn load_mu(mu: i32, at: i32) -> i64;
         pub fn load_onto(mu: i32, carrier: i32, place: i32) -> i32;
@@ -127,6 +148,20 @@ numbers! {
     set_object_value(o: i32, attribute: i32, value: f64) -> i32;
     give_int(value: i64) -> ();
     give_float(value: f64) -> ();
+    table_of(o: i32) -> i32;
+    table_rows(table: i32) -> i32;
+    table_columns(table: i32) -> i32;
+    column_of_object(table: i32, o: i32) -> i32;
+    column_of_class(table: i32, class: i32) -> i32;
+    column_of_mu(table: i32, mu: i32) -> i32;
+    row_of(table: i32, what: i32, entry: f64) -> i32;
+    row_of_mu(table: i32, mu: i32) -> i32;
+    cell(table: i32, column: i32, row: i32) -> f64;
+    set_cell(table: i32, column: i32, row: i32, value: f64) -> i32;
+    delete_row(table: i32, row: i32) -> i32;
+    restore_table(table: i32) -> i32;
+    class_of_mu(mu: i32) -> i32;
+    class_of_object(o: i32) -> i32;
     load_count(mu: i32) -> i32;
     load_mu(mu: i32, at: i32) -> i64;
     load_onto(mu: i32, carrier: i32, place: i32) -> i32;
@@ -176,6 +211,50 @@ pub fn text_value(text: &str) -> i32 {
 }
 
 #[cfg(target_arch = "wasm32")]
+pub fn column_named(table: i32, name: &str) -> i32 {
+    unsafe { imports::column_named(table, name.as_ptr() as i32, name.len() as i32) }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn row_named(table: i32, name: &str) -> i32 {
+    unsafe { imports::row_named(table, name.as_ptr() as i32, name.len() as i32) }
+}
+
+/// Reads the numbers crabsim writes into a buffer with room for `count`.
+#[cfg(target_arch = "wasm32")]
+fn numbers(count: i32, fill: impl Fn(i32, i32) -> i32) -> Vec<f64> {
+    let mut buffer = vec![0.0; count.max(0) as usize];
+    let read = fill(buffer.as_mut_ptr() as i32, buffer.len() as i32);
+    buffer.truncate(read.max(0) as usize);
+    buffer
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_column(table: i32, column: i32) -> Vec<f64> {
+    numbers(table_rows(table), |ptr, cap| unsafe { imports::read_column(table, column, ptr, cap) })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_row(table: i32, row: i32) -> Vec<f64> {
+    numbers(table_columns(table), |ptr, cap| unsafe { imports::read_row(table, row, ptr, cap) })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn append_row(table: i32, values: &[f64]) -> i32 {
+    unsafe { imports::append_row(table, values.as_ptr() as i32, values.len() as i32) }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn find_class(name: &str) -> i32 {
+    unsafe { imports::find_class(name.as_ptr() as i32, name.len() as i32) }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn class_name(class: i32) -> Option<String> {
+    text(|ptr, cap| unsafe { imports::class_name(class, ptr, cap) })
+}
+
+#[cfg(target_arch = "wasm32")]
 pub fn refusal() -> String {
     text(|ptr, cap| unsafe { imports::refusal(ptr, cap) }).unwrap_or_default()
 }
@@ -192,7 +271,10 @@ pub fn fail(message: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{attribute_text, change_text, find_attribute, find_object, log, mu_class_name, object_name, param_text, refusal, text_value};
+pub use native::{
+    append_row, attribute_text, change_text, class_name, column_named, find_attribute, find_class, find_object, log, mu_class_name, object_name, param_text, read_column,
+    read_row, refusal, row_named, text_value,
+};
 
 /// Native mode: the same functions on the host of the call in progress.
 #[cfg(not(target_arch = "wasm32"))]
@@ -332,6 +414,69 @@ mod native {
     }
     pub fn give_float(value: f64) {
         with_host(|host| host.give_float(value))
+    }
+    pub fn table_of(o: i32) -> i32 {
+        with_host(|host| found(host.table_of(id(o))))
+    }
+    pub fn table_rows(table: i32) -> i32 {
+        with_host(|host| found(host.table_size(id(table)).map(|(rows, _)| rows)))
+    }
+    pub fn table_columns(table: i32) -> i32 {
+        with_host(|host| found(host.table_size(id(table)).map(|(_, columns)| columns)))
+    }
+    pub fn column_named(table: i32, name: &str) -> i32 {
+        with_host(|host| found(host.column_named(id(table), name)))
+    }
+    pub fn column_of_object(table: i32, o: i32) -> i32 {
+        with_host(|host| found(host.column_of_object(id(table), id(o))))
+    }
+    pub fn column_of_class(table: i32, class: i32) -> i32 {
+        with_host(|host| found(host.column_of_class(id(table), id(class))))
+    }
+    pub fn column_of_mu(table: i32, mu: i32) -> i32 {
+        with_host(|host| found(host.column_of_mu(id(table), id(mu))))
+    }
+    pub fn row_of(table: i32, what: i32, entry: f64) -> i32 {
+        with_host(|host| found(host.row_of(id(table), what, entry)))
+    }
+    pub fn row_named(table: i32, name: &str) -> i32 {
+        with_host(|host| found(host.row_named(id(table), name)))
+    }
+    pub fn row_of_mu(table: i32, mu: i32) -> i32 {
+        with_host(|host| found(host.row_of_mu(id(table), id(mu))))
+    }
+    pub fn cell(table: i32, column: i32, row: i32) -> f64 {
+        with_host(|host| host.cell(id(table), id(column), id(row)))
+    }
+    pub fn read_column(table: i32, column: i32) -> Vec<f64> {
+        with_host(|host| host.column(id(table), id(column)).to_vec())
+    }
+    pub fn read_row(table: i32, row: i32) -> Vec<f64> {
+        with_host(|host| host.row(id(table), id(row)).collect())
+    }
+    pub fn set_cell(table: i32, column: i32, row: i32, value: f64) -> i32 {
+        with_host(|host| host.set_cell(id(table), id(column), id(row), value) as i32)
+    }
+    pub fn append_row(table: i32, values: &[f64]) -> i32 {
+        with_host(|host| host.append_row(id(table), values) as i32)
+    }
+    pub fn delete_row(table: i32, row: i32) -> i32 {
+        with_host(|host| host.delete_row(id(table), id(row)) as i32)
+    }
+    pub fn restore_table(table: i32) -> i32 {
+        with_host(|host| host.restore_table(id(table)) as i32)
+    }
+    pub fn find_class(name: &str) -> i32 {
+        with_host(|host| found(host.find_class(name)))
+    }
+    pub fn class_name(class: i32) -> Option<String> {
+        with_host(|host| host.class_name(id(class)).map(str::to_string))
+    }
+    pub fn class_of_mu(mu: i32) -> i32 {
+        with_host(|host| found(host.class_of_mu(id(mu))))
+    }
+    pub fn class_of_object(o: i32) -> i32 {
+        with_host(|host| found(host.class_of_object(id(o))))
     }
     pub fn load_count(mu: i32) -> i32 {
         with_host(|host| host.load_count(id(mu)) as i32)

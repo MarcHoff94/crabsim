@@ -496,6 +496,8 @@ fn freeze(catalogue: &Catalogue, library: crabsim_model::Library, sources: Optio
 fn write_version(catalogue: &Catalogue, mut library: crabsim_model::Library, sources: Option<&Path>, wasm: Option<&Path>, build: bool) -> Result<bool, OperationError> {
     let (name, version) = (library.name.clone(), library.version);
     library.crabsim = Some(env!("CARGO_PKG_VERSION").to_string());
+    // Where a table's CSV file lies is this folder's own.
+    library.classes.iter_mut().for_each(|class| class.attributes.csv_file = None);
     let target = LibraryPlaces::version_folder(&catalogue.folder().root().join(LIBRARIES_FOLDER), &name, version);
     let partial = target.with_file_name(format!(".v{version}.partial"));
     let _ = std::fs::remove_dir_all(&partial);

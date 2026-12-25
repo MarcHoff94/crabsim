@@ -48,7 +48,7 @@ pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
 pub mod library;
 mod rename;
-pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, rename_instance_in_file, NotRenamed, Renamed};
+pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, rename_in_file_with, NotRenamed, Renamed};
 mod sketch;
 pub use sketch::{NoKind, Placeholder, Sketch, SketchedConnection};
 pub mod using;
@@ -60,6 +60,14 @@ pub use scenario::{ChangedValue, Changeable, Except, InScenario, NewValue, Scena
 pub mod schema;
 mod overlap;
 mod suggest;
+mod csv;
+pub mod lookup;
+pub use lookup::Lookup;
+pub mod tables;
+pub use csv::separator as csv_separator;
+pub use tables::{cells_of_csv, csv_of_rows, rows_json, rows_of_csv, Columns, Heading, OpenTable, OwnTable, TableColumn};
+mod shapes;
+pub use shapes::{LibraryNames, Shapes};
 pub mod types;
 pub use types::{AttributeType, Enum, ValueType, Way, WrongType};
 mod warn;
@@ -110,12 +118,22 @@ pub fn start_from_name(name: &str) -> Option<StartMode> {
     [StartMode::Individual, StartMode::Batch].into_iter().find(|&start| start_name(start) == name)
 }
 
-/// The built-in classes every chain of classes ends in: the material-flow objects, and the
-/// built-in MU class (ADR 0021).
-pub const BUILT_IN_CLASSES: [&str; 10] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", BUILT_IN_MU_CLASS];
+/// The built-in classes every chain of classes ends in: the material-flow objects, the tables
+/// (ADR 0044) and the built-in MU class (ADR 0021).
+pub const BUILT_IN_CLASSES: [&str; 12] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", "Table", "List", BUILT_IN_MU_CLASS];
 
 /// The built-in classes of material-flow objects, which instances are made from.
 pub const BUILT_IN_OBJECT_CLASSES: [&str; 9] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation"];
+
+/// The built-in classes of tables (ADR 0044): objects of the model that hold data, with no
+/// connections, MUs, states or figures.
+pub const BUILT_IN_TABLE_CLASSES: [&str; 2] = ["Table", "List"];
+
+/// Whether a built-in class is a table's, a `Table` or a `List`: whatever is about material flow, such
+/// as connections, figures and states, leaves its objects out.
+pub fn is_table(built_in: &str) -> bool {
+    BUILT_IN_TABLE_CLASSES.contains(&built_in)
+}
 
 /// Whether a built-in class runs on the Station's code (ADR 0034, ADR 0036): a Station, an Indexing
 /// table, an Assembly or a Disassembly station, each reported as a Station.
@@ -471,6 +489,25 @@ pub struct Attributes {
     /// function called at every change of it (ADR 0038 amended). None by default. Rows add up
     /// along the classes (`observe`); resolved, only the rows that call.
     pub on_change: Option<ChangeHook>,
+    /// A Table's columns (ADR 0044), in order: none by default. Inherited as a whole.
+    pub columns: Option<std::sync::Arc<[TableColumn]>>,
+    /// A List's type of values. `Float` by default.
+    pub value_type: Option<Type>,
+    /// A Table's row index: the heading of the column whose entries find a row, or `none` for rows
+    /// found by number only. The first column by default.
+    pub row_index: Option<String>,
+    /// A Table's rows, or a List's values. None by default. Inherited as a whole.
+    pub rows: Option<std::sync::Arc<[Option<OwnValue>]>>,
+    /// The CSV file that belongs to a Table's or List's rows, a `.csv` in the models folder or by its
+    /// full path, noted when that file's rows replace the table's. None by default. Only a note:
+    /// crabsim reads and writes a file when someone asks for it, never by this. Inherited with the
+    /// rows: something with rows of its own has none from its classes.
+    pub csv_file: Option<String>,
+    /// Whether Reset gives a Table or List the rows it has here back, or what code made of them
+    /// stays. True by default.
+    pub reset_to_default: Option<bool>,
+    /// The most rows code may fill a Table or List to. 100,000 by default.
+    pub row_limit: Option<u64>,
 }
 
 /// One step of a work plan: where the MU goes, an instance or a class standing for any of its
@@ -521,8 +558,11 @@ pub enum OwnValue {
     Share(f64),
     Bool(bool),
     Time(SimTime),
-    /// A text, an enum's word, or an object by its name, none being no text.
+    /// A text, an enum's word, or an object or a class by its name, none being no text.
     Text(String),
+    /// A list's values, or a table's rows, each a list of its cells, `None` for an empty one. Shared,
+    /// since a table may be long and what an object has is worked out often.
+    List(std::sync::Arc<[Option<OwnValue>]>),
 }
 
 impl OwnValue {
@@ -535,6 +575,7 @@ impl OwnValue {
             Type::Bool => OwnValue::Bool(false),
             Type::Time => OwnValue::Time(SimTime::ZERO),
             Type::String | Type::Object(_) => OwnValue::Text(String::new()),
+            Type::Table | Type::List(_) => OwnValue::List([].into()),
             other => unreachable!("no attribute of the user's own is of type {other}: `types::own_attribute_type` reads none"),
         }
     }
@@ -545,7 +586,10 @@ impl OwnValue {
         match (self, kind) {
             (OwnValue::Number(value), Type::Int) => value.fract() == 0.0 && value.is_finite(),
             (OwnValue::Number(value), Type::Float | Type::Length | Type::Speed | Type::Angle) | (OwnValue::Share(value), Type::Share) => value.is_finite(),
-            (OwnValue::Bool(_), Type::Bool) | (OwnValue::Time(_), Type::Time) | (OwnValue::Text(_), Type::String | Type::Enum(_) | Type::Object(_)) => true,
+            (OwnValue::Bool(_), Type::Bool) | (OwnValue::Time(_), Type::Time) | (OwnValue::Text(_), Type::String | Type::Enum(_) | Type::Object(_) | Type::Class(_)) => true,
+            (OwnValue::List(values), Type::List(of)) => values.iter().flatten().all(|value| value.fits(of)),
+            // Its cells' types are its columns': [`Model::rows_problems`] holds them against those.
+            (OwnValue::List(rows), Type::Table) => rows.iter().all(|row| matches!(row, Some(OwnValue::List(_)))),
             _ => false,
         }
     }
@@ -558,6 +602,7 @@ impl OwnValue {
             OwnValue::Bool(value) => value.to_string(),
             OwnValue::Time(time) => crabsim::time::format_time(*time),
             OwnValue::Text(text) => text.clone(),
+            OwnValue::List(_) => write::own_value(self).to_string(),
         }
     }
 }
@@ -572,6 +617,9 @@ pub fn coerce(value: &OwnValue, kind: &Type) -> Option<OwnValue> {
         (OwnValue::Number(share), Type::Share) => OwnValue::Share(*share),
         (OwnValue::Text(text), Type::Share) => OwnValue::Share(types::read_number(kind, &text.as_str().into())?),
         (OwnValue::Text(text), Type::Length | Type::Speed | Type::Angle) => OwnValue::Number(types::read_number(kind, &text.as_str().into())?),
+        (OwnValue::List(values), Type::List(of)) if !value.fits(kind) => {
+            OwnValue::List(values.iter().map(|value| value.as_ref().map(|value| coerce(value, of)).map_or(Some(None), |value| value.map(Some))).collect::<Option<_>>()?)
+        }
         (value, _) => value.clone(),
     };
     value.fits(kind).then_some(value)
@@ -584,6 +632,9 @@ pub struct OwnAttribute {
     pub name: String,
     pub kind: Type,
     pub default: Option<OwnValue>,
+    /// What else a `Table` or `List` declares: its columns, row index, and how Reset and code treat
+    /// its rows. `None` for any other type.
+    pub table: Option<std::sync::Arc<OwnTable>>,
 }
 
 /// An attribute of the user's own as an instance or class has it: declared by a class in its
@@ -593,6 +644,8 @@ pub struct OwnResolved {
     pub name: String,
     pub kind: Type,
     pub value: OwnValue,
+    /// As its declaration has it.
+    pub table: Option<std::sync::Arc<OwnTable>>,
     /// The class declaring it, the nearest when several do.
     pub declared_by: String,
     /// Where its value comes from: the instance, the nearest class giving it one, or, built in, its
@@ -933,6 +986,13 @@ impl Attributes {
             Attribute::OnEntry => self.on_entry.is_some(),
             Attribute::OnExit => self.on_exit.is_some(),
             Attribute::OnChange => self.on_change.is_some(),
+            Attribute::Columns => self.columns.is_some(),
+            Attribute::ValueType => self.value_type.is_some(),
+            Attribute::RowIndex => self.row_index.is_some(),
+            Attribute::Rows => self.rows.is_some(),
+            Attribute::CsvFile => self.csv_file.is_some(),
+            Attribute::ResetToDefault => self.reset_to_default.is_some(),
+            Attribute::RowLimit => self.row_limit.is_some(),
         }
     }
 
@@ -997,6 +1057,13 @@ impl Attributes {
             Attribute::OnEntry => self.on_entry = from.on_entry.clone(),
             Attribute::OnExit => self.on_exit = from.on_exit.clone(),
             Attribute::OnChange => self.on_change = from.on_change.clone(),
+            Attribute::Columns => self.columns = from.columns.clone(),
+            Attribute::ValueType => self.value_type = from.value_type.clone(),
+            Attribute::RowIndex => self.row_index = from.row_index.clone(),
+            Attribute::Rows => self.rows = from.rows.clone(),
+            Attribute::CsvFile => self.csv_file = from.csv_file.clone(),
+            Attribute::ResetToDefault => self.reset_to_default = from.reset_to_default,
+            Attribute::RowLimit => self.row_limit = from.row_limit,
         }
     }
 }
@@ -1052,10 +1119,17 @@ pub enum Attribute {
     OnEntry,
     OnExit,
     OnChange,
+    Columns,
+    ValueType,
+    RowIndex,
+    Rows,
+    CsvFile,
+    ResetToDefault,
+    RowLimit,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 48] = [
+    pub const ALL: [Attribute; 55] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
@@ -1104,6 +1178,13 @@ impl Attribute {
         Attribute::OnEntry,
         Attribute::OnExit,
         Attribute::OnChange,
+        Attribute::Columns,
+        Attribute::ValueType,
+        Attribute::RowIndex,
+        Attribute::Rows,
+        Attribute::CsvFile,
+        Attribute::ResetToDefault,
+        Attribute::RowLimit,
     ];
 
     /// Its name in a file.
@@ -1157,6 +1238,13 @@ impl Attribute {
             Attribute::OnEntry => "on_entry",
             Attribute::OnExit => "on_exit",
             Attribute::OnChange => "on_change",
+            Attribute::Columns => "columns",
+            Attribute::ValueType => "value_type",
+            Attribute::RowIndex => "row_index",
+            Attribute::Rows => "rows",
+            Attribute::CsvFile => "csv_file",
+            Attribute::ResetToDefault => "reset_to_default",
+            Attribute::RowLimit => "row_limit",
         }
     }
 
@@ -1174,6 +1262,9 @@ impl Attribute {
                 )
                 | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation", Attribute::OnExit)
                 | ("AssemblyStation" | "DisassemblyStation", Attribute::ProcessTime | Attribute::LoadTime | Attribute::UnloadTime | Attribute::Distribution)
+                | ("Table" | "List", Attribute::Dimensions | Attribute::Description | Attribute::Rows | Attribute::CsvFile | Attribute::ResetToDefault | Attribute::RowLimit)
+                | ("Table", Attribute::Columns | Attribute::RowIndex)
+                | ("List", Attribute::ValueType)
                 | ("AssemblyStation", Attribute::Main | Attribute::Parts | Attribute::Start | Attribute::PartsTime)
                 | ("DisassemblyStation", Attribute::Unload)
                 | (
@@ -1540,6 +1631,7 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
         problems.extend(model.read_and_link_libraries(places));
     }
     model.write_own_values_by_type();
+    model.write_rows_by_type();
     let check = |model: &Model, broken: &read::Broken| if libraries.is_some() { model.check_with_libraries(broken) } else { check::check(model, broken) };
     problems.extend(check(&model, &broken));
     if let Some(stages) = broken.stages.take() {
@@ -1549,21 +1641,25 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
             problems.extend(check(&model, &broken));
         }
     }
-    // Where the file has what its older version calls otherwise.
     for problem in &mut problems {
-        problem.pointer = in_older_file(&problem.pointer, &broken.older_names);
+        problem.pointer = as_in_file(&problem.pointer, &broken);
     }
     problems.sort_by_key(|a| order(&a.pointer));
     (model, problems)
 }
 
-/// A pointer to a class's own attributes as a file has it that declares them as `mu_attributes`.
-pub(crate) fn in_older_file(pointer: &str, older: &HashSet<usize>) -> String {
-    let named = |pointer: &str| {
+/// A pointer into a saved file as one into the file read, which may write the same otherwise: a class's
+/// own attributes as `mu_attributes`, and a process time from a table as a line that always reads it.
+pub(crate) fn as_in_file(pointer: &str, broken: &read::Broken) -> String {
+    let declared = |pointer: &str| {
         let (index, rest) = pointer.strip_prefix("/classes/")?.split_once("/attributes/own_attributes")?;
-        older.contains(&index.parse().ok()?).then(|| format!("/classes/{index}/attributes/{}{rest}", carrying::OLDER_NAME))
+        broken.older_names.contains(&index.parse().ok()?).then(|| format!("/classes/{index}/attributes/{}{rest}", carrying::OLDER_NAME))
     };
-    named(pointer).unwrap_or_else(|| pointer.to_string())
+    let line = |pointer: &str| {
+        let time = pointer.strip_suffix("/table")?;
+        broken.lines_of_tables.contains(time).then(|| format!("{time}/rules/0"))
+    };
+    declared(pointer).or_else(|| line(pointer)).unwrap_or_else(|| pointer.to_string())
 }
 
 /// Orders pointers as they come in the file: by each part, numbers as numbers. Enums and then
@@ -1689,6 +1785,12 @@ impl Model {
         self.chain(name).is_some_and(|(_, built_in)| built_in == BUILT_IN_MU_CLASS)
     }
 
+    /// Whether `name` is a class of tables: the built-in `Table` or `List` or a class derived from
+    /// one, whose chain is sound.
+    pub fn is_table_class(&self, name: &str) -> bool {
+        self.chain(name).is_some_and(|(_, built_in)| is_table(built_in))
+    }
+
     /// The model's MU classes by name, the built-in MU first and then the rest in file order:
     /// what a Source can make.
     pub fn mu_classes(&self) -> Vec<&str> {
@@ -1729,12 +1831,13 @@ impl Model {
 
     /// The instances a destination stands for, by index (ADR 0025): the instance called `name`,
     /// or every instance of the object class called `name` or of a class derived from it. `None`
-    /// if `name` is neither, such as an MU class.
+    /// if `name` is neither, such as an MU class, or is a table or a class of tables.
     pub fn destination_members(&self, name: &str) -> Option<Vec<usize>> {
         if let Some(index) = self.instances.iter().position(|instance| instance.name == name) {
-            return Some(vec![index]);
+            // No MU goes to a table.
+            return (!self.is_table_class(&self.instances[index].class)).then(|| vec![index]);
         }
-        let is_object_class = BUILT_IN_OBJECT_CLASSES.contains(&name) || self.chain(name).is_some_and(|(_, built_in)| built_in != BUILT_IN_MU_CLASS);
+        let is_object_class = BUILT_IN_OBJECT_CLASSES.contains(&name) || self.chain(name).is_some_and(|(_, built_in)| built_in != BUILT_IN_MU_CLASS && !is_table(built_in));
         if !is_object_class {
             return None;
         }
@@ -1862,7 +1965,7 @@ impl Model {
         for class in chain.iter().rev() {
             for declared in class.attributes.own_attributes.iter().flatten() {
                 let origin = if declared.default.is_some() { Origin::Class(class.name.clone()) } else { Origin::BuiltIn };
-                let own = OwnResolved { name: declared.name.clone(), kind: declared.kind.clone(), value: self.default_of(declared), declared_by: class.name.clone(), origin };
+                let own = OwnResolved { name: declared.name.clone(), kind: declared.kind.clone(), value: self.default_of(declared), table: declared.table.clone(), declared_by: class.name.clone(), origin };
                 match resolved.iter_mut().find(|known| known.name == declared.name) {
                     Some(known) => *known = own,
                     None => resolved.push(own),
@@ -1893,11 +1996,23 @@ impl Model {
             };
             origins.push((attribute, origin));
         }
+        // A class's CSV file goes with that class's rows, not with rows given nearer.
+        if attributes.csv_file.is_some() {
+            let distance = |of: Attribute| match &origins.iter().find(|(attribute, _)| *attribute == of).expect("every attribute has an origin").1 {
+                Origin::Instance => 0,
+                Origin::Class(name) => 1 + chain.iter().position(|class| class.name == *name).unwrap_or(chain.len()),
+                Origin::BuiltIn => usize::MAX,
+            };
+            if distance(Attribute::CsvFile) > distance(Attribute::Rows) {
+                attributes.csv_file = None;
+                origins.iter_mut().filter(|(attribute, _)| *attribute == Attribute::CsvFile).for_each(|(_, origin)| *origin = Origin::BuiltIn);
+            }
+        }
         // An observer's rows add up along the chain (ADR 0038 amended): only those that call.
         attributes.on_change = observe::resolved_rows(&chain, own);
         // So do attributes of the user's own (ADR 0044).
         let own = self.resolve_own(&chain, own);
-        attributes.own_attributes = (!own.is_empty()).then(|| own.iter().map(|own| OwnAttribute { name: own.name.clone(), kind: own.kind.clone(), default: (own.origin != Origin::BuiltIn).then(|| own.value.clone()) }).collect());
+        attributes.own_attributes = (!own.is_empty()).then(|| own.iter().map(|own| OwnAttribute { name: own.name.clone(), kind: own.kind.clone(), default: (own.origin != Origin::BuiltIn).then(|| own.value.clone()), table: own.table.clone() }).collect());
         // Built-in defaults, where there are any.
         if built_in == "Source" {
             attributes.interval.get_or_insert(SimTime::ZERO);
@@ -1930,6 +2045,16 @@ impl Model {
             attributes.capacity.get_or_insert(Capacity::Unlimited);
             attributes.dwelling_time.get_or_insert(SimTime::ZERO);
             attributes.exit_strategy.get_or_insert(ExitStrategy::FirstInFirstOut);
+        }
+        if is_table(built_in) {
+            attributes.reset_to_default.get_or_insert(true);
+            attributes.row_limit.get_or_insert(u64::from(crabsim::tables::ROW_LIMIT));
+        }
+        if built_in == "Table" {
+            attributes.columns.get_or_insert_with(|| [].into());
+        }
+        if built_in == "List" {
+            attributes.value_type.get_or_insert(Type::Float);
         }
         if built_in == "Source" {
             attributes.mu_class.get_or_insert_with(|| BUILT_IN_MU_CLASS.to_string());
@@ -1974,6 +2099,7 @@ impl Model {
             "Source" => ObjectKind::Source,
             "Station" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation" => ObjectKind::Station,
             "Buffer" => ObjectKind::Buffer,
+            "Table" | "List" => ObjectKind::Table,
             _ => ObjectKind::Drain,
         };
         attributes.dimensions.get_or_insert(Dimensions::default_for(kind));

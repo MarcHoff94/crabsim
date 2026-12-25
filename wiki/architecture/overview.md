@@ -111,6 +111,7 @@ src/
   distribution.rs     distribution strategies: round robin, weighted, by destination
   rules.rs            when/then lines for distribution and process times
   attributes.rs       MU attributes, and objects' own
+  tables.rs           tables read by index in lines and code
   watch.rs            limits on which MUs an object takes
   decisions.rs        the decision record
   hooks.rs            the Hooks trait user code is reached through

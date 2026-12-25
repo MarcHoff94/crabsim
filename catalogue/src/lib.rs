@@ -57,6 +57,7 @@ pub mod rust;
 mod scenarios;
 mod store;
 mod syntax;
+mod tables;
 mod crablib;
 mod draft_classes;
 mod draw;

@@ -272,6 +272,11 @@ impl Texts {
         (self.texts.0.len() - self.model < ADDED_TEXTS_LIMIT).then(|| f64::from(self.push(text)))
     }
 
+    /// The value a text has, if the run has the text.
+    pub fn find(&self, text: &str) -> Option<f64> {
+        self.texts.1.get(text).map(|&place| f64::from(place))
+    }
+
     /// Whether `value` gives this text one.
     pub fn has_room_for(&self, text: &str) -> bool {
         self.texts.1.contains_key(text) || self.texts.0.len() - self.model < ADDED_TEXTS_LIMIT

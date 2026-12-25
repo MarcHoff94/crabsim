@@ -132,6 +132,8 @@ pub enum Readout {
     Attribute { attribute: crate::attributes::AttributeId, value: Option<f64> },
     /// An object's value of its own attribute, `None` where it lacks it (ADR 0044).
     ObjectAttribute { object: u32, attribute: crate::attributes::AttributeId, value: Option<f64> },
+    /// The value of a table's cell, its column and row by their places from 0 (ADR 0044).
+    Cell { table: crate::tables::TableId, column: u32, row: u32, value: f64 },
     /// How many MUs the MU carries, of these kinds or of any with none listed (ADR 0036).
     Load { kinds: Vec<crate::flows::MuKindId>, count: u32 },
 }

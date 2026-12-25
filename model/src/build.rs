@@ -1,6 +1,7 @@
 //! Building a valid model into the engine's `ModelDescription`, with every instance's values
 //! worked out from its chain of classes, so a run never sees classes or files.
 
+use crate::tables::{Building, TableSpot};
 use crate::{Attribute, Failures, Model, Origin, TimeDistribution};
 use crabsim::distribution::{DistributionRule, WeighBy, WeightedRule};
 use crabsim::random_numbers::Distribution;
@@ -31,6 +32,8 @@ pub(crate) struct Ids {
     pub destinations: HashMap<String, DestinationId>,
     /// The names given as destinations, in the order first given.
     order: Vec<String>,
+    /// The classes tables' cells name, by their ids.
+    pub classes: Vec<String>,
 }
 
 impl Ids {
@@ -53,12 +56,13 @@ pub(crate) fn ids(model: &Model) -> Ids {
     build_with_ids(model).1
 }
 
-fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
+pub(crate) fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
     let mut mu_classes = vec![crate::BUILT_IN_MU_CLASS.to_string()];
     let mut description = ModelDescription::new();
     // The model's own values for the built-in MU are those of starting MUs and default Sources.
     let built_in_mu = model.resolve_class(crate::BUILT_IN_MU_CLASS).expect("the built-in MU class always resolves");
     description.set_built_in_mu_kind(crate::mu_kind(&built_in_mu.attributes));
+    let mut tables: HashMap<TableSpot, crabsim::TableId> = HashMap::new();
     // Starting MUs are numbered in file order, from 1. The run hands out later ids above them.
     let mut next_mu = 1;
     for (index, instance) in model.instances.iter().enumerate() {
@@ -132,6 +136,12 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
                 description.set_conveyor_gap(conveyor, attributes.gap.unwrap_or(0.0));
                 description.set_conveyor_accumulating(conveyor, attributes.accumulating.unwrap_or(true));
                 conveyor
+            }
+            // Its columns and rows come once every MU kind is known.
+            "Table" | "List" => {
+                let (object, table) = description.add_table(crate::tables::no_rows(&instance.name));
+                tables.insert(TableSpot::Object(index), table);
+                object
             }
             other => unreachable!("checked: `{other}` is a built-in class"),
         };
@@ -240,21 +250,40 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
             kinds.entry(name).or_default().push(kind as crabsim::MuKindId);
         }
     }
-    carrying(model, &mut description, &mu_classes, &kinds, &ids);
+    let facts = crate::lookup::Facts::new(model);
+    let table = facts.attributes();
+    // Tables (ADR 0044), before the attributes holding one and the lines reading them.
+    let classes = if model.has_tables() {
+        let mut building = Building::new(model, &mu_classes, &ids, &table.texts, tables);
+        building.objects(&mut description);
+        tables = building.tables;
+        description.set_classes(building.classes.clone());
+        building.classes
+    } else {
+        tables = HashMap::new();
+        Default::default()
+    };
+    carrying(model, table, &mut description, &mu_classes, &kinds, &ids, &tables);
+    let lookups = std::cell::RefCell::default();
+    let built = crate::lookup::Built { tables: &tables, classes: &classes, lookups: &lookups };
     let rule_ids = crate::rules::Ids { kinds: &kinds, destinations: &destinations };
     for index in 0..model.instances.len() {
         let resolved = model.resolve(index).expect("checked: every instance's chain of classes is sound");
         if let Some(crate::DistributionStrategy::Rules(rules)) = &resolved.attributes.distribution {
-            description.set_rules(index as u32, model.rules_of(index, rules, &rule_ids));
+            description.set_rules(index as u32, model.rules_of(index, rules, &rule_ids, &facts, &built));
         }
         // A Station's process time by MU, the same way.
         if let Some(lines) = resolved.attributes.process_time_rules.as_deref().filter(|_| resolved.built_in == "Station" || crate::joins(resolved.built_in)) {
-            description.set_time_rules(index as u32, model.time_rules_of(index, lines, &rule_ids));
+            description.set_time_rules(index as u32, model.time_rules_of(index, lines, &rule_ids, &facts, &built));
         }
+    }
+    for (id, lookup) in lookups.into_inner().into_iter().enumerate() {
+        let added = description.add_lookup(lookup);
+        debug_assert_eq!(added as usize, id, "each lookup is added once, in order");
     }
     let order = model.destination_names().into_iter().map(str::to_string).collect();
     let destinations = destinations.into_iter().map(|(name, id)| (name.to_string(), id)).collect();
-    (description, Ids { mu_classes, kinds, destinations, order })
+    (description, Ids { mu_classes, kinds, destinations, order, classes: classes.names.clone() })
 }
 
 /// Attributes of the user's own (ADR 0044), carriers and joining (ADR 0036), once every Source's MU
@@ -262,9 +291,16 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
 /// kind's attributes and capacity from its class, each Source's values for its MUs, and each
 /// Assembly and Disassembly station's entries, a class standing for its kinds and an entrance for
 /// the object it comes from.
-fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[String], kinds: &HashMap<String, Vec<MuKindId>>, ids: &HashMap<&str, u32>) {
-    let table = model.attribute_table();
-    if !table.names.is_empty() {
+fn carrying(
+    model: &Model,
+    table: &crate::AttributeTable,
+    description: &mut ModelDescription,
+    mu_classes: &[String],
+    kinds: &HashMap<String, Vec<MuKindId>>,
+    ids: &HashMap<&str, u32>,
+    tables: &HashMap<TableSpot, crabsim::TableId>,
+) {
+    if !table.names.is_empty() || !tables.is_empty() {
         description.set_texts(table.texts.clone());
     }
     for (kind, class) in mu_classes.iter().enumerate().filter(|(_, class)| !class.is_empty()) {
@@ -284,7 +320,11 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
         let id = index as u32;
         let attributes = &resolved.attributes;
         // The object's own attributes (ADR 0044), each with the value it starts a run with.
-        description.set_object_attributes(id, resolved.own.iter().filter_map(|own| Some((table.id(&own.name)?, table.engine_value(&own.value, &own.kind)))).collect());
+        let value = |own: &crate::OwnResolved| match own.kind {
+            crate::Type::Table | crate::Type::List(_) => f64::from(tables[&TableSpot::Own { object: index, attribute: own.name.clone() }]),
+            _ => table.engine_value(&own.value, &own.kind),
+        };
+        description.set_object_attributes(id, resolved.own.iter().filter_map(|own| Some((table.id(&own.name)?, value(own)))).collect());
         let select = |choose: &crate::Choose| match choose {
             crate::Choose::Entrance(entrance) => {
                 let from = model.connections_in(&instance.name).get(*entrance as usize - 1).map(|connection| ids[connection.from.as_str()]);

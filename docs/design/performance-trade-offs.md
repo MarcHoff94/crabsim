@@ -16,6 +16,81 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Tables in the window (2026-12-25, ADR 0044, spec issue 403 T12)
+- **Chosen:** a table's grid reads the rows the window has in memory anyway, shares them without a copy and draws only those in view. A cell typed shows at once and is saved beside the window, those typed meanwhile together. An entry typed into the row index is compared with the others in one pass rather than all of them put into a map. `get_attributes`, which a table's window asks for its other attributes, counts rows over 1,000 without writing them out first.
+- **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test tables -- --nocapture long_table`, best of 3, a model of 3,000 Stations and a table of 100,000 rows and 4 columns:
+
+  | On the drawing thread | Before | Now |
+  |---|---|---|
+  | the table opened | | under 0.1 ms |
+  | its other attributes read (`get_attributes`) | 72 ms | 2 ms |
+  | the rows in view, each frame | | 0.01 ms |
+  | a cell typed, checked and shown | | 2 ms |
+  | an entry of the row index checked | 26 ms | 3 to 6 ms |
+  | all 100,000 rows copied | | 22 to 33 ms |
+  | 100,000 rows pasted | | 94 to 105 ms |
+
+- **Cost:** the save of one cell of such a table takes 1.0 to 1.4 s beside the window, since the whole model is loaded and checked again (T11, below). Until then the cell shows, and what needs it saved, such as a run, waits. A paste of 100,000 rows is a tenth of a second on the drawing thread: each of its 400,000 cells is read as its column's type before anything changes, so that a wrong one is named and nothing is half pasted. Reset waits for the run's last state on the drawing thread in a model with code and tables, because what the tables hold is known only once the run stands still.
+- **Left:** `query_model`'s `class_tree` still writes a class's rows before counting them. The window of a class that declares an attribute of type Table with a very long table to start from gets all its rows with the declaration.
+- **Decided by** Claude, by Marcus's rule that the window is smooth and a delay needs a good reason.
+
+### A table's rows are always in the model file (2026-12-25, ADR 0044, spec issue 403 T11)
+- **Chosen:** a CSV file is read or written only when a user, an agent or code asks for it, so the rows of a table lie in the model file however many there are. This replaces rows left in a CSV file, which T10 read at every load and T11 compared at every read of the model. Each cell a change leaves is checked for its column's type before and after it, so that a wrong one is refused.
+- **Cost:** a model with a very long table is slower to open and save than with its rows in a file of their own. With 100,000 rows of 4 columns, loading took 132 ms rather than 99 and saving 117 ms rather than under 1 (T10, below). In return, no file is read and compared to know whether a model kept in memory, a check or a run is current, and a run's model is its text alone.
+- **Measured** through the operations in the cloud container, optimised without LTO, median of 7, on a line of three objects with a table of 2 columns. Taken before the CSV files went, on models that had none, and not again since:
+
+  | Operation | 10 rows | 5,000 rows | 100,000 rows |
+  |---|---|---|---|
+  | `validate_model` | 0.1 ms | 1.9 ms | 36 ms |
+  | `get_rows`, 50 of them | under 0.1 ms | 0.1 ms | 1.2 ms |
+  | `get_attributes` | under 0.1 ms | 2.7 ms | 55 ms |
+  | an object moved | 1.3 ms | 21 ms | 495 ms |
+  | `set_cells`, one cell | 1.7 ms | 28 ms | 749 ms |
+  | `get_status`, with a check | 0.7 ms | 8 ms | 257 ms |
+
+- **Left:** any change of a model with a table of 100,000 rows loads and checks all of them, twice, and `get_status` reads the model of the last check back each time it is asked, which the window does every 3 seconds away from its drawing thread. Keeping the mark of a check beside its run, or checking only the table a change touches, would take most of both away. Worth it once a real model has a table that long.
+- **Decided by** Marcus, that a CSV file is read and written only when asked for; the rest by Claude, building the spec.
+
+### Tables in model files: checked cell by cell, and every lookup followed before the run (2026-12-25, ADR 0044, spec issue 403 T10)
+- **Chosen:** a table's cells are read into typed values and checked one by one as the model is loaded, and each lookup is held against the rows for every MU class that may arrive, so a missing cell is found before the run. The tables are indexed once for a whole check, and the attributes of every object worked out once with them, rather than at every lookup. Rows could also lie in a CSV file at first, which the entry above took out again.
+- **Measured** in the cloud container, release, best of several, on a table of 100,000 rows and 4 columns (2.4 MB of JSON):
+
+| | Rows in the model file | In a CSV file |
+|---|---|---|
+| load | 132 ms, 31 of them parsing the JSON | 99 ms |
+| check | 44 ms | 41 ms |
+| warnings | 16 ms | 16 ms |
+| save | 117 ms | under 1 ms |
+| build the run's description | 52 ms | 52 ms |
+| rename a class in it | 22 ms | not carried into the file |
+
+  A table of 1,000 rows loads in 0.7 ms.
+- **Cost, for the models without tables:** none measured. 3,000 Stations load in 57 to 58 ms (58 to 96 before), check in 32 (49 to 52) and warn in 60 to 75 (93), best of 15 twice each, with another build beside it: checks are quicker because what they look up in the model is now looked up once. The engine's path for each event is unchanged.
+- **Left:** a window changing one cell of such a table loads, checks and saves the whole model, some 0.3 s in the background. Checking one table alone would take most of it away; the window's part (T12) should measure first.
+- **Decided by** Claude, building #403's T10.
+
+### Tables found by index, every name a place before the run (2026-12-25, ADR 0044, spec issue 403 T9)
+- **Chosen:** a table's cells are numbers, column after column in one array, and everything a line names in a table is worked out before the run into a place. An MU's class finds its row by one array read, the row of the nearest class above it already written there. An object, a class, a text (kept as its place in the run's list) and whole numbers close together find theirs in an array too, checked to lie within it, and only numbers far apart or with a fraction go through a hash of one multiplication. Chosen over one hash index for every kind of entry, which is what the numbers far apart cost below, and over looking up the class tree as an MU comes in.
+- **Measured,** in the cloud container (`cargo bench --bench tables`, `cargo bench -p crabsim-code --bench tables`), nanoseconds a lookup, best of 5, visiting rows all over the table:
+
+| Row found by | 10 rows | 1,000 | 100,000 |
+|---|---|---|---|
+| its place | 3 | 4 | 4 |
+| the MU's class, or the class above it | 3 to 4 | 3 | 2 to 3 |
+| an object, a text or a number | 6 | 5 | 9 |
+| numbers far apart, hashed | 6 | 7 | 21 |
+| *from code, WebAssembly:* its place, kept from before | 9 | 10 | 25 |
+| an object, a class, the MU or a number | 13 to 36 | 13 to 42 | 12 to 16 |
+| a name written as text | 93 | 95 | 95 |
+| a whole column in one call, each cell | 14 | 6 | 5 |
+| *from code, natively:* any but a name | 2 to 11 | 2 to 12 | 2 to 52 |
+
+  The steps don't grow with the rows; what 100,000 rows add is the memory being read outside the processor's caches. The spread between kinds of entry from WebAssembly is the machine's noise, with other work running beside it. In a whole run, a Station's process time read from a table costs **10 to 28 ns an MU** over the same time written in the line, of 172 ns an MU in all, and no more on 100,000 rows than on 10.
+- **Cost, for the models without tables:** instructions against `master` (callgrind, 60 days, 15 for the conveyors, 5 for the crowded buffer, 4 hours for the 6,006 objects): demo +0.15%, demo with occurrences +0.15%, buffered line +0.12%, crowded buffer +0.12%, 6,006 objects +0.12%, conveyor line +0.10%, cross line +0.13%. Every occurrence and object state of those models over 10 days (an hour for the 6,006 objects), with two seeds, is the same as `master`'s.
+- **Cost, for the models with tables:** a table's rows are held once however many checkpoints there are, and copied once each time code changes them after a checkpoint: 8 bytes a cell and up to 4 a row for its index. Deleting a row moves those before or after it, whichever are fewer, so the first or last costs nothing more. An entry far outside the numbers in the row index works the index out again, a step for each row.
+- **Left:** a cell's place where neither the MU nor the run can change it (`Cycle times[this, #2]`) could be read once at Init rather than per MU, at the price of watching for changes. Code finding a cell by an object makes two calls into crabsim, one for the row and one for the cell, which one import could join for about 5 ns.
+- **Decided by** Claude, building #403's T9, for Marcus's rule that access by index is as fast as possible from the first version.
+
 ### A process time by code replaces the time an MU entered with (2026-12-24, ADR 0044, spec issue 403 T5)
 - **Chosen:** a Station whose process time code gives takes its MU as ever, with its own time or its lines', and the function is called right after the event, as every hook is; its answer begins the work again and voids the first exit. Chosen over the Station waiting, without a time, for the answer: that would have put a third kind of entry into `take_in`, which every model runs, and a state in between for interruptions, handling times and parts to know of.
 - **Cost, for the models that use it:** one stale exit in the queue and a second `WorkStarted` for each MU, and the call. With a function giving each Station's own time back at all 12 Stations of the demo, 30 days ran at 13.5M simulated seconds a wall second in WebAssembly and 16.0M natively, against 29.9M without code: **163 and 118 ns an MU**, where a distribution's call that decides nothing costs 172 and 154 (`cargo bench -p crabsim-code --bench calls`, cloud container, best of 3).

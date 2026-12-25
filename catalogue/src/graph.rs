@@ -17,7 +17,7 @@ use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub(crate) fn entries() -> Vec<Entry> {
@@ -621,8 +621,10 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
         .collect();
 
     let from_sources = graph.downstream_of(&sources, None);
-    let unreachable = (0..count).filter(|&i| !graph.is(i, "Source") && from_sources[i].is_none()).collect();
-    let dead_ends = (0..count).filter(|&i| !graph.is(i, "Drain") && graph.successors[i].is_empty()).collect();
+    // No MU comes to a table (ADR 0044).
+    let on_the_way = |i: usize| !graph.is(i, "Table") && !graph.is(i, "List");
+    let unreachable = (0..count).filter(|&i| on_the_way(i) && !graph.is(i, "Source") && from_sources[i].is_none()).collect();
+    let dead_ends = (0..count).filter(|&i| on_the_way(i) && !graph.is(i, "Drain") && graph.successors[i].is_empty()).collect();
 
     let (classes, more_classes) = class_counts(model, &graph);
     let resolved: Vec<Option<crabsim_model::Resolved>> = (0..model.instances.len()).map(|index| model.resolve(index)).collect();
@@ -1166,7 +1168,8 @@ pub struct ClassNode {
     pub parent: Option<String>,
     /// How far below the top of the tree.
     pub depth: usize,
-    /// The attributes it sets, as a model file writes them.
+    /// The attributes it sets, as a model file writes them, long `rows` as `{"count": n}`: get_rows
+    /// reads them.
     pub sets: Value,
     /// The classes derived from it directly.
     pub derived: Vec<String>,
@@ -2057,6 +2060,19 @@ fn downstream(model: &Model, index: usize) -> Vec<usize> {
     (0..seen.len()).filter(|&i| seen[i]).collect()
 }
 
+/// What a class sets, a long table only counted.
+fn sets(attributes: &crabsim_model::Attributes) -> Value {
+    let mut sets = attributes.to_json();
+    for (name, value) in sets.as_object_mut().into_iter().flatten() {
+        // Its rows, or an attribute of the user's own that is a table.
+        let rows = name == Attribute::Rows.name() || Attribute::ALL.iter().all(|attribute| attribute.name() != name);
+        if let Some(count) = crate::tables::folded(value).filter(|_| rows) {
+            *value = json!({ "count": count });
+        }
+    }
+    sets
+}
+
 fn class_tree(model: &Model, what: &str, class: Option<String>, with_instances: bool) -> Result<QueryModelOutput, OperationError> {
     let roots: Vec<&str> = match &class {
         None => BUILT_IN_CLASSES.to_vec(),
@@ -2095,7 +2111,7 @@ fn class_tree(model: &Model, what: &str, class: Option<String>, with_instances: 
             name: name.to_string(),
             parent: model.class(name).filter(|class| !class.refines_built_in()).map(|class| class.parent.clone()),
             depth,
-            sets: model.class(name).map_or_else(|| Value::Object(Map::new()), |class| class.attributes.to_json()),
+            sets: model.class(name).map_or_else(|| Value::Object(Map::new()), |class| sets(&class.attributes)),
             derived: below.iter().map(|child| child.to_string()).collect(),
             instances_direct: mine.len(),
             instances_total: total(name, &derived, &own),

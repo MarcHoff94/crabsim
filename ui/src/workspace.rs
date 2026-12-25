@@ -27,6 +27,8 @@ use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
 use crate::layout_rules::RuleEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
+use crate::table_lookup::Readable;
+use crate::tables::{Opened, TableChange};
 pub use crabsim_top_view::{exit_lists_of, lay_out, shapes_of};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
@@ -34,9 +36,10 @@ use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
-use crabsim_model::{own_name, Attribute, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
+use crabsim_model::tables::{rows_json, Columns};
+use crabsim_model::{own_name, Attribute, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -233,11 +236,40 @@ fn draft_files(catalogue: &Catalogue, path: &str, model: &Model) -> Vec<PathBuf>
     model.libraries.iter().flat_map(files).collect()
 }
 
+/// The most problems a refusal names one by one.
+const PROBLEMS_NAMED: usize = 4;
+
+/// The problems a change would have made, by what they are about: where in the file each is, and the
+/// operation that says how to write it right, are an agent's.
+fn would_be_problems(problems: &[crabsim_catalogue::ModelProblem]) -> String {
+    let mut said = match problems.len() {
+        1 => "it would give the model a problem.".to_string(),
+        count => format!("it would give the model {count} problems."),
+    };
+    for problem in problems.iter().take(PROBLEMS_NAMED) {
+        let mut about = match (&problem.count, &problem.name) {
+            (Some(count), _) if *count > problem.names.len() => vec![format!("{} and {} more", problem.names.join(", "), count - problem.names.len())],
+            (Some(_), _) => vec![problem.names.join(", ")],
+            (None, name) => name.iter().cloned().collect(),
+        };
+        // Which attribute it is only stands in the problem's place in the file.
+        let attribute = problem.pointer.split('/').skip_while(|part| !part.ends_with("attributes")).nth(1);
+        about.extend(attribute.filter(|name| !problem.message.contains(name)).map(str::to_string));
+        let about = if about.is_empty() { String::new() } else { format!("{}: ", about.join(", ")) };
+        said += &format!("\n{about}{}", problem.message.replace(" → ", " to "));
+    }
+    if problems.len() > PROBLEMS_NAMED {
+        said += &format!("\nand {} more", problems.len() - PROBLEMS_NAMED);
+    }
+    said
+}
+
 /// A refusal of the catalogue's in the window's words.
 fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
     match error.kind {
         ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
         ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
+        ErrorKind::InvalidModel if !error.problems.is_empty() => Refusal::Invalid(would_be_problems(&error.problems)),
         // The window's font has no arrow, so a connection's name reads "In to Mill" there.
         _ => Refusal::Invalid(error.to_string().replace(" → ", " to ")),
     }
@@ -334,6 +366,9 @@ pub struct Workspace {
     code_read: Option<(u64, std::time::Instant)>,
     /// The lines the last rename couldn't be carried into, until the window says so.
     not_renamed: Vec<String>,
+    /// Rows changed by hand during a run, which has them too: by object and attribute, as the model
+    /// was given them.
+    given_to_run: HashMap<(String, String), crate::tables::Rows>,
     /// The names its decisions are worded with (ADR 0030's decision record), worked out the first
     /// time an MU's decisions are shown.
     decision_names: std::sync::OnceLock<crabsim_model::DecisionNames>,
@@ -497,6 +532,7 @@ impl Workspace {
             flaws: None,
             code_read: None,
             not_renamed: Vec::new(),
+            given_to_run: HashMap::new(),
             decision_names: std::sync::OnceLock::new(),
             attribute_table: std::sync::OnceLock::new(),
             opened: None,
@@ -634,6 +670,7 @@ impl Workspace {
     }
 
     fn use_loaded(&mut self, loaded: Loaded) {
+        self.given_to_run.clear();
         // The scenario played goes on being played as the model has it now, and one that is gone
         // leaves the model as it is.
         let playing = self.playing.as_ref().and_then(|playing| known_as(&playing.name, &self.model, &loaded.model));
@@ -1222,8 +1259,37 @@ impl Workspace {
         let Some(loaded) = &self.pending else { return false };
         let new = &loaded.model;
         let Model { schema: _, description: _, layout: _, enums, classes, folders: _, instances, connections, hooks, libraries, expectations: _, requests: _, scenarios, linked, version_choices, meetings } = &self.model;
-        (enums, classes, instances, connections, hooks, scenarios) != (&new.enums, &new.classes, &new.instances, &new.connections, &new.hooks, &new.scenarios)
+        let same_instances = instances.len() == new.instances.len() && instances.iter().zip(&new.instances).all(|(before, after)| before == after || self.runs_alike(before, after));
+        !same_instances
+            || (enums, classes, connections, hooks, scenarios) != (&new.enums, &new.classes, &new.connections, &new.hooks, &new.scenarios)
             || (libraries, linked, version_choices, meetings) != (&new.libraries, &new.linked, &new.version_choices, &new.meetings)
+    }
+
+    /// Whether an object that changed is the same to the run: rows changed by hand are in both, and
+    /// which CSV file a table remembers is nothing to a run.
+    fn runs_alike(&self, before: &crabsim_model::Instance, after: &crabsim_model::Instance) -> bool {
+        let (mut before, mut after) = (before.clone(), after.clone());
+        for ((_, attribute), given) in self.given_to_run.iter().filter(|((object, _), _)| *object == after.name) {
+            if attribute == crabsim_model::Attribute::Rows.name() {
+                if after.attributes.rows.as_ref() == Some(given) {
+                    (before.attributes.rows, after.attributes.rows) = (None, None);
+                }
+            } else if after.attributes.own_values.iter().any(|(name, value)| name == attribute && matches!(value, OwnValue::List(rows) if rows == given)) {
+                before.attributes.own_values.retain(|(name, _)| name != attribute);
+                after.attributes.own_values.retain(|(name, _)| name != attribute);
+            }
+        }
+        (before.attributes.csv_file, after.attributes.csv_file) = (None, None);
+        before == after
+    }
+
+    /// Notes that the run that goes on has the rows the model has of `table` now, both changed by
+    /// hand.
+    pub fn given_to_run(&mut self, table: &str) {
+        let Ok(open) = self.latest().open_table(table) else { return };
+        if open.instance {
+            self.given_to_run.insert((open.owner, open.attribute), open.whole);
+        }
     }
 
     /// Uses the changed model: `description` and `session` give it from now on. Gives the
@@ -1708,7 +1774,31 @@ impl Workspace {
             known_attributes: Arc::new(known),
             enums: Arc::new(self.model.enums.iter().map(|own| (own.name.clone(), words_of(&own.words))).collect()),
             object_classes: Arc::new(object_classes),
+            tables: Arc::new(self.readable_tables()),
         }
+    }
+
+    /// The model's tables a time can be looked up in.
+    fn readable_tables(&self) -> Vec<Readable> {
+        // Asked of each class once: its chain is walked for every instance otherwise.
+        let mut kinds = std::collections::HashMap::new();
+        let tables = self.model.instances.iter().filter(|instance| *kinds.entry(instance.class.as_str()).or_insert_with(|| self.model.is_table_class(&instance.class)));
+        tables.filter_map(|instance| Readable::of(instance.name.clone(), Opened::read(&self.model, &instance.name).ok()?)).collect()
+    }
+
+    /// `names` with the tables in the attributes `own` of `owner`, which its lookups read as
+    /// `this.<attribute>`, in place of those of its class.
+    fn with_own_tables(&self, names: Names, owner: &str, own: &[OwnResolved]) -> Names {
+        let own: Vec<Readable> = own
+            .iter()
+            .filter(|own| matches!(own.kind, Type::Table | Type::List(_)))
+            .filter_map(|own| Readable::of(format!("this.{}", own.name), Opened::read(&self.model, &format!("{owner}.{}", own.name)).ok()?))
+            .collect();
+        if own.is_empty() {
+            return names;
+        }
+        let of_the_model = names.tables.iter().filter(|table| !table.name.starts_with("this.")).cloned();
+        Names { tables: Arc::new(of_the_model.chain(own).collect()), ..names }
     }
 
     /// The names an instance's fields offer: a rule only what it passes MUs to, and a Source the
@@ -1719,14 +1809,16 @@ impl Workspace {
         // One not connected yet is offered every instance, as its class is.
         let successors = if passes_to.is_empty() { names.successors.clone() } else { Arc::new(passes_to.iter().filter_map(|to| names.instances.iter().find(|entry| entry.name == **to).cloned()).collect()) };
         let resolved = self.model.instances.iter().position(|instance| instance.name == name).and_then(|index| self.model.resolve(index));
+        let names = resolved.iter().fold(names, |names, resolved| self.with_own_tables(names, name, &resolved.own));
         let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| (self.own_fields(&resolved.own, &names), resolved.attributes.mu_class));
         Names { successors, own: Arc::new(own), mu_attributes: makes.map_or(names.mu_attributes, |class| self.mu_fields(&class)), ..names }
     }
 
     /// The names a class's fields offer, an MU class's too: a rule every instance.
     pub fn names_of_class(&self, class: &str) -> Names {
-        let names = self.names();
-        let (own, makes) = self.model.resolve_class(class).map_or((Vec::new(), None), |resolved| {
+        let resolved = self.model.resolve_class(class);
+        let names = resolved.iter().fold(self.names(), |names, resolved| self.with_own_tables(names, class, &resolved.own));
+        let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| {
             let inherited: Vec<OwnResolved> = resolved.own.into_iter().filter(|own| own.declared_by != class).collect();
             (self.own_fields(&inherited, &names), resolved.attributes.mu_class)
         });
@@ -1747,7 +1839,9 @@ impl Workspace {
             },
             _ => Entries::default(),
         };
-        own.iter().map(|own| OwnField { name: own.name.clone(), kind: own.kind.clone(), offers: offers(&own.kind), default: own.value.written(), declared_by: own.declared_by.clone() }).collect()
+        // A table's rows, which may be thousands, are its window's to show.
+        let default = |own: &OwnResolved| if matches!(own.kind, Type::Table | Type::List(_)) { String::new() } else { own.value.written() };
+        own.iter().map(|own| OwnField { name: own.name.clone(), kind: own.kind.clone(), offers: offers(&own.kind), default: default(own), declared_by: own.declared_by.clone() }).collect()
     }
 
     /// The attributes MUs of an MU class have, as fields for their values.
@@ -2357,9 +2451,14 @@ impl Workspace {
 
     /// The `.crablib` files at the top of the models folder, which the import dialog offers.
     pub fn crablib_files(&self) -> Vec<String> {
+        self.files_ending(".crablib")
+    }
+
+    /// The files at the top of the models folder whose names end in `ending`, by name.
+    pub(crate) fn files_ending(&self, ending: &str) -> Vec<String> {
         let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
         let Ok(entries) = std::fs::read_dir(catalogue.folder().root()) else { return Vec::new() };
-        let mut files: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.to_lowercase().ends_with(".crablib")).collect();
+        let mut files: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.to_lowercase().ends_with(ending)).collect();
         files.sort();
         files
     }
@@ -2556,6 +2655,198 @@ impl Workspace {
         let changed = changed.map_err(refusal_of)?;
         self.not_renamed = changed["not_renamed"].as_array().into_iter().flatten().filter_map(|line| line["text"].as_str().map(str::to_string)).collect();
         Ok(())
+    }
+
+    // ---------- Tables and lists ----------
+
+    /// Makes a change to a table or list of the model, one step of undo. Gives how many rows of it
+    /// the model hasn't, which only a run has, so the change isn't made there.
+    pub fn change_table(&mut self, change: &TableChange, take_over: bool) -> Result<usize, Refusal> {
+        self.finish_saving();
+        let open = |workspace: &Workspace, table: &str| Opened::read(workspace.latest(), table).map_err(Refusal::Invalid);
+        let mut missing = 0;
+        let calls = match change {
+            TableChange::Rows { table, edits, by_entry } => {
+                let opened = open(self, table)?;
+                let (mut calls, mut rows) = (Vec::new(), opened.rows.clone());
+                let width = (!opened.is_list()).then_some(opened.columns.columns.len());
+                for edit in edits {
+                    let edit = match by_entry {
+                        Some(seen) => {
+                            let (edit, left_out) = edit.in_rows(&opened, seen, &rows);
+                            missing += left_out;
+                            edit
+                        }
+                        None => edit.clone(),
+                    };
+                    calls.extend(edit.calls(table, &opened, &rows));
+                    rows = edit.made(&rows, width);
+                }
+                if calls.is_empty() {
+                    return Ok(missing);
+                }
+                if let (Some(library), _) = self.placed(&opened.owner) {
+                    return self.set_rows_in_library(library, table, &rows, take_over).map(|()| missing);
+                }
+                calls
+            }
+            TableChange::Replace { table, rows } => {
+                let opened = open(self, table)?;
+                if let (Some(library), _) = self.placed(&opened.owner) {
+                    return self.set_rows_in_library(library, table, rows, take_over).map(|()| 0);
+                }
+                self.whole_rows(&opened, table, rows)
+            }
+            TableChange::Columns { table, columns, from, rows } => {
+                let opened = open(self, table)?;
+                // The first column finds rows unless it is said otherwise, as here it may be by a class.
+                let first = columns.columns.first().map(|column| column.heading.text());
+                let index = columns.row_index.as_deref().or(first.filter(|_| opened.columns.row_index.is_some()));
+                if opened.nested {
+                    return Err(Refusal::Invalid("its columns are given with the column it lies in".into()));
+                }
+                if opened.is_own() {
+                    let now = Columns { columns: columns.columns.clone(), row_index: index.map(str::to_string) };
+                    let names = crate::tables::Names::new(self.latest());
+                    let carried = |rows: &[crate::tables::Row]| crate::tables::carry(rows, &opened.columns, &now, from, &names).rows.into();
+                    let mut set = vec![("columns", crate::tables::columns_json(&now.columns))];
+                    set.extend(index.map(|index| ("row_index", json!(index))));
+                    let (library, calls) = self.declared_again(&opened, set, rows.as_deref(), &carried)?;
+                    return self.in_library_or_together(library, calls, take_over).map(|()| 0);
+                }
+                let mut set = vec![("columns", crate::tables::columns_json(&columns.columns))];
+                set.extend(index.map(|index| ("row_index", json!(index))));
+                set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
+                return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::Read { table, columns, rows, file } => {
+                let opened = open(self, table)?;
+                if opened.remembers_no_file() {
+                    let (table, rows) = (table.clone(), rows.clone());
+                    let change = match columns {
+                        Some(columns) => TableChange::Columns { table, columns: columns.clone(), from: vec![None; columns.columns.len()], rows: Some(rows) },
+                        None => TableChange::Replace { table, rows },
+                    };
+                    return self.change_table(&change, take_over);
+                }
+                let mut set = Vec::new();
+                if let Some(columns) = columns {
+                    set.push(("columns", crate::tables::columns_json(&columns.columns)));
+                    set.extend(columns.row_index.as_ref().map(|index| ("row_index", json!(index))));
+                }
+                set.push(("rows", rows_json(rows)));
+                // It belongs to the rows, so one of the class's doesn't last.
+                set.push(("csv_file", json!(file)));
+                return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::File { table, file } => {
+                let opened = open(self, table)?;
+                if opened.remembers_no_file() || opened.file.as_ref() == Some(file) {
+                    return Ok(0);
+                }
+                return self.set_on_owner(&opened, vec![("csv_file", json!(file))], take_over).map(|()| 0);
+            }
+            TableChange::ValueType { table, kind, rows } => {
+                let opened = open(self, table)?;
+                if opened.is_own() {
+                    let before = opened.columns.columns[0].kind.clone();
+                    let names = crate::tables::Names::new(self.latest());
+                    let carried = |rows: &[crate::tables::Row]| crate::tables::values_as(rows, &before, kind, &names).0;
+                    let set = vec![("type", json!(Type::List(Box::new(kind.clone())).to_string()))];
+                    let (library, calls) = self.declared_again(&opened, set, rows.as_deref(), &carried)?;
+                    return self.in_library_or_together(library, calls, take_over).map(|()| 0);
+                }
+                let mut set = vec![("value_type", json!(kind.to_string()))];
+                set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
+                return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::Keep { tables } => {
+                let mut calls = Vec::new();
+                for (table, rows) in tables {
+                    calls.extend(self.whole_rows(&open(self, table)?, table, rows));
+                }
+                calls
+            }
+        };
+        if calls.is_empty() {
+            return Ok(missing);
+        }
+        self.together(calls, take_over).map(|()| missing)
+    }
+
+    /// The calls that give a table of the model's own other rows, every one of them.
+    fn whole_rows(&self, opened: &Opened, table: &str, rows: &[crate::tables::Row]) -> Vec<Call> {
+        if opened.nested {
+            // One in a cell is changed by its rows alone.
+            let gone: Vec<Value> = (1..=opened.rows.len()).map(|place| json!(format!("#{place}"))).collect();
+            let mut calls = Vec::new();
+            if rows.is_empty() && !gone.is_empty() {
+                calls.push(("remove_rows", json!({ "table": table, "rows": gone })));
+            } else if !rows.is_empty() {
+                calls.push(("add_rows", json!({ "table": table, "rows": rows_json(rows), "replace": true })));
+            }
+            return calls;
+        }
+        let operation = if opened.instance { "set_instance_values" } else { "set_class_values" };
+        vec![(operation, values_of([(opened.owner.as_str(), opened.attribute.as_str(), rows_json(rows))]))]
+    }
+
+    /// Sets attributes of the object or class a table is, a library's in its draft.
+    fn set_on_owner(&mut self, opened: &Opened, set: Vec<(&str, Value)>, take_over: bool) -> Result<(), Refusal> {
+        let (library, owner) = if opened.instance { (None, opened.owner.clone()) } else { self.placed(&opened.owner) };
+        let operation = if opened.instance { "set_instance_values" } else { "set_class_values" };
+        self.change_in(library, operation, values_of(set.into_iter().map(|(attribute, value)| (owner.as_str(), attribute, value))), take_over)
+    }
+
+    /// The calls that declare the table or list `opened`, an attribute of a class's own, with `set`
+    /// changed and `rows` to start from, and the library whose class it is. The rows that classes and objects following it have of their own go
+    /// along, `carried` to the new columns.
+    fn declared_again(&self, opened: &Opened, set: Vec<(&str, Value)>, rows: Option<&[crate::tables::Row]>, carried: &dyn Fn(&[crate::tables::Row]) -> crate::tables::Rows) -> Result<(Option<String>, Vec<Call>), Refusal> {
+        let model = self.latest();
+        let (class, attribute) = (opened.owner.as_str(), opened.attribute.as_str());
+        let declared = model.class(class).filter(|_| !opened.instance).and_then(|class| class.attributes.to_json().get_mut("own_attributes").map(Value::take));
+        let Some(mut declared) = declared.filter(|declared| declared.get(attribute).is_some()) else {
+            return Err(Refusal::Invalid("its columns are given where it is declared, on its class".into()));
+        };
+        for (key, value) in set {
+            declared[attribute][key] = value;
+        }
+        if let Some(rows) = rows {
+            declared[attribute]["default"] = rows_json(rows);
+        }
+        let (library, placed) = self.placed(class);
+        let declares = values_of([(placed.as_str(), "own_attributes", declared)]);
+        if library.is_some() {
+            return Ok((library, vec![("set_class_values", declares)]));
+        }
+        let follows = |resolved: Option<crabsim_model::Resolved>| resolved.is_some_and(|resolved| resolved.own(attribute).is_some_and(|own| own.declared_by == class));
+        let own = |attributes: &crabsim_model::Attributes| match attributes.own_values.iter().find(|(name, _)| name == attribute) {
+            Some((_, OwnValue::List(rows))) => Some(rows_json(&carried(rows))),
+            _ => None,
+        };
+        let classes = model.classes.iter().filter_map(|class| Some((class.name.as_str(), attribute, own(&class.attributes).filter(|_| follows(model.resolve_class(&class.name)))?)));
+        let objects = model.instances.iter().enumerate().filter_map(|(index, instance)| Some((instance.name.as_str(), attribute, own(&instance.attributes).filter(|_| follows(model.resolve(index)))?)));
+        let (classes, objects): (Vec<_>, Vec<_>) = (classes.collect(), objects.collect());
+        let mut calls = vec![("set_class_values", declares)];
+        calls.extend((!classes.is_empty()).then(|| ("set_class_values", values_of(classes))));
+        calls.extend((!objects.is_empty()).then(|| ("set_instance_values", values_of(objects))));
+        Ok((None, calls))
+    }
+
+    /// Makes `calls` as one step: in the model, or the one there is in this model's draft of a library.
+    fn in_library_or_together(&mut self, library: Option<String>, mut calls: Vec<Call>, take_over: bool) -> Result<(), Refusal> {
+        match library {
+            Some(library) => calls.pop().map_or(Ok(()), |(operation, input)| self.change_in(Some(library), operation, input, take_over)),
+            None => self.together(calls, take_over),
+        }
+    }
+
+    /// The rows of a table of a library's class, which that library's draft takes whole.
+    fn set_rows_in_library(&mut self, library: String, table: &str, rows: &[crate::tables::Row], take_over: bool) -> Result<(), Refusal> {
+        let open = self.latest().open_table(table).map_err(Refusal::Invalid)?;
+        let whole = crate::tables::with_inner(&open.whole, &open.within, rows);
+        let (_, owner) = self.placed(&open.owner);
+        self.change_in(Some(library), "set_class_values", values_of([(owner.as_str(), open.attribute.as_str(), rows_json(&whole))]), take_over)
     }
 
     // ---------- Layouts ----------

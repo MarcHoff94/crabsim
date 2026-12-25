@@ -36,6 +36,7 @@ pub fn type_label(attribute: &str, built_in: &str) -> TypeLabel {
         .iter()
         .map(|way| match way {
             Way::Lines => "when/then lines",
+            Way::Table => "a table",
             Way::Function => "a function",
             Way::Strategy => "a strategy",
         })
@@ -73,6 +74,7 @@ fn short(kind: &ValueType) -> String {
         match kind {
             ValueType::List(of) => format!("List<{}>", names(of)),
             ValueType::Fields(known, None) => format!("{{{}}}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ")),
+            ValueType::Fields(known, Some(each)) if known.is_empty() => format!("{{<name>: {}}}", names(each)),
             kind => kind.to_string(),
         }
     }

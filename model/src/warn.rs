@@ -9,7 +9,8 @@ impl Model {
     /// Every warning about a model without problems, in file order: an instance no Source
     /// reaches, one with no route to a Drain, a Drain list naming something that isn't a Drain,
     /// a weighted object whose weight is nothing on every route onward, so its successors all
-    /// rank the same, an unlimited Buffer that can get MUs faster than it can pass them on, and
+    /// rank the same, an unlimited Buffer that can get MUs faster than it can pass them on,
+    /// a cell of a table that a line may read for an MU's class and that is empty or missing, and
     /// placed objects whose footprints overlap in plan (`overlap.rs`).
     /// For a model `load` gave, so without problems: checking again would cost as much as the
     /// warnings themselves.
@@ -49,6 +50,10 @@ impl Model {
         let description = crate::build::build(self);
         for (i, instance) in self.instances.iter().enumerate() {
             let name = instance.name.as_str();
+            // No MU goes to a table.
+            if crate::is_table(built_in[i]) {
+                continue;
+            }
             if !from_sources[i] && built_in[i] != "Source" {
                 warn(format!("/instances/{i}"), name, "no Source reaches it, so it gets no MU but those it starts with".to_string());
             }
@@ -129,6 +134,11 @@ impl Model {
                     ),
                 );
             }
+        }
+        if self.has_tables() {
+            let facts = crate::lookup::Facts::new(self);
+            warnings.extend(self.time_rule_problems(&facts, false));
+            warnings.extend(self.cells_rules_may_miss(&facts));
         }
         warnings.extend(self.overlap_warnings());
         warnings.extend(self.end_warnings());

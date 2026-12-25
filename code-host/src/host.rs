@@ -5,7 +5,7 @@
 use crate::{Binding, KeptLog, LogLine, Shared, Value};
 use crabsim::hooks::{CallKind, HookCall};
 use crabsim::statistics::MachineState;
-use crabsim::{HookRun, ObjectKind, Readout, SimTime, TriggerPoint};
+use crabsim::{HookRun, ObjectKind, Readout, SimTime, TriggerPoint, Type};
 use crabsim::figures::Figure;
 use crabsim::rules::{RuleScope, StateName};
 
@@ -42,6 +42,7 @@ pub fn kind_code(kind: ObjectKind) -> i32 {
         ObjectKind::Drain => 3,
         ObjectKind::Conveyor => 4,
         ObjectKind::CrossConveyor => 5,
+        ObjectKind::Table => 6,
     }
 }
 
@@ -77,6 +78,13 @@ pub mod statistic {
     pub const MUS_OUT: i32 = 6;
     pub const MEAN_CONTENTS: i32 = 7;
     pub const MUS_PER_HOUR: i32 = 8;
+}
+
+/// What an entry is that code finds a row by, by number (`Host::row_of`).
+pub mod entry {
+    pub const VALUE: i32 = 0;
+    pub const OBJECT: i32 = 1;
+    pub const CLASS: i32 = 2;
 }
 
 impl<'h, 'r> Host<'h, 'r> {
@@ -275,6 +283,130 @@ impl<'h, 'r> Host<'h, 'r> {
                 None
             }
         }
+    }
+
+    // Tables (addition 4, ADR 0044): columns and rows by their places, counted from 0.
+
+    /// The table an object placed in the model is, if it is one.
+    pub fn table_of(&self, object: u32) -> Option<u32> {
+        self.run.tables()?.of_object(object)
+    }
+
+    /// How many rows and columns a table has now.
+    pub fn table_size(&self, table: u32) -> Option<(u32, u32)> {
+        self.run.table(table).map(|contents| (contents.rows(), contents.columns()))
+    }
+
+    /// The column headed by this name: a heading's own name, or an object's or a class's.
+    pub fn column_named(&self, table: u32, name: &str) -> Option<u32> {
+        self.run.table(table)?.shape().column_named(name)
+    }
+
+    /// The column headed by this object.
+    pub fn column_of_object(&self, table: u32, object: u32) -> Option<u32> {
+        self.run.table(table)?.shape().column_of_object(object)
+    }
+
+    /// The column headed by this class, or the nearest class above it that heads one.
+    pub fn column_of_class(&self, table: u32, class: u32) -> Option<u32> {
+        self.run.table(table)?.shape().column_of_class(class)
+    }
+
+    /// The column for the MU's class.
+    pub fn column_of_mu(&mut self, table: u32, mu: u32) -> Option<u32> {
+        let kind = crabsim::MuKindId::try_from(self.mu_kind(mu)?).ok()?;
+        self.run.table(table)?.shape().column_of_mu(kind)
+    }
+
+    /// The row with this entry in the table's row index, a class's row standing for those derived
+    /// from it that have none of their own. `what` says what the entry is (`entry`), and a row
+    /// index of another kind has none, rather than the row of an object that shares a class's id.
+    pub fn row_of(&self, table: u32, what: i32, entry: f64) -> Option<u32> {
+        let contents = self.run.table(table)?;
+        let shape = contents.shape();
+        let holds = match shape.columns()[shape.row_index()? as usize].ty {
+            Type::Object(_) => entry::OBJECT,
+            Type::Class(_) => entry::CLASS,
+            _ => entry::VALUE,
+        };
+        if what == holds { contents.row_of(entry) } else { None }
+    }
+
+    /// The row whose entry in the row index has this name: an object's, a class's, or a text.
+    pub fn row_named(&self, table: u32, name: &str) -> Option<u32> {
+        let contents = self.run.table(table)?;
+        let shape = contents.shape();
+        let entry = match &shape.columns()[shape.row_index()? as usize].ty {
+            Type::Object(_) => f64::from(self.find_object(name)?),
+            Type::Class(_) => f64::from(shape.classes().named(name)?),
+            _ => self.run.find_text(name)?,
+        };
+        contents.row_of(entry)
+    }
+
+    /// The row for the MU's class.
+    pub fn row_of_mu(&mut self, table: u32, mu: u32) -> Option<u32> {
+        let kind = crabsim::MuKindId::try_from(self.mu_kind(mu)?).ok()?;
+        self.run.table(table)?.row_of_mu(kind)
+    }
+
+    /// The value of a cell as the run holds it, NaN where it is empty or there is none. Noted for
+    /// the decision record as an attribute's is.
+    pub fn cell(&mut self, table: u32, column: u32, row: u32) -> f64 {
+        self.run.cell(table, column, row).unwrap_or(f64::NAN)
+    }
+
+    /// A whole column, empty where there is none. It isn't noted for the decision record, which a
+    /// long one would fill.
+    pub fn column(&self, table: u32, column: u32) -> &[f64] {
+        self.run.table(table).filter(|contents| column < contents.columns()).map_or(&[], |contents| contents.column(column))
+    }
+
+    /// A whole row, not noted either.
+    pub fn row(&self, table: u32, row: u32) -> impl ExactSizeIterator<Item = f64> + '_ {
+        let contents = self.run.table(table).filter(|contents| row < contents.rows());
+        (0..contents.map_or(0, |contents| contents.columns())).map(move |column| contents.and_then(|contents| contents.cell(column, row)).unwrap_or(f64::NAN))
+    }
+
+    /// Sets a cell, NaN emptying it.
+    pub fn set_cell(&mut self, table: u32, column: u32, row: u32, value: f64) -> bool {
+        let outcome = self.run.set_cell(table, column, row, value);
+        self.acted(outcome)
+    }
+
+    /// Appends a row, a value for each column.
+    pub fn append_row(&mut self, table: u32, values: &[f64]) -> bool {
+        let outcome = self.run.append_row(table, values);
+        self.acted(outcome)
+    }
+
+    pub fn delete_row(&mut self, table: u32, row: u32) -> bool {
+        let outcome = self.run.delete_row(table, row);
+        self.acted(outcome)
+    }
+
+    /// Gives a table its class's rows again.
+    pub fn restore_table(&mut self, table: u32) -> bool {
+        let outcome = self.run.restore_table(table);
+        self.acted(outcome)
+    }
+
+    /// A class's id by its name, its name by its id, and an MU's or an object's class.
+    pub fn find_class(&self, name: &str) -> Option<u32> {
+        self.run.tables()?.classes().named(name)
+    }
+
+    pub fn class_name(&self, class: u32) -> Option<&str> {
+        self.run.tables()?.classes().name(class)
+    }
+
+    pub fn class_of_mu(&mut self, mu: u32) -> Option<u32> {
+        let kind = crabsim::MuKindId::try_from(self.mu_kind(mu)?).ok()?;
+        self.run.tables()?.classes().of_mu_kind(kind)
+    }
+
+    pub fn class_of_object(&self, object: u32) -> Option<u32> {
+        self.run.tables()?.classes().objects.get(object as usize).copied()
     }
 
     /// Gives back a whole number, a bool, a time or an object (addition 3).

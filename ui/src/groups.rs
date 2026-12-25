@@ -48,6 +48,7 @@ impl Group {
                 "Buffer" => "Holding",
                 "Conveyor" | "CrossConveyor" => "Moving",
                 crabsim_model::BUILT_IN_MU_CLASS => "Carrying",
+                "Table" | "List" => "Rows",
                 _ => "Process",
             },
             Group::Parts => "Parts",
@@ -89,7 +90,8 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
         "unload" => Group::TakingOff,
         "places" | "load_place" | "unload_place" | "index_time" => Group::Places,
         "process_time" | "capacity" | "start" | "load_time" | "unload_time" | "starting_mus" | "interval" | "limit" | "mu_class" | "mu_values" | "dwelling_time"
-        | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time" => Group::Work,
+        | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time"
+        | "columns" | "value_type" | "row_index" | "rows" | "csv_file" | "reset_to_default" | "row_limit" => Group::Work,
         "distribution" | "detour" | "exits" | "work_plan" => Group::Routing,
         "failures" => Group::Failures,
         "path" | "width" | "length" | "dimensions" | "min_radius" | "max_incline" | "booking_point" => Group::Size,
@@ -101,6 +103,10 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
     }
 }
 
+/// What the window of a Table or List shows as its grid and its columns' form rather than among its
+/// attributes.
+pub const IN_THE_GRID: [&str; 4] = ["columns", "value_type", "row_index", "rows"];
+
 /// Whether crabsim has the attribute, rather than a class of the model declaring it.
 pub fn is_built_in(attribute: &str) -> bool {
     Attribute::ALL.iter().any(|known| known.name() == attribute)
@@ -111,7 +117,7 @@ pub fn is_built_in(attribute: &str) -> bool {
 pub fn grouped<'a>(attributes: &'a [AttributeView], built_in: &str) -> Vec<(Group, Vec<&'a AttributeView>)> {
     Group::ALL
         .iter()
-        .map(|&group| (group, attributes.iter().filter(|view| group_of(&view.attribute, built_in) == group).collect::<Vec<_>>()))
+        .map(|&group| (group, attributes.iter().filter(|view| group_of(&view.attribute, built_in) == group && !(crabsim_model::is_table(built_in) && IN_THE_GRID.contains(&view.attribute.as_str()))).collect::<Vec<_>>()))
         .filter(|(group, views)| !views.is_empty() || *group == Group::Own)
         .collect()
 }
@@ -173,10 +179,16 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
         "mu_values" => Some(crate::attributes::mu_values_summary(value)),
         "own_attributes" => value.as_object().map(|declared| {
             let words = |(name, declared): (&String, &Value)| match declared.get("default") {
+                Some(Value::Array(rows)) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::tables::count_words(rows.len(), declared["type"] != "Table")),
                 Some(default) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::attributes::summary(default)),
                 None => format!("{name} {}", declared["type"].as_str().unwrap_or("?")),
             };
             declared.iter().map(words).collect::<Vec<_>>().join(", ")
+        }),
+        // The rows of a table or the values of a list of one's own.
+        _ if value.is_array() && crabsim_model::Attribute::ALL.iter().all(|built_in| built_in.name() != attribute) => value.as_array().map(|rows| match rows.first() {
+            Some(first) => crate::tables::count_words(rows.len(), !first.is_array()),
+            None => "empty".to_string(),
         }),
         // No text or no object of one's own.
         _ if value.as_str() == Some("") => Some("none".to_string()),

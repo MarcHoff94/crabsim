@@ -51,6 +51,13 @@ pub enum RunError {
         free: u32,
         time: SimTime,
     },
+    /// A line read a table's cell that has no value (ADR 0044), which only the run could know.
+    /// Boxed, as `Hook` is.
+    MissingCell(Box<crate::tables::MissingCell>),
+    /// Code appended more rows to a table than its row limit.
+    TableFull(Box<crate::tables::TableFull>),
+    /// A change of a table by hand couldn't be made (`SimulationRun::edit_table`), and why.
+    TableEdit(String),
 }
 
 /// Which call of user code failed, when, and why.
@@ -92,6 +99,9 @@ impl fmt::Display for RunError {
                 "at {} object {station} was to load {needed} parts onto MU {carrier}, which has room for {free} more: its MU class's capacity is too small for the parts the station loads",
                 crate::time::format_time_exact(*time)
             ),
+            RunError::MissingCell(missing) => missing.fmt(f),
+            RunError::TableFull(full) => full.fmt(f),
+            RunError::TableEdit(why) => f.write_str(why),
             RunError::BeyondTimeLimit { time } => write!(
                 f,
                 "a run can't go beyond {} (about 8,900 years), the latest time an MU can hold as when it left its Source, and was asked to reach {}",

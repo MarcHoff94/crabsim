@@ -23,6 +23,8 @@ mod layout_windows;
 mod must_do;
 mod pick_field;
 mod server_windows;
+mod csv_dialog;
+mod table_window;
 
 use must_do::{status_in_dock, StatusAsk};
 use bevy::{
@@ -58,6 +60,7 @@ use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
 use crabsim_ui::at_object::{About, What};
 use crabsim_ui::attributes::{BetweenKind, Form, GivenBy, RepairKind};
+use crabsim_ui::table_lookup::LookupForm;
 use crabsim_ui::entry_rows::{EntryRows, Of};
 use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
 use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
@@ -294,12 +297,13 @@ fn visuals(theme: Theme) -> egui::Visuals {
     visuals
 }
 
-const SHADES: [Shade; 11] = [
+const SHADES: [Shade; 12] = [
     Shade::Unknown,
     Shade::Idle,
     Shade::Busy,
     Shade::Loading,
     Shade::Unloading,
+    Shade::Table,
     Shade::Holding,
     Shade::Blocked,
     Shade::Receiving,
@@ -452,6 +456,7 @@ fn main() {
             dragging: None,
             tree: LibraryTree::default(),
             library_dialog: None,
+            csv: csv_dialog::CsvAsk::default(),
             select_name: None,
             connecting: None,
             pointer_floor: None,
@@ -470,6 +475,7 @@ fn main() {
             validation: None,
             validate_again: false,
             servers: crabsim_ui::mcp_servers::McpServers::default(),
+            tables: table_window::TableViews::default(),
             layouts: crabsim_ui::layouts::Layouts::default(),
             out_of_place: crabsim_ui::hall::OutOfPlace::default(),
             layouts_drawn: 0,
@@ -541,6 +547,7 @@ fn main() {
                 request_details,
                 apply_shades,
                 canvas_input.run_if(not(egui_wants_any_pointer_input)),
+                leave_the_press.run_if(egui_wants_any_pointer_input),
                 place_camera,
                 hall_scene::draw_hall,
                 judge_the_hall,
@@ -1382,6 +1389,8 @@ struct Ui {
     tree: LibraryTree,
     /// The dialog about libraries that is open.
     library_dialog: Option<LibraryDialog>,
+    /// Which CSV file to read into a table or write of one.
+    csv: csv_dialog::CsvAsk,
     /// An instance to select once the model it was just saved into is drawn, by name.
     select_name: Option<String>,
     /// The object a connection is being dragged from, by its connect handle.
@@ -1422,6 +1431,8 @@ struct Ui {
     validate_again: bool,
     /// The MCP servers agents get beside crabsim's own, and their windows (spec issue 417).
     servers: crabsim_ui::mcp_servers::McpServers,
+    /// What the grids of tables keep, and the windows of tables that are attributes or lie in cells.
+    tables: table_window::TableViews,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
     window_bar: WindowBar,
     /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
@@ -1675,6 +1686,7 @@ enum Building {
     RemoveClass { name: String },
     MakeClass { instance: String, name: String },
     SetClassAttribute { class: String, attribute: String, value: serde_json::Value },
+    RestoreAttribute { name: String, attribute: String },
     RestoreClassAttribute { class: String, attribute: String },
     /// A line of commands from the `:` line, read with the selection and where to place with
     /// nothing selected.
@@ -1683,6 +1695,7 @@ enum Building {
     UseLayout { layout: Option<crabsim_model::LayoutUse> },
     /// A change to a layout itself, whatever model is open.
     Layout(crabsim_ui::layouts::LayoutChange),
+    Table(crabsim_ui::tables::TableChange),
 }
 
 impl Building {
@@ -1712,6 +1725,8 @@ impl Building {
             Building::MakeClass { name, .. } => format!("Making the class {}", own_name(name)),
             Building::SetClassAttribute { class, attribute, .. } => format!("Setting {}'s {}", own_name(class), attribute),
             Building::RestoreClassAttribute { class, attribute } => format!("Restoring {}'s {}", own_name(class), attribute),
+            Building::RestoreAttribute { name, attribute } => format!("Restoring {name}'s {attribute}"),
+            Building::Table(change) => change.what(),
             Building::AddFolder { folder } => format!("Adding the folder {}", own_name(folder)),
             Building::RemoveFolder { folder } => format!("Removing the folder {}", own_name(folder)),
             Building::MoveFolder { folder, to } => renaming("folder", folder, to),
@@ -1756,6 +1771,8 @@ impl Building {
             Building::MakeClass { instance, name } => workspace.make_class(instance, name, take_over).map(|()| Some(instance.clone())),
             Building::SetClassAttribute { class, attribute, value } => workspace.set_class_attribute(class, attribute, value.clone(), take_over).map(|()| None),
             Building::RestoreClassAttribute { class, attribute } => workspace.restore_class_attribute(class, attribute, take_over).map(|()| None),
+            Building::RestoreAttribute { name, attribute } => workspace.restore(name, attribute, take_over).map(|()| None),
+            Building::Table(change) => workspace.change_table(change, take_over).map(|_| None),
             // The last instance placed is selected, so `p` again places beside it.
             Building::Line { text, selected, at } => workspace.run_commands(text, selected.as_deref(), *at, take_over).map(|placed| placed.last().cloned()),
         }
@@ -1984,10 +2001,14 @@ fn asked_about_a_change(ui: &Ui) -> bool {
 /// Closes a window the user closes: the chat's own at once, and the main one, with which crabsim
 /// ends, once every change is saved. One refused, or that needs an answer, keeps it open, since
 /// closing it would lose the change unsaid.
-fn close_windows(mut commands: Commands, mut ui: ResMut<Ui>, mut requests: MessageReader<WindowCloseRequested>, primary: Query<Entity, With<PrimaryWindow>>) {
+fn close_windows(mut commands: Commands, mut ui: ResMut<Ui>, mut requests: MessageReader<WindowCloseRequested>, primary: Query<Entity, With<PrimaryWindow>>, session: Res<Session>) {
     for request in requests.read() {
         if primary.contains(request.window) {
             ui.closing = true;
+            if table_window::may_have_changed(&ui) {
+                let wall = ui.clock.elapsed();
+                table_window::reset_and_keep(&mut ui, &session, wall);
+            }
         } else if let Ok(mut window) = commands.get_entity(request.window) {
             window.try_despawn();
         }
@@ -2061,6 +2082,7 @@ const JUDGING: std::time::Duration = std::time::Duration::from_millis(4);
 const MISFIT: Color = seen_through(look::MISFIT);
 const BELT_DIRECTION: Color = seen_through(look::BELT_DIRECTION);
 const STRAIGHT_WAY: Color = seen_through(look::STRAIGHT_WAY);
+const TABLE_GRID: Color = seen_through(look::TABLE_GRID);
 
 /// The model file open and the edit state, which a thread of its own watches while the window is
 /// idle.
@@ -2537,6 +2559,16 @@ fn canvas_input(
     pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
 }
 
+/// Ends what a press began on the canvas that was a window's or a panel's after all, as one is that
+/// comes in the frame the pointer arrives in. It would last until the pointer is back on the canvas,
+/// and nothing saved is taken in meanwhile (`pick_up_changes`).
+fn leave_the_press(mut ui: ResMut<Ui>) {
+    if ui.boxing.is_some() || ui.connecting.is_some() || ui.moving.as_ref().is_some_and(|moving| !moving.dragged) {
+        (ui.press, ui.boxing, ui.connecting) = (None, None, None);
+        ui.moving.take_if(|moving| !moving.dragged);
+    }
+}
+
 /// Pans the canvas by dragging with the right or middle button, and zooms it with the wheel.
 fn pan_and_zoom(ui: &mut Ui, canvas: egui::Rect, motion: &AccumulatedMouseMotion, scroll: &AccumulatedMouseScroll, buttons: &ButtonInput<MouseButton>, window: &Window) {
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
@@ -2771,6 +2803,9 @@ fn judge_the_hall(mut ui: ResMut<Ui>) {
 }
 
 fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
+    for (start, end) in ui.view.top().grids() {
+        gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), TABLE_GRID);
+    }
     // Each conveyor's direction, along its middle.
     for (start, end) in ui.view.top().belt_directions() {
         gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(0.3);
@@ -2956,6 +2991,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let dialog_open = question_shown(&ctx)
         || ui.asking.is_some()
         || ui.library_dialog.is_some()
+        || ui.csv.is_open()
         || ui.confirm_macro.is_some()
         || ui.confirm_removal.is_some()
         || ui.confirm_building.is_some()
@@ -3496,7 +3532,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let class_window_asked = class_window(&ctx, ui, canvas_right_for_windows(&ctx));
     // A change in the class window is refused at its field, as in an object window.
     if let Some((class, asked)) = class_window_asked {
-        class_window_does(ui, class, asked, wall);
+        class_window_does(ui, &session, class, asked, wall);
     }
     if let (Some(asked), Some((from, to))) = (connection_asked, shown_connection) {
         let (from, to) = (ui.view.objects()[from as usize].name.clone(), ui.view.objects()[to as usize].name.clone());
@@ -3510,12 +3546,12 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
+    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.csv.is_open() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
     // While the hall's pillars and areas are moved, it is the one chosen of them.
-    if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+    if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         remove_from_the_hall(ui);
         ui.view.commanded(wall);
-    } else if !dialog_open && !ctx.text_edit_focused() && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+    } else if !dialog_open && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
     }
@@ -3564,6 +3600,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         layout_windows::does(&ctx, ui, asked);
     }
     place_dragged_class(&ctx, ui, canvas);
+    csv_dialog::csv_dialog(&ctx, ui, &session, wall);
     if let Some(building) = library_dialog(&ctx, ui) {
         ui.view.commanded(wall);
         build(ui, building);
@@ -3624,6 +3661,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     object_windows(&ctx, ui, &session, windows_room, wall);
     code_windows(&ctx, ui, windows_room);
     server_windows::windows(&ctx, ui, windows_room);
+    table_window::windows(&ctx, ui, &session, windows_room, wall);
     if let Some(asked) = finding_window::window(&ctx, ui, windows_room) {
         layout_windows::does(&ctx, ui, asked);
     }
@@ -3758,6 +3796,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         Some(Request::Validate) => {
             validate(ui);
+            None
+        }
+        // What code made of the tables that keep it goes into the model with Reset.
+        Some(Request::Control(Control::Reset)) if !ui.workspace.saving() && table_window::may_have_changed(ui) => {
+            table_window::reset_and_keep(ui, &session, wall);
             None
         }
         // Reset uses a model that changed during the run, such as by keeping its changes: a new
@@ -3947,6 +3990,9 @@ fn uses_the_model(request: &Request, reloads_now: bool) -> bool {
 /// Opens the model at `path` in the folder: a new view and session for it. One with problems
 /// opens nothing, and the workspace keeps its problems for the models panel.
 fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
+    if table_window::may_have_changed(ui) {
+        table_window::reset_and_keep(ui, session, wall);
+    }
     // What is being saved is finished first, and one refused is answered before its model goes.
     ui.workspace.finish_saving();
     let mut refused = false;
@@ -3995,6 +4041,8 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     if new_model {
         ui.status = None;
         ui.expected.another_model();
+        ui.tables.another_model();
+        ui.csv = csv_dialog::CsvAsk::default();
     } else if ui.status.is_some() {
         ui.workspace.ask_status();
     }
@@ -4147,6 +4195,9 @@ fn confirm_replacing(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
         modal.set_max_width(420.0);
         modal.heading(format!("Open {path}?"));
         modal.label("The run in progress ends, with everything it has done.");
+        if table_window::may_have_changed(ui) && ui.workspace.playing().is_none() {
+            modal.label("Tables that keep what code changes are saved to the model first.");
+        }
         modal.add_space(8.0);
         if let Some(chosen) = answers(modal, &["Open", "Cancel"]) {
             answer = Some(chosen == 0);
@@ -4266,6 +4317,8 @@ enum ClassWindowAsk {
     CopyIntoModel,
     /// Changing the library's class itself, in this model's draft of the library.
     EditInLibrary,
+    /// About the table or list its objects are.
+    Table(table_window::Ask),
 }
 
 /// What the selected connection's inspector asks for.
@@ -5451,10 +5504,19 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                     }
                     _ => {}
                 }
+                let is_table = crabsim_model::is_table(built_in) && !broken;
+                if is_table {
+                    problem_lines(inside, &problems.iter().copied().filter(|problem| problem.attribute().is_some_and(|attribute| crabsim_ui::groups::IN_THE_GRID.contains(&attribute.as_str()))).collect::<Vec<_>>());
+                    let source = table_window::Source::new(&ui.workspace, &ui.view, ui.model_generation);
+                    let room = table_window::room(ctx.content_rect());
+                    if let Some(ask) = table_window::section(inside, &mut ui.tables, &source, &window.class, read_only.as_deref(), room).into_iter().next() {
+                        asked = Some(ClassWindowAsk::Table(ask));
+                    }
+                }
                 // The same as an object's Statistics, of its objects' last check together.
-                let open = window.statistics.unwrap_or(!shown_expected.lines.is_empty() || shown_expected.setting.is_some());
+                let open = !is_table && window.statistics.unwrap_or(!shown_expected.lines.is_empty() || shown_expected.setting.is_some());
                 let widens = window.widening.widens(open);
-                let toggled = section_header(inside, Section::Statistics, open, |section| {
+                let toggled = !is_table && section_header(inside, Section::Statistics, open, |section| {
                     if widens {
                         section.set_min_width(STATISTICS_WIDTH);
                     }
@@ -5667,7 +5729,7 @@ fn expected_does(ui: &mut Ui, of: About, asked: expected_section::Ask) {
 }
 
 /// Does what the class window asked for.
-fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Duration) {
+fn class_window_does(ui: &mut Ui, session: &Session, class: String, asked: ClassWindowAsk, wall: Duration) {
     let (change, take_over) = match asked {
         ClassWindowAsk::Open(class) => {
             show_class(ui, class);
@@ -5684,12 +5746,17 @@ fn class_window_does(ui: &mut Ui, class: String, asked: ClassWindowAsk, wall: Du
         ClassWindowAsk::Derive => return do_in_libraries(ui, LibraryAsk::Derive(class), wall),
         ClassWindowAsk::EditInLibrary => return do_in_libraries(ui, LibraryAsk::EditLibrary(class), wall),
         ClassWindowAsk::CopyIntoModel => return do_in_libraries(ui, LibraryAsk::CopyIntoModel(class), wall),
+        ClassWindowAsk::Table(asked) => return table_window::does(ui, session, asked, wall),
         ClassWindowAsk::Change(change, take_over) => (change, take_over),
     };
     let of = class.clone();
     let building = match change.clone() {
         AttributeChange::Set(attribute, value) => Building::SetClassAttribute { class, attribute, value },
         AttributeChange::Restore(attribute) => Building::RestoreClassAttribute { class, attribute },
+        AttributeChange::OpenTable(attribute) => {
+            ui.tables.open(&format!("{class}.{attribute}"));
+            return ui.view.commanded(wall);
+        }
     };
     ui.view.commanded(wall);
     let (what, made) = (building.what(), building.clone());
@@ -6762,11 +6829,18 @@ enum WindowAsk {
     OpenClass(String),
     /// The class's window with a new attribute of one's own to fill in.
     AddOwn(String),
+    /// About the table or list it is.
+    Table(table_window::Ask),
 }
 
 /// Opens the window of the object with this id, or brings forward the one open.
 fn open_window(ui: &mut Ui, id: u32) {
-    let stream = ui.view.objects()[id as usize].stream;
+    let object = &ui.view.objects()[id as usize];
+    let stream = object.stream;
+    // A table's grid takes what is pasted at once.
+    if object.kind == crabsim::ObjectKind::Table {
+        ui.tables.give_keyboard(&object.name.clone());
+    }
     ui.windows.open(stream);
 }
 
@@ -6866,7 +6940,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         streams.iter().filter_map(|&stream| ctx.memory(|memory| memory.area_rect(window_id(stream))).map(|rect| (stream, rect.min))).collect();
     for stream in streams {
         let Some(id) = ui.view.id_of_stream(stream) else { continue };
-        let Ui { view, workspace, windows, breakpoints, row_breaks, expected, status, status_tab, .. } = &mut *ui;
+        let Ui { view, workspace, windows, breakpoints, row_breaks, expected, status, status_tab, tables, model_generation, .. } = &mut *ui;
         let Some(inspector) = windows.get_mut(stream) else { continue };
         let breakpoint = workspace.model().has_code().then(|| breakpoints.iter().any(|breakpoint| breakpoint.object == Some(id) && breakpoint.attribute.is_none()));
         let mut breaks = workspace.model().has_code().then(|| RowBreaks { on: row_breaks.iter().filter(|(object, _)| *object == id).map(|(_, attribute)| attribute.clone()).collect(), toggled: None });
@@ -6910,7 +6984,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // Its own title row, since egui's title bar takes no buttons of ours: dragged by it as by
         // any empty part of the window. Maximized it is another window, filling the canvas's area,
         // so the place and size it had wait for Restore.
-        let mut window = egui::Window::new(egui::RichText::new(&name).strong()).title_bar(false).default_width(WINDOW_WIDTH);
+        let mut window = egui::Window::new(egui::RichText::new(&name).strong()).title_bar(false).default_width(if crabsim_model::is_table(built_in) { table_window::WIDTH } else { WINDOW_WIDTH });
         window = if inspector.maximized {
             window.id(egui::Id::new(("object window maximized", stream))).fixed_rect(canvas)
         } else {
@@ -6924,7 +6998,8 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             let covered = remembered.is_some_and(|mine| others.iter().any(|&other| crabsim_ui::inspector::near(other, mine)));
             if remembered.is_none() || covered {
                 let (dx, dy) = crabsim_ui::inspector::free_place(&others);
-                let place = first_place + egui::vec2(dx, dy);
+                let wider = if crabsim_model::is_table(built_in) { table_window::WIDTH - WINDOW_WIDTH } else { 0.0 };
+                let place = first_place + egui::vec2(dx - wider, dy);
                 window = if covered { window.current_pos(place) } else { window.default_pos(place) };
                 corners.retain(|(other, _)| *other != stream);
                 corners.push((stream, place));
@@ -6936,6 +7011,11 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             close = object_window_title(window, &name, placeholder.is_none().then_some(built_in), inspector);
             let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes, in_play: &in_play };
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
+                if crabsim_model::is_table(built_in) && placeholder.is_none() {
+                    let source = table_window::Source::new(workspace, view, *model_generation);
+                    asked.extend(table_object_contents(body, stream, inspector, what, tables, &source, (&name, editable, running), table_window::room(canvas)).into_iter().map(|ask| (id, stream, ask)));
+                    return;
+                }
                 for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut(), (&mut shown_expected, &live), own) {
                     asked.push((id, stream, ask));
                 }
@@ -6984,11 +7064,14 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
                     ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
                 }
             }
+            WindowAsk::Change(AttributeChange::OpenTable(attribute), _) => ui.tables.open(&format!("{name}.{attribute}")),
+            WindowAsk::Table(asked) => table_window::does(ui, session, asked, wall),
             WindowAsk::Change(change, take_over) => {
                 let (what, made) = (format!("Changing {} of {name}", change.attribute()), change.clone());
                 let work = move |workspace: &mut Workspace| match &made {
                     AttributeChange::Set(attribute, value) => workspace.set_attribute(&name, attribute, value.clone(), take_over),
                     AttributeChange::Restore(attribute) => workspace.restore(&name, attribute, take_over),
+                    AttributeChange::OpenTable(_) => Ok(()),
                 };
                 let named = what.clone();
                 save_change(ui, &what, false, work, move |ui, done| match (done, ui.windows.get_mut(stream)) {
@@ -7019,6 +7102,74 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             }
         }
     }
+}
+
+/// The window of an object that is a Table or List (ADR 0044): the class it is of, its cells, and
+/// its other attributes. It holds no MUs, so it has no states, interventions or statistics.
+#[allow(clippy::too_many_arguments)]
+fn table_object_contents(
+    window: &mut egui::Ui,
+    stream: u64,
+    inspector: &mut Inspector,
+    what: WhatItIs,
+    tables: &mut table_window::TableViews,
+    source: &table_window::Source,
+    (name, editable, running): (&str, bool, bool),
+    room: f32,
+) -> Vec<WindowAsk> {
+    let mut asked = Vec::new();
+    asked.extend(class_line(window, what));
+    for line in what.in_play {
+        window.add(egui::Label::new(egui::RichText::new(line).color(c32(pal().note))).wrap()).on_hover_text("The scenario the run plays sets it. The attributes below are the model's own.");
+    }
+    let in_grid = |problem: &&Issue| problem.attribute().is_none_or(|attribute| crabsim_ui::groups::IN_THE_GRID.contains(&attribute.as_str()));
+    problem_lines(window, &what.problems.iter().copied().filter(in_grid).collect::<Vec<_>>());
+    asked.extend(table_window::section(window, tables, source, name, None, room).into_iter().map(WindowAsk::Table));
+    window.add_space(4.0);
+    let open = inspector.is_open(Section::Attributes, running);
+    let toggled = {
+        let Inspector { attributes, forms, refused, unapplied, folds, .. } = &mut *inspector;
+        let problems: Vec<&Issue> = what.problems.iter().copied().filter(|problem| !in_grid(problem)).collect();
+        section_header(window, Section::Attributes, open, |section| {
+            if let Some(attributes) = attributes
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), &problems, (refused.as_mut(), unapplied), &format!("{stream}:"), None, None)
+            {
+                asked.push(WindowAsk::Change(change.0, change.1));
+            }
+        })
+    };
+    if toggled {
+        inspector.set_open(Section::Attributes, !open);
+    }
+    inspector.sync_name(name);
+    asked.extend(actions_section(window, stream, inspector, name, editable, running));
+    asked
+}
+
+/// The class an object is of, a link to the class's window, and what that is made from.
+fn class_line(window: &mut egui::Ui, what: WhatItIs) -> Option<WindowAsk> {
+    let mut asked = None;
+    window.horizontal_wrapped(|row| {
+        row.spacing_mut().item_spacing.x = 0.0;
+        let class = what.class.unwrap_or(what.built_in);
+        // A built-in class in words, as the glossary names it: "Assembly station".
+        let shown = if class == what.built_in { help::in_words(class) } else { own_name(class) };
+        let link = row.link(shown).on_hover_ui(|hover| {
+            if shown != class && class != what.built_in {
+                hover.label(class);
+            }
+            hover.label("Open this class's window, with the values its instances share");
+        });
+        if link.clicked() {
+            asked = Some(WindowAsk::OpenClass(class.to_string()));
+        }
+        let rest = help::what_it_is(class, Some(what.built_in));
+        let rest = rest.strip_prefix(own_name(class)).unwrap_or("");
+        if !rest.is_empty() {
+            row.label(egui::RichText::new(rest).weak());
+        }
+    });
+    asked
 }
 
 /// An object window's title row: its name, and from the right close, Maximize or Restore, and ?,
@@ -7154,27 +7305,7 @@ fn object_window_contents(
     if let Some(why) = what.placeholder {
         return placeholder_contents(window, stream, inspector, inspection, (why, what), editable, running);
     }
-    // Its class, a link to the class's window, and what that is made from.
-    window.horizontal_wrapped(|row| {
-        row.spacing_mut().item_spacing.x = 0.0;
-        let class = what.class.unwrap_or(what.built_in);
-        // A built-in class in words, as the glossary names it: "Assembly station".
-        let shown = if class == what.built_in { help::in_words(class) } else { own_name(class) };
-        let link = row.link(shown).on_hover_ui(|hover| {
-            if shown != class && class != what.built_in {
-                hover.label(class);
-            }
-            hover.label("Open this class's window, with the values its instances share");
-        });
-        if link.clicked() {
-            asked.push(WindowAsk::OpenClass(class.to_string()));
-        }
-        let rest = help::what_it_is(class, Some(what.built_in));
-        let rest = rest.strip_prefix(own_name(class)).unwrap_or("");
-        if !rest.is_empty() {
-            row.label(egui::RichText::new(rest).weak());
-        }
-    });
+    asked.extend(class_line(window, what));
     window.horizontal(|row| {
         row.label("State");
         row.label(egui::RichText::new(inspection.state).strong());
@@ -7416,15 +7547,14 @@ fn object_window_contents(
         asked.push(WindowAsk::RowBreakpoint(attribute, on));
     }
 
-    asked.extend(actions_section(window, stream, inspector, inspection, editable, running));
+    asked.extend(actions_section(window, stream, inspector, &inspection.name, editable, running));
     asked
 }
 
 /// The Actions section of an object window: its name, Remove and Make a class.
-fn actions_section(window: &mut egui::Ui, stream: u64, inspector: &mut Inspector, inspection: &Inspection, editable: bool, running: bool) -> Vec<WindowAsk> {
+fn actions_section(window: &mut egui::Ui, stream: u64, inspector: &mut Inspector, name: &str, editable: bool, running: bool) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let open = inspector.is_open(Section::Actions, running);
-    let name = inspection.name.clone();
     let toggled = {
         let typed = &mut inspector.name_text.1;
         section_header(window, Section::Actions, open, |section| {
@@ -7432,7 +7562,7 @@ fn actions_section(window: &mut egui::Ui, stream: u64, inspector: &mut Inspector
                 section.label("Rename, Remove and Make a class are available before Init or after Reset.");
                 return;
             }
-            if let Some(renamed) = name_field(section, &name, typed, editable, &format!("{stream}:")) {
+            if let Some(renamed) = name_field(section, name, typed, editable, &format!("{stream}:")) {
                 asked.push(WindowAsk::Rename(renamed));
             }
             match instance_actions(section, editable) {
@@ -7467,7 +7597,7 @@ fn placeholder_contents(window: &mut egui::Ui, stream: u64, inspector: &mut Insp
     window.label(egui::RichText::new("Its values stay as they are in the file, and show here once it has a class that exists.").weak());
     window.add_space(6.0);
     inspector.sync_name(&inspection.name);
-    asked.extend(actions_section(window, stream, inspector, inspection, editable, running));
+    asked.extend(actions_section(window, stream, inspector, &inspection.name, editable, running));
     asked
 }
 
@@ -8737,6 +8867,13 @@ fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
                 entries.follow(place);
                 commit = true;
             }
+            if let Some(words) = entries.table(place) {
+                ui.indent((key, "table", place), |table| {
+                    if table.link(words).on_hover_text("Open it in a window, where its columns and rows are changed").clicked() {
+                        entries.opens = Some(entries.rows[place][0].text.trim().to_string());
+                    }
+                });
+            }
         }
     }
     match action {
@@ -9189,6 +9326,17 @@ fn attributes_section(
                         continue;
                     }
                     problem_lines(ui, &of_attribute(&view.attribute));
+                    if let Some(form) = forms.get(&view.attribute)
+                        && let Some(list) = form.table()
+                    {
+                        ui.horizontal_wrapped(|row| {
+                            name_and_type(row, &view.attribute, &form.label);
+                            if table_window::attribute_link(row, view.value.as_ref(), list) {
+                                asked = Some((AttributeChange::OpenTable(view.attribute.clone()), false));
+                            }
+                        });
+                        continue;
+                    }
                     let Some(value) = &view.value else { continue };
                     ui.horizontal_wrapped(|row| {
                         match forms.get(&view.attribute) {
@@ -9231,6 +9379,13 @@ fn attributes_section(
                     }
                 });
                 let Some(form) = forms.get_mut(&view.attribute) else { continue };
+                if let Some(list) = form.table() {
+                    if table_window::attribute_link(ui, view.value.as_ref(), list) {
+                        asked = Some((AttributeChange::OpenTable(view.attribute.clone()), false));
+                    }
+                    problem_lines(ui, &wrong);
+                    continue;
+                }
                 let key = format!("{salt}{}", view.attribute);
                 let mut commit = false;
                 if let Some(table) = form.observer.as_mut() {
@@ -9239,6 +9394,9 @@ fn attributes_section(
                     }
                 } else {
                     commit = ui.scope(|fields| form_fields(fields, form, limits, &key)).inner;
+                }
+                if let Some(table) = form.entries.as_mut().and_then(|entries| entries.opens.take()) {
+                    asked = Some((AttributeChange::OpenTable(table), false));
                 }
                 form.look(view.value.as_ref());
                 let applying = ui.cursor().top();
@@ -9481,8 +9639,11 @@ fn path_fields(ui: &mut egui::Ui, rows: &mut crabsim_ui::attributes::PathRows, l
 fn read_keys(ctx: &egui::Context) -> Vec<Key> {
     let mut keys = Vec::new();
     ctx.input_mut(|input| {
+        // What is pasted comes as text with Ctrl held, and is no keys.
+        let pastes = input.modifiers.command && !input.modifiers.alt;
         input.events.retain(|event| {
             let key = match event {
+                egui::Event::Text(_) if pastes => return false,
                 egui::Event::Text(text) => {
                     keys.extend(text.chars().map(Key::Char));
                     return false;
@@ -10389,6 +10550,9 @@ fn open_windows(ui: &Ui) -> Vec<BarOpen> {
     if let Some(finding) = ui.layouts.finding() {
         open.push(BarOpen::new(BarWindow::FindHall, finding_window::title(finding)));
     }
+    for (id, table) in ui.tables.windows() {
+        open.push(BarOpen::new(BarWindow::Table(id), table));
+    }
     open
 }
 
@@ -10407,6 +10571,7 @@ fn bar_layer(ui: &Ui, window: BarWindow) -> egui::LayerId {
         BarWindow::Code(id) => code_window_id(id, ui.code.windows.by_id(id).is_some_and(|window| window.maximized)),
         BarWindow::McpServer(id) => server_windows::window_id(id),
         BarWindow::FindHall => finding_window::window_id(),
+        BarWindow::Table(id) => table_window::window_id(id),
     };
     egui::LayerId::new(egui::Order::Middle, id)
 }
@@ -10455,6 +10620,7 @@ fn close_bar_window(ui: &mut Ui, window: BarWindow) {
         }
         BarWindow::McpServer(id) => ui.servers.close(id),
         BarWindow::FindHall => ui.layouts.stop_finding(),
+        BarWindow::Table(id) => ui.tables.close(id),
     }
 }
 
@@ -11704,6 +11870,8 @@ fn time_given_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
     }
     let (commit, own) = if let Some(rules) = form.time_rules.as_mut() {
         (rule_fields(ui, rules, &form.mu_classes, &Entries::default(), key), "else its own time")
+    } else if let Some(lookup) = form.time_table.as_mut() {
+        (lookup_fields(ui, lookup, key), "else, where the table has no such cell, its own time")
     } else if let Some(code) = form.time_code.as_mut() {
         (hook_fields(ui, code, key), "its own time, which the function can read")
     } else {
@@ -11711,6 +11879,49 @@ fn time_given_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
     };
     ui.label(egui::RichText::new(own).weak().small());
     commit
+}
+
+/// The cell of a table that gives a value (ADR 0044): the table, then what finds its column and its
+/// row, and the same of each table in the cell. Returns whether to apply them now.
+fn lookup_fields(ui: &mut egui::Ui, lookup: &mut LookupForm, key: &str) -> bool {
+    let mut chosen = false;
+    ui.horizontal(|row| {
+        row.label("table");
+        let hover = "The table the time is read from, one of the model's or one in an attribute of this object. Type to narrow the list";
+        let field = PickField { value: &lookup.table, shown: &lookup.table, hint: "choose a table", hover, width: 200.0, height: 0.0, focus: None };
+        if let Some(table) = pick_field(row, (key, "table"), &field, || lookup.tables_offered()) {
+            lookup.choose(&table);
+            chosen = true;
+        }
+    });
+    for level in 0..lookup.cells.len() {
+        let mut picked = (None, None);
+        ui.horizontal_wrapped(|line| {
+            let pair = &lookup.cells[level];
+            if level > 0 {
+                line.weak("in it");
+            }
+            if !lookup.is_list(level) {
+                line.label("column");
+                let hover = "`this` is the column headed by this object, `mu.class` the one of the MU's class. Type to narrow the list";
+                let field = PickField { value: &pair.column, shown: own_name(&pair.column), hint: "column", hover, width: 120.0, height: 0.0, focus: None };
+                picked.0 = pick_field(line, (key, "column", level), &field, || lookup.columns_offered(level));
+            }
+            line.label("row");
+            let hover = "`mu.class` is the row of the MU's class, or of the nearest class above it that has one. Type to narrow the list";
+            let field = PickField { value: &pair.row, shown: own_name(&pair.row), hint: "row", hover, width: 120.0, height: 0.0, focus: None };
+            picked.1 = pick_field(line, (key, "row", level), &field, || lookup.rows_offered(level));
+        });
+        chosen |= picked.0.is_some() || picked.1.is_some();
+        if let Some(entry) = picked.1 {
+            lookup.cells[level].row = entry;
+        }
+        if let Some(column) = picked.0 {
+            lookup.choose_column(level, &column);
+            break;
+        }
+    }
+    chosen && !lookup.unfinished()
 }
 
 /// A distribution's choices: how it is given (ADR 0044), a function, lines or a strategy, and what

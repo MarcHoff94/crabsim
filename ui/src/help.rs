@@ -26,6 +26,7 @@ pub fn built_in(kind: ObjectKind) -> &'static str {
         ObjectKind::Drain => "Drain",
         ObjectKind::Conveyor => "Conveyor",
         ObjectKind::CrossConveyor => "CrossConveyor",
+        ObjectKind::Table => "Table",
     }
 }
 
@@ -40,6 +41,7 @@ pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
         "Drain" => Some(ObjectKind::Drain),
         "Conveyor" => Some(ObjectKind::Conveyor),
         "CrossConveyor" => Some(ObjectKind::CrossConveyor),
+        "Table" | "List" => Some(ObjectKind::Table),
         _ => None,
     }
 }
@@ -57,6 +59,8 @@ pub fn about(built_in: &str) -> &'static str {
         "IndexingTable" => "An Indexing table's places move on together, as a rotary table's do: MUs are loaded at its load place, worked at each place and unloaded at its unload place. It is one machine, so a failure stops all of it.",
         "AssemblyStation" => "An Assembly station loads parts onto a main MU, which then leaves carrying them. While parts are missing it holds the main MU, Waiting for parts.",
         "DisassemblyStation" => "A Disassembly station takes MUs off a carrier and sends each to an exit by its number. The parts leave first and the carrier last.",
+        "Table" => "A Table holds rows of typed columns, such as each product's time on each Station. Rules, process times and code read a cell by its column and its row, and MUs never enter it.",
+        "List" => "A List holds values of one type, one after another. Rules, process times and code read one by its place, and MUs never enter it.",
         _ => "A Station works on MUs for a process time. It is one machine, even when its capacity lets it work on several MUs at once.",
     }
 }

@@ -223,9 +223,10 @@ impl Toolchain {
 /// WebAssembly alone, so a module's lock file names nothing else.
 const GUEST_LIB: &str = include_str!("../../guest/src/lib.rs");
 const GUEST_SYS: &str = include_str!("../../guest/src/sys.rs");
+const GUEST_TABLES: &str = include_str!("../../guest/src/tables.rs");
 const GUEST_MANIFEST: &str = "# crabsim-guest as crabsim builds code modules against it, for WebAssembly alone.\n\
      [package]\nname = \"crabsim-guest\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\nbuild = false\n";
-const GUEST_FILES: [(&str, &str); 3] = [("Cargo.toml", GUEST_MANIFEST), ("src/lib.rs", GUEST_LIB), ("src/sys.rs", GUEST_SYS)];
+const GUEST_FILES: [(&str, &str); 4] = [("Cargo.toml", GUEST_MANIFEST), ("src/lib.rs", GUEST_LIB), ("src/sys.rs", GUEST_SYS), ("src/tables.rs", GUEST_TABLES)];
 const GUEST_LOCK: &str = "guest.lock";
 
 fn guest_matches(guest: &Path) -> bool {

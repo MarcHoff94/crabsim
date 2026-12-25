@@ -11,11 +11,12 @@
 //! following the run and a full state now and then instead of occurrences. Halted, it records
 //! again, so stepping and going back work as ever.
 
-use crate::attributes::{AttributeId, SetTo};
+use crate::attributes::{AttributeId, SetTo, Texts};
 use crate::error::RunError;
 use crate::event::EventType;
 use crate::report::{Occurrence, Recording, RunState};
 use crate::simulation_run::SimulationRun;
+use crate::tables::{TableEdit, TableId, Tables};
 use crate::time::SimTime;
 use std::{
     any::Any,
@@ -114,7 +115,8 @@ pub struct SessionSettings {
     pub checkpoint_budget_bytes: u64,
     pub time_mode: TimeMode,
     /// Whether Reset keeps settings changed during the run, such as a process time, as the new
-    /// default state. Momentary interventions, such as a Pause, go either way.
+    /// default state, and what code made of tables. Momentary interventions, such as a Pause, go
+    /// either way.
     pub reset_keeps_changes: bool,
 }
 
@@ -242,8 +244,26 @@ enum Action {
     /// An object's own attribute (ADR 0044): a text by itself, whose number a replay works out
     /// again.
     SetObjectValue(u32, AttributeId, SetTo),
+    /// A change of a table by hand (ADR 0044), which is a change to the model.
+    EditTable(TableId, TableEdit),
+    /// The changes of tables by hand made after the time the session went back to, which stay:
+    /// the tables they gave, with the texts then.
+    AdoptTables(Box<Adopted>),
     Stop(u32),
     EndStop(u32),
+}
+
+/// The tables a session going back keeps the changes by hand of.
+#[derive(Debug, Clone)]
+struct Adopted {
+    tables: Tables,
+    texts: Option<Texts>,
+}
+
+impl PartialEq for Adopted {
+    fn eq(&self, _: &Adopted) -> bool {
+        false
+    }
 }
 
 /// An interruption the user switches on and off.
@@ -477,6 +497,13 @@ impl LiveSession {
         self.send(Command::Intervene(Action::SetObjectValue(object_id, attribute, to)))
     }
 
+    /// Changes a table by hand (ADR 0044) at shown time. Unlike other interventions it is a change to
+    /// the model: Reset and going back behind it leave it as it is. The computed future is gone.
+    /// Refused as `SimulationRun::edit_table` refuses it, with an error among the outputs.
+    pub fn edit_table(&self, table: TableId, edit: TableEdit) -> Result<(), SessionError> {
+        self.send(Command::Intervene(Action::EditTable(table, edit)))
+    }
+
     /// Starts statistics afresh at shown time, such as at the end of a warm-up. Going back behind
     /// it undoes it.
     pub fn clear_statistics(&self) -> Result<(), SessionError> {
@@ -664,8 +691,9 @@ impl Replay {
 }
 
 enum AfterReplay {
-    /// The session halts at the target and reports the state there.
-    GoBack,
+    /// The session halts at the target and reports the state there, keeping the changes of tables
+    /// by hand it goes back over, if there were any.
+    GoBack(Option<Box<Adopted>>),
     /// Does this at the target, and the session carries on from there.
     Intervene(Action),
     /// Reports the copy's state and throws it away. The computed run carries on.
@@ -682,6 +710,8 @@ fn apply_action(run: &mut SimulationRun, action: &Action) {
         Action::ClearStatistics => run.clear_statistics(),
         &Action::SetProcessTime(id, time) => run.set_process_time(id, time).expect("checked to be a Station"),
         Action::SetObjectValue(id, attribute, to) => run.set_object_value(*id, *attribute, to.clone()).expect("checked to be a value it can have"),
+        Action::EditTable(table, edit) => run.edit_table(*table, edit).expect("it was made before it was logged"),
+        Action::AdoptTables(adopted) => run.adopt_tables(&adopted.tables, adopted.texts.as_ref()),
         &Action::Stop(id) => run.schedule_event(at, EventType::StopOn, id).expect("the run has been initialised"),
         &Action::EndStop(id) => run.schedule_event(at, EventType::StopOff, id).expect("the run has been initialised"),
     }
@@ -1024,6 +1054,43 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
     }
 
+    /// Has the run stand where shown time does before Reset, where that keeps what code made of a
+    /// table (ADR 0044): the run may be ahead, or on its way back. Only a session with such a table,
+    /// or whose table was changed by hand just now, waits for that.
+    fn stand_at_shown_time(&mut self) {
+        let Some(tables) = self.run.tables() else { return };
+        let kept = tables.is_kept(self.settings.reset_keeps_changes);
+        let there = self.buffer.is_empty() && self.run.time() == self.shown && self.run.next_event_time().is_none_or(|next| next > self.shown);
+        let (target, then) = match self.replay.take() {
+            Some(Replay { target, then, .. }) => (target, Some(then)),
+            None if there => return,
+            None => (self.shown, None),
+        };
+        let edited = matches!(then, Some(AfterReplay::Intervene(Action::EditTable(..))));
+        if !kept && !edited {
+            return;
+        }
+        let Some(nearest) = self.checkpoints.iter().rev().find(|c| c.run.time() <= target && c.log_len <= self.log.len()) else { return };
+        let mut run = nearest.run.clone();
+        run.set_recording(Recording::NOTHING);
+        run.set_breakpoints(Vec::new());
+        for (at, action) in &self.log[nearest.log_len..] {
+            // One that fails on the way does so as it did when shown, with nothing after it.
+            if run.advance_to(*at).is_err() {
+                break;
+            }
+            apply_action(&mut run, action);
+        }
+        let _ = run.advance_to(target);
+        match then {
+            // It may be refused, and Reset leaves nobody to tell.
+            Some(AfterReplay::Intervene(Action::EditTable(table, edit))) => drop(run.edit_table(table, &edit)),
+            Some(AfterReplay::GoBack(Some(adopted))) => run.adopt_tables(&adopted.tables, adopted.texts.as_ref()),
+            _ => {}
+        }
+        self.run = run;
+    }
+
     fn reset(&mut self) {
         // What to keep comes from the log, which holds what is true at shown time, rather than
         // from the run, which may be ahead or on its way back.
@@ -1040,6 +1107,10 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                     kept.push(action.clone());
                 }
             }
+        }
+        self.stand_at_shown_time();
+        if self.settings.reset_keeps_changes {
+            self.run.keep_tables();
         }
         self.run.reset();
         self.run.set_recording(SHOWN);
@@ -1340,7 +1411,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             self.observe(SessionOutput::Error(SessionError::NotInThePast { to, shown: self.shown }));
         } else {
             self.goal = None;
-            self.abandon_future_and_replay_to(to, AfterReplay::GoBack);
+            // A change of a table by hand is a change to the model (ADR 0044), which going back
+            // doesn't undo. The run has them all, however far ahead of shown time it is.
+            let by_hand = self.log.iter().any(|(at, action)| *at > to && matches!(action, Action::EditTable(..) | Action::AdoptTables(..)));
+            let adopted = self.run.tables().filter(|_| by_hand).map(|tables| Box::new(Adopted { tables: tables.clone(), texts: self.run.texts().cloned() }));
+            self.abandon_future_and_replay_to(to, AfterReplay::GoBack(adopted));
         }
     }
 
@@ -1393,7 +1468,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             Action::Resume(id) => !self.is_on_in_log(id, Switch::Pause),
             Action::Stop(id) => self.is_on_in_log(id, Switch::Stopped),
             Action::EndStop(id) => !self.is_on_in_log(id, Switch::Stopped),
-            Action::ClearStatistics | Action::SetProcessTime(..) | Action::SetObjectValue(..) => false,
+            Action::ClearStatistics | Action::SetProcessTime(..) | Action::SetObjectValue(..) | Action::EditTable(..) | Action::AdoptTables(..) => false,
         };
         if already {
             return;
@@ -1484,7 +1559,12 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             self.stopped = Some(Stopped::RunError { at: self.run.time(), error });
         }
         match then {
-            AfterReplay::GoBack => {
+            AfterReplay::GoBack(adopted) => {
+                if let Some(adopted) = adopted {
+                    let action = Action::AdoptTables(adopted);
+                    apply_action(&mut self.run, &action);
+                    self.log.push((target, action));
+                }
                 self.pace = None;
                 self.observe(SessionOutput::State(self.run.state()));
                 self.set_status(SessionStatus::Halted);
@@ -1495,8 +1575,18 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                 }
             }
             AfterReplay::Intervene(action) => {
-                apply_action(&mut self.run, &action);
-                self.log.push((target, action));
+                // Only here is it known what a table's rows are at shown time, so only here can a
+                // change of one be refused.
+                let refused = if let Action::EditTable(table, edit) = &action { self.run.edit_table(*table, edit).err() } else { None };
+                match refused {
+                    Some(error) => self.observe(SessionOutput::Error(SessionError::Run(error))),
+                    None => {
+                        if !matches!(action, Action::EditTable(..)) {
+                            apply_action(&mut self.run, &action);
+                        }
+                        self.log.push((target, action));
+                    }
+                }
                 if self.pace.is_some() {
                     self.pace = Some(Pace { wall: self.clock.elapsed(), simulation: target });
                 }

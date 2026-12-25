@@ -121,7 +121,7 @@ fn a_library_s_class_changes_in_the_model_s_draft_only_with_the_grant() {
     assert_eq!(set["valid"], true, "{set}");
     assert_eq!(place.draft()["classes"][0]["attributes"]["process_time"], "00:00:03");
     let resolved = ok(&user, "get_attributes", json!({ "path": "line.json", "target": { "instance": "Work" } }));
-    assert_eq!(resolved["attributes"][0], json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "function"], "value": "00:00:03", "from": "class", "class": "conveyors/Belt" }), "{resolved}");
+    assert_eq!(resolved["attributes"][0], json!({ "attribute": "process_time", "type": "Time", "given_by": ["lines", "table", "function"], "value": "00:00:03", "from": "class", "class": "conveyors/Belt" }), "{resolved}");
     // The version itself stays as it was.
     let version: Value = serde_json::from_str(&place.home.read("libraries/conveyors/v1/library.json")).unwrap();
     assert_eq!(version["classes"][0]["attributes"]["process_time"], "00:00:04");
@@ -253,4 +253,53 @@ fn a_published_draft_keeps_the_moves_it_recorded() {
     let version: Value = serde_json::from_str(&place.home.read("libraries/conveyors/v2/library.json")).unwrap();
     assert_eq!(version["moves"], json!([{ "from": "Belt", "to": "Slow belt" }]), "{version}");
     assert_eq!(place.model()["instances"][1]["class"], "conveyors/Slow belt");
+}
+
+/// A model using `cells`, whose table classes name MU classes of `cells` in their cells: one has its
+/// columns from `base`, which `cells` builds on, the other gives an instance an attribute that is a table.
+fn with_tables(name: &str, libraries: Value) -> Place {
+    let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+    let columns = json!([{ "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }]);
+    for version in [1, 2] {
+        let base = json!({ "format_version": 1, "name": "base", "version": version, "classes": [{ "name": "Times", "parent": "Table", "attributes": { "columns": columns } }] });
+        place.home.write(&format!("libraries/base/v{version}/library.json"), &base.to_string());
+    }
+    let cells = json!({
+        "format_version": 1, "name": "cells", "version": 1, "libraries": { "base": 1 },
+        "classes": [
+            { "name": "Lines/Press", "parent": "Station", "attributes": { "own_attributes": { "mine": { "type": "Table", "columns": columns } } } },
+            { "name": "Lines/Frame", "parent": "MU" },
+            { "name": "Cell times", "parent": "base/Times", "attributes": { "rows": [["Lines/Frame", "00:00:30"]] } }
+        ]
+    });
+    place.home.write("libraries/cells/v1/library.json", &cells.to_string());
+    let line = json!({
+        "format_version": 5, "libraries": libraries,
+        "instances": [{ "name": "Press", "class": "cells/Lines/Press", "attributes": { "mine": [["cells/Lines/Frame", "00:00:20"]] } }, { "name": "Times", "class": "cells/Cell times" }],
+        "connections": []
+    });
+    place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": line.to_string() })).unwrap();
+    place
+}
+
+#[test]
+fn renaming_in_a_draft_reaches_the_cells_of_tables_in_it_and_in_the_model() {
+    // As the library pins the one it builds on, with that version kept beside another, and with another in its place.
+    let uses = [json!({ "cells": 1 }), json!({ "base": { "version": 2, "kept": [1] }, "cells": 1 }), json!({ "base": 2, "cells": { "version": 1, "uses": { "base": 2 } } })];
+    for (n, libraries) in uses.into_iter().enumerate() {
+        let place = with_tables(&format!("draft-tables-{n}"), libraries.clone());
+        let user = place.open(Source::Cli);
+        let rename = |from: &str, to: &str| {
+            ok(&user, "rename_class", json!({ "path": "line.json", "library": "cells", "name": from, "to": to }));
+            let draft: Value = serde_json::from_str(&place.folder.read("libraries/cells/drafts/line/library.json")).unwrap();
+            let model: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
+            let times = draft["classes"].as_array().unwrap().iter().find(|class| class["name"] == "Cell times").unwrap();
+            (times["attributes"]["rows"][0][0].clone(), model["instances"][0]["attributes"]["mine"][0][0].clone())
+        };
+        // A folder, so the class whose attribute it is moves with the class its cells name.
+        assert_eq!(rename("Lines", "Halls"), (json!("Halls/Frame"), json!("cells/Halls/Frame")), "{libraries}");
+        assert_eq!(rename("Halls/Frame", "Halls/Door"), (json!("Halls/Door"), json!("cells/Halls/Door")), "{libraries}");
+        let validated = ok(&user, "validate_model", json!({ "path": "line.json" }));
+        assert_eq!(validated["valid"], true, "{validated}");
+    }
 }

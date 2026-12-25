@@ -4,7 +4,7 @@
 //! it is tested without a window.
 
 use crabsim::time::parse_time;
-use crabsim_model::rules::{Act, Cond, Line, TimeLine};
+use crabsim_model::rules::{Act, Cond, Line, LineTime, TimeLine};
 
 /// What a line gives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +151,15 @@ fn read_row(gives: Gives, line: &str) -> RuleRow {
             };
             Some(RuleRow::Class { class: one_class(&line.when)?, then })
         }),
-        Gives::Time => TimeLine::parse(line).ok().and_then(|line| Some(RuleRow::Class { class: one_class(&line.when)?, then: line.then.map_or(DEFAULT.to_string(), |(_, written)| written) })),
+        Gives::Time => TimeLine::parse(line).ok().and_then(|line| {
+            let then = match line.then {
+                LineTime::Own => DEFAULT.to_string(),
+                LineTime::Fixed(_, written) => written,
+                // A table's cell (ADR 0044) stays the line it is.
+                LineTime::Cell(_) => return None,
+            };
+            Some(RuleRow::Class { class: one_class(&line.when)?, then })
+        }),
     };
     row.filter(|row| RuleRows { gives, rows: vec![row.clone()], text: None }.lines().is_ok_and(|lines| lines == [line])).unwrap_or_else(|| RuleRow::Text(line.to_string()))
 }

@@ -21,6 +21,10 @@ check-reports = []
 name = "reference"
 harness = false
 
+[[bench]]
+name = "tables"
+harness = false
+
 # The engine is the root package, with member crates for model files (`model/`), the operation
 # catalogue (`catalogue/`), the headless CLI (`cli/`), the MCP server (`mcp/`), the UI (`ui/`) and
 # the chat (`chat/`). The UI and the MCP server aren't default members, so `cargo test` and

@@ -8,7 +8,8 @@ pub(crate) fn closest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a s
     let length = name.chars().count();
     let mut best: Option<(usize, &str)> = None;
     for candidate in candidates {
-        if candidate == name {
+        // As many edits at least as they differ in length, which spares most of a long list.
+        if candidate == name || candidate.chars().count().abs_diff(length) > 2 {
             continue;
         }
         let distance = edit_distance(name, candidate);

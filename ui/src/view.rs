@@ -1580,6 +1580,12 @@ impl ViewState {
         self.selected_connection = None;
     }
 
+    /// Selects these objects and nothing else.
+    pub fn select_these(&mut self, ids: &[u32]) {
+        self.selection = ids.iter().copied().filter(|&id| (id as usize) < self.top.objects.len()).collect();
+        self.selected_connection = None;
+    }
+
     /// Adds the object to the selection, or takes it away if it's there, as Ctrl+click does.
     pub fn toggle(&mut self, id: u32) {
         if (id as usize) >= self.top.objects.len() {

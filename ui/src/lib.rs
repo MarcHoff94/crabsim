@@ -25,6 +25,7 @@ pub mod help;
 pub mod history;
 pub mod inspector;
 pub mod keys;
+pub mod layout_rules;
 pub mod layouts;
 pub mod libraries;
 pub mod logo;

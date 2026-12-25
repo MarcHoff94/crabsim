@@ -996,6 +996,13 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
             }
             return;
         }
+        StatusAction::SelectAll(names) => {
+            let names: HashSet<&str> = names.iter().map(String::as_str).collect();
+            let ids: Vec<u32> = ui.view.objects().iter().filter(|object| names.contains(object.name.as_str())).map(|object| object.id).collect();
+            ui.view.select_these(&ids);
+            bring_into_view(ui);
+            return;
+        }
         StatusAction::Syntax => {
             ui.status_tab.syntax = Some(ui.workspace.syntax());
             return;
@@ -1009,6 +1016,22 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
     }
     let made = action.clone();
     save_change(ui, "The change in What the model must do", take_over, move |workspace| status_change(workspace, &made, agrees, take_over), move |ui, done| status_changed(ui, action, take_over, done));
+}
+
+/// Moves the view over the selected objects, further out where they don't all fit in it as it is.
+fn bring_into_view(ui: &mut Ui) {
+    let corners = |object: &crabsim_ui::view::ObjectView| {
+        let reach = object.length.hypot(object.width) / 2.0;
+        (Point { x: object.centre.x - reach, y: object.centre.y - reach }, Point { x: object.centre.x + reach, y: object.centre.y + reach })
+    };
+    let around = ui.view.selection().iter().map(|&id| corners(&ui.view.objects()[id as usize])).reduce(|(min, max), (low, high)| {
+        (Point { x: min.x.min(low.x), y: min.y.min(low.y) }, Point { x: max.x.max(high.x), y: max.y.max(high.y) })
+    });
+    let (Some((min, max)), Some(canvas), Some(camera)) = (around, ui.canvas, ui.camera.as_mut()) else { return };
+    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
+    let fitted = ViewCamera::fitting(crabsim_ui::view::Rect { min, max }, size);
+    *camera = ViewCamera { centre: fitted.centre, pixels_per_metre: camera.pixels_per_metre.min(fitted.pixels_per_metre) };
+    ui.camera_moved = true;
 }
 
 /// Makes a change the user asked for in the Status window, giving the note it leaves there.
@@ -1038,9 +1061,11 @@ fn status_change(workspace: &mut Workspace, action: &StatusAction, agrees: bool,
         },
         StatusAction::AddLine(line) => workspace.add_line(line, take_over).map(|()| "Added your expectation: it is agreed".to_string()),
         StatusAction::ChangeLine { id, edit } => workspace.change_line(id, edit, take_over).map(|()| format!("Changed the expectation `{id}`")),
+        StatusAction::AddRule(rule) => workspace.add_rule(rule, take_over).map(|()| "Added your layout rule: it is agreed, and agents are held to it".to_string()),
+        StatusAction::ChangeRule { id, edit } => workspace.change_rule(id, edit, take_over).map(|()| format!("Changed the layout rule `{id}`")),
         StatusAction::RemoveLine(id) => workspace.remove_line(id, take_over).map(|()| format!("Removed your expectation `{id}`")),
         StatusAction::RemoveRequests(ids) => workspace.remove_requests(ids, take_over).map(|()| format!("Removed {} from the record", ids.join(", "))),
-        StatusAction::Run(_) | StatusAction::ShowProblems | StatusAction::OpenRun(_) | StatusAction::Select(_) | StatusAction::Syntax | StatusAction::CheckMix { .. } => unreachable!("changes nothing in the model"),
+        StatusAction::Run(_) | StatusAction::ShowProblems | StatusAction::OpenRun(_) | StatusAction::Select(_) | StatusAction::SelectAll(_) | StatusAction::Syntax | StatusAction::CheckMix { .. } => unreachable!("changes nothing in the model"),
     };
     done.map_err(DraftRefusal::Refused)
 }
@@ -1180,6 +1205,35 @@ fn work_out_facts(ui: &mut Ui) {
             ui.status_tab.facts = facts;
         }
     });
+}
+
+/// Has the layout rules judged away from the drawing thread after each change of the model or the
+/// hall it stands in, or of what a rule being written reads. A hall being dragged is judged once it
+/// is let go.
+fn judge_layout_rules(ctx: &egui::Context, ui: &mut Ui) {
+    // A library's draft changes the model without changing its file.
+    let model = ui.workspace.latest();
+    let drafted = if model.libraries.is_empty() { 0 } else { ui.model_generation };
+    let of = ui.workspace.file_hash().map(|hash| format!("{hash} {drafted}"));
+    let sound = ui.workspace.opened().is_some() && ui.workspace.problem_count() == 0;
+    let hall = ui.layouts.models_hall().map(|(hall, _)| hall);
+    let reads = ui.status_tab.rule_reads();
+    let rules = &mut ui.status_tab.rules;
+    rules.read(reads);
+    if ctx.input(|input| input.pointer.any_down()) {
+        return;
+    }
+    rules.follow(of.as_deref(), model, hall, sound);
+    let shown = ui.bottom.showing(DockTab::MustDo) || ui.verdicts.on();
+    if shown && let Some(question) = rules.question() {
+        read_behind(ui, move |workspace| workspace.judge_rules(question), |ui, answer| ui.status_tab.rules.came(answer));
+    }
+    if let Some(asked) = ui.status_tab.rules.asked_for() {
+        ui.status_tab.behind |= asked >= STATUS_BEHIND;
+        if asked < STATUS_BEHIND {
+            ctx.request_repaint_after(STATUS_BEHIND);
+        }
+    }
 }
 
 /// The status is read again, what was read staying on screen meanwhile, so the tab keeps where it
@@ -3055,6 +3109,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             ctx.request_repaint_after(STATUS_READ_CHECKING);
         }
     }
+    judge_layout_rules(&ctx, ui);
     // The macros, read again when their file changes.
     if let Some(file) = ui.workspace.macros_file() {
         let stamp = stamp_of(&file);
@@ -3830,7 +3885,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             && let Some((line, scenario)) = verdict_badges(&ctx, ui, &camera, canvas, &mut marks)
         {
             open_status(ui);
-            ui.status_tab.open_at_line(&line, Some(&scenario));
+            match scenario {
+                Some(scenario) => ui.status_tab.open_at_line(&line, Some(&scenario)),
+                None => ui.status_tab.open_at_rule(&line),
+            }
         }
         if !marks.is_empty() {
             let windows: Vec<egui::LayerId> = open_windows(ui).iter().map(|open| bar_layer(ui, open.window)).collect();
@@ -13541,7 +13599,8 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
             inside.add(egui::Label::new(egui::RichText::new(&draft.text).monospace()).wrap());
             let replaces = draft.replaces.as_ref().map(|line| format!(", replaces {line}")).unwrap_or_default();
             let scenarios = draft.scenarios.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
-            inside.weak(format!("{} in {scenarios}{replaces}", draft.id));
+            let within = if scenarios.is_empty() { "a layout rule, about the model itself".to_string() } else { format!("in {scenarios}") };
+            inside.weak(format!("{} {within}{replaces}", draft.id));
             if let Some(why) = &draft.cannot_be_met {
                 inside.colored_label(refused, format!("Can't be met: {why}"));
             }
@@ -14507,10 +14566,13 @@ fn problem_marks(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui
 /// the top right of each object a line not met or undecided is about, and a chip at the canvas's
 /// top right for the lines about the model or a class's mean. Hovering one lists its lines; a
 /// click gives the line to open in What the model must do.
-fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect, drawn: &mut Vec<egui::LayerId>) -> Option<(String, String)> {
-    let Some((Ok(status), _)) = &ui.status else { return None };
-    let names: Vec<String> = ui.view.objects().iter().map(|object| object.name.clone()).collect();
-    let badges = crabsim_ui::badges::badges(&status.expectations, &ui.verdicts.judged, &names);
+fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egui::Rect, drawn: &mut Vec<egui::LayerId>) -> Option<(String, Option<String>)> {
+    let lines = match &ui.status {
+        Some((Ok(status), _)) => status.expectations.as_slice(),
+        _ => &[],
+    };
+    let names: HashSet<&str> = ui.view.objects().iter().map(|object| object.name.as_str()).collect();
+    let badges = crabsim_ui::badges::badges(lines, &ui.verdicts.judged, &ui.status_tab.rules, &names);
     if badges.is_empty() {
         return None;
     }
@@ -16400,6 +16462,104 @@ pub(crate) mod tests {
         let text = frame(&mut state);
         assert!(text.contains("Edit in fields") && text.contains("Press.entering_mu.class = MU"), "{text}");
         assert_eq!(state.lines["mine"].text, "Press.entering_mu.class = MU", "and it stays as typed");
+    }
+
+    /// A model with a bend, an overlap and an MU class, and three agreed layout rules: judged as the
+    /// window judges them, but at once.
+    fn with_layout_rules() -> (Result<Status, String>, crabsim_model::Model, StatusTab) {
+        let text = r#"{"format_version":5,"classes":[{"name":"Pallet","parent":"MU","attributes":{"length":1.2}}],"instances":[
+            {"name":"Bend","class":"Conveyor","position":{"x":5,"y":5},"attributes":{"path":[{"straight":3},{"arc":{"radius":2,"angle":90}}]}},
+            {"name":"Saw","class":"Station","position":{"x":30,"y":5}},
+            {"name":"Press","class":"Station","position":{"x":30.5,"y":5}}],
+            "scenarios":[{"name":"Normal day"}],
+            "expectations":[{"id":"small","text":"model.floor_space_m2 <= 2000"},{"id":"apart","text":"model.overlaps = 0","source":"the planner"},{"id":"straight","text":"model.curves = 0","request":"r1"}],
+            "requests":[{"id":"r1","words":"no curves","agent":"claude-code","state":"accepted","drafts":[]},
+                {"id":"r2","words":"the pallets are 1.2 m","agent":"claude-code","drafts":[{"id":"pallet","text":"Pallet.length = 1.2 m"}]}]}"#;
+        let model = crabsim_model::load(text).unwrap();
+        let status = Status::from_json(&serde_json::json!({
+            "summary": "1 of 3 layout rules met",
+            "scenarios": [{ "name": "Normal day" }],
+            "requests": [{ "id": "r2", "words": "the pallets are 1.2 m", "agent": "claude-code", "state": "waiting", "waiting_for": "user", "drafts": [{ "id": "pallet", "text": "Pallet.length = 1.2 m", "scenarios": [] }] }],
+            "expectations": [{ "id": "small", "text": "model.floor_space_m2 <= 2000", "scenarios": [] }, { "id": "apart", "text": "model.overlaps = 0", "scenarios": [] }, { "id": "straight", "text": "model.curves = 0", "scenarios": [], "request": "r1" }],
+            "next_step": { "kind": "layout_rules", "whose": "agent", "lines": ["apart", "straight"] }
+        }));
+        let mut state = StatusTab::new();
+        judge_now(&model, &mut state);
+        (Ok(status), model, state)
+    }
+
+    fn judge_now(model: &crabsim_model::Model, state: &mut StatusTab) {
+        let reads = state.rule_reads();
+        state.rules.read(reads);
+        state.rules.follow(Some("a hash"), model, None, true);
+        if let Some(question) = state.rules.question() {
+            state.rules.came(question.judge(model, None));
+        }
+    }
+
+    /// The Layout block stands above the scenarios with every rule's verdict, what broke one
+    /// unfolded, and can be read at the sizes the tab opens at.
+    #[test]
+    fn layout_rules_stand_above_the_scenarios_with_their_verdicts() {
+        let ctx = styled();
+        let (status, model, mut state) = with_layout_rules();
+        state.unfolded.insert(crabsim_ui::status::rule_key("apart"));
+        state.want_rule();
+        state.new_rule.as_mut().unwrap().fields.as_mut().unwrap().choose("cross_conveyors");
+        judge_now(&model, &mut state);
+        let mut problems = Vec::new();
+        let mut text = String::new();
+        for size in [egui::vec2(420.0, 600.0), egui::vec2(640.0, 900.0), egui::vec2(420.0, 4000.0), egui::vec2(1200.0, 3000.0)] {
+            for settling in [true, true, true, false, false] {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+                if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                    ctx.memory_mut(|memory| memory.surrender_focus(id));
+                }
+                let output = ctx.run_ui(input, |root| drop(status_frame(root, &status, &model, &mut state)));
+                if !settling {
+                    problems.extend(unreadable_in_the_chat(&output, 0.0).into_iter().map(|problem| format!("{size:?}: {problem}")));
+                }
+                text = drawn_text(&output);
+            }
+        }
+        problems.dedup();
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        for words in ["1 of 3 layout rules met", "judged after each change, without a run", "floor_space_m2", "at most 2000 m\u{b2}", "equal to 0", "not met", "Select the 2 objects on the canvas", "Source: the planner", "now 0", "Show why", "a layout rule, about the model itself"] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        assert!(text.find("Add a layout rule").unwrap() < text.find("Normal day").unwrap(), "above the scenarios: {text}");
+        assert!(!text.contains("0 of 0"), "no scenario judges anything: {text}");
+        state.layout_folded = true;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 3000.0))), ..Default::default() };
+        let folded = drawn_text(&ctx.run_ui(input, |root| drop(status_frame(root, &status, &model, &mut state))));
+        assert!(!folded.contains("floor_space_m2") && folded.contains("1 of 3 layout rules met"), "{folded}");
+    }
+
+    /// A layout rule written with the keyboard alone: from the button's first field to Enter in the
+    /// value, no key reaches the canvas.
+    #[test]
+    fn a_layout_rule_is_typed_from_its_first_field_to_its_value() {
+        let (status, model, mut state) = with_layout_rules();
+        state.want_rule();
+        let mut typing = Typing { ctx: styled(), time: 0.0, status, model, state, drawn: Vec::new() };
+        for _ in 0..4 {
+            typing.frame(Vec::new());
+        }
+        typing.types("cross");
+        typing.enter();
+        for _ in 0..3 {
+            typing.frame(Vec::new());
+        }
+        typing.types("4");
+        let edit = typing.state.new_rule.as_ref().unwrap();
+        assert_eq!(edit.text, "model.cross_conveyors <= 4");
+        let key = |pressed| egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 3000.0))), time: Some(typing.time + 0.02), events: vec![key(true), key(false)], ..Default::default() };
+        let mut asked = None;
+        let _ = typing.ctx.clone().run_ui(input, |root| asked = status_frame(root, &typing.status, &typing.model, &mut typing.state));
+        let Some(StatusAsk::Act(action)) = asked else { panic!("Enter in the value adds it: {asked:?}") };
+        let StatusAction::AddRule(rule) = *action else { panic!("{action:?}") };
+        assert_eq!(rule.text, "model.cross_conveyors <= 4");
     }
 
     /// The fields of an expectation with a pointer and a keyboard. A key pressed while nothing has

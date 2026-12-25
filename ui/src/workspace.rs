@@ -25,6 +25,7 @@ use crate::behind::{Answer, Behind};
 use crate::playing::{known_as, Playing, Run};
 use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
+use crate::layout_rules::RuleEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
 pub use crabsim_top_view::{exit_lists_of, lay_out, shapes_of};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
@@ -757,6 +758,12 @@ impl Workspace {
         status
     }
 
+    /// Judges the open model's layout rules as its file has them now, for a workspace of
+    /// `read_behind`: overlaps on a very large model take some tenths of a second.
+    pub fn judge_rules(&self, question: crate::layout_rules::Question) -> crate::layout_rules::Answer {
+        question.judge(self.latest(), self.catalogue.as_ref().map(|catalogue| catalogue.folder().root()))
+    }
+
     /// Runs these scenarios of the open model, by name, in the background (`run_scenarios`): one
     /// already checked as it is, or being run, gives that run rather than a new one. None run if
     /// one of them can't.
@@ -940,6 +947,16 @@ impl Workspace {
     pub fn change_line(&mut self, id: &str, line: &LineEdit, take_over: bool) -> Result<(), Refusal> {
         let change = json!({ "id": id, "text": line.text.trim(), "scenarios": line.scenarios, "source": line.source.trim(), "assumptions": line.assumptions.trim() });
         self.change("set_expectation", change, take_over)
+    }
+
+    /// Adds a layout rule of the user's own, agreed at once. It counts in no scenario.
+    pub fn add_rule(&mut self, rule: &RuleEdit, take_over: bool) -> Result<(), Refusal> {
+        self.add_line(&line_of(rule), take_over)
+    }
+
+    /// Changes the agreed layout rule `id` to what `rule` gives, as `change_line` does a line.
+    pub fn change_rule(&mut self, id: &str, rule: &RuleEdit, take_over: bool) -> Result<(), Refusal> {
+        self.change_line(id, &line_of(rule), take_over)
     }
 
     /// Removes the agreed line `id` (`remove_expectations`).
@@ -2771,6 +2788,11 @@ pub fn template(class: &str) -> Option<Value> {
 /// Where the model file at `path` stands, whole.
 fn read_status(catalogue: &Catalogue, path: &str) -> Result<Value, String> {
     catalogue.call("get_status", json!({ "path": path, "full": true })).map_err(|error| error.to_string())
+}
+
+/// A layout rule as the expectation it is saved as, naming no scenario.
+fn line_of(rule: &RuleEdit) -> LineEdit {
+    LineEdit { text: rule.text.clone(), source: rule.source.clone(), assumptions: rule.assumptions.clone(), ..LineEdit::default() }
 }
 
 /// What is wrong with the model file at `path`.

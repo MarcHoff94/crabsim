@@ -1,7 +1,8 @@
 //! Drawing the What the model must do tab (ADR 0043, spec issue 386): the next step, the requests
-//! waiting for the user as cards, a block for each scenario with its verdict, its changed values
-//! and the expectations that count in it, and the requests that stand or were set aside. What each
-//! says is worked out in `crabsim_ui::status` and `crabsim_ui::scenarios`.
+//! waiting for the user as cards, the layout rules, which need no run (ADR 0046), a block for each
+//! scenario with its verdict, its changed values and the expectations that count in it, and the
+//! requests that stand or were set aside. What each says is worked out in `crabsim_ui::status`,
+//! `crabsim_ui::layout_rules` and `crabsim_ui::scenarios`.
 
 use crate::expectation_rows::{self, cell, Columns as LineColumns, Writing};
 use crate::pick_field::{self, OpenList, PickField};
@@ -9,10 +10,11 @@ use crate::{c32, line_code, pal, prose, prose_in, request_choices, spinner};
 use bevy_egui::egui;
 use crabsim_model::{ChangedValue, Model, Scenario};
 use crabsim_ui::flaws::fix_first;
+use crabsim_ui::layout_rules::{self, Judged, RuleEdit};
 use crabsim_ui::pick::Entry;
 use crabsim_ui::scenarios::{Facts, Kind, RowEdit, ScenarioEdit, Unclear, What, ALL_OBJECTS};
 use crabsim_ui::shared_libraries::AcceptedWith;
-use crabsim_ui::status::{line_key, ExpectationLine, InScenario, LineEdit, NextButton, RequestLine, Row, RowPlace, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
+use crabsim_ui::status::{line_key, rule_key, ExpectationLine, InScenario, LineEdit, NextButton, RequestLine, Row, RowPlace, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
 use std::sync::Arc;
 
 /// What the tab asks of the window.
@@ -138,9 +140,10 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
     let runnable = status.runnable();
     let narrow = ui.available_width() < NARROW;
     let behind = state.behind;
+    let headline = status.headline(&state.rules);
     let stands = |ui: &mut egui::Ui| {
-        for (words, tone) in status.headline() {
-            ui.colored_label(tone_colour(tone), words);
+        for (words, tone) in &headline {
+            ui.colored_label(tone_colour(*tone), words);
         }
         if behind {
             ui.weak("working out how it stands now");
@@ -216,6 +219,7 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
                 NextButton::RunMore { scenario, runs } => acted = Some(StatusAction::RunMore { scenario, runs }),
                 NextButton::Correct(name) => state.open_at_scenario(&name),
                 NextButton::ShowProblems => acted = Some(StatusAction::ShowProblems),
+                NextButton::ShowRule(id) => state.open_at_rule(&id),
                 NextButton::AddLine(scenarios) => match scenarios.as_slice() {
                     [] => state.want_scenario(),
                     [only] => state.want_line(only),
@@ -245,6 +249,15 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
             card.response.scroll_to_me(Some(egui::Align::Min));
         }
     }
+
+    // ---- What the model itself must keep to ----
+    ui.add_space(6.0);
+    egui::Frame::group(ui.style()).show(ui, |frame| {
+        frame.set_width(frame.available_width());
+        if let Some(action) = layout_block(frame, status, open, state) {
+            acted = Some(action);
+        }
+    });
 
     // ---- The scenarios ----
     if let Some(mut edit) = state.new_scenario.take() {
@@ -876,56 +889,13 @@ fn expectation(ui: &mut egui::Ui, line: &ExpectationLine, inside: &InScenario, (
         }
         return acted;
     }
-    let unfolded = state.is_unfolded(&key);
-    // The whole row unfolds it: what can be clicked in it lies over that.
-    let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("line", &key)).sense(egui::Sense::CLICK), |scope| {
-        if scope.response().hovered() {
-            let faint = scope.visuals().faint_bg_color;
-            let rect = egui::Rect::from_min_size(scope.cursor().min, egui::vec2(scope.available_width(), scope.spacing().interact_size.y));
-            scope.painter().rect_filled(rect, 3.0, faint);
-        }
-        scope.set_min_width(scope.available_width());
-        columns.row(scope, |row| {
-            let triangle = cell(row, FOLD_WIDTH, |inside| inside.add(egui::Button::new(if unfolded { UNFOLDED } else { FOLDED }).frame(false).small()));
-            if triangle.on_hover_text("Unfold what it rests on").clicked() {
-                state.toggle(&key);
-            }
-            if let Some(name) = expectation_rows::said_cells(row, &line.text, columns, open.names) {
-                acted = Some(StatusAction::Select(name));
-            }
-            cell(row, columns.after, |inside_cell| match &inside.found {
-                Some(found) => inside_cell.label(found).on_hover_text(found),
-                None => inside_cell.weak("\u{2013}"),
-            });
-            mark(row, inside.verdict_text());
-            if let Some(request) = &line.request
-                && state.is_unfolded(request)
-                && status.request(request).is_some_and(|of| of.lines.len() > 1)
-                && row.small_button("fold").on_hover_text(format!("Fold {request}'s expectations while all are met")).clicked()
-            {
-                state.toggle(request);
-            }
-            if row.small_button(PENCIL).on_hover_text("Change this expectation and the scenarios it counts in").clicked() {
-                state.edit_line(line, &block.name);
-            }
-            if line.request.is_none() && row.small_button(REMOVE).on_hover_text("Remove this expectation of yours from every scenario, asking first").clicked() {
-                acted = Some(StatusAction::RemoveLine(line.id.clone()));
-            }
-            if wide {
-                match &line.request {
-                    Some(request) => {
-                        let words = status.request(request).map(RequestLine::origin).unwrap_or_default();
-                        row.weak(format!("{} {request}", line.id)).on_hover_text(words);
-                    }
-                    None => drop(row.weak(format!("{} yours", line.id))),
-                }
-            }
-        });
-    });
-    if row.response.clicked() {
-        state.toggle(&key);
+    let row = LineRow { key: &key, line, found: inside.found.as_deref(), verdict: inside.verdict_text(), columns, wide };
+    let (asked, pencil) = line_row(ui, &row, status, open, state);
+    acted = asked.or(acted);
+    if pencil {
+        state.edit_line(line, &block.name);
     }
-    if unfolded {
+    if state.is_unfolded(&key) {
         ui.indent(("details", &key), |under| {
             for detail in line.details(inside, block.checked_at.as_deref()) {
                 prose(under, &detail);
@@ -945,6 +915,247 @@ fn expectation(ui: &mut egui::Ui, line: &ExpectationLine, inside: &InScenario, (
     acted
 }
 
+/// An agreed line as its row shows it, in a scenario's table or among the layout rules.
+struct LineRow<'a> {
+    /// What it is unfolded by.
+    key: &'a str,
+    line: &'a ExpectationLine,
+    found: Option<&'a str>,
+    verdict: (String, Tone),
+    columns: LineColumns,
+    /// Whether there is room for its id.
+    wide: bool,
+}
+
+/// Draws an agreed line's row, a click on which unfolds it. Gives what was asked, and whether its
+/// pencil was pressed.
+fn line_row(ui: &mut egui::Ui, of: &LineRow, status: &Status, open: Open, state: &mut StatusTab) -> (Option<StatusAction>, bool) {
+    let LineRow { key, line, found, verdict, columns, wide } = of;
+    let mut acted = None;
+    let mut pencil = false;
+    let unfolded = state.is_unfolded(key);
+    // The whole row unfolds it: what can be clicked in it lies over that.
+    let row = ui.scope_builder(egui::UiBuilder::new().id_salt(("line", key)).sense(egui::Sense::CLICK), |scope| {
+        if scope.response().hovered() {
+            let faint = scope.visuals().faint_bg_color;
+            let rect = egui::Rect::from_min_size(scope.cursor().min, egui::vec2(scope.available_width(), scope.spacing().interact_size.y));
+            scope.painter().rect_filled(rect, 3.0, faint);
+        }
+        scope.set_min_width(scope.available_width());
+        columns.row(scope, |row| {
+            let triangle = cell(row, FOLD_WIDTH, |inside| inside.add(egui::Button::new(if unfolded { UNFOLDED } else { FOLDED }).frame(false).small()));
+            if triangle.on_hover_text("Unfold what it rests on").clicked() {
+                state.toggle(key);
+            }
+            if let Some(name) = expectation_rows::said_cells(row, &line.text, *columns, open.names) {
+                acted = Some(StatusAction::Select(name));
+            }
+            cell(row, columns.after, |inside_cell| match found {
+                Some(found) => inside_cell.label(*found).on_hover_text(*found),
+                None => inside_cell.weak("\u{2013}"),
+            });
+            mark(row, verdict.clone());
+            if let Some(request) = &line.request
+                && state.is_unfolded(request)
+                && status.request(request).is_some_and(|of| of.lines.len() > 1)
+                && row.small_button("fold").on_hover_text(format!("Fold {request}'s expectations while all are met")).clicked()
+            {
+                state.toggle(request);
+            }
+            let hover = if line.scenarios.is_empty() { "Change this layout rule" } else { "Change this expectation and the scenarios it counts in" };
+            pencil = row.small_button(PENCIL).on_hover_text(hover).clicked();
+            let hover = if line.scenarios.is_empty() { "Remove this layout rule of yours, asking first" } else { "Remove this expectation of yours from every scenario, asking first" };
+            if line.request.is_none() && row.small_button(REMOVE).on_hover_text(hover).clicked() {
+                acted = Some(StatusAction::RemoveLine(line.id.clone()));
+            }
+            if *wide {
+                match &line.request {
+                    Some(request) => {
+                        let words = status.request(request).map(RequestLine::origin).unwrap_or_default();
+                        row.weak(format!("{} {request}", line.id)).on_hover_text(words);
+                    }
+                    None => drop(row.weak(format!("{} yours", line.id))),
+                }
+            }
+        });
+    });
+    if row.response.clicked() {
+        state.toggle(key);
+    }
+    (acted, pencil)
+}
+
+// ---------- Layout rules ----------
+
+/// The Layout block: the agreed rules about the model itself, each with its verdict in the model
+/// as it is, and the one being written. Without any it is its header alone.
+fn layout_block(ui: &mut egui::Ui, status: &Status, open: Open, state: &mut StatusTab) -> Option<StatusAction> {
+    let mut acted = None;
+    let any = !state.rules.agreed().is_empty();
+    let writing = state.new_rule.is_some();
+    let narrow = ui.available_width() < NARROW;
+    let (verdict, tone) = state.rules.summary().unwrap_or_else(|| ("no layout rules yet".to_string(), Tone::Quiet));
+    let sound = state.problems == 0;
+    let (mut folded, mut add) = (state.layout_folded, false);
+    let stands = |ui: &mut egui::Ui| {
+        ui.colored_label(tone_colour(tone), &verdict);
+        ui.weak(if sound { "judged after each change, without a run" } else { "judged once the model has no problems" });
+    };
+    egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |left| {
+            let triangle = if !any && !writing { "" } else if folded { FOLDED } else { UNFOLDED };
+            let title = egui::RichText::new(format!("{triangle} Layout").trim_start()).strong().size(16.0);
+            let hover = "What the model itself must keep to, such as no curves, nothing on a pillar, or at most so much floor. Agents are held to it";
+            if left.add(egui::Button::new(title).frame(false)).on_hover_text(hover).clicked() {
+                folded = !folded;
+            }
+            if !narrow {
+                stands(left);
+            }
+        },
+        |right| {
+            if right.add_enabled(!writing, egui::Button::new("Add a layout rule")).on_hover_text("Write what the model itself must keep to. It is agreed at once, and only you change it").clicked() {
+                add = true;
+            }
+        },
+    );
+    state.layout_folded = folded;
+    if add {
+        state.want_rule();
+    }
+    if narrow {
+        ui.horizontal_wrapped(|row| stands(row));
+    }
+    if state.layout_folded || !(any || writing || state.new_rule.is_some()) {
+        return acted;
+    }
+    ui.indent("layout rules", |inside| {
+        let (columns, wide) = line_columns(inside.available_width());
+        if any && columns.second_line.is_none() {
+            inside.horizontal(|row| {
+                row.add_space(FOLD_WIDTH);
+                expectation_rows::heads(row, columns, "Found");
+                row.weak("Verdict");
+            });
+        }
+        // Owned, since a row may change the state its verdict is kept in.
+        let rows: Vec<(ExpectationLine, Option<Judged>)> = state.rules.rows().into_iter().map(|(line, judged)| (line.clone(), judged.cloned())).collect();
+        for (line, judged) in &rows {
+            if let Some(action) = layout_rule(inside, line, judged.as_ref(), (columns, wide), status, open, state) {
+                acted = Some(action);
+            }
+        }
+        if let Some(mut edit) = state.new_rule.take() {
+            inside.add_space(4.0);
+            let wanted = state.take_field_wish("new rule");
+            let done = egui::Frame::group(inside.style())
+                .show(inside, |frame| {
+                    frame.set_width(frame.available_width());
+                    frame.strong("Add a layout rule");
+                    rule_form(frame, "new rule", &mut edit, open, state, "Add", wanted)
+                })
+                .inner;
+            if done == Some(FormDone::Save) {
+                acted = Some(StatusAction::AddRule(edit.clone()));
+            }
+            if done != Some(FormDone::Cancel) {
+                state.new_rule = Some(edit);
+            }
+        }
+    });
+    acted
+}
+
+/// An agreed layout rule: its row, or its fields once the pencil opened them, and unfolded why it
+/// isn't met, the objects that have to do with it and what it asks of agents.
+fn layout_rule(ui: &mut egui::Ui, line: &ExpectationLine, judged: Option<&Judged>, (columns, wide): (LineColumns, bool), status: &Status, open: Open, state: &mut StatusTab) -> Option<StatusAction> {
+    let key = rule_key(&line.id);
+    if state.take_scroll(&key) || state.take_scroll(&format!("line {}", line.id)) {
+        ui.scroll_to_cursor(Some(egui::Align::Center));
+    }
+    if let Some(mut edit) = state.changed_rules.remove(&line.id) {
+        let wanted = state.take_field_wish(&key);
+        let done = egui::Frame::group(ui.style())
+            .show(ui, |frame| {
+                frame.set_width(frame.available_width());
+                rule_form(frame, &key, &mut edit, open, state, "Save", wanted)
+            })
+            .inner;
+        let acted = (done == Some(FormDone::Save)).then(|| StatusAction::ChangeRule { id: line.id.clone(), edit: edit.clone() });
+        if done != Some(FormDone::Cancel) {
+            state.changed_rules.insert(line.id.clone(), edit);
+        }
+        return acted;
+    }
+    let verdict = judged.map_or_else(|| (if state.problems > 0 { "not judged" } else { "judging" }.to_string(), Tone::Quiet), Judged::verdict_text);
+    let row = LineRow { key: &key, line, found: judged.and_then(|judged| judged.found.as_deref()), verdict, columns, wide };
+    let (mut acted, pencil) = line_row(ui, &row, status, open, state);
+    if pencil {
+        state.edit_rule(line);
+    }
+    if state.is_unfolded(&key) {
+        ui.indent(("details", &key), |under| {
+            if let Some(why) = judged.and_then(|judged| judged.why.as_ref()) {
+                prose(under, why);
+            }
+            if let Some(objects) = judged.map(|judged| &judged.objects).filter(|objects| !objects.is_empty()) {
+                let words = if objects.len() == 1 { "Select it on the canvas".to_string() } else { format!("Select the {} objects on the canvas", objects.len()) };
+                if under.small_button(words).on_hover_text("Selects what has to do with it, and brings it into view").clicked() {
+                    acted = Some(StatusAction::SelectAll(objects.to_vec()));
+                }
+            }
+            if let Some(rule) = layout_rules::SaidRule::of(&line.text) {
+                under.add(egui::Label::new(egui::RichText::new(layout_rules::binds(rule.figure)).weak()).wrap());
+            }
+            for (label, said) in [("Source", &line.source), ("Assumes", &line.assumptions)] {
+                if let Some(said) = said {
+                    prose(under, &format!("{label}: {said}"));
+                }
+            }
+        });
+    }
+    acted
+}
+
+/// A layout rule being written: what it says, and under Details its source and assumptions.
+fn rule_form(ui: &mut egui::Ui, salt: &str, edit: &mut RuleEdit, open: Open, state: &mut StatusTab, save: &str, wanted: bool) -> Option<FormDone> {
+    let written = expectation_rows::writing_rule(ui, salt, &mut edit.text, &mut edit.fields, &state.rules, open.model, wanted);
+    details_fields(ui, salt, &mut edit.source, &mut edit.assumptions);
+    let mut done = None;
+    ui.horizontal(|row| {
+        let why_not = written.ready.as_ref().err().cloned().unwrap_or_default();
+        let ready = written.ready.is_ok();
+        if row.add_enabled(ready, egui::Button::new(save)).on_disabled_hover_text(&why_not).clicked() || (written.entered && ready) {
+            done = Some(FormDone::Save);
+        }
+        if row.button("Cancel").clicked() {
+            done = Some(FormDone::Cancel);
+        }
+        if !ready && !written.said {
+            expectation_rows::says_why_not(row, &why_not);
+        }
+    });
+    done
+}
+
+/// Where a line comes from and what it takes for granted, folded unless it says either.
+fn details_fields(ui: &mut egui::Ui, salt: &str, source: &mut String, assumptions: &mut String) {
+    let has_details = !source.is_empty() || !assumptions.is_empty();
+    egui::CollapsingHeader::new("Details").id_salt((salt, "details")).default_open(has_details).show(ui, |inside| {
+        egui::Grid::new((salt, "details grid")).num_columns(2).show(inside, |grid| {
+            for (label, value, hint) in [
+                ("Source", source, "Where it comes from: a document, a person, the MES"),
+                ("Assumptions", assumptions, "What it takes for granted, such as two shifts a day"),
+            ] {
+                grid.label(label).on_hover_text(hint);
+                grid.add(egui::TextEdit::singleline(value).id_salt((salt, label)).desired_width(FIELD));
+                grid.end_row();
+            }
+        });
+    });
+}
+
 /// An expectation being written: what it says, a tick for each scenario it counts in, and under
 /// Details its source and assumptions.
 #[allow(clippy::too_many_arguments)]
@@ -961,19 +1172,7 @@ fn line_form(ui: &mut egui::Ui, salt: &str, edit: &mut LineEdit, status: &Status
             }
         }
     });
-    let has_details = !edit.source.is_empty() || !edit.assumptions.is_empty();
-    egui::CollapsingHeader::new("Details").id_salt((salt, "details")).default_open(has_details).show(ui, |inside| {
-        egui::Grid::new((salt, "details grid")).num_columns(2).show(inside, |grid| {
-            for (label, value, hint) in [
-                ("Source", &mut edit.source, "Where it comes from: a document, a person, the MES"),
-                ("Assumptions", &mut edit.assumptions, "What it takes for granted, such as two shifts a day"),
-            ] {
-                grid.label(label).on_hover_text(hint);
-                grid.add(egui::TextEdit::singleline(value).id_salt((salt, label)).desired_width(FIELD));
-                grid.end_row();
-            }
-        });
-    });
+    details_fields(ui, salt, &mut edit.source, &mut edit.assumptions);
     let ready = written.ready.is_ok() && !edit.scenarios.is_empty();
     let why_not = written.ready.err().unwrap_or_else(|| "Tick at least one scenario it counts in".to_string());
     let mut done = None;
@@ -1158,6 +1357,21 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
         }
     });
     card.indent(("draft in scenarios", &key), |under| {
+        if layout_rules::is_rule(&draft.text) {
+            let judged = state.rules.of_draft(&request.id, draft);
+            under.horizontal_wrapped(|row| {
+                row.weak("a layout rule, about the model itself");
+                let (words, tone) = judged.map_or_else(|| ("not judged yet".to_string(), Tone::Quiet), Judged::verdict_text);
+                row.colored_label(tone_colour(tone), words);
+                if let Some(found) = judged.and_then(|judged| judged.found.as_ref()) {
+                    row.weak(format!("found {found}"));
+                }
+            });
+            if let Some(why) = judged.and_then(|judged| judged.why.as_ref()) {
+                let faint = under.visuals().weak_text_color();
+                prose_in(under, why, faint);
+            }
+        }
         for inside in &draft.scenarios {
             under.horizontal_wrapped(|row| {
                 row.weak(format!("in \"{}\"", inside.scenario));
@@ -1182,8 +1396,14 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
         if let Some(revised) = &edit.revised {
             prose(card, &format!("{} revised it since you began: `{revised}`. Carry your change over, then Save.", request.agent.as_deref().unwrap_or("Its agent")));
         }
-        let mut line = Writing { text: &mut edit.text, fields: &mut edit.fields, subjects: state.facts.subjects(), settled: false };
-        let written = expectation_rows::writing(card, &format!("draft {} {}", key.0, key.1), &mut line, open.model, open.hash, &mut state.checks, wanted);
+        let salt = format!("draft {} {}", key.0, key.1);
+        let written = match &mut edit.rule {
+            Some(fields) => expectation_rows::writing_rule(card, &salt, &mut edit.text, fields, &state.rules, open.model, wanted),
+            None => {
+                let mut line = Writing { text: &mut edit.text, fields: &mut edit.fields, subjects: state.facts.subjects(), settled: false };
+                expectation_rows::writing(card, &salt, &mut line, open.model, open.hash, &mut state.checks, wanted)
+            }
+        };
         card.horizontal(|row| {
             let ready = written.ready.is_ok() && edit.text.trim() != edit.was;
             let why_not = written.ready.err().unwrap_or_else(|| "It says what the draft says already".to_string());
@@ -1208,6 +1428,11 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
 /// the same figure of the same object.
 fn now_says(now: &str, draft: &str) -> String {
     use crabsim_ui::expecting::Said;
+    use crabsim_ui::layout_rules::SaidRule;
+    if let Some(rule) = SaidRule::of(now) {
+        let same = SaidRule::of(draft).is_some_and(|other| (other.subject, other.figure) == (rule.subject.clone(), rule.figure));
+        return if same { rule.expected } else { format!("{} {} {}", rule.subject, rule.figure.name(), rule.expected) };
+    }
     match (Said::of(now), Said::of(draft)) {
         (Said::Columns { subject, figure, own, expected, .. }, Said::Columns { subject: of, figure: other, own: its, .. }) if (&subject, figure, &own) == (&of, other, &its) => expected,
         (Said::Columns { subject, figure, own, expected, .. }, _) => format!("{subject} {} {expected}", crabsim_ui::expecting::measured(figure, &own)),

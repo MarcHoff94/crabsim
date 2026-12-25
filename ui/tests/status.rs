@@ -6,6 +6,7 @@
 //! played by a catalogue opened as `Source::Mcp`. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_ui::layout_rules::Rules;
 use crabsim_ui::scenarios::ScenarioEdit;
 use crabsim_ui::status::{check_line, line_key, line_parts, CheckSettings, LineChecks, LineEdit, NextButton, Row, RowPlace, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
 use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
@@ -423,7 +424,7 @@ fn the_header_says_how_many_scenarios_are_met_and_how_the_rest_stand() {
         { "name": "e", "current": false },
         { "name": "f", "current": false }
     ] }));
-    let words: Vec<(String, Tone)> = status.headline();
+    let words: Vec<(String, Tone)> = status.headline(&Rules::default());
     assert_eq!(
         words,
         [("1 of 5 scenarios met", Tone::Met), ("1 not met", Tone::Bad), ("2 not run yet", Tone::Note), ("1 not run since a change", Tone::Note)].map(|(words, tone)| (words.to_string(), tone))

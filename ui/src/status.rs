@@ -7,6 +7,7 @@
 //! Plain Rust with no egui types, so it is tested without a window.
 
 use crate::expecting::Fields;
+use crate::layout_rules::{RuleEdit, RuleFields, Rules};
 use crate::scenarios::{Facts, RowEdit, ScenarioEdit};
 use crate::shared_libraries::{AcceptedWith, RequestChoices};
 use crabsim_model::ChangedValue;
@@ -658,6 +659,8 @@ pub enum NextButton {
     Correct(String),
     /// Opens Validate's list of the model's problems.
     ShowProblems,
+    /// Scrolls to a layout rule, unfolded, by its id.
+    ShowRule(String),
     /// Puts the cursor in the field for an expectation of the user's own, in one of these
     /// scenarios: the user says which, since a target meant with breakdowns is easily met without.
     AddLine(Vec<String>),
@@ -674,6 +677,7 @@ impl NextButton {
             NextButton::RunMore { runs, .. } => format!("Run it {runs} times"),
             NextButton::Correct(name) => format!("Go to \"{name}\""),
             NextButton::ShowProblems => "Show problems".to_string(),
+            NextButton::ShowRule(_) => "Show why".to_string(),
             NextButton::AddLine(scenarios) if scenarios.len() > 1 => "Add an expectation  \u{25be}".to_string(),
             NextButton::AddLine(_) => "Add an expectation".to_string(),
         }
@@ -820,11 +824,18 @@ impl Status {
     }
 
     /// How many scenarios are met and what is left with the others, each part with its colour:
-    /// "2 of 3 scenarios met", "1 not run yet". One in which nothing agreed counts isn't counted.
-    pub fn headline(&self) -> Vec<(String, Tone)> {
+    /// "2 of 3 scenarios met", "1 not run yet", then how many layout rules are, as `rules` has them
+    /// judged. A scenario in which nothing agreed counts isn't counted.
+    pub fn headline(&self, rules: &Rules) -> Vec<(String, Tone)> {
         let judging: Vec<&ScenarioBlock> = self.scenarios.iter().filter(|scenario| scenario.judges).collect();
-        let met = judging.iter().any(|scenario| scenario.is_met());
-        let mut parts = vec![(self.summary.clone(), if met { Tone::Met } else { Tone::Quiet })];
+        let met = judging.iter().filter(|scenario| scenario.current && scenario.is_met()).count();
+        let mut parts = Vec::new();
+        if !judging.is_empty() {
+            let count = judging.len();
+            parts.push((format!("{met} of {count} scenario{} met", if count == 1 { "" } else { "s" }), if met > 0 { Tone::Met } else { Tone::Quiet }));
+        } else if rules.agreed().is_empty() {
+            parts.push((self.summary.clone(), Tone::Quiet));
+        }
         let mut left: Vec<(String, Tone, usize)> = Vec::new();
         for scenario in judging {
             let (words, tone) = match scenario.verdict_text() {
@@ -838,6 +849,7 @@ impl Status {
             }
         }
         parts.extend(left.into_iter().map(|(words, tone, count)| (format!("{count} {words}"), tone)));
+        parts.extend(rules.summary());
         parts
     }
 
@@ -933,6 +945,10 @@ impl Status {
             "cannot_be_met" => format!("crabsim works out that {} can't be met as the model is: change the model, or change {it}.", listed(&step.lines)),
             "revise" => format!("Waiting for {agent} to revise {requests}."),
             "answer" => format!("Answer {requests}: accept if it says what you want, ask for changes, or decline it, saying why."),
+            "layout_rules" => {
+                let (rules, one) = if step.lines.len() == 1 { ("rule", "it") } else { ("rules", "one") };
+                format!("Change the model until the layout {rules} {} {is} met, or change {it} if {one} can't be. No run is needed to tell.", listed(&step.lines))
+            }
             "wait_for_check" => format!("crabsim is running {scenarios}."),
             "fix_scenario" => {
                 let why = step.scenarios.first().and_then(|name| self.scenario(name)?.problems.first()).cloned().unwrap_or_default();
@@ -954,6 +970,7 @@ impl Status {
                 format!("Every expectation is met, but {scenarios} found {cycle} stuck for good, each waiting for the next. Change the model so the cycle can't jam, such as with a buffer or by keeping the flows apart, unless it is meant to.")
             }
             "publish_draft" => format!("Every expectation is met in {scenarios}, but on a library draft, which can still change: publish it, then run again."),
+            "done" if self.expectations.iter().any(|line| crate::layout_rules::is_rule(&line.text)) => "Nothing: every expectation is met in every scenario it counts in, and so is every layout rule.".to_string(),
             "done" => "Nothing: every expectation is met in every scenario it counts in.".to_string(),
             // A kind this window doesn't know yet: crabsim's own sentence.
             _ => capitalised(&self.next),
@@ -967,6 +984,7 @@ impl Status {
             "fix_problems" => Some(NextButton::ShowProblems),
             "agree" => Some(NextButton::AddLine(self.scenarios.iter().map(|scenario| scenario.name.clone()).collect())),
             "answer" | "drafts_cannot_be_met" if step.whose == "user" => step.requests.first().cloned().map(NextButton::Answer),
+            "layout_rules" => step.lines.first().cloned().map(NextButton::ShowRule),
             "check" if !step.scenarios.is_empty() => Some(NextButton::Run(step.scenarios.clone())),
             "fix_scenario" => step.scenarios.first().cloned().map(NextButton::Correct),
             "observe_more" => step.scenarios.iter().find_map(|name| match self.scenario(name)?.to_decide()? {
@@ -1017,6 +1035,9 @@ pub fn line_parts(text: &str, names: &[String]) -> Vec<(String, Option<String>)>
 pub fn check_line(text: &str, model: &crabsim_model::Model) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Type a line, such as `Press.working_share since start >= 60%`".to_string());
+    }
+    if crate::layout_rules::is_rule(text) {
+        return Err("This is a layout rule: it is about the model itself and counts in no scenario. Add it under Layout, above the scenarios".to_string());
     }
     // Against the model: its names, figures and states. The line alone, since checking the whole
     // model again for each letter typed takes a good part of a second on a large one.
@@ -1119,6 +1140,8 @@ pub struct DraftEdit {
     pub text: String,
     /// The fields that write the text, none while it is written as text.
     pub fields: Option<Fields>,
+    /// A layout rule's fields, for a draft that is one: none inside while it is written as text.
+    pub rule: Option<Option<RuleFields>>,
     /// The agent's text, once Save found the agent had revised it since.
     pub revised: Option<String>,
 }
@@ -1180,11 +1203,15 @@ pub enum StatusAction {
     AddLine(LineEdit),
     ChangeLine { id: String, edit: LineEdit },
     RemoveLine(String),
+    AddRule(RuleEdit),
+    ChangeRule { id: String, edit: RuleEdit },
     RemoveRequests(Vec<String>),
     /// Opens Validate's list of the model's problems, in the main window.
     ShowProblems,
     /// Selects the object on the canvas.
     Select(String),
+    /// Selects these objects on the canvas and brings them all into view.
+    SelectAll(Vec<String>),
     /// Shows a run in the Runs tab, such as the one that judged a line.
     OpenRun(String),
     /// Shows the examples of lines `syntax` gives.
@@ -1209,6 +1236,8 @@ impl StatusAction {
             StatusAction::AddLine(_)
                 | StatusAction::ChangeLine { .. }
                 | StatusAction::RemoveLine(_)
+                | StatusAction::AddRule(_)
+                | StatusAction::ChangeRule { .. }
                 | StatusAction::RunMore { .. }
                 | StatusAction::AddScenario(_)
                 | StatusAction::ChangeScenario { .. }
@@ -1229,6 +1258,11 @@ pub enum RowPlace {
 /// What a line's row in a scenario's block is folded and scrolled to by.
 pub fn line_key(id: &str, scenario: &str) -> String {
     format!("line {id} in {scenario}")
+}
+
+/// What a layout rule's row in the Layout block is folded and scrolled to by.
+pub fn rule_key(id: &str) -> String {
+    format!("rule {id}")
 }
 
 /// A question the Status window asks before it acts.
@@ -1316,6 +1350,14 @@ pub struct StatusTab {
     pub syntax: Option<Result<Vec<Syntax>, String>>,
     /// The lines typed, as checked against the model.
     pub checks: LineChecks,
+    /// The model's layout rules, as last judged.
+    pub rules: Rules,
+    /// The layout rule being written.
+    pub new_rule: Option<RuleEdit>,
+    /// The agreed layout rules being changed, by id.
+    pub changed_rules: HashMap<String, RuleEdit>,
+    /// The Layout block is folded to its header.
+    pub layout_folded: bool,
     /// For each needed line checked, by its id, what the mix check found, in words.
     pub mixes: HashMap<String, Result<Vec<String>, String>>,
 }
@@ -1392,9 +1434,39 @@ impl StatusTab {
             }
             None => {
                 self.folded.clear();
+                self.layout_folded = false;
                 format!("line {id}")
             }
         });
+    }
+
+    /// Opens it at an agreed layout rule, unfolded.
+    pub fn open_at_rule(&mut self, id: &str) {
+        self.open();
+        self.keyboard_wanted = false;
+        self.layout_folded = false;
+        self.unfolded.insert(rule_key(id));
+        self.scroll_to = Some(rule_key(id));
+    }
+
+    /// Opens the fields for a new layout rule, with the cursor in the first still to be chosen.
+    pub fn want_rule(&mut self) {
+        self.new_rule.get_or_insert_with(RuleEdit::begin);
+        self.layout_folded = false;
+        self.field_wanted = Some("new rule".to_string());
+    }
+
+    /// The pencil on an agreed layout rule: its fields.
+    pub fn edit_rule(&mut self, line: &ExpectationLine) {
+        self.changed_rules.insert(line.id.clone(), RuleEdit::of(line));
+        self.field_wanted = Some(format!("rule {}", line.id));
+    }
+
+    /// What the layout rule written last reads, whose value now stands beside its field.
+    pub fn rule_reads(&self) -> Option<(String, crabsim_model::LayoutFigure)> {
+        let written = self.new_rule.iter().chain(self.changed_rules.values()).filter_map(|edit| edit.fields.as_ref());
+        let drafted = self.drafts.values().filter_map(|edit| edit.rule.as_ref()?.as_ref());
+        written.chain(drafted).find_map(|fields| Some((fields.subject.clone(), fields.figure?)))
     }
 
     /// Opens the field for an expectation of the user's own in `scenario`'s block, with the cursor
@@ -1507,7 +1579,7 @@ impl StatusTab {
 
     /// The pencil on a draft: a field with its text.
     pub fn edit_draft(&mut self, request: &str, draft: &ExpectationLine) {
-        self.drafts.insert((request.to_string(), draft.id.clone()), DraftEdit { was: draft.text.clone(), text: draft.text.clone(), fields: Fields::of(&draft.text).ok(), revised: None });
+        self.drafts.insert((request.to_string(), draft.id.clone()), DraftEdit { was: draft.text.clone(), text: draft.text.clone(), fields: Fields::of(&draft.text).ok(), rule: crate::layout_rules::is_rule(&draft.text).then(|| RuleFields::of(&draft.text)), revised: None });
         self.field_wanted = Some(format!("draft {request} {}", draft.id));
     }
 
@@ -1539,6 +1611,8 @@ impl StatusTab {
             StatusAction::ChangeLine { id, .. } => {
                 self.lines.remove(id);
             }
+            StatusAction::AddRule(_) => self.new_rule = None,
+            StatusAction::ChangeRule { id, .. } => drop(self.changed_rules.remove(id)),
             StatusAction::AddScenario(edit) => {
                 self.new_scenario = None;
                 self.scroll_to = Some(format!("scenario {}", edit.name.trim()));
@@ -1578,7 +1652,9 @@ impl StatusTab {
 
     /// Another model opened: what was typed and unfolded for the last one goes.
     pub fn another_model(&mut self) {
-        *self = StatusTab::new();
+        let mut rules = std::mem::take(&mut self.rules);
+        rules.another_model();
+        *self = StatusTab { rules, ..StatusTab::new() };
     }
 
     /// Save on a draft refused, its agent having revised it since: the agent's new text shows above

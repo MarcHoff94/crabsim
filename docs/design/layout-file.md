@@ -102,6 +102,8 @@ The Layout panel's Hall section (`ui/src/hall_section.rs`, spec issue 416, L6) s
   - What was found takes the place of the hall's own outline, pillars or areas, each only when something of its kind was found, and the window says what goes. A tick keeps the hall's own pillars and areas beside it instead; those found again aren't there twice, and an area whose name is taken gets a number.
   - The clearance and the wall height stay. A pillar or area found where the hall has the same one keeps the height it was given, so a drawing can be read again after a change.
 
+- **Agreed layout rules** keep agents from changing a hall ("Operations" below), so the panel says so under the layout's name while the open model has any. The user changes it as before, and rules about the hall are judged again in What the model must do once a drag ends.
+
 ### The layout figures
 
 `Model::layout_figures` works out what describes a model's layout without a run: `floor_space_m2`, `floor_length_m` (along x) and `floor_width_m` (along y) of the rectangle around all objects along the model's axes; `cross_conveyors`; `curves`, the segments of conveyors' paths that bend; `overlaps`, the pairs of objects taking the same floor, also where one passes under the other; `collisions`, those of them that would run into each other; and `out_of_place`, the objects that don't fit in the hall, or none when no hall is known. Objects without a position count for no figure about places. Layout rules are expectations on these figures and on the size of MUs, judged without a run: "Layout rules" in [model-file.md](model-file.md).

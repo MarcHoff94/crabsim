@@ -7,9 +7,10 @@
 //! comes from `run_results` for the run that judged it, read once per run and kept, since a run
 //! that ended never changes ([`Judged`]).
 
+use crate::layout_rules::Rules;
 use crate::status::{ExpectationLine, InScenario};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What a run's verdict on a line was about, from `run_results`' `expectations`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +52,8 @@ pub enum Standing {
 pub struct BadgeLine {
     pub id: String,
     pub text: String,
-    /// The scenario it stands so in.
-    pub scenario: String,
+    /// The scenario it stands so in, none for a layout rule, which counts in none.
+    pub scenario: Option<String>,
     pub standing: Standing,
     /// The verdict is of the model as it was before a change, so the badge is dimmed.
     pub stale: bool,
@@ -85,7 +86,8 @@ impl Badge {
                     Standing::Undecided => "undecided",
                 };
                 let stale = if line.stale { ", before a change" } else { "" };
-                format!("{} {verdict} in \"{}\"{stale}: {}", line.id, line.scenario, line.text)
+                let within = line.scenario.as_ref().map(|scenario| format!(" in \"{scenario}\"")).unwrap_or_default();
+                format!("{} {verdict}{within}{stale}: {}", line.id, line.text)
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -144,20 +146,38 @@ pub fn runs_wanted(lines: &[ExpectationLine]) -> Vec<String> {
     runs
 }
 
+/// The most objects a layout rule not met marks one by one.
+pub const MOST_MARKED: usize = 20;
+
 /// The badges for `lines`, each in every scenario it counts in, its subject from the judging run's results in `judged` (by run,
-/// then by line id). A line about one instance badges it; an `every` line each instance that
+/// then by line id), and for the layout rules not met, each on the objects `rules` says have to do
+/// with it. A line about one instance badges it; an `every` line each instance that
 /// didn't meet it, with that instance's own verdict; a line about the model, a class's mean, or
 /// whose subject isn't known goes on the chip. `objects` are the open model's instance names: a
 /// subject no longer in the model goes on the chip too.
-pub fn badges(lines: &[ExpectationLine], judged: &HashMap<String, HashMap<String, Judged>>, objects: &[String]) -> Badges {
+pub fn badges(lines: &[ExpectationLine], judged: &HashMap<String, HashMap<String, Judged>>, rules: &Rules, objects: &HashSet<&str>) -> Badges {
     let mut badges = Badges::default();
+    for (line, judged) in rules.not_met() {
+        let badge_line = BadgeLine { id: line.id.clone(), text: line.text.clone(), scenario: None, standing: Standing::NotMet, stale: false };
+        let mut placed = false;
+        // Marking half the canvas points at nothing, so a rule about more is in the chip, and what
+        // it says in What the model must do selects them all.
+        let marked = if judged.objects.len() > MOST_MARKED { &[] } else { &judged.objects[..] };
+        for name in marked.iter().filter(|name| objects.contains(name.as_str())) {
+            badges.on.entry(name.clone()).or_default().push(badge_line.clone());
+            placed = true;
+        }
+        if !placed {
+            badges.chip.push(badge_line);
+        }
+    }
     for (line, inside) in lines.iter().flat_map(|line| line.scenarios.iter().map(move |inside| (line, inside))) {
         let Some(standing) = standing_of(inside) else { continue };
-        let badge_line = |standing| BadgeLine { id: line.id.clone(), text: line.text.clone(), scenario: inside.scenario.clone(), standing, stale: !inside.current };
+        let badge_line = |standing| BadgeLine { id: line.id.clone(), text: line.text.clone(), scenario: Some(inside.scenario.clone()), standing, stale: !inside.current };
         let subject = inside.run.as_ref().and_then(|run| judged.get(run)).and_then(|lines| lines.get(&line.id));
         let mut placed = false;
         match subject {
-            Some(subject) if subject.aggregate == "one" && objects.contains(&subject.subject) => {
+            Some(subject) if subject.aggregate == "one" && objects.contains(subject.subject.as_str()) => {
                 badges.on.entry(subject.subject.clone()).or_default().push(badge_line(standing));
                 placed = true;
             }
@@ -168,7 +188,7 @@ pub fn badges(lines: &[ExpectationLine], judged: &HashMap<String, HashMap<String
                         "undecided" => Standing::Undecided,
                         _ => continue,
                     };
-                    if objects.contains(name) {
+                    if objects.contains(name.as_str()) {
                         badges.on.entry(name.clone()).or_default().push(badge_line(own));
                         placed = true;
                     }
@@ -245,8 +265,8 @@ mod tests {
         HashMap::from([("run-9".to_string(), judged_of(&answer))])
     }
 
-    fn objects() -> Vec<String> {
-        ["In", "Saw", "Press", "Mill", "Out"].map(String::from).to_vec()
+    fn objects() -> HashSet<&'static str> {
+        HashSet::from(["In", "Saw", "Press", "Mill", "Out"])
     }
 
     #[test]
@@ -260,7 +280,7 @@ mod tests {
             line("e6", "Out.mus_in since start >= 1", Some("met"), true, Some("run-9")),
             line("e7", "Mill.idle_share now <= 50%", None, true, None),
         ];
-        let badges = badges(&lines, &judged(), &objects());
+        let badges = badges(&lines, &judged(), &Rules::default(), &objects());
         assert_eq!(badges.on.keys().collect::<Vec<_>>(), ["Out", "Press", "Saw"], "met, unchecked and met instances get none");
         assert_eq!(badges.on["Saw"].standing(), Standing::NotMet);
         let press = &badges.on["Press"];
@@ -278,7 +298,7 @@ mod tests {
             line("e5", "Press.working_share since start <= 90%", Some("undecided"), false, Some("run-9")),
             line("e8", "Gone.mus_in since start >= 1", Some("not_met"), true, Some("run-12")),
         ];
-        let badges = badges(&lines, &judged(), &objects());
+        let badges = badges(&lines, &judged(), &Rules::default(), &objects());
         assert!(badges.on["Press"].stale());
         assert!(badges.on["Press"].hover().contains("before a change"));
         assert_eq!(badges.chip.lines.iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["e8"], "run-12 wasn't read");
@@ -301,10 +321,10 @@ mod tests {
     fn a_line_not_met_in_two_scenarios_says_both_on_one_badge() {
         let mut one = line("e1", "Out.throughput_per_hour since start >= 350/h", Some("not_met"), true, Some("run-9"));
         one.scenarios.push(InScenario { scenario: "A bad month".into(), verdict: Some("undecided".into()), current: true, run: Some("run-9".into()), ..InScenario::default() });
-        let badges = badges(&[one], &judged(), &objects());
+        let badges = badges(&[one], &judged(), &Rules::default(), &objects());
         assert_eq!(badges.on["Out"].hover(), "e1 not met in \"Normal day\": Out.throughput_per_hour since start >= 350/h\ne1 undecided in \"A bad month\": Out.throughput_per_hour since start >= 350/h");
         assert_eq!(badges.on["Out"].count(), 1);
-        assert_eq!(badges.on["Out"].first().map(|line| line.scenario.as_str()), Some("Normal day"));
+        assert_eq!(badges.on["Out"].first().and_then(|line| line.scenario.as_deref()), Some("Normal day"));
     }
 
     #[test]
@@ -320,5 +340,31 @@ mod tests {
         let whole: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert_eq!(whole["theme"], "dark", "the rest stays");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A layout rule not met marks the objects that have to do with it, and one about the whole
+    /// model, or about more objects than marks help with, goes on the chip.
+    #[test]
+    fn layout_rules_not_met_mark_their_objects() {
+        let stations: Vec<String> = (0..60).map(|at| format!(r#"{{"name":"S{at}","class":"Station","position":{{"x":{},"y":0}}}}"#, if at < 2 { 0 } else { at * 10 })).collect();
+        let judged = |instances: &str| {
+            let text = format!(
+                r#"{{"format_version":5,"instances":[{instances}],"expectations":[{{"id":"apart","text":"model.overlaps = 0"}},{{"id":"small","text":"model.floor_space_m2 <= 1"}},{{"id":"straight","text":"model.curves = 0"}}]}}"#
+            );
+            let model = crabsim_model::load(&text).unwrap();
+            let mut rules = Rules::default();
+            rules.follow(Some("a hash"), &model, None, true);
+            let answer = rules.question().unwrap().judge(&model, None);
+            rules.came(answer);
+            let names: HashSet<&str> = model.instances.iter().map(|instance| instance.name.as_str()).collect();
+            badges(&[], &HashMap::new(), &rules, &names)
+        };
+        let some = judged(&stations.join(","));
+        assert_eq!(some.on.keys().map(String::as_str).collect::<Vec<_>>(), ["S0", "S1"]);
+        assert!(some.on["S0"].hover().contains("apart not met: model.overlaps = 0"), "{}", some.on["S0"].hover());
+        assert_eq!(some.chip.lines.iter().map(|line| line.id.as_str()).collect::<Vec<_>>(), ["small"]);
+        let heap: Vec<String> = (0..60).map(|at| format!(r#"{{"name":"S{at}","class":"Station","position":{{"x":0,"y":0}}}}"#)).collect();
+        let many = judged(&heap.join(","));
+        assert!(many.on.is_empty() && many.chip.count() == 2);
     }
 }

@@ -16,6 +16,24 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Tables in the window (2026-12-25, ADR 0044, spec issue 403 T12)
+- **Chosen:** a table's grid reads the rows the window has in memory anyway, shares them without a copy and draws only those in view. A cell typed shows at once and is saved beside the window, those typed meanwhile together. An entry typed into the row index is compared with the others in one pass rather than all of them put into a map. `get_attributes`, which a table's window asks for its other attributes, counts rows over 1,000 without writing them out first.
+- **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test tables -- --nocapture long_table`, best of 3, a model of 3,000 Stations and a table of 100,000 rows and 4 columns:
+
+  | On the drawing thread | Before | Now |
+  |---|---|---|
+  | the table opened | | under 0.1 ms |
+  | its other attributes read (`get_attributes`) | 72 ms | 2 ms |
+  | the rows in view, each frame | | 0.01 ms |
+  | a cell typed, checked and shown | | 2 ms |
+  | an entry of the row index checked | 26 ms | 3 to 6 ms |
+  | all 100,000 rows copied | | 22 to 33 ms |
+  | 100,000 rows pasted | | 94 to 105 ms |
+
+- **Cost:** the save of one cell of such a table takes 1.0 to 1.4 s beside the window, since the whole model is loaded and checked again (T11, below). Until then the cell shows, and what needs it saved, such as a run, waits. A paste of 100,000 rows is a tenth of a second on the drawing thread: each of its 400,000 cells is read as its column's type before anything changes, so that a wrong one is named and nothing is half pasted. Reset waits for the run's last state on the drawing thread in a model with code and tables, because what the tables hold is known only once the run stands still.
+- **Left:** `query_model`'s `class_tree` still writes a class's rows before counting them. The window of a class that declares an attribute of type Table with a very long table to start from gets all its rows with the declaration.
+- **Decided by** Claude, by Marcus's rule that the window is smooth and a delay needs a good reason.
+
 ### A table's rows are always in the model file (2026-12-25, ADR 0044, spec issue 403 T11)
 - **Chosen:** a CSV file is read or written only when a user, an agent or code asks for it, so the rows of a table lie in the model file however many there are. This replaces rows left in a CSV file, which T10 read at every load and T11 compared at every read of the model. Each cell a change leaves is checked for its column's type before and after it, so that a wrong one is refused.
 - **Cost:** a model with a very long table is slower to open and save than with its rows in a file of their own. With 100,000 rows of 4 columns, loading took 132 ms rather than 99 and saving 117 ms rather than under 1 (T10, below). In return, no file is read and compared to know whether a model kept in memory, a check or a run is current, and a run's model is its text alone.

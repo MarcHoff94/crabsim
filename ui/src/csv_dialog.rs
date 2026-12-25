@@ -127,7 +127,7 @@ pub fn csv_dialog(ctx: &egui::Context, ui: &mut Ui, session: &Session, wall: Dur
     let (list, bare) = opened.as_ref().map_or((false, false), |opened| (opened.is_list(), opened.columns.columns.is_empty()));
     let working = ui.csv.working;
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("csv file")).show(ctx, |modal| {
+    let modal = egui::Modal::new(egui::Id::new("file of a table")).show(ctx, |modal| {
         modal.set_max_width(480.0);
         modal.heading(if form.writes { format!("Write {} to a CSV file", form.table) } else { format!("Read a CSV file into {}", form.table) });
         modal.label(match (form.writes, runs) {

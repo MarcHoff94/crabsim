@@ -553,7 +553,7 @@ fn a_cell_a_station_needs_stays() {
     workspace.check();
     workspace.apply_pending();
     let why = workspace.change_table(&TableChange::Rows { table: "Cycle times".into(), edits: vec![Edit::set(at(0, 1), None)], by_entry: None }, false).unwrap_err().to_string();
-    assert_eq!(why, "it would give the model a problem.\nWeld 1: for an MU of class `Frame`: the cell `Cycle times[this, mu.class]` is empty");
+    assert_eq!(why, "it would give the model a problem.\nWeld 1, process_time: for an MU of class `Frame`: the cell `Cycle times[this, mu.class]` is empty");
 }
 
 // ---------- During a run ----------

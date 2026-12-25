@@ -296,3 +296,29 @@ fn a_long_table_is_counted_where_an_objects_values_are_shown() {
         assert!(size < 9_000, "{name} {input} answers {size} bytes");
     }
 }
+
+/// Rows too many to give are counted without being written first, a table's own and those of an
+/// attribute of the user's own alike, and from the same number on.
+#[test]
+fn from_a_thousand_rows_on_only_their_number_is_given() {
+    let setup = milling("tables-counted");
+    let columns = json!([{ "name": "No", "type": "Int" }]);
+    let own = json!({ "own_attributes": { "times": { "type": "Table", "columns": columns } } });
+    setup.ok("add_classes", json!({ "path": "line.json", "classes": [{ "name": "Press", "parent": "Station", "attributes": own }] }));
+    for count in [1000, 1001] {
+        let rows: Vec<Value> = (0..count).map(|n| json!([n % 10])).collect();
+        let (name, press) = (format!("Table {count}"), format!("Press {count}"));
+        let table = json!({ "columns": columns, "row_index": "none", "rows": rows });
+        setup.ok("add_instances", json!({ "path": "line.json", "instances": [{ "name": name, "class": "Table", "attributes": table }, { "name": press, "class": "Press" }] }));
+        // Its rows are found by the first column unless it says otherwise.
+        let own: Vec<Value> = (0..count).map(|n| json!([n])).collect();
+        setup.ok("set_instance_values", json!({ "path": "line.json", "values": [{ "name": press, "attribute": "times", "value": own }] }));
+        let shown = |object: &str, list: &str, attribute: &str| {
+            let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": object }, "all": true }));
+            got[list].as_array().unwrap().iter().find(|value| value["attribute"] == attribute).unwrap().clone()
+        };
+        for value in [shown(&name, "attributes", "rows"), shown(&press, "own", "times")] {
+            assert_eq!((value.get("value"), &value["count"], &value["from"]), (None, &json!(count), &json!("instance")));
+        }
+    }
+}

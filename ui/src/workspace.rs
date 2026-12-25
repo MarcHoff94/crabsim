@@ -247,12 +247,15 @@ fn would_be_problems(problems: &[crabsim_catalogue::ModelProblem]) -> String {
         count => format!("it would give the model {count} problems."),
     };
     for problem in problems.iter().take(PROBLEMS_NAMED) {
-        let about = match (&problem.count, &problem.name) {
-            (Some(count), _) if *count > problem.names.len() => format!("{} and {} more: ", problem.names.join(", "), count - problem.names.len()),
-            (Some(_), _) => format!("{}: ", problem.names.join(", ")),
-            (None, Some(name)) => format!("{name}: "),
-            (None, None) => String::new(),
+        let mut about = match (&problem.count, &problem.name) {
+            (Some(count), _) if *count > problem.names.len() => vec![format!("{} and {} more", problem.names.join(", "), count - problem.names.len())],
+            (Some(_), _) => vec![problem.names.join(", ")],
+            (None, name) => name.iter().cloned().collect(),
         };
+        // Which attribute it is only stands in the problem's place in the file.
+        let attribute = problem.pointer.split('/').skip_while(|part| !part.ends_with("attributes")).nth(1);
+        about.extend(attribute.filter(|name| !problem.message.contains(name)).map(str::to_string));
+        let about = if about.is_empty() { String::new() } else { format!("{}: ", about.join(", ")) };
         said += &format!("\n{about}{}", problem.message.replace(" → ", " to "));
     }
     if problems.len() > PROBLEMS_NAMED {

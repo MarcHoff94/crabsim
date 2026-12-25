@@ -48,7 +48,7 @@ pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
 pub(crate) const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 pub(crate) const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-pub(crate) const ATTRIBUTES: [&str; 48] = [
+pub(crate) const ATTRIBUTES: [&str; 54] = [
     "interval",
     "process_time",
     "failures",
@@ -97,16 +97,29 @@ pub(crate) const ATTRIBUTES: [&str; 48] = [
     "on_entry",
     "on_exit",
     "on_change",
+    "columns",
+    "value_type",
+    "row_index",
+    "rows",
+    "reset_to_default",
+    "row_limit",
 ];
 /// A distribution or a process time by rules.
 pub(crate) const RULES: [&str; 2] = ["rules", "default"];
 /// A process time by code.
 pub(crate) const CODE_TIME: [&str; 2] = ["code", "default"];
+/// A process time from a table.
+pub(crate) const TABLE_TIME: [&str; 2] = ["table", "default"];
+/// A table's column, by one of the first three and, in a column of tables, with their columns.
+pub(crate) const COLUMN: [&str; 6] = ["name", "object", "class", "type", "columns", "row_index"];
+/// Rows kept in a CSV file.
+pub(crate) const FILE_ROWS: [&str; 1] = ["file"];
 pub(crate) const FAILURES: [&str; 6] = ["name", "stream", "time_basis", "availability", "repair_time", "time_between_failures"];
 /// The parameters of every shape of time distribution, each shape having some of them.
 const TIME_PARAMETERS: [&str; 5] = ["min", "max", "mean", "std", "k"];
 pub(crate) const CARRIER: [&str; 3] = ["x", "y", "z"];
-pub(crate) const OWN_ATTRIBUTE: [&str; 2] = ["type", "default"];
+/// An attribute of the user's own, all but the first and last of a table or list.
+pub(crate) const OWN_ATTRIBUTE: [&str; 6] = ["type", "columns", "row_index", "reset_to_default", "row_limit", "default"];
 /// An Assembly station's main MU, by one of these.
 pub(crate) const CHOOSE: [&str; 2] = ["entrance", "class"];
 pub(crate) const PART: [&str; 5] = ["entrance", "class", "count", "process_time", "match"];
@@ -136,13 +149,13 @@ pub(crate) const CODE_HOOK: [&str; 2] = ["code", "at"];
 /// save wrote, this leaves as it is.
 pub fn fixed_form(mut file: Value) -> String {
     model(&mut file);
-    text(&file)
+    rows_on_one_line(text(&file))
 }
 
 /// The same for a library file, as a model's draft of a library is one.
 pub fn fixed_library_form(mut file: Value) -> String {
     library(&mut file);
-    text(&file)
+    rows_on_one_line(text(&file))
 }
 
 /// The same for a layout file, each of its points on one line.
@@ -206,6 +219,47 @@ fn text(file: &Value) -> String {
     let mut text = serde_json::to_string_pretty(file).expect("JSON always serialises");
     text.push('\n');
     text
+}
+
+/// A file's text with every row of a table, a list in a list that holds nothing but values, on one
+/// line: `["Frame", "0:00:45"]`. No text in a file holds a line break, so a line holding only `[` opens
+/// a list in a list.
+fn rows_on_one_line(text: String) -> String {
+    let mut lines = text.split_inclusive('\n').peekable();
+    // Indented, unlike a list that is the whole file.
+    let opens = |line: &str| line.starts_with(' ') && line.trim() == "[";
+    if !lines.clone().any(opens) {
+        return text;
+    }
+    let mut joined = String::with_capacity(text.len());
+    while let Some(line) = lines.next() {
+        if !opens(line) {
+            joined.push_str(line);
+            continue;
+        }
+        joined.push_str(line.trim_end_matches('\n'));
+        // Its values' lines, as far as they are single values.
+        let ends = |line: &str| line.trim_start().starts_with(']');
+        let mut cells: Vec<&str> = Vec::new();
+        while let Some(cell) = lines.next_if(|line| !ends(line) && !line.trim_end().ends_with(['[', '{']) && !line.trim_start().starts_with('}')) {
+            cells.push(cell);
+        }
+        match lines.next_if(|line| ends(line)) {
+            Some(end) => {
+                for (place, cell) in cells.iter().enumerate() {
+                    joined.push_str(if place > 0 { " " } else { "" });
+                    joined.push_str(cell.trim());
+                }
+                joined.push_str(end.trim_start());
+            }
+            // A list or a group of fields is among them.
+            None => {
+                joined.push('\n');
+                cells.iter().for_each(|cell| joined.push_str(cell));
+            }
+        }
+    }
+    joined
 }
 
 /// Puts the object's known keys first, in their order, the others after them as they came, and
@@ -367,7 +421,7 @@ fn request(value: &mut Value) {
 
 fn attributes(value: &mut Value) {
     within(value, &ATTRIBUTES, |key, value| match key {
-        "process_time" => within(value, if value.get("code").is_some() { &CODE_TIME } else { &RULES }, |key, value| {
+        "process_time" => within(value, if value.get("code").is_some() { &CODE_TIME } else if value.get("table").is_some() { &TABLE_TIME } else { &RULES }, |key, value| {
             if key == "code" {
                 leaf(value, &CODE_CALL);
             }
@@ -376,7 +430,14 @@ fn attributes(value: &mut Value) {
         "failures" if value.is_object() => failures(value),
         "failures" => each(value, failures),
         "capacity" => leaf(value, &CARRIER),
-        "own_attributes" => rows(value, |declared| leaf(declared, &OWN_ATTRIBUTE)),
+        "own_attributes" => rows(value, |declared| {
+            within(declared, &OWN_ATTRIBUTE, |key, value| {
+                if key == "columns" {
+                    each(value, column);
+                }
+            })
+        }),
+        "columns" => each(value, column),
         "main" => leaf(value, &CHOOSE),
         "parts" => each(value, |part| leaf(part, &PART)),
         "unload" => each(value, |line| {
@@ -411,6 +472,14 @@ fn attributes(value: &mut Value) {
         }),
         "on_change" => rows(value, |row| leaf(row, &CODE_CALL)),
         _ => {}
+    });
+}
+
+fn column(value: &mut Value) {
+    within(value, &COLUMN, |key, value| {
+        if key == "columns" {
+            each(value, column);
+        }
     });
 }
 

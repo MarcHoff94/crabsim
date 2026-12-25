@@ -158,6 +158,9 @@ impl Operation for ExperimentTable {
             if !STATISTICS.contains(&statistic) {
                 return Err(OperationError::invalid_input(format!("`{statistic}` in `{figure}` isn't a statistic the store keeps: they are {}", STATISTICS.join(", "))));
             }
+            if base_model.instances.iter().any(|instance| instance.name == object && base_model.is_table_class(&instance.class)) {
+                return Err(crate::results::a_table(object));
+            }
             let in_some = runs.iter().any(|run| crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text).is_ok_and(|model| model.instances.iter().any(|instance| instance.name == object)));
             if !in_some {
                 return Err(OperationError::not_found(format!("no model of `{experiment}`'s experiment has an instance called `{object}`")));

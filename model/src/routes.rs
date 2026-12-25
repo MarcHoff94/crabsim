@@ -202,7 +202,7 @@ impl Model {
             },
             // How an MU lies changes along its way (ADR 0034), so the run decides.
             // An MU's values and load change along its way too, and an object's own through code.
-            Cond::TimeOfDay { .. } | Cond::Compare { .. } | Cond::Orientation { .. } | Cond::Attribute { .. } | Cond::Own { .. } | Cond::Load { .. } => Truth::Run,
+            Cond::TimeOfDay { .. } | Cond::Compare { .. } | Cond::Orientation { .. } | Cond::Attribute { .. } | Cond::Own { .. } | Cond::Cell { .. } | Cond::Load { .. } => Truth::Run,
         }
     }
 }

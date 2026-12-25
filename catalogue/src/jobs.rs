@@ -549,7 +549,8 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
         )?;
         let mut insert_bar = transaction.prepare("INSERT INTO histograms (run, observation, object, from_mus, to_mus, time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
         let mut insert_profile = transaction.prepare("INSERT INTO failure_profiles (run, observation, object, profile, failures, failed_s, time_basis, availability) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
-        for (object, info) in outcome.state.objects.iter().zip(&plan.objects) {
+        // A table has no figures (ADR 0044).
+        for (object, info) in outcome.state.objects.iter().zip(&plan.objects).filter(|(object, _)| object.kind != crabsim::ObjectKind::Table) {
             for profile in &object.failure_profiles {
                 insert_profile.execute(params![
                     plan.id,

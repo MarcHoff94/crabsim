@@ -293,7 +293,7 @@ fn an_agent_reads_an_attributes_type_its_ways_and_its_words() {
     let attribute = |got: &Value, name: &str| got["attributes"].as_array().unwrap().iter().find(|found| found["attribute"] == name).unwrap_or_else(|| panic!("no {name}: {got}")).clone();
     let work = of(json!({ "instance": "Work" }), true);
     let time = attribute(&work, "process_time");
-    assert_eq!((&time["type"], &time["given_by"]), (&json!("Time"), &json!(["lines", "function"])));
+    assert_eq!((&time["type"], &time["given_by"]), (&json!("Time"), &json!(["lines", "table", "function"])));
     assert_eq!(attribute(&work, "start")["words"], json!(["individual", "batch"]));
     assert_eq!(attribute(&work, "detour")["type"], "Object");
     assert!(attribute(&work, "failures")["type"].as_str().unwrap().starts_with("List<{name: String, stream: Int, time_basis: TimeBasis, availability: Share"));

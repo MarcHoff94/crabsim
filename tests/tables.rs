@@ -223,6 +223,63 @@ fn a_table_in_an_attribute_or_a_cell_is_read_through_it() {
 }
 
 #[test]
+fn a_table_may_be_added_first_and_given_its_columns_and_rows_later() {
+    let mut shop = shop();
+    let (_, table) = shop.model.add_table(TableDescription::new("Plans", shop.table(Vec::new(), None, &[])));
+    let steps = shop.table(vec![Column::named("Time", Type::Time)], None, &[ms(5)]);
+    let steps = shop.model.add_inner_table(TableDescription::new("Steps", steps));
+    let plans = shop.table(vec![Column::named("Steps", Type::Table), Column::named("Time", Type::Time)], None, &[f64::from(steps), ms(7)]);
+    shop.model.set_table(table, TableDescription::new("Plans", plans));
+    shop.time_from(shop.weld, table, ColumnAt::Place(1), RowAt::Place(0));
+    let mut run = shop.run();
+    run.init().unwrap();
+    assert_eq!(worked(&mut run, shop.weld, 25), [7, 7]);
+}
+
+#[test]
+#[should_panic(expected = "table \"Plans\" lies within itself")]
+fn a_table_given_its_rows_later_isnt_in_one_of_them() {
+    let mut shop = shop();
+    let (_, table) = shop.model.add_table(TableDescription::new("Plans", shop.table(Vec::new(), None, &[])));
+    let holder = shop.table(vec![Column::named("Plan", Type::Table)], None, &[f64::from(table)]);
+    let holder = shop.model.add_inner_table(TableDescription::new("Holder", holder));
+    let plans = shop.table(vec![Column::named("Plan", Type::Table)], None, &[f64::from(holder)]);
+    shop.model.set_table(table, TableDescription::new("Plans", plans));
+}
+
+#[test]
+#[should_panic(expected = "table \"Lists\" lies within itself")]
+fn a_table_isnt_in_a_list_of_its_own_either() {
+    let mut shop = shop();
+    let (_, table) = shop.model.add_table(TableDescription::new("Lists", shop.table(Vec::new(), None, &[])));
+    let lists = shop.table(vec![Column::named("List", Type::List(Box::new(Type::Int)))], None, &[f64::from(table)]);
+    shop.model.set_table(table, TableDescription::new("Lists", lists));
+}
+
+#[test]
+fn a_cell_changed_by_hand_takes_a_table_added_later_but_none_it_lies_in() {
+    let mut shop = shop();
+    let column = || vec![Column::named("Rows", Type::Table)];
+    let (_, outer) = shop.model.add_table(TableDescription::new("Outer", shop.table(Vec::new(), None, &[])));
+    let innermost = shop.model.add_inner_table(TableDescription::new("Innermost", shop.table(column(), None, &[f64::NAN])));
+    let inner = shop.model.add_inner_table(TableDescription::new("Inner", shop.table(column(), None, &[f64::from(innermost)])));
+    shop.model.set_table(outer, TableDescription::new("Outer", shop.table(column(), None, &[f64::from(inner)])));
+    let mut run = shop.run();
+    run.init().unwrap();
+    let to = |table: u32| SetTo::Number(f64::from(table));
+    run.edit_table(outer, &TableEdit::Rows(Arc::new(vec![to(inner), to(innermost)]))).unwrap();
+    run.edit_table(outer, &TableEdit::SetCell { column: 0, row: 0, to: to(inner) }).unwrap();
+    for (table, into) in [(innermost, outer), (innermost, inner), (inner, inner)] {
+        let refused = run.edit_table(table, &TableEdit::SetCell { column: 0, row: 0, to: to(into) }).unwrap_err().to_string();
+        assert!(refused.contains("lie within itself"), "{refused}");
+    }
+    for nothing in [99.0, 0.5, -1.0] {
+        let refused = run.edit_table(outer, &TableEdit::SetCell { column: 0, row: 0, to: SetTo::Number(nothing) }).unwrap_err().to_string();
+        assert!(refused.contains("which the model doesn't have"), "{refused}");
+    }
+}
+
+#[test]
 fn a_rule_compares_a_cell_and_the_record_says_which() {
     let mut shop = shop();
     let contents = orders(&shop);

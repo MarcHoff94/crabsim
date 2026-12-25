@@ -16,6 +16,24 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Tables in model files: checked cell by cell, and every lookup followed before the run (2026-12-25, ADR 0044, spec issue 403 T10)
+- **Chosen:** a table's cells are read into typed values and checked one by one as the model is loaded, and each lookup is held against the rows for every MU class that may arrive, so a missing cell is found before the run. The tables are indexed once for a whole check, and the attributes of every object worked out once with them, rather than at every lookup. Rows may lie in a CSV file, which a model with a very long table is quicker to open and save with, chosen over a binary file, which nobody could read or paste into.
+- **Measured** in the cloud container, release, best of several, on a table of 100,000 rows and 4 columns (2.4 MB of JSON):
+
+| | Rows in the model file | In a CSV file |
+|---|---|---|
+| load | 132 ms, 31 of them parsing the JSON | 99 ms |
+| check | 44 ms | 41 ms |
+| warnings | 16 ms | 16 ms |
+| save | 117 ms | under 1 ms |
+| build the run's description | 52 ms | 52 ms |
+| rename a class in it | 22 ms | not carried into the file |
+
+  A table of 1,000 rows loads in 0.7 ms.
+- **Cost, for the models without tables:** none measured. 3,000 Stations load in 57 to 58 ms (58 to 96 before), check in 32 (49 to 52) and warn in 60 to 75 (93), best of 15 twice each, with another build beside it: checks are quicker because what they look up in the model is now looked up once. The engine's path for each event is unchanged.
+- **Left:** a window changing one cell of such a table loads, checks and saves the whole model, some 0.3 s in the background. Checking one table alone, or keeping the parsed rows where the file didn't change, would take most of it away; the window's part (T12) should measure first.
+- **Decided by** Claude, building #403's T10.
+
 ### Tables found by index, every name a place before the run (2026-12-25, ADR 0044, spec issue 403 T9)
 - **Chosen:** a table's cells are numbers, column after column in one array, and everything a line names in a table is worked out before the run into a place. An MU's class finds its row by one array read, the row of the nearest class above it already written there. An object, a class, a text (kept as its place in the run's list) and whole numbers close together find theirs in an array too, checked to lie within it, and only numbers far apart or with a fraction go through a hash of one multiplication. Chosen over one hash index for every kind of entry, which is what the numbers far apart cost below, and over looking up the class tree as an MU comes in.
 - **Measured,** in the cloud container (`cargo bench --bench tables`, `cargo bench -p crabsim-code --bench tables`), nanoseconds a lookup, best of 5, visiting rows all over the table:

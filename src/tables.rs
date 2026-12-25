@@ -27,7 +27,7 @@ use crate::flows::{MoveableUnit, MuKindId};
 use crate::rules::MuFacts;
 use crate::time::SimTime;
 use crate::types::Type;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
@@ -356,9 +356,9 @@ impl Shape {
         self.by_class.get(self.classes.at_mu_kind(kind)).copied().and_then(somewhere)
     }
 
-    /// The columns whose cells are tables themselves.
+    /// The columns whose cells are tables themselves, lists included.
     fn inner(&self) -> impl Iterator<Item = u32> + '_ {
-        self.columns.iter().zip(0u32..).filter(|(column, _)| column.ty == Type::Table).map(|(_, at)| at)
+        self.columns.iter().zip(0u32..).filter(|(column, _)| matches!(column.ty, Type::Table | Type::List(_))).map(|(_, at)| at)
     }
 
     /// What is wrong with this value in this column, if it doesn't fit its type. An empty cell fits
@@ -514,6 +514,11 @@ impl Contents {
     pub fn column(&self, column: u32) -> &[f64] {
         let from = column as usize * self.room as usize + self.first as usize;
         &self.cells[from..from + self.rows as usize]
+    }
+
+    /// The tables in its cells, by their ids as cells hold them.
+    fn inner_tables(&self) -> impl Iterator<Item = f64> + '_ {
+        self.shape.inner().flat_map(|column| self.column(column)).copied().filter(|inner| !inner.is_nan())
     }
 
     /// A whole row, `EMPTY` where a cell is.
@@ -854,7 +859,7 @@ impl TableDescription {
         TableDescription { name: name.into(), rows: Arc::new(rows), class_rows: None, reset_to_default: true, row_limit: ROW_LIMIT }
     }
 
-    /// Its cells hold only tables added before it, so none is ever within itself.
+    /// That its cells hold only tables added before it, so that it isn't within itself as it is added.
     pub(crate) fn check_inner(&self, id: TableId) {
         for rows in std::iter::once(&self.rows).chain(&self.class_rows) {
             for column in rows.shape.inner() {
@@ -873,6 +878,37 @@ pub(crate) struct ModelTables {
     pub(crate) objects: Vec<Option<u32>>,
     pub(crate) lookups: Vec<Lookup>,
     pub(crate) classes: Arc<ClassTree>,
+}
+
+impl ModelTables {
+    /// That the tables in this one's cells, at any depth, are in the model and it isn't one of them.
+    pub(crate) fn check_within(&self, id: TableId) {
+        let rows = |table: TableId| {
+            let table = &self.tables[table as usize];
+            [Some(table.rows.clone()), table.class_rows.clone()].into_iter().flatten()
+        };
+        for inner in rows(id).flat_map(|rows| rows.inner_tables().collect::<Vec<_>>()) {
+            assert!(inner < self.tables.len() as f64, "table \"{}\" holds table {inner} in a cell, which isn't in the model", self.tables[id as usize].name);
+        }
+        let itself = holds(rows(id).flat_map(|rows| rows.inner_tables().collect::<Vec<_>>()), id, rows);
+        assert!(!itself, "table \"{}\" lies within itself", self.tables[id as usize].name);
+    }
+}
+
+/// Whether `sought` is one of the tables `from`, or lies in the cells of one, at any depth. `rows`
+/// gives all rows a table has.
+fn holds<R: Iterator<Item = Arc<Contents>>>(from: impl Iterator<Item = f64>, sought: TableId, rows: impl Fn(TableId) -> R) -> bool {
+    let mut left: Vec<TableId> = from.map(|table| table as TableId).collect();
+    let mut seen: HashSet<TableId> = HashSet::new();
+    while let Some(table) = left.pop() {
+        if table == sought {
+            return true;
+        }
+        if seen.insert(table) {
+            left.extend(rows(table).flat_map(|rows| rows.inner_tables().collect::<Vec<_>>()).map(|table| table as TableId));
+        }
+    }
+    false
 }
 
 /// One table in a run.
@@ -1109,9 +1145,18 @@ impl Tables {
             if by_code && matches!(ty, Type::Table | Type::List(_) | Type::Function) {
                 return refused(format!("column \"{label}\" holds {ty}s, which code can't set"));
             }
-            // Only one made before it, so that none is ever within itself.
-            if matches!(ty, Type::Table | Type::List(_)) && value >= f64::from(table) {
-                return refused(format!("column \"{label}\" can't hold table {value}"));
+            if matches!(ty, Type::Table | Type::List(_)) {
+                if value < 0.0 || value.fract() != 0.0 || value >= self.tables.len() as f64 {
+                    return refused(format!("column \"{label}\" can't hold table {value}, which the model doesn't have"));
+                }
+                // By hand alone, so what this costs never falls to an event.
+                let rows = |table: TableId| {
+                    let at = &self.tables[table as usize];
+                    [at.now.clone(), at.configured.clone(), self.class_rows(table)].into_iter()
+                };
+                if holds(std::iter::once(value), table, rows) {
+                    return refused(format!("column \"{label}\" can't hold table {value}: the table would lie within itself"));
+                }
             }
         }
         if let Some(why) = shape.unfit(column, value, texts, self.objects) {

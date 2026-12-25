@@ -559,8 +559,10 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
         .collect();
 
     let from_sources = graph.downstream_of(&sources, None);
-    let unreachable = (0..count).filter(|&i| !graph.is(i, "Source") && from_sources[i].is_none()).collect();
-    let dead_ends = (0..count).filter(|&i| !graph.is(i, "Drain") && graph.successors[i].is_empty()).collect();
+    // No MU comes to a table (ADR 0044).
+    let on_the_way = |i: usize| !graph.is(i, "Table") && !graph.is(i, "List");
+    let unreachable = (0..count).filter(|&i| on_the_way(i) && !graph.is(i, "Source") && from_sources[i].is_none()).collect();
+    let dead_ends = (0..count).filter(|&i| on_the_way(i) && !graph.is(i, "Drain") && graph.successors[i].is_empty()).collect();
 
     let (classes, more_classes) = class_counts(model, &graph);
     let resolved: Vec<Option<crabsim_model::Resolved>> = (0..model.instances.len()).map(|index| model.resolve(index)).collect();

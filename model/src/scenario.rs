@@ -584,6 +584,8 @@ impl Model {
                 let at = format!("{at}/classes/{place}");
                 if self.is_mu_class(name) {
                     wrong.push((at, format!("`{name}` is an MU class, and a scenario changes only objects' values")));
+                } else if self.is_table_class(name) {
+                    wrong.push((at, format!("`{name}` is a class of tables, which a scenario can't change")));
                 } else if is_class(name) {
                     members.extend(self.instances_of(name).into_iter().map(|id| id as usize));
                 } else {
@@ -670,6 +672,9 @@ impl Model {
             } else if let (Changeable::Of(Attribute::ProcessTime), NewValue::Relative(_), Some(code)) = (attribute, &change.value, &resolved.attributes.process_time_code) {
                 let at = place.map_or_else(String::new, |place| format!("/objects/{place}"));
                 wrong.push((at, format!("`{name}`'s process time comes from the code function `{}`, which a value in percent can't change: write a time", code.function)));
+            } else if let (Changeable::Of(Attribute::ProcessTime), NewValue::Relative(_), Some(cell)) = (attribute, &change.value, cell_of(&resolved.attributes)) {
+                let at = place.map_or_else(String::new, |place| format!("/objects/{place}"));
+                wrong.push((at, format!("`{name}`'s process time comes from the table's cell `{cell}`, which a value in percent can't change: write a time")));
             } else {
                 change_attribute(&mut self.instances[index].attributes, &resolved.attributes, change);
                 changed.push(index);
@@ -795,10 +800,15 @@ fn change_attribute(own: &mut Attributes, has: &Attributes, change: &ChangedValu
     }
 }
 
+/// The first cell of a table a process time by lines reads its time from, if one does.
+fn cell_of(has: &Attributes) -> Option<String> {
+    has.process_time_rules.iter().flatten().find_map(|line| TimeLine::parse(line).ok()?.cell().map(|cell| cell.text()))
+}
+
 /// A line of a process time by rules with its time changed, one that gives `default` as it is.
 fn scaled_line(text: &str, by: f64) -> String {
     let Ok(mut line) = TimeLine::parse(text) else { return text.to_string() };
-    if let Some((time, written)) = &mut line.then {
+    if let crate::rules::LineTime::Fixed(time, written) = &mut line.then {
         *time = scaled_time(*time, by);
         *written = format!("{}s", crate::expect::plain(time.as_secs_f64()));
     }

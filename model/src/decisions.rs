@@ -7,7 +7,7 @@ use crate::{DistributionStrategy, Model};
 use crabsim::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Readout, Refused};
 use crabsim::rules::{RuleScope, StateName};
 use crabsim::hooks::{Observed, Value};
-use crabsim::{NO_DESTINATION, SimTime};
+use crabsim::{Type, NO_DESTINATION, SimTime};
 
 /// One decision in words.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,12 +63,18 @@ pub struct DecisionNames {
     /// The MU kinds each MU class stands for, sorted, in the order of `Model::mu_classes`: how a
     /// rule's `mu.load.<class>` reads.
     classes_by_kinds: Vec<(Vec<crabsim::MuKindId>, String)>,
+    /// Each table's name and columns, a heading and a type each, by its id (ADR 0044).
+    tables: Vec<(String, Vec<(String, Type)>)>,
+    /// The classes a cell may name, by their ids in a run.
+    classes: Vec<String>,
 }
 
 impl Model {
     /// The names its decisions are worded with, as the run built from it knows them by id.
     pub fn decision_names(&self) -> DecisionNames {
-        let ids = crate::build::ids(self);
+        let (description, ids) = crate::build::build_with_ids(self);
+        let columns = |table: &crabsim::TableDescription| table.rows.shape().columns().iter().map(|column| (column.label.clone(), column.ty.clone())).collect();
+        let tables = description.tables().iter().map(|table| (table.name.clone(), columns(table))).collect();
         let canonical = |text: &String, read: &dyn Fn(&str) -> Option<String>| read(text).unwrap_or_else(|| text.clone());
         let (mut rules, mut times) = (Vec::new(), Vec::new());
         for index in 0..self.instances.len() {
@@ -100,6 +106,8 @@ impl Model {
                     Some((kinds, class.to_string()))
                 })
                 .collect(),
+            tables,
+            classes: ids.classes,
         }
     }
 }
@@ -227,14 +235,32 @@ impl DecisionNames {
             Readout::ObjectAttribute { object, attribute, value } => {
                 format!("{}.{} = {}", self.object(*object), self.attribute(*attribute), value.map_or_else(none, |value| self.attribute_value(*attribute, value)))
             }
-            // By their places, counted from 1 as in `Cycle times[#2, #5]`.
-            Readout::Cell { table, column, row, value } => format!("table #{}[#{}, #{}] = {value}", table + 1, column + 1, row + 1),
+            Readout::Cell { table, column, row, value } => self.cell(*table, *column, *row, *value),
             Readout::Load { kinds, count } => match (kinds.as_slice(), self.class_of_kinds(kinds)) {
                 ([], _) => format!("mu.load = {count}"),
                 (_, Some(class)) => format!("mu.load.{class} = {count}"),
                 ([kind], None) => format!("mu.load.{} = {count}", self.class(*kind)),
                 (several, None) => format!("mu.load of {} = {count}", several.iter().map(|&kind| self.class(kind)).collect::<Vec<_>>().join(", ")),
             },
+        }
+    }
+
+    /// A table's cell and what it held: its column by its heading, its row by its place, which is
+    /// where it stood then, `Cycle times[Weld 1, #2] = 0:00:45`.
+    fn cell(&self, table: crabsim::TableId, column: u32, row: u32, value: f64) -> String {
+        let named = self.tables.get(table as usize);
+        let name = named.map_or_else(|| format!("table #{}", table + 1), |(name, _)| name.clone());
+        let its = named.and_then(|(_, columns)| columns.get(column as usize));
+        let value = match its {
+            Some((_, Type::Class(_))) => self.classes.get(value as usize).filter(|_| value >= 0.0).cloned().unwrap_or_else(|| value.to_string()),
+            Some((_, kind)) => self.attributes.word_of(kind, value),
+            None => value.to_string(),
+        };
+        match its {
+            // A list has one column, without a heading.
+            Some((heading, _)) if heading.is_empty() => format!("{name}[#{}] = {value}", row + 1),
+            Some((heading, _)) => format!("{name}[{heading}, #{}] = {value}", row + 1),
+            None => format!("{name}[#{}, #{}] = {value}", column + 1, row + 1),
         }
     }
 

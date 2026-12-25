@@ -44,7 +44,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let user = catalogue.source().is_user() || for_user;
     let agent = (!catalogue.source().is_user()).then(|| catalogue.client_name());
 
-    let applied = apply_to_draft(library, &draft_json, built_on(&start.read, &draft), labelled, user, agent.clone(), (&places, path.to_string())).map_err(undo_made)?;
+    let applied = apply_to_draft(library, &draft_json, (built_on(&start.read, &draft), start.read.library_names_in(&draft)), labelled, user, agent.clone(), (&places, path.to_string())).map_err(undo_made)?;
     let changed = crabsim_model::load_library(&applied.file.to_string()).map_err(|problems| undo_made(OperationError::invalid_model("the draft these changes would make", &problems)))?;
     // What the model must follow: the classes renamed, then those removed by their last names.
     let after: Vec<&str> = changed.classes.iter().map(|class| class.name.as_str()).collect();
@@ -146,8 +146,8 @@ fn last_name(name: &str, renamed: &[(String, String)]) -> String {
 /// their library and the built-in class at the root of their chains, as the model reads them.
 fn built_on(model: &Model, draft: &crabsim_model::Library) -> Vec<LibraryClass> {
     let mut classes = Vec::new();
-    for (name, version) in &draft.libraries {
-        let Some(linked) = model.linked.iter().find(|linked| linked.library.name == *name && linked.library.version == *version) else { continue };
+    for (name, linked) in model.built_on_by(draft) {
+        let version = linked.library.version;
         for class in &linked.library.classes {
             let built_in = model.chain(&format!("{}{PATH_SEPARATOR}{}", linked.name_in_model, class.name)).map(|(_, built_in)| built_in);
             classes.push((format!("{name}{PATH_SEPARATOR}{}", class.name), format!("library `{name}` version {version}"), built_in));

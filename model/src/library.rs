@@ -73,7 +73,7 @@ pub fn load_library(text: &str) -> Result<Library, Vec<Problem>> {
     problems.retain(|problem| !library.classes.iter().any(|class| problem.message == crate::read::refinement_with_parent(&class.name)));
     problems.extend(library.problems(&broken));
     for problem in &mut problems {
-        problem.pointer = crate::in_older_file(&problem.pointer, &broken.older_names);
+        problem.pointer = crate::as_in_file(&problem.pointer, &broken);
     }
     problems.sort_by_key(|problem| crate::order(&problem.pointer));
     if problems.is_empty() { Ok(library) } else { Err(problems) }
@@ -94,7 +94,7 @@ impl Library {
 
     /// Its classes as a model holds them, with the libraries it builds on as the model's
     /// `libraries`, for what checks a model's classes and folders.
-    fn as_model(&self) -> Model {
+    pub(crate) fn as_model(&self) -> Model {
         Model { enums: self.enums.clone(), classes: self.classes.clone(), folders: self.folders.clone(), libraries: self.libraries.clone(), ..Model::default() }
     }
 

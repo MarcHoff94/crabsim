@@ -42,6 +42,7 @@ let mut run = model.build(seed);
 - Each `add_` returns the new object's id. Ids follow the order objects are added, which is also the order Init visits them.
 - `connect(from, to)` adds `to` as the next successor of `from`. Successors are tried in the order they were connected.
 - One description builds any number of runs, each with its own seed.
+- `add_table` adds a table, an object without connections that lines and code read by index (ADR 0044); `set_table` gives it its rows later, once what they name is in the model.
 - It also holds each object's name, position and dimensions, for views. `build` leaves them behind, so they can't change a result.
 - It holds the model's MU kinds (an MU's footprint and booking point) and work plans, and each object's distribution strategy, rules and hooks.
 - `connect` refuses, panicking as it is made, a successor on a Drain, an edge into a Source, a self-loop and an id not in the model. It doesn't validate the rest of a model's connections; model files are checked by `crabsim-model` before they are built.

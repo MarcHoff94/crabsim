@@ -528,6 +528,11 @@ impl Operation for RunResults {
     }
 }
 
+/// That an object asked for is a table, which has no figures (ADR 0044).
+pub(crate) fn a_table(name: &str) -> OperationError {
+    OperationError::invalid_input(format!("`{name}` is a table, which has no figures"))
+}
+
 /// The objects a run's results show, and why: with `objects` or `classes` exactly those, and
 /// otherwise a small model whole, or every Drain, the busiest, the most blocked and the clearly
 /// most failed. An object or class the model doesn't have is `not_found`.
@@ -540,9 +545,11 @@ pub(crate) fn choose_objects(
 ) -> Result<Vec<(String, Why)>, OperationError> {
     let mut chosen: Vec<(String, Why)> = Vec::new();
     let read_back = || crate::libraries::load_ran(connection, id, model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
-    let instances = crate::libraries::load_ran(connection, id, model_text).map_or(0, |model| model.instances.len());
+    // A table has no figures (ADR 0044).
+    let with_figures = |model: &crabsim_model::Model| -> Vec<String> { model.instances.iter().filter(|instance| !model.is_table_class(&instance.class)).map(|instance| instance.name.clone()).collect() };
+    let instances = crate::libraries::load_ran(connection, id, model_text).map_or(0, |model| with_figures(&model).len());
     if objects.is_none() && classes.is_none() && instances <= SMALL_MODEL {
-        chosen.extend(read_back()?.instances.iter().map(|instance| (instance.name.clone(), Why::All)));
+        chosen.extend(with_figures(&read_back()?).into_iter().map(|name| (name, Why::All)));
     } else if objects.is_none() && classes.is_none() {
         chosen.extend(drains(connection, id)?.into_iter().map(|name| (name, Why::Drain)));
         for (statistic, floor, why) in [("working_share", 0.0, Why::Busiest), ("blocked_share", BLOCKED_FLOOR, Why::MostBlocked)] {
@@ -559,14 +566,20 @@ pub(crate) fn choose_objects(
     } else {
         let model = read_back()?;
         for name in objects.into_iter().flatten() {
-            if !model.instances.iter().any(|instance| &instance.name == name) {
+            let Some(instance) = model.instances.iter().find(|instance| &instance.name == name) else {
                 return Err(OperationError::not_found(format!("the model `{id}` ran has no instance called `{name}`")));
+            };
+            if model.is_table_class(&instance.class) {
+                return Err(a_table(name));
             }
             chosen.push((name.clone(), Why::Chosen));
         }
         for class in classes.into_iter().flatten() {
             if model.class(class).is_none() && !crabsim_model::BUILT_IN_CLASSES.contains(&class.as_str()) {
                 return Err(OperationError::not_found(format!("the model `{id}` ran has no class called `{class}`")));
+            }
+            if model.is_table_class(class) {
+                return Err(OperationError::invalid_input(format!("`{class}` is a class of tables, which have no figures")));
             }
             for instance in &model.instances {
                 let Some((chain, built_in)) = model.chain(&instance.class) else { continue };

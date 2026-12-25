@@ -185,6 +185,7 @@ impl<'a> Analysis<'a> {
                 predecessors[to].push(from);
             }
         }
+        let facts = crate::lookup::Facts::new(model);
         // A work plan's step can give a Station its own time for an MU (ADR 0026).
         let mut step_times: Vec<Vec<SimTime>> = vec![Vec::new(); count];
         for source in 0..count {
@@ -234,13 +235,22 @@ impl<'a> Analysis<'a> {
                         let own = has.process_time.unwrap_or(SimTime::ZERO);
                         let capacity = has.capacity.map_or(1, crabsim::Capacity::limit);
                         // Its time by MU can give any of its lines' times (ADR 0030).
-                        let lines = has.process_time_rules.iter().flatten().filter_map(|text| crate::rules::TimeLine::parse(text).ok()?.time());
-                        let times = || step_times[i].iter().copied().chain([own]).chain(lines.clone());
-                        let shortest = times().min().expect("one at least");
-                        let longest = times().max().expect("one at least");
+                        let lines: Vec<_> = has.process_time_rules.iter().flatten().filter_map(|text| crate::rules::TimeLine::parse(text).ok()).collect();
+                        // And of a line reading a table, any it may find.
+                        let cells: Vec<Option<Vec<SimTime>>> = lines.iter().filter_map(|line| line.cell()).map(|lookup| facts.times(lookup, i)).collect();
+                        // One that always holds leaves its own time to the MUs it starts with.
+                        let never_its_own = has.starting_mus.unwrap_or(0) == 0
+                            && lines.iter().any(|line| line.when.is_empty())
+                            && lines.iter().all(|line| line.then != crate::rules::LineTime::Own);
+                        let own = (!never_its_own).then_some(own);
+                        let times = || step_times[i].iter().copied().chain(own).chain(lines.iter().filter_map(|line| line.time())).chain(cells.iter().flatten().flatten().copied());
+                        // A list or table without a time gives none: the run ends there.
+                        let shortest = times().min().unwrap_or(SimTime::ZERO);
+                        let longest = times().max().unwrap_or(SimTime::ZERO);
                         object.holds = Some(capacity);
-                        // Code can answer any time (ADR 0044), so nothing bounds it but a plan's own.
-                        let by_code = has.process_time_code.is_some();
+                        // Code can answer any time (ADR 0044), or write it into the table, so nothing
+                        // bounds it but a plan's own.
+                        let by_code = has.process_time_code.is_some() || cells.contains(&None);
                         let shortest = if by_code { SimTime::ZERO } else { shortest };
                         object.least = shortest.as_secs_f64();
                         object.work_most = (!by_code).then_some(longest);

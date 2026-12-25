@@ -177,6 +177,9 @@ pub(crate) fn observable(observes: &Observes, name: &str) -> Result<Observable, 
                 return Err(format!("`{}` can't change during a run yet, so it can't be observed: {article} {built_in} observes {}", attribute.name(), object_attributes(built_in).join(", ")));
             }
             if let Some((_, kind)) = own.iter().find(|(declared, _)| declared == name) {
+                if matches!(kind, Type::Table | Type::List(_)) {
+                    return Err(format!("`{name}` is {}, whose cells change, and no observer is called for one yet", crate::types::with_article(kind)));
+                }
                 return Ok(Observable::Own { name: name.to_string(), kind: kind.clone() });
             }
             let mut known = object_attributes(built_in);

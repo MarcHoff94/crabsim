@@ -721,9 +721,9 @@ struct Draft {
     /// The classes of the libraries the model uses, by their paths in it, with their library's
     /// name and version: read-only here (ADR 0040).
     library_classes: Vec<LibraryClass>,
-    /// The attributes holding objects those classes declare, whose values a renamed instance is
-    /// carried into (ADR 0044).
-    library_objects: Vec<String>,
+    /// What those classes declare that a renamed instance or class is carried into: attributes
+    /// holding objects, and tables (ADR 0044).
+    library_names: crabsim_model::LibraryNames,
     /// The lines a rename couldn't be carried into (ADR 0041).
     not_renamed: Vec<crabsim_model::NotRenamed>,
     /// The classes renamed, in the order they were, each from its name to its new one.
@@ -1453,7 +1453,7 @@ impl Draft {
             Change::RenameInstance { name, to } => {
                 self.instance(&name)?;
                 self.new_instance_name(&to)?;
-                let missed = crabsim_model::rename_instance_in_file(&mut self.model, &name, &to, &self.library_objects);
+                let missed = crabsim_model::rename_in_file_with(&mut self.model, crabsim_model::Renamed::Instance, &name, &to, &self.library_names);
                 self.not_renamed.extend(missed);
             }
             Change::MoveInstance { name, position } => {
@@ -1543,7 +1543,7 @@ impl Draft {
                 self.class(&name)?;
                 self.new_class_name(&to)?;
                 self.renamed.push((name.clone(), to.clone()));
-                let missed = crabsim_model::rename_in_file(&mut self.model, crabsim_model::Renamed::Class, &name, &to);
+                let missed = crabsim_model::rename_in_file_with(&mut self.model, crabsim_model::Renamed::Class, &name, &to, &self.library_names);
                 self.not_renamed.extend(missed);
             }
             Change::SetParent { name, parent } => {
@@ -2288,7 +2288,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
     let kept = changes.clone();
     let with_problems = !start.problems.is_empty();
-    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), library_objects: start.read.library_object_attributes(), changes: &kept[..count], labels: &labels[..count] };
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), library_names: start.read.library_names(), changes: &kept[..count], labels: &labels[..count] };
     let blamed = |mut error: OperationError| {
         if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems, |text| match crabsim_model::load_with_libraries(text, &places) {
@@ -2489,7 +2489,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), library_objects: start.read.library_object_attributes(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
+    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), library_names: start.read.library_names(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2593,10 +2593,10 @@ pub(crate) struct AppliedToDraft {
 
 /// What `changes` make of `file`, the `library.json` of the model's draft of `library`, all or
 /// nothing: its classes, folders and enums change as a model's own do, and the classes of the libraries
-/// it builds on, `library_classes` by their paths in it, stay as they are. A library sets no
+/// it builds on, `library_classes` by their paths in it with what renaming has to know of them, stay as they are. A library sets no
 /// values on a built-in class and copies only its own classes. A refusal names every change that
 /// can't apply. Nothing is saved.
-pub(crate) fn apply_to_draft(library: &str, file: &Value, library_classes: Vec<LibraryClass>, changes: Vec<(String, Change)>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<AppliedToDraft, OperationError> {
+pub(crate) fn apply_to_draft(library: &str, file: &Value, (library_classes, library_names): (Vec<LibraryClass>, crabsim_model::LibraryNames), changes: Vec<(String, Change)>, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Result<AppliedToDraft, OperationError> {
     let own = json!({ "classes": file.get("classes").cloned().unwrap_or_else(|| json!([])), "folders": file.get("folders").cloned().unwrap_or_else(|| json!([])), "enums": file.get("enums").cloned().unwrap_or_else(|| json!({})), "instances": [], "connections": [] });
     let mut draft = Draft {
         model: own,
@@ -2608,7 +2608,7 @@ pub(crate) fn apply_to_draft(library: &str, file: &Value, library_classes: Vec<L
         path,
         places: places.clone(),
         library_classes,
-        library_objects: Vec::new(),
+        library_names,
         not_renamed: Vec::new(),
         renamed: Vec::new(),
         in_library: Some(library.to_string()),
@@ -2664,7 +2664,8 @@ pub(crate) fn carry_into_model(start: &Start, library: &str, renamed: &[(String,
         .collect();
     let mut draft = draft_of(start, user, agent, (places, path));
     for (from, to) in renamed {
-        let missed = crabsim_model::rename_in_file(&mut draft.model, crabsim_model::Renamed::Class, &in_model(from), &in_model(to));
+        let missed = crabsim_model::rename_in_file_with(&mut draft.model, crabsim_model::Renamed::Class, &in_model(from), &in_model(to), &draft.library_names);
+        draft.library_names.rename_class(&in_model(from), &in_model(to));
         draft.not_renamed.extend(missed);
     }
     for name in removed {
@@ -2702,7 +2703,7 @@ struct Replay<'a> {
     places: &'a LibraryPlaces,
     path: &'a str,
     library_classes: Vec<LibraryClass>,
-    library_objects: Vec<String>,
+    library_names: crabsim_model::LibraryNames,
     changes: &'a [Change],
     /// How a refusal names each change, as `changes/2 (connect)`.
     labels: &'a [String],
@@ -2715,7 +2716,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_objects: self.library_objects.clone(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
+        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_names: self.library_names.clone(), not_renamed: Vec::new(), renamed: Vec::new(), in_library: None };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();
@@ -3206,6 +3207,7 @@ fn short_type(kind: &crabsim_model::ValueType) -> String {
 pub(crate) fn way_name(way: crabsim_model::Way) -> &'static str {
     match way {
         crabsim_model::Way::Lines => "lines",
+        crabsim_model::Way::Table => "table",
         crabsim_model::Way::Function => "function",
         crabsim_model::Way::Strategy => "strategy",
     }

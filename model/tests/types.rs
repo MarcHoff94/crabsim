@@ -81,7 +81,10 @@ fn a_value_of_a_wrong_type_is_found_for_every_attribute_and_the_reader_refuses_i
                 let at = format!("/classes/0/attributes/{}", attribute.name());
                 if refused.is_empty() {
                     right += 1;
-                    let said = problems.iter().find(|problem| problem.message.contains(" is not a") && problem.message.contains(": write "));
+                    // A table's cells are held against its columns, which the value doesn't say
+                    // (`Model::wrong_cells`).
+                    let cells = |problem: &Problem| attribute == Attribute::Rows && problem.pointer.len() > at.len();
+                    let said = problems.iter().find(|problem| problem.message.contains(" is not a") && problem.message.contains(": write ") && !cells(problem));
                     assert_eq!(said, None, "{built_in}.{} given {value} is of its type", attribute.name());
                 } else {
                     wrong += 1;
@@ -275,7 +278,7 @@ fn a_type_the_model_does_not_have_is_a_problem() {
     };
     let at = "/classes/0/attributes/mu_attributes/size/type";
     assert_found(&of_type(json!("Color")), at, "there is no type `Color`: did you mean `Colour`?");
-    assert_found(&of_type(json!("Table")), at, "an attribute of your own can't be a Table yet");
+    assert_found(&of_type(json!("Table")), at, "an MU's attribute can't be a Table: ");
     assert_found(&of_type(json!("Function")), at, "an attribute of your own can't be a Function yet");
     assert_found(&of_type(json!("Side")), at, "an attribute of your own can't be a Side yet");
     assert_found(&of_type(json!("Object<Statoin>")), at, "there is no class `Statoin`: did you mean `Station`?");
@@ -555,6 +558,6 @@ fn a_word_is_renamed_in_the_rules_a_distribution_falls_back_on() {
 fn a_value_that_may_be_given_in_several_ways_says_how_its_one_type_is_written() {
     let wrong = |attribute: Attribute, value: Value| Model::default().wrong_types(attribute, "Station", &value).remove(0).message;
     assert!(wrong(Attribute::ProcessTime, json!("soon")).starts_with("\"soon\" is not a Time: write it as text, such as \"300s\""));
-    assert!(wrong(Attribute::ProcessTime, json!(20)).ends_with(", or {rules, code, default}"));
+    assert!(wrong(Attribute::ProcessTime, json!(20)).ends_with(", or {rules, table, code, default}"));
     assert_eq!(wrong(Attribute::Distribution, json!(3)), "3 should be \"round_robin\" or {weighted, by_destination, rules, code, default, asked_on_entry}");
 }

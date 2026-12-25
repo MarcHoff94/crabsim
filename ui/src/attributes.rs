@@ -395,7 +395,8 @@ impl GivenBy {
         let more = ways.iter().filter_map(|way| match way {
             Way::Lines => Some(GivenBy::Lines),
             Way::Function => Some(GivenBy::Function),
-            Way::Strategy => None,
+            // From a table is shown as the when/then line it is.
+            Way::Strategy | Way::Table => None,
         });
         std::iter::once(first).chain(more).collect()
     }

@@ -146,7 +146,7 @@ Which attributes an instance has depends on its built-in class at the root of it
 | Attribute | On | Built-in default | Rule |
 |---|---|---|---|
 | `interval` | Source | 0, so every Source is valid when placed | A time, 0 or more |
-| `process_time` | Station | 0, a dummy Station | A time, 0 or more, or a time by MU, `{"rules": [...], "default": time}`, see "Process time by MU" below (ADR 0030), or `{"code": {...}, "default": time}`, see "User code" (ADR 0044). Inherited as a whole |
+| `process_time` | Station | 0, a dummy Station | A time, 0 or more, or a time by MU, `{"rules": [...], "default": time}`, see "Process time by MU" below (ADR 0030), `{"table": "Cycle times[this, mu.class]", "default": time}`, a table's cell, see "Tables and lists" (ADR 0044), or `{"code": {...}, "default": time}`, see "User code" (ADR 0044). Inherited as a whole |
 | `failures` | any | none: never fails | See below |
 | `starting_mus` | Station, Buffer | 0 | At most its capacity, and for a Buffer at most 1,000,000: they count as entered at Init, in their order. A Station's full starting batch begins work at Init, and a part of one waits |
 | `capacity` | Station, Buffer | 1 for a Station, `"unlimited"` for a Buffer | A Station's is a whole number from 1 to 10,000: one machine working on that many MUs at once. A Buffer's is a whole number from 1, or `"unlimited"` (ADR 0019). `-1` is read as unlimited and saved as `"unlimited"`, so a Station refuses it |
@@ -225,7 +225,7 @@ Which attributes an instance has depends on its built-in class at the root of it
 
 ## Types
 
-Every value has a type (ADR 0044, spec issue 403; `model/src/types.rs`): what a file has to write there. `Attribute::value_type` gives each built-in attribute's, in one place, with the ways it may be given: a `process_time` is a `Time`, fixed, by lines or by a function, and a `distribution` gives an `Object`, by a strategy, by lines or by a function. An attribute that holds several values has a type for each: a work plan is a `List` of steps, each with an `Object` (a class standing for any of its objects) and a `Time`. A Buffer's `capacity` is an `Int` that may also be `"unlimited"`.
+Every value has a type (ADR 0044, spec issue 403; `model/src/types.rs`): what a file has to write there. `Attribute::value_type` gives each built-in attribute's, in one place, with the ways it may be given: a `process_time` is a `Time`, fixed, by lines, from a table or by a function, and a `distribution` gives an `Object`, by a strategy, by lines or by a function. An attribute that holds several values has a type for each: a work plan is a `List` of steps, each with an `Object` (a class standing for any of its objects) and a `Time`. A Buffer's `capacity` is an `Int` that may also be `"unlimited"`.
 
 | Type | Written | Read too |
 |---|---|---|
@@ -268,13 +268,61 @@ A class of any kind declares attributes of the user's own in `own_attributes`, e
 "instances": [{ "name": "Press 1", "class": "Old press", "attributes": { "spare": "Press 2" } }]
 ```
 
-- **`type`** is `Int`, `Float`, `Bool`, `String`, `Time`, `Length`, `Speed`, `Share`, `Angle`, `Object`, `Object<class>` or one of the user's enums. `Class`, `Function`, `List`, `Table` and crabsim's own enums aren't possible yet, and a problem that says so.
+- **`type`** is `Int`, `Float`, `Bool`, `String`, `Time`, `Length`, `Speed`, `Share`, `Angle`, `Object`, `Object<class>` or one of the user's enums, or on objects `Table` or a `List<…>`, see "Tables and lists". `Class`, `Function` and crabsim's own enums aren't possible yet, and a problem that says so.
 - **`default`** is where it starts. Left out, that is 0, false, no text, no object or an enum's first word. An object's own attribute may name an instance there in a model, never in a library, which has none.
 - **They add up along the classes.** A class has its parents' and its own. A class or an instance gives another value by the attribute's name among its `attributes`, as for a built-in one, the nearest holding. A class that declares one gives its value as the `default`, so writing both is a problem. An instance declares none.
 - **Names** are letters, digits and `_`, read in any case. One name has one type in the whole model, on objects and MUs alike. It can't be the name of a built-in attribute, a figure or a state, nor `load`, `class`, `step`, `orientation` or `lead_time_s`, which lines read as crabsim's own. An MU class is only kept from the built-in attributes MUs have.
 - **Read** by lines as `this.<attribute>` and `<instance>.<attribute>`, an MU's as `mu.<attribute>` (see "Rules"), by expectations as `<instance>.<attribute> now <comparison> <value>`, `every` or `mean` before a class, by observers (`on_change`), and by code, which also sets them. A Source gives its MUs a value in `mu_values`. Reset puts them back to what the file says.
 - **Older files** call it `mu_attributes`, on MU classes only. That is read in every version and saved as `own_attributes`; having both is a problem.
 - **A scenario** can't change one yet.
+
+## Tables and lists
+
+`Table` and `List` are built-in classes (ADR 0044, spec issue 403, PR T10): an instance holds data that lines and code read. It has a name, a position, `dimensions` for its icon and a `description`, no connections, MUs, failures, hooks or figures, and its classes derive as any other. `BUILT_IN_OBJECT_CLASSES` are the classes MUs go through, `BUILT_IN_TABLE_CLASSES` these two, `BUILT_IN_CLASSES` all with `MU`.
+
+```json
+{ "name": "Cycle times", "class": "Table", "attributes": {
+  "columns": [
+    { "name": "Part", "type": "Class<MU>" },
+    { "object": "Weld 1", "type": "Time" },
+    { "class": "Frame", "type": "Colour" },
+    { "name": "Steps", "type": "Table", "columns": [{ "name": "At", "type": "Object" }, { "name": "For", "type": "Time" }], "row_index": "none" }
+  ],
+  "row_index": "Part",
+  "rows": [
+    ["Frame", "00:00:45", "red", [["Weld 1", "00:00:10"]]],
+    ["Door", "00:00:30", null, null]
+  ],
+  "reset_to_default": false,
+  "row_limit": 500
+} },
+{ "name": "Pauses", "class": "List", "attributes": { "value_type": "Time", "rows": ["00:00:30", "00:00:45"] } }
+```
+
+- **`columns`**, each headed by one of `name`, a text of its own, `object`, an instance, and `class`, a class or MU class, with the `type` of every cell in it: what an own attribute can be, `Class`, `Class<class>`, `List<type>`, or `Table`, which then has the `columns` and `row_index` of the table in each cell, to any depth. No two are headed by the same text. A name can't be `this`, `mu.class` or `none`, start with `#`, or hold `,`, `[` or `]`, since a lookup has to read back; nor can a table's own name end with `]`. A class's columns name no instance in a library, which has none.
+- **`row_index`** is the heading of the column whose entries find a row, each entry there once: the first when left out, `none` for a table whose rows are only counted.
+- **`rows`** are lists with a cell for each column in order, `null` for an empty one. A cell is written as an own attribute's value is, a class by its name, a table in a cell as its rows. Saved with a row on a line. A List has a `value_type`, `Float` when left out, and its values as `rows`.
+- **Rows in a CSV file:** `"rows": {"file": "times.csv"}`, a `.csv` in the models folder. Its first line has the table's headings, all of them, in any order; a List's file has none. The cells are parted by commas, semicolons or tabs, whichever that line has most, and with semicolons a number may have a decimal comma, as a German Excel writes. It is read when the model is loaded with its folder (`load_with_libraries`) and never written; what is wrong in it is a problem at `rows` naming the line. A column of tables or lists can't be read from one, nor can a library's class have one. Renaming an instance or class doesn't reach into it, so its old name is a problem then. `Model::table_files` lists them: with the model file, they are what a run depends on.
+- **`reset_to_default`**, true when left out, says whether Reset takes back what code changed. **`row_limit`**, 100,000 when left out, ends a run whose code adds more rows. Runs outside the window write nothing back.
+- **Inherited** each on its own, `columns` and `rows` as a whole.
+- **An own attribute** may hold one: `{"type": "Table", "columns": […], "row_index": …, "reset_to_default": …, "row_limit": …, "default": [rows]}`, or `{"type": "List<Time>", "default": ["30s"]}`. A class or an instance gives other rows by the attribute's name. Not on an MU class, and never from a CSV file.
+
+**A lookup** reads a cell, column first: `Cycle times[this, mu.class]`, and of a list `Pauses[#2]`. In front of the brackets stands the table's name, or `this.<attribute>` or `<instance>.<attribute>` for one in an own attribute. Between them:
+
+| Entry | Finds a column | Finds a row |
+|---|---|---|
+| a text | headed so | with that entry in the row index |
+| `this` | headed by the object whose line it is | with that object |
+| `mu.class` | headed by the MU's class, or the nearest above it that has one | the same |
+| `mu.<attribute>`, `this.<attribute>`, `<instance>.<attribute>` | headed by its value, an Object, a String or an enum's word | with its value |
+| `#2` | the second | the second |
+
+A cell with a table or list in it is read on: `Cycle times[Steps, mu.class][For, #1]`. A class given by name also finds the row of the nearest class above it. Anything of another type than the row index is a problem.
+
+- **Where one may stand:** as a line's time, `when class = Frame then Cycle times[this, mu.class]`; on either side of a condition's comparison, `when Cycle times[Weld 1, mu.class] > 40s then to Weld 2`; and as the whole process time, `{"table": …, "default": …}`. That is the line `otherwise <lookup>` alone, which is also what the model holds and what a file with that one line is saved as.
+- **A cell that isn't there** or is empty is a problem before the run when the model alone shows it: which MU classes come to a Station is followed from the Sources through the connections and the lines before this one. Where only the run can tell, because of an attribute's value, a branch that may never send such an MU, or code that may still write the cell, `Model::warnings` says so and the run ends there, naming table, column and row (`RunError::MissingCell`).
+- **Bounds** take every time a lookup may find, and none where code can write it. A scenario's fixed process time stands in for a table's, and one in percent is a problem, as with code.
+- **Left out** of what is about MUs: statistics, the results store, the CLI's report and expectations' subjects, `every` and `mean` among them; connections, destinations and warnings about objects no MU reaches; scenarios' rows; and floor, so nothing overlaps a table or stands in its way in a hall. They stay in what is about the model: its instances and classes, `describe_model`'s counts, the class tree and exports.
 
 ## User code
 
@@ -414,6 +462,7 @@ A Station's `process_time` can be when/then lines (ADR 0030, spec issue 162, PR 
 ```
 
 - **The lines** are read in order as an MU enters the Station; the first that holds gives its time, as everywhere one is entered (`30s` and `2min` kept as written, `30` saved as `30s`, `1:30` as `00:01:30`), or `default`. With none holding, the Station's own time.
+- **A line's time may be a table's cell,** `when class = Frame then Cycle times[this, mu.class]`, see "Tables and lists".
 - **`default`** is required: the Station's own time, as a plain `process_time` is. It is what an intervention changes, Keep changes saves, a weighted strategy and the Paths view weigh, and what `get_attributes` and the bounds call its own. The whole value is inherited as one: a plain time set below a class's lines cuts them off.
 - **Conditions** are a distribution rule's, without `destination`: `class`, `step`, `time of day`, another object's `state now`, and figures. A line reading another object reads it as the MU is handed over, the giver included, which has already counted the MU out.
 - **A work plan step's own time wins** for an MU on plan at the Station; the lines decide for MUs off plan, without a plan, or on a step without a time. A Station with capacity decides each MU's time as it enters, even in batch mode, where the Station's own time is otherwise taken as work starts. Starting MUs, which never enter, take the Station's own time.
@@ -476,8 +525,8 @@ A file written by hand may be reformatted the first time crabsim saves it. Savin
 An agent changes a model in small operations, and the model may have problems between them (ADR 0041). Such a file can't be loaded, so three things work on what it holds instead, for the operations and the window (spec issue 353, PR E1):
 
 - **Its form is fixed too** (`fixed_form`): known keys in the order saving writes them at every level, keys crabsim doesn't know after them in the order they were read, connections sorted as saving sorts them, and every value left as written, so a time stays `"90"` and a mistyped value stays to be mended. Of a file crabsim saved, the fixed form is that file, byte for byte. The order of the keys is in one place, `model/src/form.rs`, which reading, saving and this share. `fixed_library_form` does the same for a `library.json`.
-- **A rename is carried through** (`rename_in_file`) every place that names the instance, class or folder, the lines of rules, process times, expectations and waiting requests among them. A line that can't be read is left as it was and given back with its pointer when it seems to hold the name, so whoever renames can mend it by hand.
-- **An enum is renamed the same way** (`rename_enum_in_file`), and so is one word of it (`rename_enum_word_in_file`), in every value and line of an MU attribute of the enum, for the operation `rename_enum` (ADR 0044).
+- **A rename is carried through** (`rename_in_file`) every place that names the instance, class or folder, the lines of rules, process times, expectations and waiting requests and the headings and cells of tables among them. What a library's classes declare, which the file doesn't say, `rename_in_file_with` is told (`Model::library_names`). A line that can't be read is left as it was and given back with its pointer when it seems to hold the name, so whoever renames can mend it by hand.
+- **An enum is renamed the same way** (`rename_enum_in_file`), and so is one word of it (`rename_enum_word_in_file`), in every value, cell and line of the enum, for the operation `rename_enum` (ADR 0044).
 - **It can be drawn** (`Model::sketch`), from what could be read of it: every instance keeps its place in the file's order, one whose class can't be worked out is a plain placeholder with the reason, and every connection whose two ends exist is given. It is for views only and never runs.
 
 The operations this document names are those of ADR 0041. Until they are built (spec issue 353, PR E4), `edit_model` makes the same changes, under its own names.

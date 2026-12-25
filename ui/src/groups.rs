@@ -48,6 +48,7 @@ impl Group {
                 "Buffer" => "Holding",
                 "Conveyor" | "CrossConveyor" => "Moving",
                 crabsim_model::BUILT_IN_MU_CLASS => "Carrying",
+                "Table" | "List" => "Rows",
                 _ => "Process",
             },
             Group::Parts => "Parts",
@@ -89,7 +90,8 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
         "unload" => Group::TakingOff,
         "places" | "load_place" | "unload_place" | "index_time" => Group::Places,
         "process_time" | "capacity" | "start" | "load_time" | "unload_time" | "starting_mus" | "interval" | "limit" | "mu_class" | "mu_values" | "dwelling_time"
-        | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time" => Group::Work,
+        | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time"
+        | "columns" | "value_type" | "row_index" | "rows" | "reset_to_default" | "row_limit" => Group::Work,
         "distribution" | "detour" | "exits" | "work_plan" => Group::Routing,
         "failures" => Group::Failures,
         "path" | "width" | "length" | "dimensions" | "min_radius" | "max_incline" | "booking_point" => Group::Size,

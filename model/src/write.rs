@@ -470,7 +470,10 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     }
     if let Some(process_time) = attributes.process_time {
         let value = match (&attributes.process_time_rules, &attributes.process_time_code) {
-            (Some(lines), _) => json!({ "rules": lines, "default": time(process_time) }),
+            (Some(lines), _) => match attributes.process_time_table() {
+                Some(lookup) => json!({ "table": lookup.text(), "default": time(process_time) }),
+                None => json!({ "rules": lines, "default": time(process_time) }),
+            },
             (None, Some(code)) => json!({ "code": code_call(code), "default": time(process_time) }),
             (None, None) => time(process_time),
         };
@@ -627,6 +630,24 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(hook) = &attributes.on_change {
         fields.insert("on_change".into(), change_hook(hook));
     }
+    if let Some(columns) = &attributes.columns {
+        fields.insert("columns".into(), crate::tables::write_columns(columns));
+    }
+    if let Some(kind) = &attributes.value_type {
+        fields.insert("value_type".into(), json!(kind.to_string()));
+    }
+    if let Some(index) = &attributes.row_index {
+        fields.insert("row_index".into(), json!(index));
+    }
+    if let Some(rows) = &attributes.rows {
+        fields.insert("rows".into(), crate::tables::write_rows(rows));
+    }
+    if let Some(reset) = attributes.reset_to_default {
+        fields.insert("reset_to_default".into(), json!(reset));
+    }
+    if let Some(limit) = attributes.row_limit {
+        fields.insert("row_limit".into(), json!(limit));
+    }
     for (name, value) in &attributes.own_values {
         fields.insert(name.clone(), own_value(value));
     }
@@ -672,6 +693,7 @@ pub(crate) fn own_value(value: &crate::OwnValue) -> Value {
         crate::OwnValue::Bool(value) => json!(value),
         crate::OwnValue::Time(at) => time(*at),
         crate::OwnValue::Text(text) => json!(text),
+        crate::OwnValue::List(values) => crate::tables::write_cells(values),
     }
 }
 
@@ -684,6 +706,20 @@ fn own_attributes(declared: &[crate::OwnAttribute]) -> Value {
             .map(|attribute| {
                 let mut fields = Map::new();
                 fields.insert("type".into(), json!(attribute.kind.to_string()));
+                if let Some(table) = &attribute.table {
+                    if attribute.kind == crate::Type::Table {
+                        fields.insert("columns".into(), crate::tables::write_columns(&table.columns.columns));
+                    }
+                    if let Some(index) = &table.columns.row_index {
+                        fields.insert("row_index".into(), json!(index));
+                    }
+                    if let Some(reset) = table.reset_to_default {
+                        fields.insert("reset_to_default".into(), json!(reset));
+                    }
+                    if let Some(limit) = table.row_limit {
+                        fields.insert("row_limit".into(), json!(limit));
+                    }
+                }
                 if let Some(default) = &attribute.default {
                     fields.insert("default".into(), own_value(default));
                 }

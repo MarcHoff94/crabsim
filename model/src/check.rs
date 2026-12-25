@@ -37,8 +37,10 @@ pub(crate) fn check(model: &Model, broken: &Broken) -> Vec<Problem> {
     if broken.stages.is_none() {
         checker.problems.extend(model.scenario_form_problems());
     }
-    checker.problems.extend(model.rule_problems());
-    checker.problems.extend(model.time_rule_problems());
+    checker.problems.extend(model.table_problems(broken));
+    let facts = crate::lookup::Facts::new(model);
+    checker.problems.extend(model.rule_problems(&facts));
+    checker.problems.extend(model.time_rule_problems(&facts, true));
     checker.problems.extend(model.carrying_problems());
     checker.problems.extend(model.observer_problems());
     checker.problems
@@ -53,6 +55,12 @@ pub(crate) fn check_library_classes(model: &Model, broken: &Broken) -> Vec<Probl
     checker.folders();
     for index in 0..model.classes.len() {
         checker.class(index);
+    }
+    checker.problems.extend(model.table_problems(broken));
+    for (index, class) in model.classes.iter().enumerate().filter(|(_, class)| class.attributes.rows.as_ref().is_some_and(|rows| rows.file().is_some())) {
+        checker.problems.retain(|problem| problem.pointer != format!("/classes/{index}/attributes/rows"));
+        let message = "a library's class can't keep its rows in a file, which isn't published with it: write them in the class".into();
+        checker.problems.push(Problem { pointer: format!("/classes/{index}/attributes/rows"), name: Some(class.name.clone()), message });
     }
     checker.problems
 }
@@ -690,7 +698,10 @@ impl<'m> Checker<'m> {
             // A class of a library this one builds on: checked where a model uses both.
             return None;
         }
-        Some(if model.is_mu_class(name) {
+        let table = model.is_table_class(name) || model.instances.iter().any(|instance| instance.name == name && model.is_table_class(&instance.class));
+        Some(if table {
+            format!("`{name}` is a table, not a place MUs go to: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
+        } else if model.is_mu_class(name) {
             format!("`{name}` is an MU class, not a place: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
         } else {
             let known = model.instances.iter().map(|instance| instance.name.as_str()).chain(model.classes.iter().map(|class| class.name.as_str()));
@@ -782,6 +793,11 @@ impl<'m> Checker<'m> {
                     self.problem(owner, "/to", format!("`{}` is a Source, which creates MUs and can't take any in", connection.to));
                 } else if self.built_in(from) == Some("Drain") {
                     self.problem(owner, "/from", format!("`{}` is a Drain, which takes MUs out of the model, so no connection can leave it", connection.from));
+                }
+                for (end, field, name) in [(from, "from", &connection.from), (to, "to", &connection.to)] {
+                    if self.built_in(end).is_some_and(crate::is_table) {
+                        self.problem(owner, &format!("/{field}"), format!("`{name}` is a table, which no MU goes to, so it has no connections: a line reads it, such as `Cycle times[this, mu.class]`"));
+                    }
                 }
             }
             match seen.get(&(connection.from.as_str(), connection.to.as_str())) {

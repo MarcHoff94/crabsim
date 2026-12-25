@@ -48,7 +48,7 @@ impl Dimensions {
             // A conveyor's default width each way, so default conveyors meet every side.
             ObjectKind::CrossConveyor => (0.6, 0.6, 0.5),
             // Its icon's: a table takes no room in the hall.
-            ObjectKind::Table => (1.0, 1.0, 0.0),
+            ObjectKind::Table => (1.0, 1.0, 0.1),
         };
         Dimensions { length, width, height, rotation_degrees: 0.0 }
     }
@@ -885,6 +885,18 @@ impl ModelDescription {
         self.tables.tables.push(table);
         self.tables.objects.push(None);
         id
+    }
+
+    /// Gives a table that is an object its columns and rows once more of the model is known, such as the
+    /// MU kinds its columns stand for or the tables in its cells, which may have been added after it.
+    ///
+    /// # Panics
+    /// If there is no such object, a cell holds a table that isn't in the model, or the table would lie
+    /// within itself.
+    pub fn set_table(&mut self, id: crate::tables::TableId, table: crate::tables::TableDescription) {
+        assert!(self.tables.objects.get(id as usize).is_some_and(Option::is_some), "table {id} is no object of the model");
+        self.tables.tables[id as usize] = table;
+        self.tables.check_within(id);
     }
 
     /// The model's tables, by id.

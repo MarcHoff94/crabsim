@@ -7,7 +7,7 @@
 //! object's random numbers come from the seed and its stream (ADR 0012), so an object with the
 //! same stream in both models drew the same numbers.
 
-use crate::error::OperationError;
+use crate::error::{ErrorKind, OperationError};
 use crate::jobs::run_number;
 use crate::results::{choose_objects, shown, t_quantile, STATISTICS};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
@@ -62,7 +62,8 @@ impl Run {
             ended.insert(number, error);
         }
         let model = crate::libraries::load_ran(connection, id, &model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")))?;
-        let names: Vec<String> = model.instances.iter().map(|instance| instance.name.clone()).collect();
+        // Tables have no figures to compare (ADR 0044).
+        let names: Vec<String> = model.instances.iter().filter(|instance| !model.is_table_class(&instance.class)).map(|instance| instance.name.clone()).collect();
         // A model saved before streams numbers its instances by place, as its run drew them.
         let streams = model.instances.iter().map(|instance| (instance.name.clone(), instance.stream.expect("loading gives every stream"))).collect();
         Ok(Run { id: id.to_string(), model_path, model_text, seed, observations, label, length_s, warm_up_s, ended, streams, names })
@@ -330,12 +331,24 @@ impl Operation for CompareRuns {
                 }
                 add(name.clone());
             }
+            if let Some(objects) = &input.objects {
+                for run in [&a, &b] {
+                    let Ok(model) = crate::libraries::load_ran(connection, &run.id, &run.model_text) else { continue };
+                    if let Some(table) = model.instances.iter().find(|instance| objects.contains(&instance.name) && model.is_table_class(&instance.class)) {
+                        return Err(crate::results::a_table(&table.name));
+                    }
+                }
+            }
             for class in input.classes.iter().flatten() {
                 let mut found = false;
                 for run in [&a, &b] {
-                    if let Ok(chosen) = choose_objects(connection, &run.id, &run.model_text, None, Some(std::slice::from_ref(class))) {
-                        found = true;
-                        chosen.into_iter().for_each(|(name, _)| add(name));
+                    match choose_objects(connection, &run.id, &run.model_text, None, Some(std::slice::from_ref(class))) {
+                        Ok(chosen) => {
+                            found = true;
+                            chosen.into_iter().for_each(|(name, _)| add(name));
+                        }
+                        Err(error) if error.kind == ErrorKind::InvalidInput => return Err(error),
+                        Err(_) => {}
                     }
                 }
                 if !found {

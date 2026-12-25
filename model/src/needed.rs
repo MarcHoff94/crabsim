@@ -328,7 +328,19 @@ impl Model {
                 any
             };
             match holds {
-                Some(true) => return Ok(line.time().map_or(own, |time| time.as_secs_f64())),
+                Some(true) => {
+                    let Some(lookup) = line.cell() else { return Ok(line.time().map_or(own, |time| time.as_secs_f64())) };
+                    // The same cell for each of its Stations, whose names may find a column.
+                    let facts = crate::lookup::Facts::new(self);
+                    let mut times: Vec<_> = stations.iter().map(|&station| facts.time_for(lookup, station, mu_class)).collect();
+                    times.dedup();
+                    return match times[..] {
+                        [Some(time)] => Ok(time.as_secs_f64()),
+                        [] => Ok(own),
+                        [None] => Err(format!("{class}'s time from `{}` depends on the run", lookup.text())),
+                        _ => Err(format!("{class}'s Stations have different times in `{}`", lookup.text())),
+                    };
+                }
                 Some(false) => {}
                 None => {
                     let of = mu_class.map_or_else(|| "other classes".to_string(), str::to_owned);

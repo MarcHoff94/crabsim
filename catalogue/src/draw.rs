@@ -238,8 +238,8 @@ impl Scene {
     /// The objects with what the canvas draws on them, and the connections, in its order.
     fn paint_objects(&self, painter: &mut Painter, shown: &[u32]) {
         let objects = || shown.iter().map(|&id| &self.view.objects[id as usize]);
-        let [r, g, b] = look::NO_STATE;
         for object in objects().filter(|object| !self.dashed.contains(&object.id)) {
+            let [r, g, b] = if object.kind == ObjectKind::Table { look::TABLE } else { look::NO_STATE };
             painter.fill(object.corners(), [r, g, b, 1.0]);
         }
         for object in objects().filter(|object| !self.dashed.contains(&object.id)) {
@@ -248,6 +248,7 @@ impl Scene {
         for object in objects().filter(|object| self.dashed.contains(&object.id)) {
             painter.lines(object.dashed_outline(), look::PLACEHOLDER, 1.5);
         }
+        painter.lines(self.view.grids(), look::TABLE_GRID, 2.0);
         for (start, end) in self.view.belt_directions() {
             painter.arrow(start, end, 0.3, look::BELT_DIRECTION, 2.0);
         }

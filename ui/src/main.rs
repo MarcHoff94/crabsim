@@ -294,12 +294,13 @@ fn visuals(theme: Theme) -> egui::Visuals {
     visuals
 }
 
-const SHADES: [Shade; 11] = [
+const SHADES: [Shade; 12] = [
     Shade::Unknown,
     Shade::Idle,
     Shade::Busy,
     Shade::Loading,
     Shade::Unloading,
+    Shade::Table,
     Shade::Holding,
     Shade::Blocked,
     Shade::Receiving,
@@ -2061,6 +2062,7 @@ const JUDGING: std::time::Duration = std::time::Duration::from_millis(4);
 const MISFIT: Color = seen_through(look::MISFIT);
 const BELT_DIRECTION: Color = seen_through(look::BELT_DIRECTION);
 const STRAIGHT_WAY: Color = seen_through(look::STRAIGHT_WAY);
+const TABLE_GRID: Color = seen_through(look::TABLE_GRID);
 
 /// The model file open and the edit state, which a thread of its own watches while the window is
 /// idle.
@@ -2771,6 +2773,9 @@ fn judge_the_hall(mut ui: ResMut<Ui>) {
 }
 
 fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
+    for (start, end) in ui.view.top().grids() {
+        gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), TABLE_GRID);
+    }
     // Each conveyor's direction, along its middle.
     for (start, end) in ui.view.top().belt_directions() {
         gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(0.3);

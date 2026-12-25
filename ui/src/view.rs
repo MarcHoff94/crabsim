@@ -65,6 +65,8 @@ pub enum Shade {
     Paused,
     Failed,
     Stopped,
+    /// A Table or List, which has no state.
+    Table,
 }
 
 /// The run controls in the top bar.
@@ -1277,6 +1279,9 @@ impl ViewState {
     }
 
     pub fn shade(&self, id: u32) -> Shade {
+        if self.is_table(id) {
+            return Shade::Table;
+        }
         let Some(object) = self.picture.object(id) else { return Shade::Unknown };
         match object.interrupted() {
             Some(Interruption::Failed) => Shade::Failed,
@@ -1659,9 +1664,9 @@ impl ViewState {
 
     /// Where the object's connect handle is: just past the middle of its outgoing side, the side
     /// its own x axis points to. Dragging from it to another object connects the two. `None` for
-    /// a Drain, which passes no MU on, and while a run is in progress.
+    /// a Drain, which passes no MU on, a Table or List, and while a run is in progress.
     pub fn handle_of(&self, id: u32) -> Option<Point> {
-        let object = self.top.objects.get(id as usize).filter(|object| object.kind != ObjectKind::Drain)?;
+        let object = self.top.objects.get(id as usize).filter(|object| !matches!(object.kind, ObjectKind::Drain | ObjectKind::Table))?;
         if !self.allows_building() {
             return None;
         }
@@ -1729,6 +1734,11 @@ impl ViewState {
             [id] => Some(*id),
             _ => None,
         }
+    }
+
+    /// Whether the object is a Table or List (ADR 0044), which holds rows instead of MUs.
+    pub fn is_table(&self, id: u32) -> bool {
+        self.top.objects.get(id as usize).is_some_and(|object| object.kind == ObjectKind::Table)
     }
 
     /// What hovering over an object on the canvas says: its name and the state it shows, such as
@@ -2220,6 +2230,7 @@ impl Shade {
             Shade::Receiving => State::Receiving.label(),
             Shade::Loading => State::Loading.label(),
             Shade::Unloading => State::Unloading.label(),
+            Shade::Table => "a double-click opens its rows",
         }
     }
 }
@@ -2245,6 +2256,7 @@ pub fn rgb(shade: Shade) -> [f32; 3] {
         // loading, a darker one unloading (ADR 0034).
         Shade::Loading => [0.408, 0.867, 0.722],
         Shade::Unloading => [0.192, 0.545, 0.369],
+        Shade::Table => look::TABLE,
     }
 }
 
@@ -2261,6 +2273,7 @@ fn doing(shade: Shade) -> &'static str {
         Shade::Receiving => "is receiving an MU from a conveyor or a Station unloading",
         Shade::Loading => "is loading an MU",
         Shade::Unloading => "is unloading an MU",
+        Shade::Table => "holds no MUs",
     }
 }
 

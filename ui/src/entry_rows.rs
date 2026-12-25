@@ -110,7 +110,7 @@ pub struct EntryRows {
 
 /// What a type of an attribute of one's own is, in a few words beside it, where its name alone
 /// doesn't say it.
-fn type_says(name: &str) -> &'static str {
+pub fn type_says(name: &str) -> &'static str {
     match name {
         "Int" => "a whole number",
         "Float" => "a number",

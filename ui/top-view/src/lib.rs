@@ -341,6 +341,22 @@ impl TopView {
         places
     }
 
+    /// The grid drawn on each Table and List, which says what it is (ADR 0044): its outline, with two
+    /// lines across and two down inside.
+    pub fn grids(&self) -> Vec<(Point, Point)> {
+        let mut lines = Vec::new();
+        for object in self.objects.iter().filter(|object| object.kind == ObjectKind::Table) {
+            for at in 0..=3 {
+                let share = f64::from(at) / 3.0 - 0.5;
+                let line = |from: (f64, f64), to: (f64, f64)| (object.local_to_world(Point { x: from.0, y: from.1 }), object.local_to_world(Point { x: to.0, y: to.1 }));
+                let (x, y) = (object.length / 2.0, object.width / 2.0);
+                lines.push(line((-x, share * object.width), (x, share * object.width)));
+                lines.push(line((share * object.length, -y), (share * object.length, y)));
+            }
+        }
+        lines
+    }
+
     /// The straight ways across each cross conveyor: from each entry side's middle to the
     /// opposite side's, where that side is an exit, the way MUs no exit lists go.
     pub fn straight_ways(&self) -> Vec<(Point, Point)> {

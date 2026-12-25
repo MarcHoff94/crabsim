@@ -27,6 +27,7 @@ use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
 use crate::layout_rules::RuleEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
+use crate::tables::{Opened, TableChange};
 pub use crabsim_top_view::{exit_lists_of, lay_out, shapes_of};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
@@ -34,6 +35,7 @@ use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
+use crabsim_model::tables::rows_json;
 use crabsim_model::{own_name, Attribute, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -223,14 +225,16 @@ pub enum DraftRefusal {
     Refused(Refusal),
 }
 
-/// The files the model at `path`'s drafts of the libraries it names have, or would have once one
-/// is made: each one's `library.json` and built module.
+/// The files the model at `path` is read with beside its own: those its drafts of the libraries it
+/// names have, or would have once one is made, each one's `library.json` and built module, and the
+/// CSV files its tables' rows lie in.
 fn draft_files(catalogue: &Catalogue, path: &str, model: &Model) -> Vec<PathBuf> {
     let files = |(library, _): &(String, u32)| {
         let folder = catalogue.draft_folder(path, library);
         [folder.join(crabsim_model::LIBRARY_FILE), folder.join(format!("{library}.wasm"))]
     };
-    model.libraries.iter().flat_map(files).collect()
+    let tables = model.table_files().into_iter().map(|file| catalogue.folder().root().join(file));
+    model.libraries.iter().flat_map(files).chain(tables).collect()
 }
 
 /// A refusal of the catalogue's in the window's words.
@@ -2556,6 +2560,115 @@ impl Workspace {
         let changed = changed.map_err(refusal_of)?;
         self.not_renamed = changed["not_renamed"].as_array().into_iter().flatten().filter_map(|line| line["text"].as_str().map(str::to_string)).collect();
         Ok(())
+    }
+
+    // ---------- Tables and lists ----------
+
+    /// Makes a change to a table or list of the model, one step of undo. Gives how many rows of it
+    /// the model hasn't, which only a run has, so the change isn't made there.
+    pub fn change_table(&mut self, change: &TableChange, take_over: bool) -> Result<usize, Refusal> {
+        self.finish_saving();
+        let open = |workspace: &Workspace, table: &str| Opened::read(workspace.latest(), table).map_err(Refusal::Invalid);
+        let mut missing = 0;
+        let calls = match change {
+            TableChange::Rows { table, edits, by_entry } => {
+                let opened = open(self, table)?;
+                let (mut calls, mut rows) = (Vec::new(), opened.rows.clone());
+                let width = (!opened.is_list()).then_some(opened.columns.columns.len());
+                for edit in edits {
+                    let edit = match by_entry {
+                        Some(seen) => {
+                            let (edit, left_out) = edit.in_rows(&opened, seen, &rows);
+                            missing += left_out;
+                            edit
+                        }
+                        None => edit.clone(),
+                    };
+                    calls.extend(edit.calls(table, &opened, &rows));
+                    rows = edit.made(&rows, width);
+                }
+                if calls.is_empty() {
+                    return Ok(missing);
+                }
+                if let (Some(library), _) = self.placed(&opened.owner) {
+                    return self.set_rows_in_library(library, table, &rows, take_over).map(|()| missing);
+                }
+                calls
+            }
+            TableChange::Replace { table, rows } => {
+                let opened = open(self, table)?;
+                if let (Some(library), _) = self.placed(&opened.owner) {
+                    return self.set_rows_in_library(library, table, rows, take_over).map(|()| 0);
+                }
+                self.whole_rows(&opened, table, rows)
+            }
+            TableChange::Columns { table, columns, rows, .. } => {
+                let opened = open(self, table)?;
+                let index = columns.row_index.as_deref().map_or(Value::Null, |index| json!(index));
+                if opened.is_own() || opened.nested {
+                    return Err(Refusal::Invalid("its columns are given where it is declared, on its class".into()));
+                }
+                let mut set = vec![("columns", crate::tables::columns_json(&columns.columns)), ("row_index", index)];
+                set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
+                return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::ValueType { table, kind, rows } => {
+                let opened = open(self, table)?;
+                let mut set = vec![("value_type", json!(kind.to_string()))];
+                set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
+                return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::TakeIn { table, .. } => {
+                let opened = open(self, table)?;
+                if !opened.file_problems.is_empty() {
+                    return Err(Refusal::Invalid(opened.file_problems.join("; ")));
+                }
+                return self.set_on_owner(&opened, vec![("rows", rows_json(&opened.rows))], take_over).map(|()| 0);
+            }
+            TableChange::Keep { tables } => {
+                let mut calls = Vec::new();
+                for (table, rows) in tables {
+                    calls.extend(self.whole_rows(&open(self, table)?, table, rows));
+                }
+                calls
+            }
+        };
+        if calls.is_empty() {
+            return Ok(missing);
+        }
+        self.together(calls, take_over).map(|()| missing)
+    }
+
+    /// The calls that give a table of the model's own other rows, every one of them.
+    fn whole_rows(&self, opened: &Opened, table: &str, rows: &[crate::tables::Row]) -> Vec<Call> {
+        if opened.nested {
+            // One in a cell is changed by its rows alone.
+            let gone: Vec<Value> = (1..=opened.rows.len()).map(|place| json!(format!("#{place}"))).collect();
+            let mut calls = Vec::new();
+            if rows.is_empty() && !gone.is_empty() {
+                calls.push(("remove_rows", json!({ "table": table, "rows": gone })));
+            } else if !rows.is_empty() {
+                calls.push(("add_rows", json!({ "table": table, "rows": rows_json(rows), "replace": true })));
+            }
+            return calls;
+        }
+        let operation = if opened.instance { "set_instance_values" } else { "set_class_values" };
+        vec![(operation, values_of([(opened.owner.as_str(), opened.attribute.as_str(), rows_json(rows))]))]
+    }
+
+    /// Sets attributes of the object or class a table is, a library's in its draft.
+    fn set_on_owner(&mut self, opened: &Opened, set: Vec<(&str, Value)>, take_over: bool) -> Result<(), Refusal> {
+        let (library, owner) = if opened.instance { (None, opened.owner.clone()) } else { self.placed(&opened.owner) };
+        let operation = if opened.instance { "set_instance_values" } else { "set_class_values" };
+        self.change_in(library, operation, values_of(set.into_iter().map(|(attribute, value)| (owner.as_str(), attribute, value))), take_over)
+    }
+
+    /// The rows of a table of a library's class, which that library's draft takes whole.
+    fn set_rows_in_library(&mut self, library: String, table: &str, rows: &[crate::tables::Row], take_over: bool) -> Result<(), Refusal> {
+        let open = self.latest().open_table(table).map_err(Refusal::Invalid)?;
+        let whole = crate::tables::with_inner(&open.whole, &open.within, rows);
+        let (_, owner) = self.placed(&open.owner);
+        self.change_in(Some(library), "set_class_values", values_of([(owner.as_str(), open.attribute.as_str(), rows_json(&whole))]), take_over)
     }
 
     // ---------- Layouts ----------

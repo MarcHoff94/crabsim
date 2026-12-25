@@ -554,6 +554,16 @@ Built on 2026-12-25 in the window, on L5's operations, which stayed as they were
 - **Tried:** the first battery trial's model by hand in the real window under Xvfb; frame times on the trial network and on 5,000 Stations with 10,000 pillars (`docs/design/performance-trade-offs.md`). Not tried: Windows and a real graphics card.
 - **Tests:** `ui/tests/hall.rs`, the panel's widths in `hall_section.rs`, `model/tests/hall.rs`.
 
+### A hall from a drawing (spec issue 416, PR L10)
+
+Built on 2026-12-25 on L5's operations, for ADR 0046. What it finds and how is in `docs/design/layout-file.md`, "A hall from a drawing".
+- **One operation, `read_drawing`,** which only reads: without layers it tells what each holds, with layers named it gives the hall in them. The user confirms it, then `set_layout` saves it as any other hall, so there is no second way to change a layout.
+- **`crabsim-dxf` keeps parts** beside its picture for who asks (`read_contents`), and `read` costs what it did.
+- **Finding** (`catalogue/src/hall_finder.rs`) starts from what is closed, not from blocks: a pillar's block, its lines, its hatch and its profile come down to the same rectangle, and a whole hall inserted as one block works too.
+- **Budget:** 87,850 (from 87,050): `read_drawing` measures about 800 bytes.
+- **Not tried:** a real DXF. The tests' files are made with ezdxf (`ui/dxf/tests/files/make.py`): the hall of L3, and a plant whose walls, pillars and areas are drawn in every way thought common.
+- **Tests:** `catalogue/tests/drawings.rs`, `ui/dxf/tests/files.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

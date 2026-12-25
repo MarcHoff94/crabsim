@@ -331,6 +331,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("get_layouts", json!({})),
         ("set_layout", json!({ "path": "layouts/hall 3.json" })),
         ("draw_model", json!({ "path": "line.json" })),
+        ("read_drawing", json!({ "path": "layouts/hall 3.json" })),
         ("add_classes", json!({ "path": "line.json" })),
         ("remove_classes", json!({ "path": "line.json", "names": [] })),
         ("rename_class", json!({ "path": "line.json", "name": "Mill", "to": "Lathe" })),

@@ -354,6 +354,8 @@ A layout is what a model stands in: a file of its own, `layouts/<name>.json`, wh
 - `keep_clear` are named areas where no object may stand, up to `up_to` or all the way.
 - `clearance` is the distance objects keep from walls and pillars, not from areas or each other.
 
+**From a CAD drawing:** `read_drawing` on a layout that shows one tells what each layer holds. Name those with the walls, the pillars and the areas to keep clear, and it gives the `hall` it finds in them, with `notes` on what it guessed or left out. Show the user what was found before you give it to `set_layout`: a DXF doesn't say that a square is a pillar.
+
 **What doesn't fit** is a warning of `validate_model` on the object, never a problem: it reaches out of the hall, stands in or too close to a pillar, or in an area. What is higher than a pillar or an area's `up_to` passes over it. Where more than ten objects don't fit with the same part, the worst are listed and the rest told in one: then the hall or the layout's place in the model is more often wrong than the objects.
 
 **Look before you show it.** `draw_model` gives a picture from above of the model in its hall, all of it or `around` objects, with a ruler in metres and red outlines around what doesn't fit. Look at it after moving objects and before you tell the user about an arrangement: overlaps, a belt running the wrong way and wasted floor are seen at once. `describe_model`'s `floor` gives the figures to compare arrangements by: floor space, cross conveyors, curves, overlaps and objects out of place.

@@ -2,6 +2,7 @@
 //! definition stands in the entity itself.
 
 use crate::curves::{arc, bulge_to, ellipse, full_turn, sweep, Spline, Tolerance};
+use crate::parts::What;
 use crate::shapes::{Placing, Point, Shapes, Style};
 use crate::tags::Record;
 use lyon_tessellation::math::point;
@@ -72,6 +73,11 @@ pub(crate) fn draw(record: &Record, style: Style, placing: Placing, tolerance: T
     }
     if areas.is_empty() {
         return false;
+    }
+    if into.parts.keep {
+        for area in &areas {
+            into.parts.add(What::Hatch, style.layer, area.iter().chain(area.first()).map(|&point| placing.of(point)), 0.0, None);
+        }
     }
     if whole {
         areas.iter_mut().flatten().for_each(|point| *point = placing.of(*point));

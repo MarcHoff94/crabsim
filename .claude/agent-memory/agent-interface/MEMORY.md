@@ -80,3 +80,5 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - An agent's picture is drawn from `crabsim-top-view`, which the canvas uses too. What the window sets on its view after building it (`set_exit_lists`) must be set in `TopView::of` as well, or the picture lacks it; the frontend's review found one (#416 L5).
 - An operation taking a `path` needs a row in `catalogue/tests/with_problems.rs`, a new one more in `mcp/tests/stdio.rs`'s two counts, and the first message has under 10 characters to spare (#416 L5).
 - Don't change a `Cargo.toml` while the window's tests build: the build then fails on a half-changed tree (#416 L5).
+- Finding something in a drawing goes from what is closed, never from the kind of entity: the same pillar is a block, four lines, a hatch or a circle, and each file mixes them. What the finder makes is checked with `Layout::check` before it is given, so a test can damage drawings at random and still set every result (#416 L10, 2026-12-25).
+- A new reading operation costs about 800 bytes of the tool list with six short fields. Its answer explains itself through `notes`, which cost nothing until read (#416 L10).

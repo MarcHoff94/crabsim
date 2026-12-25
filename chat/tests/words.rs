@@ -61,6 +61,8 @@ fn a_layouts_change_names_its_drawings_and_what_is_set() {
     assert_eq!(words::line("set_layout", &input, Some(true)), "Changed layouts/hall 3.json: remove the drawing old.dxf; set the drawing hall.dxf from=hall.dxf strength=40%");
     assert_eq!(words::details("set_layout", &input), ["remove the drawing old.dxf", "set the drawing hall.dxf from=hall.dxf strength=40%"]);
     assert_eq!(words::line("get_layouts", &json!({}), Some(true)), "Read the layouts");
+    assert_eq!(words::line("read_drawing", &json!({ "path": "layouts/hall 3.json" }), Some(true)), "Read the drawing of layouts/hall 3.json");
+    assert_eq!(words::line("read_drawing", &json!({ "path": "layouts/hall 3.json", "pillars": ["Pillars"] }), Some(true)), "Looked for the hall in the drawing of layouts/hall 3.json");
     let used = json!({ "path": "line.json", "layout": "hall 3", "position": { "x": 4, "y": 2.5 } });
     assert_eq!(words::line("use_layout", &used, Some(true)), "Changed line.json: stand in the layout hall 3 at 4 2.5");
 }

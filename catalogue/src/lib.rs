@@ -59,6 +59,8 @@ mod syntax;
 mod crablib;
 mod draft_classes;
 mod draw;
+mod drawings;
+mod hall_finder;
 mod paint;
 mod switches;
 mod validated;

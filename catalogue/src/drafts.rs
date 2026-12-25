@@ -21,6 +21,11 @@ impl<T> Given<T> {
         (self.value, Given { value: (), draft: self.draft })
     }
 
+    /// Whether it came from a draft.
+    pub fn is_draft(&self) -> bool {
+        self.draft.is_some()
+    }
+
     /// Removes the draft it came from, if any, now that the model is written. A draft that can't
     /// be removed stays, which harms nothing.
     pub fn written(&self) {

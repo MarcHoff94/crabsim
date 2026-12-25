@@ -13,7 +13,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::parse_time;
 use crabsim::SimTime;
-use crabsim_model::{Attribute, Model, Problem, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -62,36 +62,13 @@ pub struct WhichModel {
     pub run: Option<String>,
 }
 
-/// A model to read: a file's as it is, or the one a run ran.
-pub(crate) struct ModelText {
-    /// How to name it in a message.
-    pub what: String,
-    pub text: String,
-    pub path: String,
-    /// What a run kept of its tables' CSV files, none for a file, which has them beside it.
-    kept: crate::libraries::KeptTables,
-}
-
-impl ModelText {
-    pub fn load(&self, catalogue: &Catalogue) -> Result<Model, Vec<Problem>> {
-        crate::libraries::load_kept(catalogue, &self.path, &self.text, self.kept.clone())
-    }
-
-    /// As much of it as can be read, with every problem.
-    pub fn load_what_can_be_read(&self, catalogue: &Catalogue) -> (Model, Vec<Problem>) {
-        match self.load(catalogue) {
-            Ok(model) => (model, Vec::new()),
-            Err(_) => crate::libraries::load_what_can_be_read(catalogue, Some(&self.path), &self.text),
-        }
-    }
-}
-
-pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Option<String>) -> Result<ModelText, OperationError> {
+/// The model's text, and how to name it in a message.
+pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Option<String>) -> Result<(String, String, String), OperationError> {
     match (path, run) {
         (Some(path), None) => {
             let (_, text) = read_file(catalogue, &path)?;
             crate::editing::note_read(catalogue, &path, &text);
-            Ok(ModelText { what: format!("`{path}`"), text, path, kept: Vec::new() })
+            Ok((format!("`{path}`"), text, path))
         }
         (None, Some(run)) => {
             let number = run_number(&run)?;
@@ -101,8 +78,7 @@ pub(crate) fn model_text(catalogue: &Catalogue, path: Option<String>, run: Optio
                 .query_row("SELECT model_text, model_path FROM runs WHERE number = ?1", [number], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
                 .optional()?
                 .ok_or_else(|| OperationError::not_found(format!("there is no run `{run}` in the results store")))?;
-            let kept = crate::libraries::kept_tables(store.connection(), &run);
-            Ok(ModelText { what: format!("the model `{run}` ran"), text, path, kept })
+            Ok((format!("the model `{run}` ran"), text, path))
         }
         _ => Err(OperationError::invalid_input("give either `path` or `run`, not both and not neither")),
     }
@@ -583,7 +559,8 @@ impl Operation for DescribeModel {
     type Output = DescribeModelOutput;
 
     fn run(catalogue: &Catalogue, input: WhichModel) -> Result<DescribeModelOutput, OperationError> {
-        let (model, problems) = model_text(catalogue, input.path, input.run)?.load_what_can_be_read(catalogue);
+        let (_, text, path) = model_text(catalogue, input.path, input.run)?;
+        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
         let floor = if problems.is_empty() { floor(catalogue, &model) } else { None };
         Ok(DescribeModelOutput { floor, ..describe(&model, &problems) })
     }
@@ -1215,16 +1192,15 @@ impl Operation for QueryModel {
 
     fn run(catalogue: &Catalogue, input: QueryModelInput) -> Result<QueryModelAnswer, OperationError> {
         let run = input.run.clone();
-        let read = model_text(catalogue, input.path, input.run)?;
-        let what = &read.what;
+        let (what, text, path) = model_text(catalogue, input.path, input.run)?;
         // A question about structure is answered from what can be read of a model with problems
         // (spec issue 353); one that follows MUs by their class needs the model valid.
         let by_class = matches!(input.query, Query::Distribution { .. } | Query::Mix { .. } | Query::Paths { mu_class: Some(_), .. });
-        let (model, model_problems) = match read.load(catalogue) {
+        let (model, model_problems) = match crate::libraries::load(catalogue, Some(&path), &text) {
             Ok(model) => (model, None),
-            Err(problems) if !by_class && serde_json::from_str::<serde_json::Value>(&read.text).is_ok() => (read.load_what_can_be_read(catalogue).0, Some(problems.len())),
+            Err(problems) if !by_class && serde_json::from_str::<serde_json::Value>(&text).is_ok() => (crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text).0, Some(problems.len())),
             Err(problems) => {
-                let mut error = OperationError::invalid_model(what, &problems);
+                let mut error = OperationError::invalid_model(&what, &problems);
                 error.message += if by_class { ", so MUs can't be followed by their class in it: fix it first" } else { ", so its structure can't be queried: describe_model sums it up anyway" };
                 return Err(error);
             }
@@ -1232,7 +1208,7 @@ impl Operation for QueryModel {
         let graph = Graph::new(&model);
         let answer = (|| match input.query {
             Query::Neighbours { name } => {
-                let at = graph.find(&name, what)?;
+                let at = graph.find(&name, &what)?;
                 Ok(QueryModelOutput::Neighbours {
                     name,
                     predecessors: graph.predecessors[at].iter().map(|&i| graph.node(i)).collect(),
@@ -1240,16 +1216,16 @@ impl Operation for QueryModel {
                 })
             }
             Query::Upstream { name, steps } => {
-                let at = graph.find(&name, what)?;
+                let at = graph.find(&name, &what)?;
                 Ok(QueryModelOutput::Upstream(reachable(&graph, at, name, steps, graph.upstream_of(&[at], steps))))
             }
             Query::Downstream { name, steps } => {
-                let at = graph.find(&name, what)?;
+                let at = graph.find(&name, &what)?;
                 Ok(QueryModelOutput::Downstream(reachable(&graph, at, name, steps, graph.downstream_of(&[at], steps))))
             }
             Query::Paths { from, to, weight, order, mu_class } => {
-                let start = graph.find(&from, what)?;
-                let end = graph.find(&to, what)?;
+                let start = graph.find(&from, &what)?;
+                let end = graph.find(&to, &what)?;
                 if start == end {
                     return Err(OperationError::invalid_input("`from` and `to` are the same instance: give two different ones"));
                 }
@@ -1322,7 +1298,7 @@ impl Operation for QueryModel {
                 })
             }
             Query::SubgraphAround { name, steps } => {
-                let at = graph.find(&name, what)?;
+                let at = graph.find(&name, &what)?;
                 let steps = steps.unwrap_or(SUBGRAPH_STEPS);
                 let either_way = |i: usize| graph.successors[i].iter().chain(&graph.predecessors[i]).copied().collect();
                 let distance = graph.distances(&[at], either_way, Some(steps));
@@ -1351,14 +1327,14 @@ impl Operation for QueryModel {
                 Ok(QueryModelOutput::SubgraphAround { name, steps, nodes, edges, truncated })
             }
             Query::FindInstances { name_contains, class, description_contains, conditions, set_on_instance } => {
-                find_instances(&graph, what, name_contains, class, description_contains, conditions.unwrap_or_default(), set_on_instance)
+                find_instances(&graph, &what, name_contains, class, description_contains, conditions.unwrap_or_default(), set_on_instance)
             }
             Query::Distribution { name } => {
-                let at = graph.find(&name, what)?;
+                let at = graph.find(&name, &what)?;
                 distribution(&model, at, name)
             }
-            Query::Mix { to } => mix(&model, what, to),
-            Query::ClassTree { class, instances } => class_tree(&model, what, class, instances),
+            Query::Mix { to } => mix(&model, &what, to),
+            Query::ClassTree { class, instances } => class_tree(&model, &what, class, instances),
         })()?;
         Ok(QueryModelAnswer { answer, model_problems })
     }

@@ -566,7 +566,7 @@ fn with_starting_scenarios(text: &str) -> Option<String> {
     serde_json::to_string_pretty(&serde_json::Value::Object(model)).ok()
 }
 
-fn write(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }

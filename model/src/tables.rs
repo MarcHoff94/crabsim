@@ -14,6 +14,7 @@
 
 use crate::types::with_article;
 use crate::{Attributes, Model, OwnValue, Problem};
+use crabsim::time::format_time_exact;
 use crabsim::Type;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -114,52 +115,6 @@ pub struct OwnTable {
     pub row_limit: Option<u64>,
 }
 
-/// How a table's rows or a list's values are given.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Rows {
-    /// In the model file, an [`OwnValue::List`]'s values.
-    Here(Arc<[Option<OwnValue>]>),
-    /// In a CSV file, its path in the models folder (`{"file": "orders.csv"}`).
-    File { file: String, read: Option<Arc<FileRows>> },
-}
-
-/// A CSV file's rows, read by a table's columns as the model is loaded.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct FileRows {
-    pub rows: Arc<[Option<OwnValue>]>,
-    /// What is wrong with the file, as said after its name: `, line 5: …`.
-    pub problems: Vec<String>,
-    /// What the file held, none if it couldn't be read. A run keeps it, since the file may change.
-    pub contents: Option<Arc<[u8]>>,
-    /// Each row's line in the file.
-    lines: Vec<usize>,
-}
-
-impl Rows {
-    /// The rows, none for a file that hasn't been read.
-    pub fn cells(&self) -> &Arc<[Option<OwnValue>]> {
-        static NONE: std::sync::LazyLock<Arc<[Option<OwnValue>]>> = std::sync::LazyLock::new(|| [].into());
-        match self {
-            Rows::Here(cells) => cells,
-            Rows::File { read: Some(read), .. } => &read.rows,
-            Rows::File { read: None, .. } => &NONE,
-        }
-    }
-
-    /// Whether they are in a CSV file that couldn't be read well, a problem already.
-    pub(crate) fn unread(&self) -> bool {
-        matches!(self, Rows::File { read, .. } if read.as_ref().is_none_or(|read| !read.problems.is_empty()))
-    }
-
-    /// The CSV file they are in, if they are.
-    pub fn file(&self) -> Option<&str> {
-        match self {
-            Rows::Here(_) => None,
-            Rows::File { file, .. } => Some(file),
-        }
-    }
-}
-
 /// The cell a process time's line reads whatever holds, if it does: `otherwise Cycle times[this, #1]`.
 pub(crate) fn always_reads(line: &str) -> Option<crate::Lookup> {
     crate::rules::TimeLine::parse(line).ok().filter(|line| line.when.is_empty())?.cell().cloned()
@@ -201,13 +156,6 @@ pub(crate) fn write_columns(columns: &[TableColumn]) -> Value {
         fields
     };
     Value::Array(columns.iter().map(column).collect())
-}
-
-pub(crate) fn write_rows(rows: &Rows) -> Value {
-    match rows {
-        Rows::Here(rows) => write_cells(rows),
-        Rows::File { file, .. } => json!({ "file": file }),
-    }
 }
 
 pub(crate) fn write_cells(cells: &[Option<OwnValue>]) -> Value {
@@ -261,36 +209,34 @@ fn from_text(text: &str, kind: &Type, decimal_comma: bool) -> Result<Option<OwnV
     crate::coerce(&value, kind).map(Some).ok_or(())
 }
 
+/// A cell as a CSV file has it, which `from_text` reads back.
+fn to_text(cell: Option<&OwnValue>, kind: &Type, decimal_comma: bool) -> String {
+    let written = match cell {
+        None => return String::new(),
+        // `written` shows whole seconds.
+        Some(OwnValue::Time(time)) => format_time_exact(*time),
+        Some(value) => value.written(),
+    };
+    let number = matches!(kind, Type::Int | Type::Float | Type::Time | Type::Length | Type::Speed | Type::Angle | Type::Share);
+    if number && decimal_comma { written.replace('.', ",") } else { written }
+}
+
 /// The most problems told of one table, so that a column of the wrong type doesn't fill a page.
 const MOST_TOLD: usize = 20;
 
-/// What the CSV file `file` holds: in `places`, what a stored run kept of it, else the file in the
-/// models folder. Or what is wrong, as said after its name.
-fn contents_of(places: Option<&crate::LibraryPlaces>, file: &str) -> Result<Arc<[u8]>, String> {
-    if let Some(message) = file_name_problem(file) {
-        return Err(format!(": {message}"));
-    }
-    let Some(places) = places else { return Err(" can't be read without the models folder it is in".into()) };
-    if let Some((_, kept)) = places.table_files.iter().find(|(name, _)| name == file) {
-        return Ok(kept.clone());
-    }
-    match std::fs::read(places.models_folder.join(file)) {
-        Ok(bytes) => Ok(bytes.into()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(" isn't in the models folder".into()),
-        Err(error) => Err(format!(" can't be read: {error}")),
-    }
+/// The cells of a CSV file's `contents` as text, line by line, lines without any left out.
+pub fn cells_of_csv(contents: &[u8]) -> Result<Vec<Vec<String>>, String> {
+    Ok(crate::csv::read(contents)?.rows.into_iter().map(|(_, cells)| cells).collect())
 }
 
 /// Reads the rows of `columns` from a CSV file's `contents`: a table's first line has its columns'
-/// headings, in any order, and a list's values have no heading.
-pub fn rows_of_csv(contents: &Arc<[u8]>, columns: &Columns) -> FileRows {
-    FileRows { contents: Some(contents.clone()), ..read_csv(contents, columns, columns.is_list()) }
-}
-
-fn read_csv(contents: &[u8], columns: &Columns, list: bool) -> FileRows {
-    let failed = |problem: String| FileRows { problems: vec![problem], ..FileRows::default() };
-    if columns.columns.iter().any(|column| matches!(column.kind, Type::Table | Type::List(_))) {
-        return failed(" can't hold a table whose cells are tables or lists: write its rows in the model".into());
+/// headings, in any order, and a list's values have no heading. Or everything wrong with it, each as
+/// said after the file's name: `, line 5: …`.
+pub fn rows_of_csv(contents: &[u8], columns: &Columns) -> Result<Arc<[Option<OwnValue>]>, Vec<String>> {
+    let list = columns.is_list();
+    let failed = |problem: String| Err(vec![problem]);
+    if holds_tables(columns) {
+        return failed(" can't hold a table whose cells are tables or lists".into());
     }
     let csv = match crate::csv::read(contents) {
         Ok(csv) => csv,
@@ -323,7 +269,7 @@ fn read_csv(contents: &[u8], columns: &Columns, list: bool) -> FileRows {
     // A cell no column has is told of, never left out: `47,5` is two cells where commas part them.
     let headed: Vec<bool> = if list { vec![true] } else { csv.rows[0].1.iter().map(|heading| !heading.trim().is_empty()).collect() };
     let stray = |given: &[String]| given.iter().enumerate().position(|(place, cell)| !cell.trim().is_empty() && !headed.get(place).copied().unwrap_or(false)).map(|place| given[place].trim().to_string());
-    let (mut rows, mut its_lines, mut wrong, mut strays) = (Vec::with_capacity(csv.rows.len()), Vec::with_capacity(csv.rows.len()), 0, 0);
+    let (mut rows, mut wrong, mut strays) = (Vec::with_capacity(csv.rows.len()), 0, 0);
     for (line, given) in lines {
         if let Some(cell) = stray(given) {
             strays += 1;
@@ -345,7 +291,6 @@ fn read_csv(contents: &[u8], columns: &Columns, list: bool) -> FileRows {
             })
         });
         rows.push(if list { cells.next().flatten() } else { Some(OwnValue::List(cells.collect())) });
-        its_lines.push(*line);
     }
     if wrong > MOST_TOLD {
         problems.push(format!(": {} more cells aren't of their columns' types", wrong - MOST_TOLD));
@@ -353,13 +298,64 @@ fn read_csv(contents: &[u8], columns: &Columns, list: bool) -> FileRows {
     if strays > MOST_TOLD {
         problems.push(format!(": {} more lines have cells that belong to no column", strays - MOST_TOLD));
     }
-    FileRows { rows: rows.into(), problems, contents: None, lines: its_lines }
+    if problems.is_empty() { Ok(rows.into()) } else { Err(problems) }
 }
 
-/// Why a table can't have this CSV file.
-fn file_name_problem(file: &str) -> Option<String> {
-    let parts_fine = !file.contains('\\') && file.split('/').all(|part| !matches!(part, "" | "." | "..") && part.trim() == part && !part.contains(':'));
-    (!parts_fine || !file.to_ascii_lowercase().ends_with(".csv")).then(|| "a table's file is a `.csv` in the models folder, such as `orders.csv` or `data/orders.csv`".into())
+fn holds_tables(columns: &Columns) -> bool {
+    columns.columns.iter().any(|column| matches!(column.kind, Type::Table | Type::List(_)))
+}
+
+/// Writes `rows` of a table with `columns`, or a list's values, as a CSV file: its columns' headings
+/// first, its cells parted by `separator`, a comma, a semicolon or a tab. With semicolons numbers and
+/// what has a unit are written with a decimal comma, as a German Excel reads them, and the file
+/// begins with a byte order mark, by which any Excel knows it as UTF-8. Refused, naming the row, for
+/// rows that `rows_of_csv` wouldn't read back as they are.
+pub fn csv_of_rows(rows: &[Option<OwnValue>], columns: &Columns, separator: char) -> Result<String, String> {
+    if holds_tables(columns) {
+        return Err("a CSV file can't hold a table whose cells are tables or lists".into());
+    }
+    let (list, decimal_comma) = (columns.is_list(), separator == ';');
+    // One column alone shows no separator, by which a reader knows the decimal comma.
+    let ending = (decimal_comma && columns.columns.len() == 1).then(String::new);
+    let mut lines: Vec<Vec<String>> = Vec::with_capacity(rows.len() + 1);
+    if !list {
+        lines.push(columns.columns.iter().map(|column| column.heading.text().to_string()).chain(ending.clone()).collect());
+    }
+    for (at, row) in rows.iter().enumerate() {
+        let number = at + 1;
+        let cells = match row {
+            value if list => std::slice::from_ref(value),
+            Some(OwnValue::List(cells)) => cells,
+            Some(_) => return Err(format!("row {number} isn't a list of cells")),
+            None => &[],
+        };
+        if cells.iter().all(Option::is_none) {
+            return Err(format!("row {number} is empty, which a CSV file can't hold"));
+        }
+        if cells.len() != columns.columns.len() {
+            return Err(format!("row {number} has {} cells, and the table {} columns", cells.len(), columns.columns.len()));
+        }
+        let mut line = Vec::with_capacity(columns.columns.len() + 1);
+        for (place, column) in columns.columns.iter().enumerate() {
+            let cell = cells.get(place).and_then(Option::as_ref);
+            let text = to_text(cell, &column.kind, decimal_comma);
+            if from_text(&text, &column.kind, decimal_comma).as_ref().map(Option::as_ref) != Ok(cell) {
+                let of = if list { String::new() } else { format!(", column `{}`", column.heading.text()) };
+                let why = match cell {
+                    Some(cell) if !cell.fits(&column.kind) => crate::types::not_a(&column.kind, &write_cells(&[Some(cell.clone())])[0]),
+                    _ => "a CSV file can't hold an empty text or spaces around one".into(),
+                };
+                return Err(format!("row {number}{of}: {why}"));
+            }
+            line.push(text);
+        }
+        line.extend(ending.clone());
+        lines.push(line);
+    }
+    let written = crate::csv::write(&lines, separator);
+    // The headings of a table with problems may stand twice, or be none.
+    rows_of_csv(written.as_bytes(), columns).map_err(|problems| format!("the CSV file couldn't be read again{}", problems[0]))?;
+    Ok(written)
 }
 
 impl Model {
@@ -386,66 +382,11 @@ impl Model {
         if instance { &self.instances[index].attributes } else { &self.classes[index].attributes }
     }
 
-    /// Reads the CSV files its tables have their rows in, each once, from the models folder or what
-    /// a stored run kept of them.
-    pub(crate) fn read_table_files(&mut self, places: Option<&crate::LibraryPlaces>) {
-        let mut known: HashMap<String, Result<Arc<[u8]>, String>> = HashMap::new();
-        for (instance, index, _, columns) in self.tables_given() {
-            if let Some(Rows::File { file, read }) = &mut self.attributes_mut(instance, index).rows {
-                let contents = known.entry(file.clone()).or_insert_with(|| contents_of(places, file));
-                *read = Some(Arc::new(match contents {
-                    Ok(contents) => rows_of_csv(contents, &columns),
-                    Err(problem) => FileRows { problems: vec![problem.clone()], ..FileRows::default() },
-                }));
-            }
-        }
-    }
-
-    /// The CSV files the model's tables have their rows in, each once: with the model file they are
-    /// what a run depends on.
-    pub fn table_files(&self) -> Vec<&str> {
-        self.table_contents().into_iter().map(|(file, _)| file).collect()
-    }
-
-    /// Those files with what each held as the model was read, none for one that couldn't be read.
-    pub fn table_contents(&self) -> Vec<(&str, Option<&Arc<[u8]>>)> {
-        let given = self.classes.iter().map(|class| &class.attributes).chain(self.instances.iter().map(|instance| &instance.attributes));
-        let mut files: Vec<(&str, Option<&Arc<[u8]>>)> = given
-            .filter_map(|attributes| match attributes.rows.as_ref()? {
-                Rows::File { file, read } => Some((file.as_str(), read.as_ref().and_then(|read| read.contents.as_ref()))),
-                Rows::Here(_) => None,
-            })
-            .collect();
-        files.sort_by_key(|(file, _)| *file);
-        files.dedup_by_key(|(file, _)| *file);
-        files
-    }
-
-    /// The CSV files that name the instance or class `name` in a heading or a cell, each with a
-    /// pointer to the rows given by it: renaming it doesn't reach into them.
-    pub fn table_files_naming(&self, name: &str) -> Vec<(String, &str)> {
-        let mut naming = Vec::new();
-        for (instance, index, list, columns) in self.tables_given() {
-            let Some(Rows::File { file, read: Some(read) }) = &self.attributes_at(instance, index).rows else { continue };
-            let headed = columns.columns.iter().any(|column| !matches!(column.heading, Heading::Name(_)) && column.heading.text() == name);
-            let names = |at: usize, value: &Option<OwnValue>| matches!(columns.columns[at].kind, Type::Object(_) | Type::Class(_)) && matches!(value, Some(OwnValue::Text(text)) if text == name);
-            let in_row = |row: &Option<OwnValue>| match row {
-                value if list => names(0, value),
-                Some(OwnValue::List(cells)) => cells.iter().enumerate().any(|(at, cell)| names(at, cell)),
-                _ => false,
-            };
-            if headed || read.rows.iter().any(in_row) {
-                naming.push((format!("/{}/{index}/attributes/rows", if instance { "instances" } else { "classes" }), file.as_str()));
-            }
-        }
-        naming
-    }
-
     /// Writes every table's cells in their columns' one form, `"45s"` of a `Time` as 0:00:45, as
     /// `write_own_values_by_type` does an attribute's value.
     pub(crate) fn write_rows_by_type(&mut self) {
         for (instance, index, list, columns) in self.tables_given() {
-            if let Some(Rows::Here(rows)) = &mut self.attributes_mut(instance, index).rows {
+            if let Some(rows) = &mut self.attributes_mut(instance, index).rows {
                 *rows = typed_rows(rows, &columns, list);
             }
         }
@@ -721,6 +662,9 @@ impl Model {
             if let Some(message) = attributes.row_limit.and_then(row_limit_problem) {
                 problems.push(Problem { pointer: format!("{at}/attributes/row_limit"), name: Some(name.clone()), message });
             }
+            if attributes.csv_file.as_ref().is_some_and(|file| !file.to_ascii_lowercase().ends_with(".csv")) {
+                problems.push(Problem { pointer: format!("{at}/attributes/csv_file"), name: Some(name.clone()), message: "a table's CSV file ends in `.csv`, such as `times.csv`".into() });
+            }
             if instance && name.ends_with(']') && self.is_table_class(&self.instances[index].class) {
                 problems.push(Problem { pointer: format!("{at}/name"), name: Some(name.clone()), message: "a table's name can't end with `]`: a line reads a cell as `<table>[<column>, <row>]`".into() });
             }
@@ -757,25 +701,12 @@ impl Model {
                 continue;
             }
             let place = if own { "/attributes/rows" } else if list { "/attributes/value_type" } else if attributes.columns.is_some() { "/attributes/columns" } else { "/attributes/row_index" };
-            if let (Rows::File { file, read }, true) = (&rows, own) {
-                match read {
-                    None => problem(place.into(), format!("`{file}` hasn't been read: load the model with its models folder")),
-                    Some(read) => read.problems.iter().for_each(|message| problem(place.into(), format!("`{file}`{message}"))),
+            for (below, row, message) in self.told(&rows, &columns, false) {
+                if !own {
+                    problem(place.into(), format!("its class's rows don't go with these columns: {}{message}", row.map_or(String::new(), |row| format!("row {}: ", row + 1))));
+                    break;
                 }
-            }
-            for (below, row, message) in self.told(rows.cells(), &columns, false) {
-                let line = |read: &FileRows| row.and_then(|row| read.lines.get(row).copied());
-                match &rows {
-                    _ if !own => {
-                        problem(place.into(), format!("its class's rows don't go with these columns: {}{message}", row.map_or(String::new(), |row| format!("row {}: ", row + 1))));
-                        break;
-                    }
-                    Rows::File { file, read } => {
-                        let line = read.as_deref().and_then(line).map_or(String::new(), |line| format!(", line {line}"));
-                        problem(place.into(), format!("`{file}`{line}: {message}"));
-                    }
-                    Rows::Here(_) => problem(format!("{place}{below}"), message),
-                }
+                problem(format!("{place}{below}"), message);
             }
         }
         problems
@@ -821,8 +752,9 @@ pub struct OpenTable {
     pub rows: Arc<[Option<OwnValue>]>,
     /// The outermost table's rows, its own when it lies in no cell.
     pub whole: Arc<[Option<OwnValue>]>,
-    /// The CSV file the outermost table's rows lie in.
-    pub file: Option<String>,
+    /// The CSV file that belongs to these rows, its `csv_file`. None for one in an attribute of the
+    /// user's own or in a cell.
+    pub csv_file: Option<String>,
     /// Where the outermost table's rows come from.
     pub origin: crate::Origin,
     entries: std::cell::OnceCell<HashMap<String, usize>>,
@@ -914,7 +846,7 @@ impl OpenTable {
         };
         let at = (row, (!self.is_list()).then_some(column));
         let within = self.within.into_iter().chain([at]).collect();
-        Ok(OpenTable { within, columns, rows, entries: Default::default(), ..self })
+        Ok(OpenTable { within, columns, rows, csv_file: None, entries: Default::default(), ..self })
     }
 }
 
@@ -945,9 +877,8 @@ impl Model {
         }
         let of_rows = |instance: bool, resolved: crate::Resolved| {
             let origin = resolved.origin(crate::Attribute::Rows).clone();
-            let rows = resolved.attributes.rows.as_ref();
-            let (cells, file) = (rows.map_or_else(|| [].into(), |rows| rows.cells().clone()), rows.and_then(Rows::file).map(str::to_string));
-            OpenTable { instance, owner: name.to_string(), attribute: "rows".into(), within: Vec::new(), columns: resolved.attributes.table_columns(resolved.built_in), whole: cells.clone(), rows: cells, file, origin, entries: Default::default() }
+            let cells = resolved.attributes.rows.clone().unwrap_or_else(|| [].into());
+            OpenTable { instance, owner: name.to_string(), attribute: "rows".into(), within: Vec::new(), columns: resolved.attributes.table_columns(resolved.built_in), whole: cells.clone(), rows: cells, csv_file: resolved.attributes.csv_file.clone(), origin, entries: Default::default() }
         };
         let place = |name: &str| self.instances.iter().position(|instance| instance.name == name);
         let object = place(name).and_then(|index| self.resolve(index));
@@ -970,7 +901,7 @@ impl Model {
                     of_other_type.get_or_insert(own.kind);
                     continue;
                 };
-                return Ok(OpenTable { instance, owner: owner.to_string(), attribute: attribute.to_string(), within: Vec::new(), columns, rows: rows.clone(), whole: rows.clone(), file: None, origin: own.origin, entries: Default::default() });
+                return Ok(OpenTable { instance, owner: owner.to_string(), attribute: attribute.to_string(), within: Vec::new(), columns, rows: rows.clone(), whole: rows.clone(), csv_file: None, origin: own.origin, entries: Default::default() });
             }
         }
         Err(match (other, of_other_type) {
@@ -1127,8 +1058,8 @@ impl<'m> Building<'m> {
         let resolved = self.model.resolve(index).expect("checked: every instance's chain of classes is sound");
         let instance = &self.model.instances[index];
         let (columns, list) = (resolved.attributes.table_columns(resolved.built_in), resolved.built_in == "List");
-        let rows = resolved.attributes.rows.as_ref().map_or_else(|| [].into(), |rows| rows.cells().clone());
-        let class_rows = self.model.resolve_class(&instance.class).and_then(|class| class.attributes.rows).map(|rows| rows.cells().clone());
+        let rows = resolved.attributes.rows.clone().unwrap_or_else(|| [].into());
+        let class_rows = self.model.resolve_class(&instance.class).and_then(|class| class.attributes.rows);
         let table = OwnTable { columns, reset_to_default: resolved.attributes.reset_to_default, row_limit: resolved.attributes.row_limit };
         self.described(&instance.name, &rows, class_rows, &table, list, description)
     }
@@ -1187,7 +1118,7 @@ impl Model {
     pub(crate) fn texts_in_tables(&self) -> Vec<String> {
         let mut texts = Vec::new();
         for (instance, index, list, columns) in self.tables_given() {
-            texts_of_rows(self, self.attributes_at(instance, index).rows.as_ref().map_or(&[][..], |rows| rows.cells()), &columns, list, &mut texts);
+            texts_of_rows(self, self.attributes_at(instance, index).rows.as_deref().unwrap_or_default(), &columns, list, &mut texts);
         }
         let given = || self.classes.iter().map(|class| &class.attributes).chain(self.instances.iter().map(|instance| &instance.attributes)).flat_map(|attributes| &attributes.own_values);
         for attribute in self.classes.iter().flat_map(|class| class.attributes.own_attributes.iter().flatten()) {
@@ -1208,7 +1139,7 @@ impl Model {
         match place {
             TableSpot::Object(index) => {
                 let resolved = self.resolve(*index).filter(|resolved| crate::is_table(resolved.built_in))?;
-                let rows = resolved.attributes.rows.as_ref().map_or_else(|| [].into(), |rows| rows.cells().clone());
+                let rows = resolved.attributes.rows.clone().unwrap_or_else(|| [].into());
                 Some((resolved.attributes.table_columns(resolved.built_in), rows, resolved.built_in == "List"))
             }
             TableSpot::Own { object, attribute } => {

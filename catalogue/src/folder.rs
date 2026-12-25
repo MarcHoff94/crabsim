@@ -118,7 +118,7 @@ impl ModelsFolder {
         Ok(full)
     }
 
-    /// The CSV file at `path` inside the folder, as a table's rows lie in one (ADR 0044): relative,
+    /// The CSV file at `path` inside the folder, to read a table's rows from or write them to (ADR 0044): relative,
     /// staying inside the folder after following links and out of `.crabsim`.
     pub fn csv_file(&self, path: &str) -> Result<PathBuf, OperationError> {
         let relative = relative_path(path)?;

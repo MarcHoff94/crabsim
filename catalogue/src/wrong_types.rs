@@ -6,7 +6,7 @@
 //! may be changed while it has them: a change is refused only for those it adds.
 
 use crate::{ErrorKind, ModelProblem, OperationError};
-use crabsim_model::{Attribute, Changeable, Model, Rows, ValueType, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, Changeable, Model, ValueType, BUILT_IN_CLASSES};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -81,7 +81,7 @@ pub(crate) fn wrong_values(json: &Value, model: &Model) -> Vec<WrongValue> {
 }
 
 /// The cells not of their columns' types in the rows the table `name`, an instance or a class, gives
-/// itself in the model file. What is wrong in a CSV file is a problem, as no change writes one.
+/// itself in the model file.
 fn cells(model: &Model, class: bool, name: &str) -> Vec<(String, String)> {
     let (own, resolved) = if class {
         (model.classes.iter().find(|class| class.name == name).map(|class| &class.attributes), model.resolve_class(name))
@@ -90,7 +90,7 @@ fn cells(model: &Model, class: bool, name: &str) -> Vec<(String, String)> {
         (index.map(|index| &model.instances[index].attributes), index.and_then(|index| model.resolve(index)))
     };
     match (own.and_then(|own| own.rows.as_ref()), resolved) {
-        (Some(Rows::Here(rows)), Some(resolved)) => model.wrong_cells(rows, &resolved.attributes.table_columns(resolved.built_in)),
+        (Some(rows), Some(resolved)) => model.wrong_cells(rows, &resolved.attributes.table_columns(resolved.built_in)),
         _ => Vec::new(),
     }
 }

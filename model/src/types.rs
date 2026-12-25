@@ -660,8 +660,8 @@ impl Attribute {
             OnChange => self::ValueType::Fields(Vec::new(), Some(Box::new(self::ValueType::OneOf(vec![call(), self::ValueType::Word("off")])))),
             Distribution => distribution(),
             Columns => columns(),
-            ValueType | RowIndex => one(Type::String),
-            Rows => self::ValueType::OneOf(vec![list(self::ValueType::Declared("its column")), fields([("file", one(Type::String))])]),
+            ValueType | RowIndex | CsvFile => one(Type::String),
+            Rows => list(self::ValueType::Declared("its column")),
             ResetToDefault => one(Type::Bool),
             RowLimit => one(Type::Int),
         };

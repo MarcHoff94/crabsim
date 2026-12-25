@@ -210,6 +210,11 @@ fn accepting_a_request_to_publish_a_draft_makes_it_the_next_version_and_moves_th
     ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     ok(&agent, "write_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "text": LIB, "library": "conveyors" }));
 
+    // A table noting a CSV file of this folder, which the published version leaves out.
+    let mut draft: Value = serde_json::from_str(&place.folder.read("libraries/conveyors/drafts/line/library.json")).unwrap();
+    draft["classes"].as_array_mut().unwrap().push(json!({ "name": "Pauses", "parent": "List", "attributes": { "rows": [1], "csv_file": "C:/plant/pauses.csv" } }));
+    place.folder.write("libraries/conveyors/drafts/line/library.json", &draft.to_string());
+
     // The agent proposes publishing its draft: the next version, after those installed.
     ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "other lines want the hook", "publish": { "library": "conveyors" } }] }));
     let status = ok(&agent, "get_status", json!({ "path": "line.json", "full": true }));
@@ -224,6 +229,7 @@ fn accepting_a_request_to_publish_a_draft_makes_it_the_next_version_and_moves_th
         let library: Value = serde_json::from_str(&std::fs::read_to_string(version.join("library.json")).unwrap()).unwrap();
         assert_eq!((&library["version"], &library["code"]), (&json!(2), &json!(["conveyors"])), "{library}");
         assert_eq!(library["classes"][0]["name"], "Belt", "{library}");
+        assert_eq!(library["classes"][1]["attributes"], json!({ "rows": [1] }), "{library}");
         assert_eq!(std::fs::read_to_string(version.join("conveyors/src/lib.rs")).unwrap(), LIB);
     }
     assert!(!place.folder.join("libraries/conveyors/drafts/line").exists());

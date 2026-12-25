@@ -1,10 +1,10 @@
 //! Tables and lists in a model file (ADR 0044, spec issue 403): written and saved in one form,
 //! checked before a run, read by lines through `Cycle times[this, mu.class]`, inherited, renamed
-//! with what they name, and their rows read from a CSV file.
+//! with what they name, and their rows read from and written to CSV files.
 
 use crabsim::decisions::made;
 use crabsim::{Occurrence, OccurrenceType, Recording, SimTime};
-use crabsim_model::{load, load_library, load_with_libraries, Attribute, DecisionWords, LibraryPlaces, Model, Renamed};
+use crabsim_model::{load, load_library, load_with_libraries, rows_json, Attribute, DecisionWords, LibraryPlaces, Model, OwnValue, Renamed};
 use serde_json::{json, Value};
 
 /// A Source of frames and one of doors, two welding stations with their times in a table, the second
@@ -464,6 +464,132 @@ fn an_enum_and_its_words_are_renamed_in_a_tables_columns_and_cells() {
 
 // ---------- CSV files ----------
 
+/// The columns of `welding`'s table, and what reading `text` as a CSV file of its rows gives.
+fn read_csv(text: &str) -> Result<Value, Vec<String>> {
+    let columns = model(&welding()).open_table("Cycle times").unwrap().columns;
+    crabsim_model::rows_of_csv(text.as_bytes(), &columns).map(|rows| rows_json(&rows))
+}
+
+/// The columns of a List of `kind`.
+fn list_of(kind: &str) -> crabsim_model::Columns {
+    let mut file = welding();
+    file["instances"].as_array_mut().unwrap().push(json!({ "name": "Rests", "class": "List", "attributes": { "value_type": kind } }));
+    model(&file).open_table("Rests").unwrap().columns
+}
+
+#[test]
+fn rows_are_read_from_a_csv_file_by_their_headings() {
+    assert_eq!(read_csv("Weld 2,Part,Weld 1\n50s,Frame,45s\n00:00:35,Door,30s\n"), Ok(json!([["Frame", "00:00:45", "00:00:50"], ["Door", "00:00:30", "00:00:35"]])));
+    // As a German Excel writes one, with an empty cell, and seconds with a decimal comma.
+    assert_eq!(read_csv("\u{feff}Part;Weld 1;Weld 2\r\nFrame;\"45 s\";\r\nDoor;47,5;35s\r\n"), Ok(json!([["Frame", "00:00:45", null], ["Door", "00:00:47.500", "00:00:35"]])));
+
+    // With commas between the cells it is two of them, told of rather than cut off, in a List's too.
+    let found = read_csv("Part,Weld 1,Weld 2\nFrame,45s,47,5\nDoor,30s,35s\n").unwrap_err();
+    assert!(found.len() == 1 && found[0].contains("line 2: `5` belongs to no column") && found[0].contains("47.5"), "{found:?}");
+    let found = crabsim_model::rows_of_csv(b"47,5\n50\n", &list_of("Time")).unwrap_err();
+    assert!(found.len() == 1 && found[0].contains("line 1: `5` belongs to no column: a list has one value a line"), "{found:?}");
+    assert_eq!(crabsim_model::rows_of_csv(b"47.5\n50\n", &list_of("Time")).map(|rows| rows_json(&rows)), Ok(json!(["00:00:47.500", "00:00:50"])));
+
+    for (text, says) in [("Part,Weld 1\nFrame,45s\n", "Weld 2"), ("Part,Weld 1,Weld 2\nFrame,45s,50s\nDoor,soon,35s\n", ", line 3, column `Weld 1`"), ("", "is empty")] {
+        let found = read_csv(text).unwrap_err();
+        assert!(found.len() == 1 && found[0].contains(says), "{found:?}");
+    }
+    assert_eq!(crabsim_model::cells_of_csv(b"Part;Time\n\nFrame;1,5\n").unwrap(), [["Part", "Time"], ["Frame", "1,5"]]);
+}
+
+#[test]
+fn rows_written_as_a_csv_file_are_read_back_the_same() {
+    let mut file = with_table(json!({
+        "columns": [{ "name": "Part", "type": "String" }, { "name": "Wear; in %", "type": "Share" }, { "object": "Weld 1", "type": "Time" }, { "name": "Long", "type": "Length" }, { "name": "On", "type": "Bool" }, { "name": "Weight", "type": "Float" }],
+        "rows": [["a \"big\"; one, really", "97.5%", "47.5", "1.2 m", true, -0.25], ["two\nlines", null, "2d", null, false, 1234567.5], ["1.5", "100%", null, "2 m", null, 3]]
+    }));
+    for station in [2, 3] {
+        file["instances"][station]["attributes"]["process_time"] = json!("5s");
+    }
+    let table = model(&file).open_table("Cycle times").unwrap();
+    for separator in [',', ';', '\t'] {
+        let text = crabsim_model::csv_of_rows(&table.rows, &table.columns, separator).unwrap();
+        assert_eq!(crabsim_model::rows_of_csv(text.as_bytes(), &table.columns).as_ref(), Ok(&table.rows), "{text}");
+        assert_eq!(crabsim_model::csv_separator(&text), separator, "{text}");
+        assert_eq!((text.starts_with('\u{feff}'), text.contains("-0,25"), text.contains("1.5")), (true, separator == ';', true), "{text}");
+    }
+    let list = |values: &[Option<&str>]| {
+        let values: Vec<_> = values.iter().map(|value| value.map(|text| OwnValue::Text(text.into()))).collect();
+        crabsim_model::csv_of_rows(&values, &list_of("String"), ',')
+    };
+    assert_eq!(list(&[Some("a"), Some("b")]).unwrap(), "\u{feff}a\r\nb\r\n");
+    // What a file can't hold is refused rather than lost.
+    assert!(list(&[Some("a"), None, Some("b")]).unwrap_err().starts_with("row 2 "));
+    assert!(list(&[Some(" a")]).unwrap_err().starts_with("row 1: "));
+    file["instances"][TABLE]["attributes"] = json!({ "columns": [{ "name": "Waits", "type": "List<Time>" }], "row_index": "none" });
+    let nested = model(&file).open_table("Cycle times").unwrap();
+    assert!(crabsim_model::csv_of_rows(&nested.rows, &nested.columns, ',').unwrap_err().contains("tables or lists"));
+}
+
+#[test]
+fn one_column_alone_is_written_so_that_its_decimal_comma_is_known() {
+    let time = |millis| OwnValue::Time(crabsim::SimTime::from_millis(millis));
+    for (kind, values) in [("Float", [OwnValue::Number(1.0), OwnValue::Number(47.5)]), ("Time", [time(47_500), time(1_000)]), ("Share", [OwnValue::Share(0.1234567), OwnValue::Share(1.0)])] {
+        let values = values.map(Some);
+        for separator in [',', ';', '\t'] {
+            let text = crabsim_model::csv_of_rows(&values, &list_of(kind), separator).unwrap();
+            assert_eq!(crabsim_model::rows_of_csv(text.as_bytes(), &list_of(kind)).unwrap()[..], values, "{text}");
+        }
+        assert_eq!(crabsim_model::csv_separator(&crabsim_model::csv_of_rows(&values, &list_of(kind), ';').unwrap()), ';');
+    }
+    let mut table = with_table(json!({ "columns": [{ "name": "Wear", "type": "Float" }], "row_index": "none", "rows": [[0.5]] }));
+    for station in [2, 3] {
+        table["instances"][station]["attributes"]["process_time"] = json!("5s");
+    }
+    let table = model(&table).open_table("Cycle times").unwrap();
+    assert_eq!(crabsim_model::csv_of_rows(&table.rows, &table.columns, ';').unwrap(), "\u{feff}Wear;\r\n\"0,5\";\r\n");
+}
+
+#[test]
+fn a_row_a_csv_file_cant_hold_is_named_with_the_reason() {
+    let number = |value: f64| Some(OwnValue::Number(value));
+    let refused = |values: &[Option<OwnValue>], columns: &crabsim_model::Columns| crabsim_model::csv_of_rows(values, columns, ',').unwrap_err();
+    let why = refused(&[number(1.0), number(2.0), Some(OwnValue::Text("soon".into())), number(4.0)], &list_of("Float"));
+    assert!(why.starts_with("row 3: ") && why.contains("soon"), "{why}");
+    let table = model(&welding()).open_table("Cycle times").unwrap();
+    let mut rows = table.rows.to_vec();
+    let Some(OwnValue::List(cells)) = &rows[1] else { panic!("a row") };
+    rows[1] = Some(OwnValue::List(cells.iter().cloned().chain([number(5.0)]).collect()));
+    let why = refused(&rows, &table.columns);
+    assert!(why.starts_with("row 2 has 4 cells"), "{why}");
+}
+
+#[test]
+fn a_table_notes_its_csv_file_and_reads_nothing_by_it() {
+    let mut file = welding();
+    file["instances"][TABLE]["attributes"]["csv_file"] = json!("gone/times.csv");
+    let with = model(&file);
+    assert_eq!(with.open_table("Cycle times").unwrap().csv_file.as_deref(), Some("gone/times.csv"));
+    assert_eq!(times(&file, "Weld 1"), times(&welding(), "Weld 1"));
+    assert_eq!(saved(&file)["instances"][TABLE]["attributes"]["csv_file"], "gone/times.csv");
+    file["instances"][TABLE]["attributes"]["csv_file"] = json!("times.txt");
+    assert!(one_problem(&file).starts_with("/instances/5/attributes/csv_file: "));
+    // A class's file goes with the class's rows, and not with those of an instance's own.
+    file = welding();
+    let mut attributes = file["instances"][TABLE]["attributes"].take();
+    attributes["csv_file"] = json!("class.csv");
+    file["classes"].as_array_mut().unwrap().push(json!({ "name": "Shared times", "parent": "Table", "attributes": attributes.clone() }));
+    file["instances"][TABLE]["class"] = json!("Shared times");
+    file["instances"][TABLE]["attributes"] = json!({});
+    assert_eq!(model(&file).open_table("Cycle times").unwrap().csv_file.as_deref(), Some("class.csv"));
+    file["instances"][TABLE]["attributes"]["rows"] = attributes["rows"].clone();
+    assert_eq!(model(&file).open_table("Cycle times").unwrap().csv_file, None);
+    file["instances"][TABLE]["attributes"]["csv_file"] = json!("own.csv");
+    assert_eq!(model(&file).open_table("Cycle times").unwrap().csv_file.as_deref(), Some("own.csv"));
+    // Rows are given in the model, never by a file.
+    file = welding();
+    file["instances"][TABLE]["attributes"]["rows"] = json!({ "file": "times.csv" });
+    let found = problems(&file);
+    assert!(found.iter().any(|problem| problem.starts_with("/instances/5/attributes/rows: ") && problem.contains("should be a list")), "{found:?}");
+}
+
+// ---------- Libraries ----------
+
 /// A models folder of its own, gone with the value.
 struct Folder(std::path::PathBuf);
 
@@ -488,64 +614,6 @@ impl Drop for Folder {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-#[test]
-fn rows_are_read_from_a_csv_file_by_their_headings() {
-    let folder = Folder::new("csv");
-    let mut file = welding();
-    file["instances"][TABLE]["attributes"]["rows"] = json!({ "file": "times.csv" });
-    folder.write("times.csv", "Weld 2,Part,Weld 1\n50s,Frame,45s\n00:00:35,Door,30s\n");
-    let model = folder.load(&file).unwrap();
-    let words = decided(&model, 400).0;
-    assert_eq!(words.iter().find(|words| words.object == "Weld 1" && words.class == "Door").map(time_of).unwrap(), "00:00:30");
-    assert_eq!(model.table_files(), ["times.csv"]);
-    let saved: Value = serde_json::from_str(&model.save()).unwrap();
-    assert_eq!(saved["instances"][TABLE]["attributes"]["rows"], json!({ "file": "times.csv" }), "the rows stay in their file");
-
-    // As a German Excel writes one, and an empty cell.
-    folder.write("times.csv", "\u{feff}Part;Weld 1;Weld 2\r\nFrame;\"45 s\";\r\nDoor;30s;35s\r\n");
-    assert_eq!(folder.load(&file).unwrap_err(), ["/instances/3/attributes/process_time/table: for an MU of class `Big frame`: the cell `Cycle times[this, mu.class]` is empty"]);
-
-    // Seconds with a decimal comma, as the same Excel writes a number.
-    folder.write("times.csv", "Part;Weld 1;Weld 2\r\nFrame;45s;50\r\nDoor;47,5;35s\r\n");
-    let words = decided(&folder.load(&file).unwrap(), 400).0;
-    assert_eq!(words.iter().find(|words| words.object == "Weld 1" && words.class == "Door").map(time_of).unwrap(), "00:00:47.500");
-
-    // With commas between the cells it is two of them, told of rather than cut off, in a List's too.
-    folder.write("times.csv", "Part,Weld 1,Weld 2\nFrame,45s,47,5\nDoor,30s,35s\n");
-    let found = folder.load(&file).unwrap_err();
-    assert!(found.len() == 1 && found[0].contains("line 2: `5` belongs to no column") && found[0].contains("47.5"), "{found:?}");
-    folder.write("pauses.csv", "47,5\n50\n");
-    let mut listed = welding();
-    listed["instances"].as_array_mut().unwrap().push(json!({ "name": "Rests", "class": "List", "attributes": { "value_type": "Time", "rows": { "file": "pauses.csv" } } }));
-    let found = folder.load(&listed).unwrap_err();
-    assert!(found.len() == 1 && found[0].contains("line 1: `5` belongs to no column: a list has one value a line"), "{found:?}");
-
-    let wrong = |text: &str| {
-        folder.write("times.csv", text);
-        folder.load(&file).unwrap_err()
-    };
-    let at = "/instances/5/attributes/rows: ";
-    assert_eq!(wrong("Part,Weld 1\nFrame,45s\n").len(), 1);
-    assert!(wrong("Part,Weld 1\nFrame,45s\n")[0].starts_with(at) && wrong("Part,Weld 1\nFrame,45s\n")[0].contains("Weld 2"), "{:?}", wrong("Part,Weld 1\nFrame,45s\n"));
-    let found = wrong("Part,Weld 1,Weld 2\nFrame,45s,50s\nDoor,soon,35s\n");
-    assert!(found[0].starts_with(at) && found[0].contains("line 3"), "{found:?}");
-    std::fs::remove_file(folder.0.join("times.csv")).unwrap();
-    assert!(folder.load(&file).unwrap_err()[0].starts_with(at));
-}
-
-#[test]
-fn a_csv_file_is_one_in_the_models_folder() {
-    let folder = Folder::new("where");
-    for (path, why) in [("../times.csv", "models folder"), ("times.txt", ".csv"), ("/etc/times.csv", "models folder")] {
-        let mut file = welding();
-        file["instances"][TABLE]["attributes"]["rows"] = json!({ "file": path });
-        let found = folder.load(&file).unwrap_err();
-        assert!(found[0].contains(why), "{path}: {found:?}");
-    }
-}
-
-// ---------- Libraries ----------
 
 /// A library whose table class names a class of its own, and one that uses it.
 fn robots() -> Value {
@@ -642,27 +710,6 @@ fn a_table_is_found_by_its_name_and_its_cells_by_heading_entry_or_place() {
         let said = model.open_table(name).unwrap_err();
         assert!(said.contains(why), "{name}: {said}");
     }
-}
-
-#[test]
-fn a_run_keeps_what_a_csv_file_held() {
-    let folder = Folder::new("kept");
-    let mut file = welding();
-    file["instances"][TABLE]["attributes"]["rows"] = json!({ "file": "times.csv" });
-    folder.write("times.csv", "Part,Weld 1,Weld 2\nFrame,45s,50s\nDoor,30s,35s\n");
-    let model = folder.load(&file).unwrap();
-    let kept: Vec<_> = model.table_contents().into_iter().map(|(file, held)| (file.to_string(), held.unwrap().clone())).collect();
-    folder.write("times.csv", "Part,Weld 1,Weld 2\nFrame,1s,2s\nDoor,3s,4s\n");
-    let mut places = LibraryPlaces::new(&folder.0);
-    places.table_files = kept;
-    assert_eq!(load_with_libraries(&file.to_string(), &places).unwrap(), model, "read from what was kept, not from the file as it is now");
-    assert_ne!(folder.load(&file).unwrap(), model);
-
-    // What a rename doesn't reach: a heading's object and a cell's class.
-    for name in ["Weld 1", "Door"] {
-        assert_eq!(model.table_files_naming(name), [("/instances/5/attributes/rows".to_string(), "times.csv")], "{name}");
-    }
-    assert!(model.table_files_naming("Out").is_empty());
 }
 
 #[test]

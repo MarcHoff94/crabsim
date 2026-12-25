@@ -345,6 +345,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("set_enums", json!({ "path": "line.json", "enums": [] })),
         ("rename_enum", json!({ "path": "line.json", "name": "Colour", "to": "Paint" })),
         ("get_rows", json!({ "path": "line.json", "table": "Times" })),
+        ("write_rows", json!({ "table": "Times", "file": "times.csv" })),
         ("set_cells", json!({ "path": "line.json", "table": "Times", "cells": [] })),
         ("add_rows", json!({ "path": "line.json", "table": "Times" })),
         ("remove_rows", json!({ "path": "line.json", "table": "Times", "rows": [] })),

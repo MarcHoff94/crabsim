@@ -1612,7 +1612,8 @@ impl Reader {
                 "columns" => self.columns(value, &at, name).map(|columns| attributes.columns = Some(columns)),
                 "value_type" => self.cell_type(Some(value), &at, name).filter(|kind| self.no_table_in_a_list(kind, &at, name)).map(|kind| attributes.value_type = Some(kind)),
                 "row_index" => self.text(value, &at, name).map(|index| attributes.row_index = Some(index)),
-                "rows" => self.rows(value, &at, name).map(|rows| attributes.rows = Some(rows)),
+                "rows" => self.cells(value, &at, name).map(|rows| attributes.rows = Some(rows)),
+                "csv_file" => self.text(value, &at, name).map(|file| attributes.csv_file = Some(file)),
                 "reset_to_default" => self.yes_or_no(value, &at, name).map(|reset| attributes.reset_to_default = Some(reset)),
                 "row_limit" => self.count(value, &at, name).map(|limit| attributes.row_limit = Some(limit)),
                 _ => unreachable!("every attribute is read"),
@@ -2051,21 +2052,6 @@ impl Reader {
             self.problem(at.to_owned(), name, format!("a List's values can't each be {}: a Table's column can", crate::types::with_article(kind)));
         }
         one
-    }
-
-    /// A table's rows or a list's values, or the CSV file they are in, `{"file": "orders.csv"}`.
-    fn rows(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::Rows> {
-        if !value.is_object() {
-            return self.cells(value, pointer, name).map(crate::Rows::Here);
-        }
-        let fields = self.object(value, pointer, name, "a table's rows in a file", &FILE_ROWS)?;
-        match fields.get("file") {
-            Some(file) => self.text(file, &format!("{pointer}/file"), name).map(|file| crate::Rows::File { file, read: None }),
-            None => {
-                self.problem(pointer.to_owned(), name, "`file` is missing: a CSV file in the models folder, such as {\"file\": \"orders.csv\"}");
-                None
-            }
-        }
     }
 
     /// Rows or values as written, each cell's type checked once the columns are known.

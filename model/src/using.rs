@@ -34,15 +34,12 @@ pub struct LibraryPlaces {
     /// a `library.json` of the version it started from (ADR 0040): read in place of that version,
     /// before any other place.
     pub drafts: Vec<(String, PathBuf)>,
-    /// The CSV files a stored run kept, by their paths in the models folder, each read in place of
-    /// the file there, which may have changed since (ADR 0044).
-    pub table_files: Vec<(String, std::sync::Arc<[u8]>)>,
 }
 
 impl LibraryPlaces {
     /// Looking in the models folder alone.
     pub fn new(models_folder: impl Into<PathBuf>) -> LibraryPlaces {
-        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new(), drafts: Vec::new(), table_files: Vec::new() }
+        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new(), drafts: Vec::new() }
     }
 
     /// Also reading library `name` from its draft in `folder`, in place of the version the

@@ -48,7 +48,7 @@ pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
 pub(crate) const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 pub(crate) const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-pub(crate) const ATTRIBUTES: [&str; 54] = [
+pub(crate) const ATTRIBUTES: [&str; 55] = [
     "interval",
     "process_time",
     "failures",
@@ -101,6 +101,7 @@ pub(crate) const ATTRIBUTES: [&str; 54] = [
     "value_type",
     "row_index",
     "rows",
+    "csv_file",
     "reset_to_default",
     "row_limit",
 ];
@@ -112,8 +113,6 @@ pub(crate) const CODE_TIME: [&str; 2] = ["code", "default"];
 pub(crate) const TABLE_TIME: [&str; 2] = ["table", "default"];
 /// A table's column, by one of the first three and, in a column of tables, with their columns.
 pub(crate) const COLUMN: [&str; 6] = ["name", "object", "class", "type", "columns", "row_index"];
-/// Rows kept in a CSV file.
-pub(crate) const FILE_ROWS: [&str; 1] = ["file"];
 pub(crate) const FAILURES: [&str; 6] = ["name", "stream", "time_basis", "availability", "repair_time", "time_between_failures"];
 /// The parameters of every shape of time distribution, each shape having some of them.
 const TIME_PARAMETERS: [&str; 5] = ["min", "max", "mean", "std", "k"];

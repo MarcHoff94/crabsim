@@ -595,7 +595,7 @@ fn a_store_from_before_scenarios_keeps_its_checks_stages() {
     }
     let user = Catalogue::open(Settings::new(&folder.folder.path, Source::Cli)).unwrap();
     let version = user.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 18);
+    assert_eq!(version["rows"][0][0], 17);
     let results = user.call("run_results", json!({ "run": run })).unwrap();
     assert_eq!((results["stage"].clone(), results["expectations"][0]["verdict"].clone()), (json!("verification"), json!("met")), "{results:#}");
     assert!(results.get("scenario").is_none());

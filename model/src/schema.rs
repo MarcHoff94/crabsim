@@ -1227,9 +1227,12 @@ pub struct AttributesFile {
     /// `none`, which leaves its rows to be found by their number. The first column by default.
     pub row_index: Option<String>,
     /// Table: its rows, each a list with a cell for each column, `null` for an empty one. List: its
-    /// values. Or either in a CSV file of the models folder. A derived class or an instance that
-    /// gives its own replaces them all.
-    pub rows: Option<RowsFile>,
+    /// values. A derived class or an instance that gives its own replaces them all.
+    pub rows: Option<Vec<CellFile>>,
+    /// Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one.
+    /// Only a note: crabsim reads or writes a file when asked, never by this.
+    #[schemars(extend("pattern" = r"\.[cC][sS][vV]$"))]
+    pub csv_file: Option<String>,
     /// Table, List: whether Reset takes back what code changed in it. True by default. False keeps
     /// every change in the model.
     pub reset_to_default: Option<bool>,
@@ -1269,23 +1272,6 @@ pub struct ColumnFile {
 #[derive(JsonSchema)]
 #[schemars(extend("pattern" = r"^\s*(([Oo]bject|[Cc]lass|[Ll]ist)\s*<.+>|([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\s*$"))]
 pub struct CellTypeFile(pub String);
-
-#[derive(JsonSchema)]
-#[serde(untagged)]
-pub enum RowsFile {
-    Here(Vec<CellFile>),
-    InFile(CsvFile),
-}
-
-/// A CSV file in the models folder: a table's first line has its columns' headings, in any order, a
-/// list's file only values.
-#[derive(JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct CsvFile {
-    /// Its path in the models folder, such as `orders.csv`.
-    #[schemars(extend("pattern" = r"\.[cC][sS][vV]$"))]
-    pub file: String,
-}
 
 /// A table's row, a list with a cell for each column, or a cell or a list's value: one of its type,
 /// written as an attribute's, a class's name for a Class, `null` for none, or a list, the rows or

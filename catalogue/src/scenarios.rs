@@ -109,7 +109,7 @@ pub(crate) fn prepare_scenario(catalogue: &Catalogue, path: &str, what: &str, pr
 }
 
 /// What a check's being current rests on: the scenario's model but for its requests, lines,
-/// scenarios and layout, as a hash; its settings; and its lines, each by id with its text.
+/// scenarios, layout and the names of CSV files, as a hash; its settings; and its lines, each by id with its text.
 #[derive(Debug, Clone, PartialEq)]
 struct Checked {
     part: String,
@@ -127,8 +127,10 @@ impl Checked {
         part.scenarios.clear();
         // Where it stands, which no run reads (ADR 0046).
         part.layout = None;
-        // With its tables' CSV files, which its text only names.
-        Checked { part: crate::reading::with_tables(crate::edit::hash(&part.save()), &part), settings, lines }
+        // The CSV file a table came from, which no run reads either.
+        let attributes = part.classes.iter_mut().map(|class| &mut class.attributes).chain(part.instances.iter_mut().map(|instance| &mut instance.attributes));
+        attributes.for_each(|attributes| attributes.csv_file = None);
+        Checked { part: crate::edit::hash(&part.save()), settings, lines }
     }
 
     /// Whether a check that saw `self` is of `now`: the same model and settings, and every line
@@ -294,7 +296,7 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 let verdicts = crate::expectations::verdicts(connection, &run, &text, deterministic, length)?.into_iter().map(|result| (result.id.clone(), result)).collect();
                 let on_draft = connection.query_row("SELECT count(*) FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL", [&run], |count| count.get::<_, i64>(0))? > 0;
                 let settings = Settings { length, warm_up: SimTime::from_secs_f64(warm_up), observations };
-                let checked = crate::libraries::load_kept(catalogue, key, &text, crate::libraries::kept_tables(connection, &run)).ok().map(|model| Checked::of(&model, settings));
+                let checked = crate::libraries::load(catalogue, Some(key), &text).ok().map(|model| Checked::of(&model, settings));
                 checks.finished = Some(Finished { run, checked, change, at, verdicts, on_draft });
             }
             // Cancelled or interrupted, it checked nothing.

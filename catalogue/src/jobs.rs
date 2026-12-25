@@ -853,7 +853,7 @@ pub const MAX_EXPERIMENT: u64 = 10_000;
 pub(crate) struct Prepared {
     pub model: crabsim_model::Model,
     pub description: ModelDescription,
-    /// Its canonical text and its hash, that text's with its tables' CSV files, as runs record them.
+    /// Its canonical text and that text's hash, as runs record them.
     pub canonical: String,
     pub hash: String,
     pub changed_outside: bool,
@@ -887,7 +887,7 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     let options = crabsim_model::crabsim_code::Options { keep_log: LOG_LINES_KEPT, ..Default::default() };
     let description = model.to_description_with_code(std::sync::Arc::new(library), options).map_err(invalid)?;
     let canonical = model.save();
-    let hash = crate::reading::with_tables(crate::edit::hash(&canonical), &model);
+    let hash = crate::edit::hash(&canonical);
     Ok(Prepared { model, description, canonical, hash, changed_outside, modules })
 }
 
@@ -982,8 +982,6 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
             params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by, draft.as_ref().map(|draft| &draft.0), draft.as_ref().map(|draft| &draft.1)],
         )?;
     }
-    // And the CSV files its tables' rows lie in, which may change after (ADR 0044).
-    crate::libraries::keep_tables(store.connection(), &format!("run-{number}"), model)?;
     // A check has a number, its run's, which an experiment hasn't.
     if launch.check.is_some() {
         store.connection().execute("UPDATE runs SET check_number = ?1 WHERE number = ?1", [number])?;

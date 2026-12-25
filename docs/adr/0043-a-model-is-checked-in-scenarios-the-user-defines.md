@@ -52,3 +52,7 @@ What we knew before deciding:
 ## Amended on 2026-12-23, in the design round on types (ADR 0044)
 
 The changed values get the look of a table: a row for each object or class, a column for each attribute, and exceptions unfolding under their class. A row may also give an object another table, such as a Source its December orders. What a row means stays as this ADR says.
+
+## Amended on 2026-12-25 (ADR 0047)
+
+A check is current only while the CSV files its code read are as they were, too. A changed file marks it outdated and never starts a check by itself.

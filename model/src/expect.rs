@@ -156,6 +156,45 @@ pub enum Target {
     /// Each entering MU's attribute or load is compared with this value, as the line writes it
     /// (ADR 0036): its type is the attribute's, which only the model knows, so `Model` reads it.
     Typed(String),
+    /// For an object's own attribute (ADR 0044), what `Typed` is once bound to its model.
+    Own(OwnTarget),
+}
+
+/// The value an object's own attribute (ADR 0044) is compared with, read by the attribute's type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnTarget {
+    pub attribute: crabsim::AttributeId,
+    pub kind: crate::Type,
+    /// As figures are judged: a time in seconds, a text or an object as the run holds it.
+    pub value: f64,
+    /// How the line writes it.
+    pub written: String,
+}
+
+impl OwnTarget {
+    /// Whether its type has no order, such as an enum: a value is then this one or not, as a state
+    /// is, 1 or 0.
+    pub fn is_one_of(&self) -> bool {
+        matches!(self.kind, crate::Type::Bool | crate::Type::String | crate::Type::Enum(_) | crate::Type::Object(_))
+    }
+
+    /// A value the run holds, as it is judged.
+    fn judged(&self, held: f64) -> f64 {
+        match self.kind {
+            _ if self.is_one_of() => f64::from(u8::from(held == self.value)),
+            crate::Type::Time => held / 1000.0,
+            _ => held,
+        }
+    }
+
+    /// A judged value in words by the attribute's type, such as `62.5%`.
+    fn written_value(&self, value: f64) -> String {
+        match self.kind {
+            crate::Type::Share => written(Unit::Share, value),
+            crate::Type::Time => written(Unit::Time, value),
+            _ => plain(crate_round(value)),
+        }
+    }
 }
 
 impl Target {
@@ -166,6 +205,7 @@ impl Target {
             Target::Names(names) => names.join(", "),
             Target::Needed(needed) => needed.text(),
             Target::Typed(written) => written.clone(),
+            Target::Own(own) => own.written.clone(),
         }
     }
 }
@@ -202,7 +242,8 @@ pub struct Check {
     pub target: Target,
     /// With `=`, how far from the value it may lie: a reference figure's tolerance (ADR 0030).
     pub tolerance: Option<Tolerance>,
-    /// For each entering MU's attribute (`Figure::MuAttribute`), the attribute's name; for its
+    /// For each entering MU's attribute (`Figure::MuAttribute`) or an object's own
+    /// (`Figure::OwnAttribute`), the attribute's name; for its
     /// load (`Figure::Load`), the MU class it counts, `None` for every MU on it (ADR 0036).
     pub read: Option<String>,
 }
@@ -261,13 +302,23 @@ impl Check {
         let mut found = None;
         for dot in (at..chars.len()).filter(|&i| chars[i] == '.') {
             let name: String = chars[dot + 1..word_end(dot + 1)].iter().collect();
-            if let Some(figure) = Figure::named(&name) {
+            if let Some(figure) = Figure::named(&name).filter(|figure| *figure != Figure::OwnAttribute) {
                 found = Some((dot, figure));
             }
         }
+        // An object's own attribute (ADR 0044) is read now, and by its name alone: `Weld 1.tool_wear
+        // now <= 80%`.
+        let own = (at..chars.len()).filter(|&i| chars[i] == '.').find(|&dot| {
+            let (end, name) = (word_end(dot + 1), chars[dot + 1..word_end(dot + 1)].iter().collect::<String>());
+            let next = skip_spaces(&chars, end);
+            crate::rules::is_name(&name) && Figure::named(&name).is_none_or(|figure| figure == Figure::OwnAttribute) && chars[next..word_end(next)].iter().collect::<String>() == "now"
+        });
+        if let Some(dot) = own.filter(|own| found.is_none_or(|(figure, _)| *own < figure)) {
+            return parse_own(&chars, at, aggregate, dot);
+        }
         let Some((dot, figure)) = found else {
-            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.subject() != FigureSubject::Mu).map(|figure| figure.name()).collect();
-            return error(at, format!("no figure after a `.`: {FORM}. The figures are {}", names.join(", ")));
+            let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.subject() != FigureSubject::Mu && **figure != Figure::OwnAttribute).map(|figure| figure.name()).collect();
+            return error(at, format!("no figure after a `.`: {FORM}. The figures are {}; an object's own attribute is read `now`, such as `Weld 1.tool_wear now <= 80%`", names.join(", ")));
         };
         if figure == Figure::Count {
             return parse_needed(&chars, at, aggregate, dot);
@@ -422,20 +473,20 @@ impl Check {
                 (Target::Names(names), Comparison::NotIn) if names.len() == 1 => "!=",
                 (_, comparison) => comparison.written(),
             };
-            return format!("{aggregate}{subject}{ENTERING}.{} {comparison} {}", self.entering_read(), self.value_text());
+            return format!("{aggregate}{subject}{ENTERING}.{} {comparison} {}", self.read_name(), self.value_text());
         }
         let tolerance = self.tolerance.as_ref().map_or_else(String::new, |tolerance| format!(" {} {}", PLUS_MINUS[0], tolerance.written));
         if self.is_needed() {
             return format!("{subject}.count = {}{tolerance}", self.value_text());
         }
-        format!("{aggregate}{subject}.{} {} {} {}{tolerance}", self.figure.name(), self.scope_text(), self.comparison.written(), self.value_text())
+        format!("{aggregate}{subject}.{} {} {} {}{tolerance}", self.read_name(), self.scope_text(), self.comparison.written(), self.value_text())
     }
 
-    /// What a line about each entering MU reads of it, as written after `entering_mu.`: its
-    /// figure, an attribute's name, or `load` with the class it counts.
-    pub fn entering_read(&self) -> String {
+    /// What a line reads, as written after its subject or `entering_mu.`: its figure, an
+    /// attribute's name, or `load` with the class it counts.
+    pub fn read_name(&self) -> String {
         match (self.figure, &self.read) {
-            (Figure::MuAttribute, Some(name)) => name.clone(),
+            (Figure::MuAttribute | Figure::OwnAttribute, Some(name)) => name.clone(),
             (Figure::Load, Some(class)) => format!("load.{class}"),
             (figure, _) => figure.name().to_string(),
         }
@@ -499,6 +550,8 @@ impl Check {
         match &self.target {
             Target::Number { value, .. } => *value,
             Target::State(_) => 1.0,
+            Target::Own(own) if own.is_one_of() => 1.0,
+            Target::Own(own) => own.value,
             Target::Names(_) | Target::Needed(_) | Target::Typed(_) => 0.0,
         }
     }
@@ -509,6 +562,7 @@ impl Check {
         match (&self.target, self.comparison) {
             (Target::State(_), Comparison::NotEqual) => Comparison::NotEqual,
             (Target::State(_), _) => Comparison::Equal,
+            (Target::Own(own), comparison) if own.is_one_of() => if comparison == Comparison::NotEqual { Comparison::NotEqual } else { Comparison::Equal },
             (Target::Names(_) | Target::Needed(_) | Target::Typed(_), _) => Comparison::AtMost,
             (_, comparison) => comparison,
         }
@@ -531,9 +585,30 @@ impl Check {
         self.scope == Scope::Always
     }
 
+    /// Whether a value meets the line, as it is judged: a state's or a word's is 1 where it is the
+    /// line's, 0 otherwise.
+    pub fn holds(&self, value: f64) -> bool {
+        if let Some((low, high)) = self.accepted() {
+            let above = low.is_none_or(|(low, included)| value > low || (included && value == low));
+            let below = high.is_none_or(|(high, included)| value < high || (included && value == high));
+            return above && below;
+        }
+        self.judged_by().holds(value, self.limit())
+    }
+
+    /// The word a line compares with, where its figure is it or isn't rather than more or less: a
+    /// state, or the value of an own attribute that is a Bool, a String, an enum or an object.
+    pub fn word(&self) -> Option<&str> {
+        match &self.target {
+            Target::State(state) => Some(state.name()),
+            Target::Own(own) if own.is_one_of() => Some(&own.written),
+            _ => None,
+        }
+    }
+
     /// How its value is written in the line's own unit, such as `62.5%`.
     pub fn written_value(&self, value: f64) -> String {
-        written(self.figure.unit(), value)
+        if let Target::Own(own) = &self.target { own.written_value(value) } else { written(self.figure.unit(), value) }
     }
 
     /// The subject's name, if it names one.
@@ -554,6 +629,17 @@ impl Check {
     /// `mean`, as a line about an instance does, so only its caller can tell them apart.
     pub fn renamed_mu_class(&self, from: &str, to: &str) -> Option<Check> {
         (self.named() == Some(from) && self.aggregate == Aggregate::One && !self.is_needed() && !self.on_entry()).then(|| self.with_subject(CheckSubject::Named(to.to_string())))
+    }
+
+    /// The same line comparing with the instance `to` where it compared with `from`, for a rename,
+    /// for a line that compares with an object ([`Model::compares_object`]).
+    pub fn renamed_value(&self, from: &str, to: &str) -> Option<Check> {
+        let written = match &self.target {
+            Target::Typed(written) => written,
+            Target::Own(own) => &own.written,
+            _ => return None,
+        };
+        (written == from).then(|| Check { target: Target::Typed(to.to_string()), ..self.clone() })
     }
 
     /// The same line naming `to` where it named the instance `from`, or with `class` the class
@@ -783,6 +869,40 @@ fn parse_entering_value(chars: &[char], read_at: usize, from: usize, aggregate: 
     Ok(Check { aggregate, subject, figure, scope: Scope::Always, last_written: None, comparison, target: Target::Typed(value), tolerance: None, read })
 }
 
+/// Reads a line about an object's own attribute (ADR 0044), whose subject runs from `at` to the
+/// `dot` before its name: `Weld 1.tool_wear now <= 80%`. Its value is read by the attribute's type,
+/// which only the model knows.
+fn parse_own(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -> Result<Check, LineError> {
+    let error = |at: usize, message: String| Err(LineError { at: at + 1, message });
+    let word_end = |from: usize| (from..chars.len()).find(|&i| chars[i].is_whitespace()).unwrap_or(chars.len());
+    let subject: String = chars[at..dot].iter().collect();
+    let name: String = chars[dot + 1..word_end(dot + 1)].iter().collect();
+    if subject.trim().is_empty() {
+        return error(at, format!("the line names no instance or class before `.{name}`"));
+    }
+    if subject.trim() != subject {
+        return error(at, "a name can't start or end with spaces".into());
+    }
+    if subject == "model" {
+        let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.of_model()).map(|figure| figure.name()).collect();
+        return error(dot + 1, format!("the model has no `{name}`: its figures are {}", names.join(", ")));
+    }
+    let at = skip_spaces(chars, word_end(skip_spaces(chars, word_end(dot + 1))));
+    let rest: String = chars[at..].iter().collect();
+    let Some(comparison) = Comparison::ALL.into_iter().find(|comparison| rest.starts_with(comparison.written())) else {
+        return error(at, format!("a comparison comes after `{name} now`: >=, <=, >, <, = or !=, not `{}`", rest.trim()));
+    };
+    let value_at = skip_spaces(chars, at + comparison.written().len());
+    let value = chars[value_at..].iter().collect::<String>().trim_end().to_string();
+    if value.is_empty() {
+        return error(value_at, "the line ends before its value".into());
+    }
+    if let Some(byte) = PLUS_MINUS.iter().filter_map(|mark| value.find(mark)).min() {
+        return error(value_at + value[..byte].chars().count(), "an object's own attribute takes no tolerance: write its lowest and highest value in two lines, with >= and <=".into());
+    }
+    Ok(Check { aggregate, subject: CheckSubject::Named(subject), figure: Figure::OwnAttribute, scope: Scope::Now, last_written: None, comparison, target: Target::Typed(value), tolerance: None, read: Some(name) })
+}
+
 /// How a "needed" line is written (spec issue 255).
 const NEEDED_FORM: &str = "a needed line is `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, such as `Weld.count = needed for 60/h, 30% Frame ± 2%`: the Stations of class Weld together pass 60 MUs an hour, 30% of them Frames, and there are exactly as many as that needs";
 
@@ -946,7 +1066,7 @@ pub(crate) fn tolerance(unit: Unit, typed: &str) -> Result<Tolerance, String> {
     } else {
         match target(unit, typed) {
             Ok(Target::Number { value, written }) => Tolerance { amount: value, relative: false, written },
-            Ok(Target::State(_) | Target::Names(_) | Target::Needed(_) | Target::Typed(_)) => return Err("a state takes no tolerance".into()),
+            Ok(Target::State(_) | Target::Names(_) | Target::Needed(_) | Target::Typed(_) | Target::Own(_)) => return Err("a state takes no tolerance".into()),
             Err(message) => {
                 let also = if unit == Unit::Share { "; for a share, in percentage points" } else { ", or as a percentage of the value, such as `3%`" };
                 return Err(format!("{message}{also}"));
@@ -1000,10 +1120,11 @@ pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
     })
 }
 
-/// Whether an object of the built-in class `built_in` has `figure`: an Indexing table's cycle and
+/// Whether an object of the built-in class `built_in` has `figure`: its own attributes are its
+/// class's, never of a built-in one, and an Indexing table's cycle and
 /// dwell only it, though it reports as a Station.
 pub fn has_figure(built_in: &str, figure: Figure) -> bool {
-    kind_of(built_in).is_some_and(|kind| figure.applies_to(kind)) && (!figure.of_table() || built_in == "IndexingTable")
+    figure != Figure::OwnAttribute && kind_of(built_in).is_some_and(|kind| figure.applies_to(kind)) && (!figure.of_table() || built_in == "IndexingTable")
 }
 
 // ---------- Against a model ----------
@@ -1132,6 +1253,9 @@ impl Model {
         if check.on_entry() {
             return self.fits_entering(check, kind, built_in);
         }
+        if check.figure == Figure::OwnAttribute {
+            return self.own_target(check).map(|_| ());
+        }
         if !has_figure(built_in, check.figure) {
             let names: Vec<&str> = Figure::ALL.iter().filter(|figure| has_figure(built_in, **figure)).map(|figure| figure.name()).collect();
             return Err(format!("{} {built_in} has no `{}`: its figures are {}", crate::article(built_in), check.figure.name(), names.join(", ")));
@@ -1155,9 +1279,14 @@ impl Model {
         if check.on_entry() {
             return Err(format!("`{name}` is an MU class: `entering_mu` is read on an object MUs enter, such as `Assembly.entering_mu.class = {name}`"));
         }
+        if let (Figure::OwnAttribute, Some(read)) = (check.figure, &check.read)
+            && self.mu_attributes_of(name).iter().any(|attribute| &attribute.name == read)
+        {
+            return Err(format!("each MU has a `{read}` of its own: a line reads it as the MU enters an object, such as `Assembly.entering_mu.{read} {} {}`", check.comparison.written(), check.value_text()));
+        }
         if !check.figure.of_mu_class() {
             let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.of_mu_class()).map(|figure| figure.name()).collect();
-            return Err(format!("an MU class has no `{}`: its figures are {}, such as `{name}.mus now <= 20`", check.figure.name(), names.join(", ")));
+            return Err(format!("an MU class has no `{}`: its figures are {}, such as `{name}.mus now <= 20`", check.read_name(), names.join(", ")));
         }
         let scopes = check.figure.mu_class_scopes();
         if !scopes.contains(&check.scope.kind()) {
@@ -1203,7 +1332,10 @@ impl Model {
             .map(|line| line.expectation)
             .enumerate()
             .filter_map(|(index, expectation)| {
-                let check = Check::parse(&expectation.text).ok()?;
+                let mut check = Check::parse(&expectation.text).ok()?;
+                if check.figure == Figure::OwnAttribute {
+                    check.target = Target::Own(self.own_target(&check).ok()?);
+                }
                 let needed = match (&check.target, &check.subject) {
                     (Target::Needed(needed), CheckSubject::Named(name)) => Some(self.needed_figures(name, needed)),
                     _ => None,
@@ -1234,6 +1366,48 @@ pub(crate) enum EnteringValue {
 }
 
 impl Model {
+    /// Whether a line compares an attribute of the user's own that holds an object (ADR 0044), so
+    /// that its value names an instance.
+    pub fn compares_object(&self, check: &Check) -> bool {
+        matches!(check.figure, Figure::OwnAttribute | Figure::MuAttribute)
+            && check.read.as_deref().is_some_and(|name| self.classes.iter().flat_map(|class| class.attributes.own_attributes.iter().flatten()).any(|own| own.name == name && matches!(own.kind, crate::Type::Object(_))))
+    }
+
+    /// The attributes holding objects that the classes of the model's libraries declare, by name,
+    /// which its file doesn't say ([`crate::rename_instance_in_file`]).
+    pub fn library_object_attributes(&self) -> Vec<String> {
+        let declared = self.classes.iter().filter(|class| class.library.is_some()).flat_map(|class| class.attributes.own_attributes.iter().flatten());
+        declared.filter(|own| matches!(own.kind, crate::Type::Object(_))).map(|own| own.name.clone()).collect()
+    }
+
+    /// The value a line about an object's own attribute (ADR 0044) compares it with, read by the
+    /// attribute's type, or why it can't be: the subject's class declares no such attribute, or the
+    /// value isn't one of its type.
+    fn own_target(&self, check: &Check) -> Result<OwnTarget, String> {
+        let (Some(subject), Some(read), Target::Typed(value)) = (check.named(), &check.read, &check.target) else { return Err(String::new()) };
+        let resolved = match check.aggregate {
+            Aggregate::One => self.instances.iter().position(|instance| instance.name == subject).and_then(|index| self.resolve(index)),
+            Aggregate::Every | Aggregate::Mean => self.resolve_class(subject),
+        };
+        // A subject that isn't there, or whose chain of classes is broken, is a problem of its own.
+        let Some(resolved) = resolved else { return Err(format!("`{subject}` has no attributes to read")) };
+        let table = self.attribute_table();
+        let (Some(own), Some(attribute)) = (resolved.own(read), table.id(read)) else {
+            let figures: Vec<&str> = Figure::ALL.iter().filter(|figure| has_figure(resolved.built_in, **figure)).map(|figure| figure.name()).collect();
+            let guess = crate::suggest::did_you_mean(read, figures.iter().copied().chain(resolved.own.iter().map(|own| own.name.as_str())));
+            return Err(format!("`{subject}` has no `{read}`{guess}: it is no figure of {} {}, which are {}, and no class declares it in `own_attributes`", crate::article(resolved.built_in), resolved.built_in, figures.join(", ")));
+        };
+        let held = self.value_compared(&format!("{subject}.{read}"), &own.kind, check.comparison, value, &table)?;
+        let mut target = OwnTarget { attribute, kind: own.kind.clone(), value: held, written: value.clone() };
+        if target.is_one_of() && check.aggregate == Aggregate::Mean {
+            return Err(format!("`{read}` is {}, which has no mean: write `every`", crate::types::with_article(&own.kind)));
+        }
+        if !target.is_one_of() {
+            target.value = target.judged(held);
+        }
+        Ok(target)
+    }
+
     /// What a line about each entering MU's attribute or load compares, read by the attribute's
     /// type, or why it can't be: no MU class declares the attribute, the value isn't one of its
     /// type, a text no MU holds, a load of a class that isn't one. `Err` with nothing to say for
@@ -1243,21 +1417,16 @@ impl Model {
         let compare = crate::rules::compare(check.comparison);
         match (check.figure, &check.read) {
             (Figure::MuAttribute, Some(name)) => {
-                let table = self.mu_attribute_table();
-                let Some((attribute, kind)) = table.id(name).zip(table.kind(name)) else {
+                let table = self.attribute_table();
+                let Some((attribute, kind)) = table.id(name).zip(table.kind(name)).filter(|_| self.mus_have(name)) else {
                     // A slip of a read crabsim knows is as likely as one of an attribute's name.
-                    let reads = ENTERING_FIGURES.iter().map(|figure| figure.name()).chain(["load"]).chain(table.names.iter().map(String::as_str));
+                    let reads = ENTERING_FIGURES.iter().map(|figure| figure.name()).chain(["load"]).chain(table.names.iter().map(String::as_str).filter(|name| self.mus_have(name)));
                     return Err(format!(
                         "no MU class has an attribute `{name}`: `entering_mu.` reads class, step, orientation, lead_time_s, load[.<MU class>] or an attribute{}",
                         crate::suggest::did_you_mean(name, reads)
                     ));
                 };
-                if matches!(kind, crate::Type::String | crate::Type::Enum(_))
-                    && let Some(problem) = self.text_problem(name, kind, value)
-                {
-                    return Err(problem);
-                }
-                let value = crate::rules::attribute_value("entering_mu", name, kind, check.comparison, value, &table)?;
+                let value = self.value_compared(&format!("entering_mu.{name}"), kind, check.comparison, value, &table)?;
                 Ok(EnteringValue::Attribute { attribute, compare, value })
             }
             (Figure::Load, class) => {
@@ -1485,6 +1654,10 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
                 _ => None,
             };
             let read = |id: u32| -> Option<f64> {
+                if let Target::Own(own) = &check.target {
+                    let its = end.object_attributes.iter().find(|of| of.object == id)?;
+                    return its.values.iter().find(|(attribute, _)| *attribute == own.attribute).map(|(_, held)| own.judged(*held));
+                }
                 let object = &end.objects[id as usize];
                 match check.scope {
                     Scope::SinceStart => check.figure.value(object),
@@ -1492,7 +1665,7 @@ pub fn observe(bound: &[Bound], end: &RunState, snapshots: &BTreeMap<SimTime, Ru
                     Scope::Always => check.figure.extreme(object, check.comparison.upper()),
                     Scope::Now => match &check.target {
                         Target::State(state) => Some(if state_name(object) == state.name() { 1.0 } else { 0.0 }),
-                        Target::Number { .. } | Target::Names(_) | Target::Needed(_) | Target::Typed(_) => check.figure.value(object),
+                        Target::Number { .. } | Target::Names(_) | Target::Needed(_) | Target::Typed(_) | Target::Own(_) => check.figure.value(object),
                     },
                 }
             };
@@ -1758,9 +1931,9 @@ fn judge_subject(check: &Check, subject: Option<u32>, values: &[Option<f64>], de
     let missing = values.iter().filter(|value| value.is_none()).count();
     if missing > 0 {
         let why = if missing == values.len() {
-            format!("`{}` has no value: nothing it counts happened", check.figure.name())
+            format!("`{}` has no value: nothing it counts happened", check.read_name())
         } else {
-            format!("`{}` has no value in {missing} of {} observations", check.figure.name(), values.len())
+            format!("`{}` has no value in {missing} of {} observations", check.read_name(), values.len())
         };
         return error_judgement(subject, why);
     }

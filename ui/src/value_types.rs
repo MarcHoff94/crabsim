@@ -6,7 +6,7 @@
 use crate::pick::{Entries, Entry};
 use crabsim::time::parse_time;
 use crabsim_model::types::{own_enum_words, read_number, share_written, with_article};
-use crabsim_model::{Attribute, Type, ValueType, Way};
+use crabsim_model::{own_name, Attribute, Type, ValueType, Way};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -18,6 +18,8 @@ pub struct TypeLabel {
     pub name: String,
     /// For hovering: a group's fields, an enum's words, or the ways it may be given.
     pub about: String,
+    /// The ways it may be given besides a value.
+    pub ways: Vec<Way>,
 }
 
 /// The type of `attribute` on an object, class or MU class of `built_in`.
@@ -43,7 +45,16 @@ pub fn type_label(attribute: &str, built_in: &str) -> TypeLabel {
         (None, false) => format!("Its type is {}, given by {}", kind.gives, listed(&ways)),
         (None, true) => format!("Its type is {}", short(&kind.gives)),
     };
-    TypeLabel { name, about }
+    TypeLabel { name, about, ways: kind.ways.to_vec() }
+}
+
+/// The type of an attribute of one's own (ADR 0044).
+pub fn own_label(own: &crate::entry_rows::OwnField) -> TypeLabel {
+    let words = match own.kind {
+        Type::Enum(_) => format!(", one of {}", own.offers.iter().map(|word| word.value.as_str()).collect::<Vec<_>>().join(", ")),
+        _ => String::new(),
+    };
+    TypeLabel { name: own.kind.to_string(), about: format!("Declared by the class {}{words}", own_name(&own.declared_by)), ways: Vec::new() }
 }
 
 fn listed(ways: &[&str]) -> String {
@@ -194,6 +205,9 @@ pub struct Part {
     pub empty: Option<String>,
 }
 
+/// The most words a menu has before they are picked from a list that typing narrows down.
+const MENU: usize = 12;
+
 /// How a field is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drawn {
@@ -238,6 +252,8 @@ impl Part {
     pub fn drawn(&self) -> Drawn {
         match &self.kind {
             Type::Bool if self.empty.is_none() => Drawn::Tick,
+            // Many words are found faster by typing.
+            Type::Enum(_) if self.offers.len() > MENU => Drawn::List,
             Type::Bool | Type::Enum(_) => Drawn::Menu,
             _ if !self.offers.is_empty() => Drawn::List,
             Type::Object(_) | Type::Class(_) | Type::Function => Drawn::List,

@@ -264,3 +264,34 @@ fn the_scenario_played_stays_through_changes_and_a_rename_and_goes_with_it() {
     assert!(workspace.open_model("line.json"));
     assert_eq!(playing(&workspace), None, "a model opens as it is");
 }
+
+/// A line on an attribute of the user's own (ADR 0044) is judged and worded as the check does it.
+#[test]
+fn a_line_on_an_own_attribute_says_how_the_run_stands_and_against_what() {
+    let folder = Folder::new();
+    let mut model: Value = serde_json::from_str(&std::fs::read_to_string(folder.0.join("line.json")).unwrap()).unwrap();
+    model["enums"] = json!({ "Mode": ["manual", "automatic"] });
+    model["classes"][0]["attributes"]["own_attributes"] = json!({ "wear": { "type": "Share", "default": "20%" }, "mode": { "type": "Mode" } });
+    model["instances"][2]["attributes"]["wear"] = json!("90%");
+    model["instances"][2]["attributes"]["mode"] = json!("automatic");
+    let line = |id: &str, text: &str| json!({ "id": id, "text": text, "scenarios": [BAD] });
+    model["expectations"] = json!([
+        line("worn", "every Machine.wear now <= 80%"),
+        line("one", "M1.wear now <= 80%"),
+        line("by-hand", "M1.mode now = manual"),
+        line("too", "M2.mode now = manual"),
+    ]);
+    let folder = folder.call("write_model", json!({ "path": "line.json", "text": model.to_string(), "overwrite": true }));
+    let mut workspace = folder.open();
+    workspace.play(Some(BAD));
+    workspace.run_scenarios(&[BAD.to_string()]).unwrap();
+    workspace.wait_for_runs();
+    let run = beside(&workspace, Some(hours(3)));
+    let live: Vec<(&str, &Live)> = run.figures.iter().map(|line| (line.figure.as_str(), &line.live)).collect();
+    let read = |text: &str| Live::Read(text.to_string());
+    assert_eq!(live, [("wear", &read("1 of 2 so far")), ("wear", &read("20%")), ("mode", &read("manual")), ("mode", &read("not manual"))]);
+    let verdicts: Vec<&str> = run.figures.iter().map(|line| line.last.verdict.as_ref().unwrap().0.as_str()).collect();
+    assert_eq!(verdicts, ["not met ≤ 80%", "met ≤ 80%", "met = manual", "not met = manual"]);
+    assert_eq!(run.figures[1].last.found.as_deref(), Some("20%"));
+    assert_eq!(run.figures[2].last.found, None);
+}

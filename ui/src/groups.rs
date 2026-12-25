@@ -5,6 +5,7 @@
 //! Plain Rust, tested without a window.
 
 use crate::workspace::{AttributeView, ValueFrom};
+use crabsim_model::Attribute;
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -29,13 +30,15 @@ pub enum Group {
     Size,
     /// The description, state notes and the histogram's bars.
     Notes,
+    /// The user's own attributes (ADR 0044): what a class declares, and each value.
+    Own,
     /// Anything a newer model file has that no group names yet.
     Other,
 }
 
 impl Group {
-    pub const ALL: [Group; 10] =
-        [Group::Work, Group::Parts, Group::TakingOff, Group::Places, Group::Routing, Group::Failures, Group::Code, Group::Size, Group::Notes, Group::Other];
+    pub const ALL: [Group; 11] =
+        [Group::Work, Group::Parts, Group::TakingOff, Group::Places, Group::Routing, Group::Failures, Group::Code, Group::Size, Group::Notes, Group::Own, Group::Other];
 
     /// Its title in a window on an object or class of the built-in class `built_in`.
     pub fn title(self, built_in: &str) -> &'static str {
@@ -55,6 +58,7 @@ impl Group {
             Group::Code => "Code",
             Group::Size => if built_in == "Conveyor" { "Path and size" } else { "Size" },
             Group::Notes => "Notes",
+            Group::Own => "Your own attributes",
             Group::Other => "More",
         }
     }
@@ -71,6 +75,7 @@ impl Group {
             Group::Code => "The model's own code called at this object",
             Group::Size => "How big it is and where its path runs",
             Group::Notes => "Words for people, and how its statistics are drawn",
+            Group::Own => "Attributes its classes declare, which rules, code and expectations can read and code can change",
             Group::Other => "Attributes no other group covers",
         }
     }
@@ -84,24 +89,30 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
         "unload" => Group::TakingOff,
         "places" | "load_place" | "unload_place" | "index_time" => Group::Places,
         "process_time" | "capacity" | "start" | "load_time" | "unload_time" | "starting_mus" | "interval" | "limit" | "mu_class" | "mu_values" | "dwelling_time"
-        | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time"
-        | "mu_attributes" => Group::Work,
+        | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time" => Group::Work,
         "distribution" | "detour" | "exits" | "work_plan" => Group::Routing,
         "failures" => Group::Failures,
         "path" | "width" | "length" | "dimensions" | "min_radius" | "max_incline" | "booking_point" => Group::Size,
         "description" | "state_notes" | "histogram_bar_width" => Group::Notes,
-        hook if hook.starts_with("on_") => Group::Code,
-        _ => Group::Other,
+        "on_entry" | "on_exit" | "on_change" => Group::Code,
+        "own_attributes" => Group::Own,
+        known if is_built_in(known) => Group::Other,
+        _ => Group::Own,
     }
 }
 
+/// Whether crabsim has the attribute, rather than a class of the model declaring it.
+pub fn is_built_in(attribute: &str) -> bool {
+    Attribute::ALL.iter().any(|known| known.name() == attribute)
+}
+
 /// The groups `attributes` fall into, in the window's order, each with its attributes in the order
-/// given. Groups with none are left out.
+/// given. Groups with none are left out, but for one's own attributes, where one is added.
 pub fn grouped<'a>(attributes: &'a [AttributeView], built_in: &str) -> Vec<(Group, Vec<&'a AttributeView>)> {
     Group::ALL
         .iter()
         .map(|&group| (group, attributes.iter().filter(|view| group_of(&view.attribute, built_in) == group).collect::<Vec<_>>()))
-        .filter(|(_, views)| !views.is_empty())
+        .filter(|(group, views)| !views.is_empty() || *group == Group::Own)
         .collect()
 }
 
@@ -115,11 +126,14 @@ pub fn summary(views: &[&AttributeView]) -> String {
         .iter()
         .filter_map(|view| {
             let value = view.value.as_ref()?;
-            Some(format!("{} {}", view.attribute, value_words(&view.attribute, value)))
+            let words = value_words(&view.attribute, value);
+            // Each declared one is said by its own name.
+            Some(if view.attribute == "own_attributes" { words } else { format!("{} {words}", view.attribute) })
         })
         .collect();
     if parts.is_empty() {
-        return "not set".to_string();
+        let own = views.iter().all(|view| group_of(&view.attribute, "") == Group::Own);
+        return if own { "none" } else { "not set" }.to_string();
     }
     let line = parts.join(", ");
     if line.chars().count() <= SUMMARY_LENGTH {
@@ -157,13 +171,15 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
         // An observer by its function and what it watches (ADR 0038).
         "on_change" => Some(crate::observer::summary(value)),
         "mu_values" => Some(crate::attributes::mu_values_summary(value)),
-        "mu_attributes" => value.as_object().map(|declared| {
+        "own_attributes" => value.as_object().map(|declared| {
             let words = |(name, declared): (&String, &Value)| match declared.get("default") {
                 Some(default) => format!("{name} {} {}", declared["type"].as_str().unwrap_or("?"), crate::attributes::summary(default)),
                 None => format!("{name} {}", declared["type"].as_str().unwrap_or("?")),
             };
             declared.iter().map(words).collect::<Vec<_>>().join(", ")
         }),
+        // No text or no object of one's own.
+        _ if value.as_str() == Some("") => Some("none".to_string()),
         // A length or a speed in its unit.
         _ => value.as_f64().and_then(|_| {
             let unit = crate::value_types::unit_of(attribute)?;

@@ -820,8 +820,9 @@ pub struct ExpectationFile {
     /// `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an
     /// object has no scope word: `[every] <instance or class>.entering_mu.<class, step or
     /// lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press.
-    /// entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. The figures
-    /// are the results store's, which list_figures gives with their units and scopes, and the
+    /// entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. An
+    /// object's own attribute is read `now`, as the run ends, such as `Weld 1.tool_wear now <= 80%`
+    /// (ADR 0044). The figures are the results store's, which list_figures gives with their units and scopes, and the
     /// operation syntax gives each form with examples.
     pub text: String,
     /// The scenarios it counts in, by name, at least one, with a verdict for each.
@@ -1041,15 +1042,15 @@ pub struct PositionFile {
 }
 
 /// The values a class or instance sets. Each applies to some built-in classes only, and anything
-/// left out is inherited.
+/// left out is inherited. Any other name is an attribute of the user's own that a class declares in
+/// `own_attributes` (ADR 0044), with its value here, such as `"tool_wear": "5%"`.
 #[derive(JsonSchema)]
-#[serde(deny_unknown_fields)]
 pub struct AttributesFile {
     /// Source: the time between creating an MU and offering it on. 0 by default, which creates
     /// the next MU as soon as one leaves.
     pub interval: Option<Time>,
-    /// Station: the time it works on each MU, or a time by MU as when/then lines with the
-    /// Station's own time as `default`. 0 by default, a dummy Station that takes no time.
+    /// Station: the time it works on each MU, or a time by MU, as when/then lines or by a code
+    /// function, with the Station's own time as `default`. 0 by default, a dummy Station that takes no time.
     pub process_time: Option<ProcessTimeFile>,
     /// Any object: random failures. Left out, it never fails.
     pub failures: Option<FailuresValue>,
@@ -1069,10 +1070,15 @@ pub struct AttributesFile {
     /// Source: how many MUs it makes in a run before it stops, such as the carriers of a loop. No
     /// limit by default.
     pub limit: Option<u64>,
-    /// MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a
-    /// default, such as `{"order": {"type": "Int"}, "colour": {"type": "String", "default": "red"}}`.
-    /// A derived class has its parent's and its own. Left out, its MUs have none.
-    pub mu_attributes: Option<std::collections::BTreeMap<String, MuAttributeFile>>,
+    /// A class: the attributes of the user's own its objects, or an MU class's MUs, have beside
+    /// crabsim's (ADR 0044), by name, each with its type and the value it starts with, such as
+    /// `{"tool_wear": {"type": "Share", "default": "0%"}, "order": {"type": "Int"}}`. A derived class
+    /// has its parents' and its own. A derived class or an instance gives one another starting value
+    /// by its name among its attributes. A name has one type in the whole model.
+    pub own_attributes: Option<std::collections::BTreeMap<String, OwnAttributeFile>>,
+    /// From an older file: what an MU class's `own_attributes` were called. Not written again.
+    #[schemars(extend("deprecated" = true))]
+    pub mu_attributes: Option<std::collections::BTreeMap<String, OwnAttributeFile>>,
     /// AssemblyStation: the main MU, which the parts are loaded onto and which leaves carrying
     /// them, by entrance or by MU class (ADR 0036).
     pub main: Option<ChooseFile>,
@@ -1207,6 +1213,9 @@ pub struct AttributesFile {
     /// the same attribute, and "off" switches it off.
     #[schemars(extend("minProperties" = 1))]
     pub on_change: Option<std::collections::BTreeMap<String, ObserverRowFile>>,
+    /// Attributes of the user's own that the class or one it derives from declares, each by its name.
+    #[serde(flatten)]
+    pub own_values: std::collections::BTreeMap<String, OwnValueFile>,
 }
 
 /// One of an Indexing table's places.
@@ -1357,7 +1366,7 @@ pub struct MuValuesFile {
 #[derive(JsonSchema)]
 #[serde(untagged)]
 pub enum SourceMuValueFile {
-    Value(MuValueFile),
+    Value(OwnValueFile),
     Sequence(SequenceFile),
 }
 
@@ -1374,34 +1383,39 @@ pub enum SequenceFromFile {
     Sequence,
 }
 
-/// An MU attribute's value: a number for an Int or a Float, true or false for a Bool, a time
-/// for a Time, as text or a number of seconds, text for a String, and one of its words for an
-/// enum.
+/// The value of an attribute of the user's own, of its declared type: a number for an Int or a
+/// Float, true or false for a Bool, a time for a Time, as text or a number of seconds, a share as
+/// text such as `"97%"`, a length, speed or angle as a number in m, m/s or degrees or as text with
+/// its unit, text for a String, one of its words for an enum, and an instance's name for an Object,
+/// empty for none.
 #[derive(JsonSchema)]
 #[serde(untagged)]
-pub enum MuValueFile {
+pub enum OwnValueFile {
     Number(f64),
     Bool(bool),
     Text(String),
 }
 
-/// An MU attribute an MU class declares.
+/// An attribute of the user's own that a class declares.
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct MuAttributeFile {
+pub struct OwnAttributeFile {
     #[serde(rename = "type")]
-    pub kind: MuAttributeTypeFile,
-    /// Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s,
-    /// no text or an enum's first word by default.
-    pub default: Option<MuValueFile>,
+    pub kind: OwnAttributeTypeFile,
+    /// The value it starts a run with on every object or MU of the class, unless a derived class,
+    /// an instance or a Source gives another. 0, false, 0 s, no text, no object or an enum's first
+    /// word by default. Reset puts it back.
+    pub default: Option<OwnValueFile>,
 }
 
-/// An MU attribute's type (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `String`, or the name of an
-/// enum the model or a library it uses defines, such as `Colour` or `conveyors/Colour`. Read in
-/// any case, and `text`, its name before version 5, as `String`.
+/// The type of an attribute of the user's own (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `Length`,
+/// `Speed`, `Share`, `Angle`, `String`, `Object`, an instance, or `Object<class>`, one of that class
+/// or derived from it, or the name of an enum the model or a library it uses defines, such as
+/// `Colour` or `conveyors/Colour`. Read in any case, and `text`, its name before version 5, as
+/// `String`.
 #[derive(JsonSchema)]
-#[schemars(extend("pattern" = r"^\s*([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*\s*$"))]
-pub struct MuAttributeTypeFile(pub String);
+#[schemars(extend("pattern" = r"^\s*([Oo]bject\s*<[^<>]+>|([a-z][a-z0-9_]*(@\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\s*$"))]
+pub struct OwnAttributeTypeFile(pub String);
 
 /// The MUs an Assembly station's main MU or a part entry takes: those coming in by an entrance,
 /// counted from 1, or those of an MU class and the classes derived from it. One of the two.
@@ -1471,7 +1485,7 @@ pub struct UnloadFile {
 #[serde(deny_unknown_fields)]
 pub struct UnloadWhereFile {
     pub attribute: String,
-    pub equals: MuValueFile,
+    pub equals: OwnValueFile,
 }
 
 #[derive(JsonSchema)]
@@ -1558,12 +1572,25 @@ pub enum DistributionFile {
     Rules(RulesDistributionFile),
 }
 
-/// A Station's process time: one time for every MU, or a time by MU.
+/// A Station's process time: one time for every MU, or a time by MU, by lines or by code.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 pub enum ProcessTimeFile {
     Time(Time),
     Rules(ProcessTimeRulesFile),
+    Code(ProcessTimeCodeFile),
+}
+
+/// A Station's process time by a code function (ADR 0044), asked once for each MU as it enters,
+/// which gives back a `Time`. A work plan step's own time wins for an MU on plan. Not together with
+/// `rules`.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessTimeCodeFile {
+    pub code: CodeCallFile,
+    /// The Station's own time: what a weighted strategy weighs, and what applies to an MU the
+    /// function isn't asked for, such as one the Station starts with.
+    pub default: Time,
 }
 
 /// A Station's process time by MU (ADR 0030), as when/then lines read in order as an MU enters,
@@ -1571,7 +1598,7 @@ pub enum ProcessTimeFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessTimeRulesFile {
-    /// The lines, such as `when class = Frame then 30s`, `when step = Deburr, Grind then 1:20` or `otherwise default`. Conditions as a distribution's rules have them, without `destination`, and `step = <class or instance>`, the MU's current step: `class = <MU class>`, `step = <class or instance>`, `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, or `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, joined by `and` and `or`. A line's time has its unit, such as `30s`, `2min` or `1:30`, or is `default`, the Station's own.
+    /// The lines, such as `when class = Frame then 30s`, `when step = Deburr, Grind then 1:20` or `otherwise default`. Conditions as a distribution's rules have them, without `destination`, and `step = <class or instance>`, the MU's current step: `class = <MU class>`, `step = <class or instance>`, `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, `mu.<attribute> <comparison> <value>`, or an attribute of the object's own, `this.<attribute> <comparison> <value>`, or of another's, `<instance>.<attribute>`, whose value may be another attribute, such as `mu.weight > this.limit`, joined by `and` and `or`. A line's time has its unit, such as `30s`, `2min` or `1:30`, or is `default`, the Station's own.
     #[schemars(length(min = 1))]
     pub rules: Vec<String>,
     /// The Station's own time: what `default` means, what applies when no line holds, and what an
@@ -1584,7 +1611,7 @@ pub struct ProcessTimeRulesFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RulesDistributionFile {
-    /// The lines, such as `when class = Frame then smallest working_share last 30min of Line A, Line B among those free`, `when time of day >= 22:00 then to Night shift` or `otherwise default`. Conditions: `class = <MU class>`, `destination = <destination>`, `step = <class or instance>` (the MU's current step), `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, or `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, joined by `and` and `or`. Actions: `to <successor>`, `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, `round robin [among <successors>]`, `weighted among <successors>` or `default`.
+    /// The lines, such as `when class = Frame then smallest working_share last 30min of Line A, Line B among those free`, `when time of day >= 22:00 then to Night shift` or `otherwise default`. Conditions: `class = <MU class>`, `destination = <destination>`, `step = <class or instance>` (the MU's current step), `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, `mu.<attribute> <comparison> <value>`, or an attribute of the object's own, `this.<attribute> <comparison> <value>`, or of another's, `<instance>.<attribute>`, whose value may be another attribute, such as `mu.weight > this.limit`, joined by `and` and `or`. Actions: `to <successor>`, `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, `round robin [among <successors>]`, `weighted among <successors>` or `default`.
     #[schemars(length(min = 1))]
     pub rules: Vec<String>,
     /// The strategy `default` means, and that decides when no line holds. Round robin when left

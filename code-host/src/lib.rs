@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use host::{state_name_code, Host};
+use host::Given;
 
 /// The version of the interface between crabsim and a code module. A module built against
 /// another is refused when it loads.
@@ -31,14 +32,20 @@ pub const INTERFACE_VERSION: u32 = 1;
 /// What was added to the interface since its version began, which a module built before still
 /// works without (`docs/design/code-interface.md`): 1, observers' calls (ADR 0038); 2, observers'
 /// rows, each call giving its attribute's old and new value (`Change<T>`, ADR 0038 as amended on
-/// 2026-12-17). A module declares its functions with `1.<addition>`, or `1` for none, and a
+/// 2026-12-17); 3, functions declaring what they give back and giving values, a process time by
+/// code, the types `Length`, `Speed`, `Share` and `Angle`, and objects' own attributes (ADR 0044).
+/// A module declares its functions with `1.<addition>`, or `1` for none, and a
 /// function of a module built before an addition can't be named where it would get that
 /// addition's calls.
-pub const INTERFACE_ADDITION: u32 = 2;
+pub const INTERFACE_ADDITION: u32 = 3;
 
 /// The addition an observer's function needs (`CallKind::Changed` with old and new values): a
 /// module built with addition 1 read an observer's call as an entry and a truth.
 pub const OBSERVERS_ADDITION: u32 = 2;
+
+/// The addition from which a function declares what it gives back (`Signature::gives`): a module
+/// built before runs as it did, with `Gives::Unknown` for each function until it is built again.
+pub const GIVES_ADDITION: u32 = 3;
 
 /// The fuel a call may burn by default, in WebAssembly instructions: enough for any reasonable
 /// hook, and a loop that never ends is found in a fraction of a second.
@@ -66,12 +73,17 @@ impl Parameter {
         let changes = text.split_once('<').filter(|(name, _)| name.trim().eq_ignore_ascii_case("change"));
         if let Some((_, rest)) = changes {
             let ty = Type::read(rest.strip_suffix('>')?, &no_enum)?;
-            let observed = matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Time | Type::String) || ty == Type::state();
-            return observed.then_some((ty, true));
+            return (is_single(&ty) || ty == Type::state()).then_some((ty, true));
         }
         let ty = Type::read(text, &no_enum)?;
-        matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Time | Type::Object(None) | Type::String).then_some((ty, false))
+        is_single(&ty).then_some((ty, false))
     }
+}
+
+/// Whether it is a type a parameter, a change or an own attribute can have in code: a single value
+/// of a type the guest crate has.
+fn is_single(ty: &Type) -> bool {
+    matches!(ty, Type::Int | Type::Float | Type::Bool | Type::Time | Type::Object(None) | Type::String | Type::Length | Type::Speed | Type::Share | Type::Angle)
 }
 
 impl std::fmt::Display for Parameter {
@@ -80,17 +92,70 @@ impl std::fmt::Display for Parameter {
     }
 }
 
-/// A function a module declares, with its parameters in order.
+/// What a function gives back, as its module declares it (addition 3, ADR 0044).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gives {
+    /// Its module was built before functions declared it: build it again.
+    Unknown,
+    /// Nothing: a hook that acts, such as on entry.
+    Nothing,
+    /// Where an MU goes: a distribution's `Answer`.
+    Answer,
+    /// A value of this type, such as a process time's `Time`. Never a `String`.
+    Value(Type),
+}
+
+impl Gives {
+    /// Reads it as a module declares it after `->`: `()`, `Answer` or a type.
+    fn read(text: &str) -> Option<Gives> {
+        match text {
+            "()" => Some(Gives::Nothing),
+            "Answer" => Some(Gives::Answer),
+            _ => Type::read(text, &|_: &str| None).filter(|ty| is_single(ty) && *ty != Type::String).map(Gives::Value),
+        }
+    }
+
+    /// The type of the value it gives, if it is known to give one.
+    pub fn value(&self) -> Option<&Type> {
+        match self {
+            Gives::Value(ty) => Some(ty),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Gives {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Gives::Unknown => f.write_str("unknown"),
+            Gives::Nothing => f.write_str("nothing"),
+            Gives::Answer => f.write_str("Answer"),
+            Gives::Value(ty) => ty.fmt(f),
+        }
+    }
+}
+
+/// A function a module declares, with its parameters in order and what it gives back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
     pub name: String,
     pub parameters: Vec<Parameter>,
+    pub gives: Gives,
 }
 
 impl Signature {
-    /// Reads a signature as a module declares it: `every_nth(n:Int,left:Object)`.
+    /// Reads a signature as a module declares it: `every_nth(n:Int,left:Object)->Answer`, or
+    /// without `->` and what it gives back, as a module built before addition 3 does.
     pub fn parse(text: &str) -> Result<Signature, String> {
         let text = text.trim();
+        let (text, gives) = match text.rsplit_once("->") {
+            Some((call, gives)) => {
+                let known = Gives::read(gives.trim())
+                    .ok_or_else(|| format!("`{}` gives back `{}`, which isn't an Answer, nothing, Int, Float, Bool, Time, Length, Speed, Share, Angle or Object", call.trim(), gives.trim()))?;
+                (call.trim(), known)
+            }
+            None => (text, Gives::Unknown),
+        };
         let (name, rest) = text.split_once('(').ok_or_else(|| format!("`{text}` has no parameter list"))?;
         let list = rest.strip_suffix(')').ok_or_else(|| format!("`{text}` doesn't end with `)`"))?;
         let name = name.trim();
@@ -101,7 +166,7 @@ impl Signature {
         for part in list.split(',').map(str::trim).filter(|part| !part.is_empty()) {
             let (param, ty) = part.split_once(':').ok_or_else(|| format!("parameter `{part}` of `{name}` has no type"))?;
             let (ty, change) = Parameter::read(ty.trim())
-                .ok_or_else(|| format!("parameter `{param}` of `{name}` has type `{}`, which isn't Int, Float, Bool, Time, Object, String or a Change of Int, Float, Bool, Time, String or State", ty.trim()))?;
+                .ok_or_else(|| format!("parameter `{param}` of `{name}` has type `{}`, which isn't Int, Float, Bool, Time, Length, Speed, Share, Angle, Object, String or a Change of one of them or of State", ty.trim()))?;
             let param = param.trim().to_string();
             if parameters.iter().any(|other| other.name == param) {
                 return Err(format!("`{name}` has two parameters named `{param}`"));
@@ -111,7 +176,7 @@ impl Signature {
             }
             parameters.push(Parameter { name: param, ty, change });
         }
-        Ok(Signature { name: name.to_string(), parameters })
+        Ok(Signature { name: name.to_string(), parameters, gives })
     }
 
     /// The type of the change it takes, if it can be an observer's function: its `Change<T>`.
@@ -127,7 +192,8 @@ impl std::fmt::Display for Signature {
     }
 }
 
-/// A parameter's value for one hook. A bool, a time and an object pass as `Int`.
+/// A parameter's value for one hook. A bool, a time and an object pass as `Int`, a length, speed,
+/// share or angle as `Float`, in metres, metres a second, 1 for the whole and degrees.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Int(i64),
@@ -244,7 +310,11 @@ impl Library {
                 ModuleKind::Wasm(_, bytes) => {
                     let bytes: Arc<[u8]> = debug_build(&module.name).map_or_else(|| bytes.clone(), Arc::from);
                     let compiled = library.compile(&module.name, &bytes)?;
-                    if compiled.signatures != module.signatures {
+                    // What each gives back aside: a module built before functions declared it is
+                    // built for debugging with the bindings of now.
+                    let same = compiled.signatures.len() == module.signatures.len()
+                        && compiled.signatures.iter().zip(&module.signatures).all(|(built, declared)| built.name == declared.name && built.parameters == declared.parameters);
+                    if !same {
                         return Err(format!("the build of code module `{}` with debug information declares other functions than its .wasm: build it again", module.name));
                     }
                     ModuleKind::Wasm(Arc::new(compiled), bytes)
@@ -344,6 +414,9 @@ fn value_of(ty: &Type, value: &serde_json::Value, object: &dyn Fn(&str) -> Optio
     match (ty, value) {
         (Type::Int, Json::Number(number)) => number.as_i64().map(Value::Int).ok_or_else(|| format!("{number} isn't a whole number")),
         (Type::Float, Json::Number(number)) => number.as_f64().filter(|f| f.is_finite()).map(Value::Float).ok_or_else(|| format!("{number} isn't a number")),
+        (Type::Length | Type::Speed | Type::Share | Type::Angle, Json::Number(number)) => {
+            number.as_f64().filter(|f| f.is_finite()).map(Value::Float).ok_or_else(|| format!("{number} isn't a number"))
+        }
         (Type::Bool, Json::Bool(b)) => Ok(Value::Int(*b as i64)),
         (Type::Time, Json::String(text)) => crabsim::time::parse_time(text).map(|time| Value::Int(time.as_millis() as i64)).ok_or_else(|| format!("`{text}` isn't a time, such as `300s`, `5min`, `1:30` or `2d 06:00:00`")),
         (Type::Object(_), Json::String(name)) => object(name).map(|id| Value::Int(id as i64)).ok_or_else(|| format!("there is no instance `{name}`")),
@@ -355,6 +428,10 @@ fn value_of(ty: &Type, value: &serde_json::Value, object: &dyn Fn(&str) -> Optio
             Type::Time => "a time as text, such as \"300s\" or \"1:30\"",
             Type::Object(_) => "an instance's name",
             Type::String => "text",
+            Type::Length => "a length in metres",
+            Type::Speed => "a speed in metres a second",
+            Type::Share => "a share, 1 being the whole",
+            Type::Angle => "an angle in degrees",
             _ => "a value a parameter can have",
         })),
     }
@@ -413,11 +490,9 @@ pub struct Options {
     pub log: Option<LogSink>,
     /// The MU class of each MU kind, by its id, for code reading an MU's class.
     pub mu_classes: Vec<String>,
-    /// The name of each MU attribute, by its `AttributeId` (ADR 0036), for code naming one.
+    /// The name of each attribute, an MU class's or an object's own, by its `AttributeId`
+    /// (ADR 0036, ADR 0044), for code naming one.
     pub attributes: Vec<String>,
-    /// The texts a `String` attribute's value is the place of (ADR 0036), for an observer's
-    /// `Change<String>`.
-    pub texts: Vec<String>,
     /// How many log lines each run keeps for `Code::take_log`, counting those beyond. None by
     /// default.
     pub keep_log: usize,
@@ -425,7 +500,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), attributes: Vec::new(), texts: Vec::new(), keep_log: 0 }
+        Options { fuel_per_call: DEFAULT_FUEL_PER_CALL, memory_limit: DEFAULT_MEMORY_LIMIT, log: None, mu_classes: Vec::new(), attributes: Vec::new(), keep_log: 0 }
     }
 }
 
@@ -648,6 +723,7 @@ pub(crate) fn encode(call: &HookCall) -> (i32, i32, i32, i32) {
         CallKind::Entry { object, mu, at } => (abi::ENTRY | point(*at), *object as i32, mu.id as i32, -1),
         CallKind::Exit { object, mu, at, to } => (abi::EXIT | point(*at), *object as i32, mu.id as i32, *to as i32),
         CallKind::Distribution { object, mu } => (abi::DISTRIBUTION, *object as i32, mu.id as i32, -1),
+        CallKind::ProcessTime { object, mu } => (abi::ASKED_PROCESS_TIME, *object as i32, mu.id as i32, -1),
         CallKind::Timer { data } => (abi::TIMER, -1, -1, *data as i32),
         CallKind::Changed { object, mu, attribute, .. } => {
             let attribute = match attribute {
@@ -693,6 +769,8 @@ pub mod abi {
     pub const PROCESS_TIME: i32 = 2;
     pub const ATTRIBUTE: i32 = 3;
     pub const IS: i32 = 4;
+    /// How long is the MU worked on (addition 3)? Answered with a `Time` given back (`give_int`).
+    pub const ASKED_PROCESS_TIME: i32 = 9;
     /// A distribution's answers below 0.
     pub const DEFAULT: i32 = -1;
     pub const HOLD: i32 = -2;
@@ -711,7 +789,7 @@ impl Hooks for Code {
             *by_object = vec![Timed::default(); objects + 1];
         }
         let at = match &call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => *object as usize + 1,
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::ProcessTime { object, .. } | CallKind::Changed { object, .. } => *object as usize + 1,
             CallKind::Timer { .. } | CallKind::Lifecycle(_) => 0,
         };
         let timing = by_object[at].figures.calls.is_multiple_of(TIMED_EVERY) || self.last.is_some();
@@ -720,6 +798,7 @@ impl Hooks for Code {
             Instance::Wasm(instance) => instance.call(binding.function, &mut host, args),
             Instance::Native(instance) => (instance.call(binding.function, &mut host, args), 0),
         };
+        let given = host.given();
         let timed = &mut self.figures[call.function as usize][at];
         if let Some(started) = started {
             timed.figures.wall += started.elapsed();
@@ -735,8 +814,20 @@ impl Hooks for Code {
             run.stop_at_next_call();
         }
         let answer = answer.map_err(|message| HookError(format!("{}: {message}", binding.name)))?;
-        if !matches!(call.kind, CallKind::Distribution { .. }) {
-            return Ok(None);
+        match call.kind {
+            CallKind::Distribution { .. } if given.is_some() => return Err(HookError(format!("{}: it gave back a value, and a distribution needs an Answer", binding.name))),
+            CallKind::Distribution { .. } => {}
+            // A time is a whole number of milliseconds. A function that gives none is of the wrong
+            // type for a process time, which must not pass for the Station's own.
+            CallKind::ProcessTime { .. } => {
+                return match given {
+                    Some(Given::Int(millis)) => u64::try_from(millis)
+                        .map(|millis| Some(Decision::Time(SimTime::from_millis(millis))))
+                        .map_err(|_| HookError(format!("{}: a process time can't be negative: {millis} ms", binding.name))),
+                    Some(Given::Float(_)) | None => Err(HookError(format!("{}: it gave back no Time, which a process time needs", binding.name))),
+                };
+            }
+            _ => return Ok(None),
         }
         match answer {
             abi::DEFAULT => Ok(Some(Decision::Default)),

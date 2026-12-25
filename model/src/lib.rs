@@ -17,7 +17,7 @@ mod check;
 mod code;
 pub mod ends;
 pub use ends::EndFit;
-pub use code::{library_folder, library_wasm, model_code_folder, CODE_FOLDER, LIBRARIES, MODELS_CODE};
+pub use code::{library_folder, library_wasm, model_code_folder, values_as_read, CodeUse, CODE_FOLDER, LIBRARIES, MODELS_CODE};
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
@@ -46,7 +46,7 @@ pub use routes::ClassExit;
 pub use read::CONVERTED_REASON;
 pub mod library;
 mod rename;
-pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, NotRenamed, Renamed};
+pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_in_file, rename_in_file, rename_instance_in_file, NotRenamed, Renamed};
 mod sketch;
 pub use sketch::{NoKind, Placeholder, Sketch, SketchedConnection};
 pub mod using;
@@ -329,6 +329,11 @@ pub struct Attributes {
     /// A Station's time working on each MU. 0 by default: a dummy Station. With
     /// `process_time_rules`, its own time, which they fall back on.
     pub process_time: Option<SimTime>,
+    /// A Station's process time by code (ADR 0044): the function asked once for each MU as it
+    /// enters, how long it is worked on. A file writes it and `process_time`, the Station's own time,
+    /// as one, `{"code": {...}, "default": "20"}`, set and inherited as a whole as lines are. A
+    /// Station has lines or code, never both. None by default.
+    pub process_time_code: Option<CodeCall>,
     /// A Station's process time by MU (ADR 0030), as when/then lines in their canonical form, each
     /// giving a time or `default`, `process_time` being the Station's own time. A file writes both
     /// as one `process_time`, `{"rules": [...], "default": "20"}`, set and inherited as a whole, so
@@ -349,9 +354,15 @@ pub struct Attributes {
     pub carrier: Option<CarrierCapacity>,
     /// How many MUs a Source makes before it stops for good (ADR 0036). None by default: no limit.
     pub limit: Option<u64>,
-    /// An MU class's own attributes, each with its type and default (ADR 0036, issue 198), in the
-    /// order written. None by default. Inherited as a whole.
-    pub mu_attributes: Option<Vec<MuAttribute>>,
+    /// The attributes of the user's own a class declares, of objects or of MUs, each with its type
+    /// and starting value (ADR 0044), in the order written. None by default. They add up along the
+    /// classes. Resolved, every one the class or instance has, `default` being the value it is given
+    /// there.
+    pub own_attributes: Option<Vec<OwnAttribute>>,
+    /// Values for attributes of the user's own declared by the class or one above it, by name in the
+    /// order written, beside the built-in attributes. Whether there is such an attribute is checked
+    /// once every class is there, so a name no attribute has is kept here too, and is a problem.
+    pub own_values: Vec<(String, OwnValue)>,
     /// An Assembly station's main MU, by entrance or class (ADR 0036).
     pub main: Option<Choose>,
     /// An Assembly station's part entries, in order (ADR 0036). Inherited as a whole.
@@ -499,100 +510,99 @@ impl CarrierCapacity {
 
 pub use crabsim::Type;
 
-/// A value of an MU attribute as a file writes it (ADR 0036).
+/// A value of an attribute of the user's own, an object's or an MU's, as a file writes it (ADR 0044).
 #[derive(Debug, Clone, PartialEq)]
-pub enum MuValue {
-    /// An int or a float.
+pub enum OwnValue {
+    /// An int or a float, or a length, speed or angle in metres, metres a second or degrees.
     Number(f64),
+    /// A share, 1 being the whole, written `97%`.
+    Share(f64),
     Bool(bool),
     Time(SimTime),
-    /// A text, or an enum's word.
+    /// A text, an enum's word, or an object by its name, none being no text.
     Text(String),
 }
 
-impl MuValue {
-    /// Its type's default: 0, false, 0 s or no text. An enum's is its first word, which
+impl OwnValue {
+    /// Its type's default: 0, false, 0 s, no text or no object. An enum's is its first word, which
     /// [`Model::default_of`] knows.
-    pub fn default_of(kind: &Type) -> MuValue {
+    pub fn default_of(kind: &Type) -> OwnValue {
         match kind {
-            Type::Int | Type::Float => MuValue::Number(0.0),
-            Type::Bool => MuValue::Bool(false),
-            Type::Time => MuValue::Time(SimTime::ZERO),
-            Type::String => MuValue::Text(String::new()),
-            other => unreachable!("no MU attribute is of type {other}: `types::mu_attribute_type` reads none"),
+            Type::Int | Type::Float | Type::Length | Type::Speed | Type::Angle => OwnValue::Number(0.0),
+            Type::Share => OwnValue::Share(0.0),
+            Type::Bool => OwnValue::Bool(false),
+            Type::Time => OwnValue::Time(SimTime::ZERO),
+            Type::String | Type::Object(_) => OwnValue::Text(String::new()),
+            other => unreachable!("no attribute of the user's own is of type {other}: `types::own_attribute_type` reads none"),
         }
     }
 
-    /// Whether it is a value of this type: an int a whole number. Any text is one of an enum here:
-    /// [`Model::mu_value_problem`] knows its words.
+    /// Whether it is a value of this type: an int a whole number. Any text is one of an enum or an
+    /// object here: [`Model::own_value_problem`] and [`Model::object_problem`] know which there are.
     pub fn fits(&self, kind: &Type) -> bool {
         match (self, kind) {
-            (MuValue::Number(value), Type::Int) => value.fract() == 0.0 && value.is_finite(),
-            (MuValue::Number(value), Type::Float) => value.is_finite(),
-            (MuValue::Bool(_), Type::Bool) | (MuValue::Time(_), Type::Time) | (MuValue::Text(_), Type::String | Type::Enum(_)) => true,
+            (OwnValue::Number(value), Type::Int) => value.fract() == 0.0 && value.is_finite(),
+            (OwnValue::Number(value), Type::Float | Type::Length | Type::Speed | Type::Angle) | (OwnValue::Share(value), Type::Share) => value.is_finite(),
+            (OwnValue::Bool(_), Type::Bool) | (OwnValue::Time(_), Type::Time) | (OwnValue::Text(_), Type::String | Type::Enum(_) | Type::Object(_)) => true,
             _ => false,
         }
-    }
-
-    /// As the engine holds it: a number, a bool 0 or 1, a time in milliseconds, a text by its
-    /// place in `texts`, -1 for one not there.
-    pub fn engine_value(&self, texts: &[String]) -> f64 {
-        match self {
-            MuValue::Number(value) => *value,
-            MuValue::Bool(value) => f64::from(u8::from(*value)),
-            MuValue::Time(time) => time.as_millis() as f64,
-            MuValue::Text(text) => texts.iter().position(|known| known == text).map_or(-1.0, |at| at as f64),
-        }
-    }
-
-    /// The value the engine holds, read back for `kind`, for people: `None` for a text index not
-    /// in `texts`.
-    pub fn from_engine(value: f64, kind: &Type, texts: &[String]) -> Option<MuValue> {
-        Some(match kind {
-            Type::Int | Type::Float => MuValue::Number(value),
-            Type::Bool => MuValue::Bool(value != 0.0),
-            Type::Time => MuValue::Time(SimTime::from_millis(value.max(0.0) as u64)),
-            Type::String | Type::Enum(_) => MuValue::Text(texts.get(value as usize).filter(|_| value >= 0.0)?.clone()),
-            _ => return None,
-        })
     }
 
     /// As a line writes it: a number, true or false, a time, a text as it is.
     pub fn written(&self) -> String {
         match self {
-            MuValue::Number(value) => value.to_string(),
-            MuValue::Bool(value) => value.to_string(),
-            MuValue::Time(time) => crabsim::time::format_time(*time),
-            MuValue::Text(text) => text.clone(),
+            OwnValue::Number(value) => value.to_string(),
+            OwnValue::Share(value) => types::share_written(*value),
+            OwnValue::Bool(value) => value.to_string(),
+            OwnValue::Time(time) => crabsim::time::format_time(*time),
+            OwnValue::Text(text) => text.clone(),
         }
     }
 }
 
 /// A value read from a file as a value of `kind`, if it is one: a time written as a text or a
-/// number of seconds, an int a whole number.
-pub fn coerce(value: &MuValue, kind: &Type) -> Option<MuValue> {
+/// number of seconds, a share as `97%` or a part of 1, a length, speed or angle with its unit or
+/// none, an int a whole number.
+pub fn coerce(value: &OwnValue, kind: &Type) -> Option<OwnValue> {
     let value = match (value, kind) {
-        (MuValue::Text(text), Type::Time) => MuValue::Time(crabsim::time::parse_time(text)?),
-        (MuValue::Number(seconds), Type::Time) if *seconds >= 0.0 && seconds.is_finite() => MuValue::Time(SimTime::from_millis((seconds * 1000.0).round() as u64)),
+        (OwnValue::Text(text), Type::Time) => OwnValue::Time(crabsim::time::parse_time(text)?),
+        (OwnValue::Number(seconds), Type::Time) if *seconds >= 0.0 && seconds.is_finite() => OwnValue::Time(SimTime::from_millis((seconds * 1000.0).round() as u64)),
+        (OwnValue::Number(share), Type::Share) => OwnValue::Share(*share),
+        (OwnValue::Text(text), Type::Share) => OwnValue::Share(types::read_number(kind, &text.as_str().into())?),
+        (OwnValue::Text(text), Type::Length | Type::Speed | Type::Angle) => OwnValue::Number(types::read_number(kind, &text.as_str().into())?),
         (value, _) => value.clone(),
     };
     value.fits(kind).then_some(value)
 }
 
-/// An attribute an MU class declares (ADR 0036): its name, type and default, its type's own when
-/// the file gives none.
+/// An attribute of the user's own as a class declares it (ADR 0044): its name, type and starting
+/// value, its type's own when the file gives none.
 #[derive(Debug, Clone, PartialEq)]
-pub struct MuAttribute {
+pub struct OwnAttribute {
     pub name: String,
     pub kind: Type,
-    pub default: Option<MuValue>,
+    pub default: Option<OwnValue>,
+}
+
+/// An attribute of the user's own as an instance or class has it: declared by a class in its
+/// chain, and its value there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnResolved {
+    pub name: String,
+    pub kind: Type,
+    pub value: OwnValue,
+    /// The class declaring it, the nearest when several do.
+    pub declared_by: String,
+    /// Where its value comes from: the instance, the nearest class giving it one, or, built in, its
+    /// type's own, when the declaration gives none.
+    pub origin: Origin,
 }
 
 /// What a Source gives an MU attribute of each MU it makes (ADR 0036).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SourceMuValue {
     /// The same value for every MU.
-    Value(MuValue),
+    Value(OwnValue),
     /// 1, 2, 3 and on, counted by the Source from the run's start: `{"from": "sequence"}`.
     Sequence,
 }
@@ -629,7 +639,7 @@ pub struct PartLine {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnloadChoose {
     Class(String),
-    Where { attribute: String, equals: MuValue },
+    Where { attribute: String, equals: OwnValue },
 }
 
 /// One of a Disassembly station's unload entries (ADR 0036): what it takes off, how many, and
@@ -880,7 +890,7 @@ impl Attributes {
             Attribute::Capacity => self.capacity.is_some() || self.carrier.is_some(),
             Attribute::Start => self.start.is_some() || self.join_start.is_some(),
             Attribute::Limit => self.limit.is_some(),
-            Attribute::MuAttributes => self.mu_attributes.is_some(),
+            Attribute::OwnAttributes => self.own_attributes.is_some(),
             Attribute::Main => self.main.is_some(),
             Attribute::Parts => self.parts.is_some(),
             Attribute::PartsTime => self.parts_time.is_some(),
@@ -931,6 +941,7 @@ impl Attributes {
             Attribute::ProcessTime => {
                 self.process_time = from.process_time;
                 self.process_time_rules = from.process_time_rules.clone();
+                self.process_time_code = from.process_time_code.clone();
             }
             Attribute::Failures => self.failures = from.failures.clone(),
             Attribute::StartingMus => self.starting_mus = from.starting_mus,
@@ -943,7 +954,7 @@ impl Attributes {
                 self.join_start = from.join_start;
             }
             Attribute::Limit => self.limit = from.limit,
-            Attribute::MuAttributes => self.mu_attributes = from.mu_attributes.clone(),
+            Attribute::OwnAttributes => self.own_attributes = from.own_attributes.clone(),
             Attribute::Main => self.main = from.main.clone(),
             Attribute::Parts => self.parts = from.parts.clone(),
             Attribute::PartsTime => self.parts_time = from.parts_time,
@@ -998,7 +1009,7 @@ pub enum Attribute {
     Capacity,
     Start,
     Limit,
-    MuAttributes,
+    OwnAttributes,
     Main,
     Parts,
     PartsTime,
@@ -1050,7 +1061,7 @@ impl Attribute {
         Attribute::Capacity,
         Attribute::Start,
         Attribute::Limit,
-        Attribute::MuAttributes,
+        Attribute::OwnAttributes,
         Attribute::Main,
         Attribute::Parts,
         Attribute::PartsTime,
@@ -1103,7 +1114,7 @@ impl Attribute {
             Attribute::Capacity => "capacity",
             Attribute::Start => "start",
             Attribute::Limit => "limit",
-            Attribute::MuAttributes => "mu_attributes",
+            Attribute::OwnAttributes => "own_attributes",
             Attribute::Main => "main",
             Attribute::Parts => "parts",
             Attribute::PartsTime => "parts_time",
@@ -1153,11 +1164,11 @@ impl Attribute {
             (built_in, self),
             (
                 BUILT_IN_MU_CLASS,
-                Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan | Attribute::Capacity | Attribute::MuAttributes | Attribute::OnChange
+                Attribute::Length | Attribute::Width | Attribute::BookingPoint | Attribute::Description | Attribute::WorkPlan | Attribute::Capacity | Attribute::OwnAttributes | Attribute::OnChange
             )
                 | (
                     "Source" | "Station" | "Buffer" | "Drain" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation",
-                    Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OnEntry | Attribute::OnChange
+                    Attribute::Dimensions | Attribute::Description | Attribute::StateNotes | Attribute::Failures | Attribute::OwnAttributes | Attribute::OnEntry | Attribute::OnChange
                 )
                 | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation", Attribute::OnExit)
                 | ("AssemblyStation" | "DisassemblyStation", Attribute::ProcessTime | Attribute::LoadTime | Attribute::UnloadTime | Attribute::Distribution)
@@ -1435,6 +1446,19 @@ pub enum TimeBetweenFailures {
     Given(TimeDistribution),
 }
 
+/// Gives attributes of the user's own the `values` that are of their types: any other is a problem
+/// of its own (`carrying`).
+fn give(attributes: &mut [OwnResolved], values: &[(String, OwnValue)], origin: impl Fn() -> Origin) {
+    for (name, value) in values {
+        if let Some(own) = attributes.iter_mut().find(|own| &own.name == name)
+            && let Some(value) = coerce(value, &own.kind)
+        {
+            own.value = value;
+            own.origin = origin();
+        }
+    }
+}
+
 /// Where an instance's value of an attribute comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
@@ -1453,12 +1477,20 @@ pub struct Resolved {
     pub built_in: &'static str,
     /// Every value the instance has, with built-in defaults filled in.
     pub attributes: Attributes,
+    /// The attributes of the user's own it has, its classes' added up from the farthest down
+    /// (ADR 0044), each with its value here.
+    pub own: Vec<OwnResolved>,
     origins: Vec<(Attribute, Origin)>,
 }
 
 impl Resolved {
     pub fn origin(&self, attribute: Attribute) -> &Origin {
         &self.origins.iter().find(|(a, _)| *a == attribute).expect("every attribute has an origin").1
+    }
+
+    /// The attribute of the user's own called `name`, if it has one.
+    pub fn own(&self, name: &str) -> Option<&OwnResolved> {
+        self.own.iter().find(|own| own.name == name)
     }
 }
 
@@ -1505,6 +1537,7 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
     if let Some(places) = libraries {
         problems.extend(model.read_and_link_libraries(places));
     }
+    model.write_own_values_by_type();
     let check = |model: &Model, broken: &read::Broken| if libraries.is_some() { model.check_with_libraries(broken) } else { check::check(model, broken) };
     problems.extend(check(&model, &broken));
     if let Some(stages) = broken.stages.take() {
@@ -1514,8 +1547,21 @@ pub(crate) fn read_and_check(text: &str, libraries: Option<&LibraryPlaces>) -> (
             problems.extend(check(&model, &broken));
         }
     }
+    // Where the file has what its older version calls otherwise.
+    for problem in &mut problems {
+        problem.pointer = in_older_file(&problem.pointer, &broken.older_names);
+    }
     problems.sort_by_key(|a| order(&a.pointer));
     (model, problems)
+}
+
+/// A pointer to a class's own attributes as a file has it that declares them as `mu_attributes`.
+pub(crate) fn in_older_file(pointer: &str, older: &HashSet<usize>) -> String {
+    let named = |pointer: &str| {
+        let (index, rest) = pointer.strip_prefix("/classes/")?.split_once("/attributes/own_attributes")?;
+        older.contains(&index.parse().ok()?).then(|| format!("/classes/{index}/attributes/{}{rest}", carrying::OLDER_NAME))
+    };
+    named(pointer).unwrap_or_else(|| pointer.to_string())
 }
 
 /// Orders pointers as they come in the file: by each part, numbers as numbers. Enums and then
@@ -1548,6 +1594,32 @@ impl Model {
         let mut model = self.clone();
         model.assign_streams();
         write::write(&model)
+    }
+
+    /// Writes each value given an attribute of the user's own in its type's one form, `"600 mm"` of a
+    /// `Length` as 0.6 and 0.05 of a `Share` as `5%`. One that isn't of its type, or of an attribute
+    /// no class declares, stays as it is, a problem.
+    pub(crate) fn write_own_values_by_type(&mut self) {
+        let kinds: std::collections::HashMap<String, Type> = {
+            let table = self.attribute_table();
+            table.names.into_iter().zip(table.kinds).collect()
+        };
+        if kinds.is_empty() {
+            return;
+        }
+        let rewrite = |name: &str, value: &mut OwnValue| {
+            if let Some(read) = kinds.get(name).and_then(|kind| coerce(value, kind)) {
+                *value = read;
+            }
+        };
+        for attributes in self.classes.iter_mut().map(|class| &mut class.attributes).chain(self.instances.iter_mut().map(|instance| &mut instance.attributes)) {
+            attributes.own_values.iter_mut().for_each(|(name, value)| rewrite(name, value));
+            for (name, value) in attributes.mu_values.iter_mut().flat_map(|values| &mut values.attributes) {
+                if let SourceMuValue::Value(value) = value {
+                    rewrite(name, value);
+                }
+            }
+        }
     }
 
     /// Gives every instance without a stream one more than the highest stream in the model, in
@@ -1780,6 +1852,28 @@ impl Model {
         self.resolve_chain(None, name)
     }
 
+    /// The attributes of the user's own that something made from the classes of `chain`, nearest
+    /// first, has: every declaration, a name declared again taking its nearest one, and the nearest
+    /// value, which `given`, the instance's own attributes, a class or a declaration gives it.
+    fn resolve_own(&self, chain: &[&Class], given: Option<&Attributes>) -> Vec<OwnResolved> {
+        let mut resolved: Vec<OwnResolved> = Vec::new();
+        for class in chain.iter().rev() {
+            for declared in class.attributes.own_attributes.iter().flatten() {
+                let origin = if declared.default.is_some() { Origin::Class(class.name.clone()) } else { Origin::BuiltIn };
+                let own = OwnResolved { name: declared.name.clone(), kind: declared.kind.clone(), value: self.default_of(declared), declared_by: class.name.clone(), origin };
+                match resolved.iter_mut().find(|known| known.name == declared.name) {
+                    Some(known) => *known = own,
+                    None => resolved.push(own),
+                }
+            }
+            give(&mut resolved, &class.attributes.own_values, || Origin::Class(class.name.clone()));
+        }
+        if let Some(given) = given {
+            give(&mut resolved, &given.own_values, || Origin::Instance);
+        }
+        resolved
+    }
+
     /// The values of something with `own` attributes, if it's an instance, made from `class`.
     fn resolve_chain(&self, own: Option<&Attributes>, class: &str) -> Option<Resolved> {
         let (chain, built_in) = self.chain(class)?;
@@ -1799,6 +1893,9 @@ impl Model {
         }
         // An observer's rows add up along the chain (ADR 0038 amended): only those that call.
         attributes.on_change = observe::resolved_rows(&chain, own);
+        // So do attributes of the user's own (ADR 0044).
+        let own = self.resolve_own(&chain, own);
+        attributes.own_attributes = (!own.is_empty()).then(|| own.iter().map(|own| OwnAttribute { name: own.name.clone(), kind: own.kind.clone(), default: (own.origin != Origin::BuiltIn).then(|| own.value.clone()) }).collect());
         // Built-in defaults, where there are any.
         if built_in == "Source" {
             attributes.interval.get_or_insert(SimTime::ZERO);
@@ -1836,24 +1933,12 @@ impl Model {
             attributes.mu_class.get_or_insert_with(|| BUILT_IN_MU_CLASS.to_string());
         }
         if built_in == BUILT_IN_MU_CLASS {
-            // A class has its parents' attributes and its own, a name declared again taking its
-            // nearest declaration (ADR 0036).
-            let mut merged: Vec<MuAttribute> = Vec::new();
-            for declared in chain.iter().rev().filter_map(|class| class.attributes.mu_attributes.as_ref()).chain(own.and_then(|own| own.mu_attributes.as_ref())) {
-                for attribute in declared {
-                    match merged.iter_mut().find(|known| known.name == attribute.name) {
-                        Some(known) => *known = attribute.clone(),
-                        None => merged.push(attribute.clone()),
-                    }
-                }
-            }
-            attributes.mu_attributes = (!merged.is_empty()).then_some(merged);
             let mu = crabsim::MuKind::default();
             attributes.length.get_or_insert(mu.length);
             attributes.width.get_or_insert(mu.width);
             attributes.booking_point.get_or_insert(mu.booking_point);
             // An MU is no material-flow object, so it has no size of one.
-            return Some(Resolved { built_in, attributes, origins });
+            return Some(Resolved { built_in, attributes, own, origins });
         }
         if built_in == "Conveyor" {
             attributes.path.get_or_insert_with(|| DEFAULT_PATH.to_vec());
@@ -1868,7 +1953,7 @@ impl Model {
             let width = attributes.width.unwrap_or(0.6);
             let size = attributes.dimensions.get_or_insert(Dimensions::default_for(ObjectKind::Conveyor));
             (size.length, size.width) = (length, width);
-            return Some(Resolved { built_in, attributes, origins });
+            return Some(Resolved { built_in, attributes, own, origins });
         }
         if built_in == "CrossConveyor" {
             attributes.length.get_or_insert(0.6);
@@ -1881,7 +1966,7 @@ impl Model {
             let (length, width) = (attributes.length.unwrap_or(0.6), attributes.width.unwrap_or(0.6));
             let size = attributes.dimensions.get_or_insert(Dimensions::default_for(ObjectKind::CrossConveyor));
             (size.length, size.width) = (length, width);
-            return Some(Resolved { built_in, attributes, origins });
+            return Some(Resolved { built_in, attributes, own, origins });
         }
         let kind = match built_in {
             "Source" => ObjectKind::Source,
@@ -1890,7 +1975,7 @@ impl Model {
             _ => ObjectKind::Drain,
         };
         attributes.dimensions.get_or_insert(Dimensions::default_for(kind));
-        Some(Resolved { built_in, attributes, origins })
+        Some(Resolved { built_in, attributes, own, origins })
     }
 }
 

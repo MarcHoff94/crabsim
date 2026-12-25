@@ -220,7 +220,7 @@ fn build_code_builds_a_models_module_offline_and_says_where_it_fails() {
     let module = &built["modules"][0];
     assert_eq!(module["built"], true, "{built}");
     assert_eq!(module["wasm"], "code/models/line/routing.wasm");
-    assert_eq!(module["functions"], json!(["routing.pass(every: Int)"]));
+    assert_eq!(module["functions"], json!(["routing.pass(every: Int) -> Answer"]));
     assert!(place.folder.join("code/models/line/routing.wasm").is_file());
     let lock = std::fs::read_to_string(place.folder.join("code/models/line/routing/Cargo.lock")).unwrap();
     assert!(lock.contains("crabsim-guest") && !lock.contains("wasmtime"), "{lock}");

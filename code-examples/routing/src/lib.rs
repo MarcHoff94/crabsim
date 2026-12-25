@@ -1,5 +1,5 @@
-//! Example hooks for crabsim: distributions written as code, an observer, a timer and a summary
-//! at Reset.
+//! Example hooks for crabsim: distributions written as code, a process time by code, an observer,
+//! a timer and a summary at Reset.
 
 use crabsim_guest::*;
 
@@ -52,6 +52,25 @@ hook! {
             *turn - 1
         });
         Answer::Successor(this.successor(turn % count).expect("within its successors"))
+    }
+
+    /// A process time by code: the Station's own time, and `setup` before it whenever an MU of
+    /// another class than the last comes in.
+    fn with_setup(call: Call, setup: Time) -> Time {
+        let this = call.this();
+        let own = this.process_time().unwrap_or_default();
+        let class = call.mu().and_then(Mu::kind);
+        let changed = with_state(|last: &mut std::collections::BTreeMap<u32, u32>| match class {
+            Some(class) => last.insert(this.id(), class).is_some_and(|before| before != class),
+            None => false,
+        });
+        if changed { own + setup } else { own }
+    }
+
+    /// Gives the Station's own process time back: what a process time by code costs that changes
+    /// nothing.
+    fn own_time(call: Call) -> Time {
+        call.this().process_time().unwrap_or_default()
     }
 
     /// An observer's function (`on_change`), for a row on a yes/no state such as `failed` or

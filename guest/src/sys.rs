@@ -43,6 +43,12 @@ mod imports {
         pub fn find_attribute(ptr: i32, len: i32) -> i32;
         pub fn mu_value(mu: i32, attribute: i32) -> f64;
         pub fn set_mu_value(mu: i32, attribute: i32, value: f64) -> i32;
+        pub fn object_value(o: i32, attribute: i32) -> f64;
+        pub fn set_object_value(o: i32, attribute: i32, value: f64) -> i32;
+        pub fn text(value: i32, ptr: i32, cap: i32) -> i32;
+        pub fn text_value(ptr: i32, len: i32) -> i32;
+        pub fn give_int(value: i64);
+        pub fn give_float(value: f64);
         pub fn load_count(mu: i32) -> i32;
         pub fn load_mu(mu: i32, at: i32) -> i64;
         pub fn load_onto(mu: i32, carrier: i32, place: i32) -> i32;
@@ -117,6 +123,10 @@ numbers! {
     call_at(after: i64, data: i32) -> i32;
     mu_value(mu: i32, attribute: i32) -> f64;
     set_mu_value(mu: i32, attribute: i32, value: f64) -> i32;
+    object_value(o: i32, attribute: i32) -> f64;
+    set_object_value(o: i32, attribute: i32, value: f64) -> i32;
+    give_int(value: i64) -> ();
+    give_float(value: f64) -> ();
     load_count(mu: i32) -> i32;
     load_mu(mu: i32, at: i32) -> i64;
     load_onto(mu: i32, carrier: i32, place: i32) -> i32;
@@ -153,6 +163,18 @@ pub fn change_text(new: i32) -> String {
     text(|ptr, cap| unsafe { imports::change_text(new, ptr, cap) }).unwrap_or_default()
 }
 
+/// The text a `String` attribute's value stands for.
+#[cfg(target_arch = "wasm32")]
+pub fn attribute_text(value: i32) -> Option<String> {
+    text(|ptr, cap| unsafe { imports::text(value, ptr, cap) })
+}
+
+/// The value that stands for a text, or below 0, refused.
+#[cfg(target_arch = "wasm32")]
+pub fn text_value(text: &str) -> i32 {
+    unsafe { imports::text_value(text.as_ptr() as i32, text.len() as i32) }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn refusal() -> String {
     text(|ptr, cap| unsafe { imports::refusal(ptr, cap) }).unwrap_or_default()
@@ -170,7 +192,7 @@ pub fn fail(message: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{change_text, find_attribute, find_object, log, mu_class_name, object_name, param_text, refusal};
+pub use native::{attribute_text, change_text, find_attribute, find_object, log, mu_class_name, object_name, param_text, refusal, text_value};
 
 /// Native mode: the same functions on the host of the call in progress.
 #[cfg(not(target_arch = "wasm32"))]
@@ -292,6 +314,24 @@ mod native {
     }
     pub fn set_mu_value(mu: i32, attribute: i32, value: f64) -> i32 {
         with_host(|host| host.set_mu_value(id(mu), id(attribute), value) as i32)
+    }
+    pub fn object_value(o: i32, attribute: i32) -> f64 {
+        with_host(|host| host.object_value(id(o), id(attribute)))
+    }
+    pub fn set_object_value(o: i32, attribute: i32, value: f64) -> i32 {
+        with_host(|host| host.set_object_value(id(o), id(attribute), value) as i32)
+    }
+    pub fn attribute_text(value: i32) -> Option<String> {
+        with_host(|host| host.text(id(value)).map(str::to_string))
+    }
+    pub fn text_value(text: &str) -> i32 {
+        with_host(|host| found(host.text_value(text)))
+    }
+    pub fn give_int(value: i64) {
+        with_host(|host| host.give_int(value))
+    }
+    pub fn give_float(value: f64) {
+        with_host(|host| host.give_float(value))
     }
     pub fn load_count(mu: i32) -> i32 {
         with_host(|host| host.load_count(id(mu)) as i32)

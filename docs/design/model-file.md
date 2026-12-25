@@ -146,7 +146,7 @@ Which attributes an instance has depends on its built-in class at the root of it
 | Attribute | On | Built-in default | Rule |
 |---|---|---|---|
 | `interval` | Source | 0, so every Source is valid when placed | A time, 0 or more |
-| `process_time` | Station | 0, a dummy Station | A time, 0 or more, or a time by MU, `{"rules": [...], "default": time}`, see "Process time by MU" below (ADR 0030). Inherited as a whole |
+| `process_time` | Station | 0, a dummy Station | A time, 0 or more, or a time by MU, `{"rules": [...], "default": time}`, see "Process time by MU" below (ADR 0030), or `{"code": {...}, "default": time}`, see "User code" (ADR 0044). Inherited as a whole |
 | `failures` | any | none: never fails | See below |
 | `starting_mus` | Station, Buffer | 0 | At most its capacity, and for a Buffer at most 1,000,000: they count as entered at Init, in their order. A Station's full starting batch begins work at Init, and a part of one waits |
 | `capacity` | Station, Buffer | 1 for a Station, `"unlimited"` for a Buffer | A Station's is a whole number from 1 to 10,000: one machine working on that many MUs at once. A Buffer's is a whole number from 1, or `"unlimited"` (ADR 0019). `-1` is read as unlimited and saved as `"unlimited"`, so a Station refuses it |
@@ -225,7 +225,7 @@ Which attributes an instance has depends on its built-in class at the root of it
 
 ## Types
 
-Every value has a type (ADR 0044, spec issue 403; `model/src/types.rs`): what a file has to write there. `Attribute::value_type` gives each built-in attribute's, in one place, with the ways it may be given: a `process_time` is a `Time`, fixed or by lines, and a `distribution` gives an `Object`, by a strategy, by lines or by a function. An attribute that holds several values has a type for each: a work plan is a `List` of steps, each with an `Object` (a class standing for any of its objects) and a `Time`. A Buffer's `capacity` is an `Int` that may also be `"unlimited"`.
+Every value has a type (ADR 0044, spec issue 403; `model/src/types.rs`): what a file has to write there. `Attribute::value_type` gives each built-in attribute's, in one place, with the ways it may be given: a `process_time` is a `Time`, fixed, by lines or by a function, and a `distribution` gives an `Object`, by a strategy, by lines or by a function. An attribute that holds several values has a type for each: a work plan is a `List` of steps, each with an `Object` (a class standing for any of its objects) and a `Time`. A Buffer's `capacity` is an `Int` that may also be `"unlimited"`.
 
 | Type | Written | Read too |
 |---|---|---|
@@ -244,14 +244,37 @@ Every value has a type (ADR 0044, spec issue 403; `model/src/types.rs`): what a 
 
   ```json
   "enums": { "Colour": ["red", "blue"] },
-  "classes": [{ "name": "Part", "parent": "MU", "attributes": { "mu_attributes": { "colour": { "type": "Colour" }, "size": { "type": "Int", "default": 4 } } } }]
+  "classes": [{ "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "colour": { "type": "Colour" }, "size": { "type": "Int", "default": 4 } } } }]
   ```
 
   A name is written as an attribute's is, letters, digits and `_`, and isn't one of crabsim's own types or enums. A word may have spaces but no comma, since a rule line has to read back with it. The order is kept, and the first word is what an MU has unless its class or Source says otherwise. A value, a rule line or an expectation with a word the enum doesn't have is a problem. A library's enum is named with the library in front, `conveyors/Colour`, and never saved in the model.
 - **crabsim's own enums**, such as `State`, `Side` and `ExitStrategy`, are read-only: `types::OWN_ENUMS`.
-- **An MU attribute** (`mu_attributes` of an MU class, ADR 0036) is an `Int`, `Float`, `Bool`, `Time`, `String` or one of the user's enums, for now. Its name is saved as written here and read in any case, `text` as `String`.
+- **`Object<class>`** is an `Object` that has to be of the class, or of one derived from it.
 
 Types are looked at as a file is read or changed. A run knows nothing of them.
+
+### Attributes of the user's own
+
+A class of any kind declares attributes of the user's own in `own_attributes`, each with a type and a starting value (ADR 0044, spec issue 403, PR T6), for its objects or, on an MU class, its MUs (ADR 0036):
+
+```json
+"classes": [
+  { "name": "Press", "parent": "Station", "attributes": { "own_attributes": {
+    "tool_wear": { "type": "Share", "default": "5%" },
+    "spare": { "type": "Object<Press>" }
+  } } },
+  { "name": "Old press", "parent": "Press", "attributes": { "tool_wear": "40%" } }
+],
+"instances": [{ "name": "Press 1", "class": "Old press", "attributes": { "spare": "Press 2" } }]
+```
+
+- **`type`** is `Int`, `Float`, `Bool`, `String`, `Time`, `Length`, `Speed`, `Share`, `Angle`, `Object`, `Object<class>` or one of the user's enums. `Class`, `Function`, `List`, `Table` and crabsim's own enums aren't possible yet, and a problem that says so.
+- **`default`** is where it starts. Left out, that is 0, false, no text, no object or an enum's first word. An object's own attribute may name an instance there in a model, never in a library, which has none.
+- **They add up along the classes.** A class has its parents' and its own. A class or an instance gives another value by the attribute's name among its `attributes`, as for a built-in one, the nearest holding. A class that declares one gives its value as the `default`, so writing both is a problem. An instance declares none.
+- **Names** are letters, digits and `_`, read in any case. One name has one type in the whole model, on objects and MUs alike. It can't be the name of a built-in attribute, a figure or a state, nor `load`, `class`, `step`, `orientation` or `lead_time_s`, which lines read as crabsim's own. An MU class is only kept from the built-in attributes MUs have.
+- **Read** by lines as `this.<attribute>` and `<instance>.<attribute>`, an MU's as `mu.<attribute>` (see "Rules"), by expectations as `<instance>.<attribute> now <comparison> <value>`, `every` or `mean` before a class, by observers (`on_change`), and by code, which also sets them. A Source gives its MUs a value in `mu_values`. Reset puts them back to what the file says.
+- **Older files** call it `mu_attributes`, on MU classes only. That is read in every version and saved as `own_attributes`; having both is a problem.
+- **A scenario** can't change one yet.
 
 ## User code
 
@@ -262,9 +285,11 @@ A hook names a function of a code module with values for its parameters (ADR 002
 ```
 
 - `function` is `<module>.<function>`, the module being `code/<module>.wasm` in the models folder, built from Rust with the `crabsim-guest` crate (`docs/design/code-interface.md`). Its sources may sit in `code/<module>/`, which the check for source code in a models folder leaves alone.
-- `with` gives each parameter the function declares, by name: a whole number, a number, true or false, a time as text such as `"300s"` or `"1:30"`, an instance's name, or text. It is left out when empty.
+- `with` gives each parameter the function declares, by name: a whole number, a number, true or false, a time as text such as `"300s"` or `"1:30"`, a length, speed, share or angle as a number in its base unit or with its unit (`"5%"`), an instance's name, or text. It is left out when empty, and saved as it was written.
 - `at`, for `on_entry` and `on_exit`, lists the trigger points the hook runs at, each once, front first: `"front"`, `"booking_point"` and `"rear"`. The booking point alone by default, and then left out.
 - **Checked in two steps.** Reading the file checks a hook's shape: `function`'s form, `with` an object, `at` and `asked_on_entry` trigger points, a Drain without `on_exit`. Building it with its code (`Model::to_description_in`, `load_code`, `code_problems`) checks the rest against the modules in `code/`: a module that's missing or isn't a crabsim module of this interface version, a function it doesn't have, a parameter it doesn't declare or one missing, and a value that doesn't fit its type, such as an instance's name that isn't in the model. Each is a problem where it is written, a class's on the class. The CLI, `start_run` and the window build every model this way, so a model with code never runs without it.
+- **What a function gives back has to fit** where it is named (ADR 0044, spec issue 403, PR T6; `CodeUse`): an `Answer` for a distribution, a `Time` for a process time, and nothing for `on_entry`, `on_exit`, an observer's row and the model's `hooks`. Another type is a problem at the `function`. A module built before functions said so loads and runs as before; only a process time by code needs to know, and says to build it again.
+- **A process time by code:** `"process_time": { "code": { "function": "times.by_wear", "with": {…} }, "default": "4s" }`. The function is asked once as each MU enters, and answers its time. `default` is required, the Station's own time, as with lines. A work plan step's own time wins, and starting MUs take the own time. The function always answers, so lines beside it would never be read: a file has one or the other. A scenario's fixed time stands in for the function; one in percent is a problem.
 - **A model without code** builds exactly as before. `to_description` builds a model's structure without its code, for what only reads it, such as `query_model`.
 
 ## Expectations
@@ -371,6 +396,7 @@ A distribution by when/then rules (ADR 0030, spec issue 162, PR 3), on a Source,
 
 - **The lines** are read in order as the object passes an MU on; the first that holds decides. A line is `when <conditions> then <action>` or `otherwise <action>`, saved in canonical form (`crabsim_model::rules::Line`): `among those free` written out, a time of day as `06:00`, values as an expectation writes them.
 - **Conditions,** joined by `and`, which binds first, and `or`: `class = <MU class>` or `!=`, with a comma-separated list for any of them, each standing for the MU classes derived from it too; `destination = <destination>` or `!=`, an instance or a class of objects, the MU's next one; `step = <class or instance>` or `!=`, a list for any, the MU's current step as an expectation reads it (PR 5), an MU without one on none; `time of day <comparison> <hh:mm>`, from the run's start, a day long; `<instance>.state now = <state>` or `!=`, a state its class can be in, a stop by hand reading as failed; and `<instance>.<figure> <scope> <comparison> <value>`, or another `<instance>.<figure> <scope>` in the same unit. The scope is `now` (for `mus`), `since start` or `last <time>`; the figures are those the statistics keep as the run goes (`crabsim::rules::readable`). A rule never names the object deciding.
+- **Attributes of the user's own** (ADR 0044, spec issue 403, PR T6): `this.<attribute>` the deciding object's, `<instance>.<attribute>` another's and `mu.<attribute>` the MU's, compared with a value of the type or with another attribute of it (`mu.weight > this.most`). A number, a time and a measure take every comparison, a Bool, a String, an enum's word and an object `=` and `!=`, an object with an instance, `this` or `none`. A figure on one side needs an attribute in its unit on the other: a share with a `Share`, a count with an `Int` or `Float`. A figure in seconds takes no `Time` attribute yet.
 - **Actions:** `to <successor>`, the MU waiting for it alone; `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, each successor's figure, the best free one taking the MU, or only the best, waited for; `round robin [among <successors>]`; `weighted among <successors>`, by the object's own ranking, so its `default` must be weighted; and `default`.
 - **`default`** is round robin when left out, or weighted, or by destination, never code or rules: it decides when no line holds and when a line says `default`.
 - **Problems** point at the line where it is written: the instance's `/attributes/distribution/rules/<n>`, or the class's, naming the instance it doesn't fit. A line that doesn't read says why; one that doesn't fit names the successor, class, destination, figure or state that's wrong. Renaming an instance or class with `rename_instance` or `rename_class` renames it in the lines, as a destination either way.

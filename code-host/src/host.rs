@@ -21,6 +21,16 @@ pub struct Host<'h, 'r> {
     kept: &'h mut KeptLog,
     /// Why the last action was refused, for the code to read.
     refusal: String,
+    /// The value the function gave back, if it gave one (addition 3).
+    given: Option<Given>,
+}
+
+/// A value a function gave back, as its type passes it: a time in milliseconds, a bool as 1 or 0
+/// and an object's id as whole numbers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Given {
+    Int(i64),
+    Float(f64),
 }
 
 /// An object's kind as the interface numbers it.
@@ -78,7 +88,7 @@ impl<'h, 'r> Host<'h, 'r> {
         random: &'h mut Vec<Option<u64>>,
         kept: &'h mut KeptLog,
     ) -> Host<'h, 'r> {
-        Host { run, shared, binding, call, random, kept, refusal: String::new() }
+        Host { run, shared, binding, call, random, kept, refusal: String::new(), given: None }
     }
 
     /// Every object's name, by its id.
@@ -194,7 +204,11 @@ impl<'h, 'r> Host<'h, 'r> {
     /// gone, such as in a Drain.
     fn call_mu(&self, mu: u32) -> Option<&crabsim::MoveableUnit> {
         match &self.call.kind {
-            CallKind::Entry { mu: called, .. } | CallKind::Exit { mu: called, .. } | CallKind::Distribution { mu: called, .. } if called.id == mu => Some(called),
+            CallKind::Entry { mu: called, .. } | CallKind::Exit { mu: called, .. } | CallKind::Distribution { mu: called, .. } | CallKind::ProcessTime { mu: called, .. }
+                if called.id == mu =>
+            {
+                Some(called)
+            }
             CallKind::Changed { mu: Some(called), .. } if called.id == mu => Some(called),
             _ => None,
         }
@@ -219,7 +233,8 @@ impl<'h, 'r> Host<'h, 'r> {
         self.run.location(mu)
     }
 
-    /// An MU attribute's id by its name (ADR 0036), if the model has it.
+    /// An attribute's id by its name, an MU class's or an object's own (ADR 0036, ADR 0044), if
+    /// the model has it.
     pub fn find_attribute(&self, name: &str) -> Option<u32> {
         self.shared.options.attributes.iter().position(|attribute| attribute == name).map(|at| at as u32)
     }
@@ -233,6 +248,47 @@ impl<'h, 'r> Host<'h, 'r> {
             self.run.note_read(Readout::Attribute { attribute, value });
         }
         value.unwrap_or(f64::NAN)
+    }
+
+    /// The object's value of its own attribute (ADR 0044), NaN if it lacks it. Noted as an MU's is.
+    pub fn object_value(&mut self, object: u32, attribute: u32) -> f64 {
+        let Ok(attribute) = crabsim::AttributeId::try_from(attribute) else { return f64::NAN };
+        let value = self.run.object_value(object, attribute);
+        if self.run.notes_reads() {
+            self.run.note_read(Readout::ObjectAttribute { object, attribute, value });
+        }
+        value.unwrap_or(f64::NAN)
+    }
+
+    /// The text a `String` attribute's value stands for.
+    pub fn text(&self, value: u32) -> Option<&str> {
+        self.run.text(f64::from(value))
+    }
+
+    /// The value that stands for a text, which the run keeps from now on if it is new, or none,
+    /// refused, if it can't.
+    pub fn text_value(&mut self, text: &str) -> Option<u32> {
+        match self.run.text_value(text) {
+            Ok(value) => Some(value as u32),
+            Err(refusal) => {
+                self.acted(Err(refusal));
+                None
+            }
+        }
+    }
+
+    /// Gives back a whole number, a bool, a time or an object (addition 3).
+    pub fn give_int(&mut self, value: i64) {
+        self.given = Some(Given::Int(value));
+    }
+
+    /// Gives back a number, a length, a speed, a share or an angle.
+    pub fn give_float(&mut self, value: f64) {
+        self.given = Some(Given::Float(value));
+    }
+
+    pub(crate) fn given(&self) -> Option<Given> {
+        self.given
     }
 
     /// How many MUs the MU carries, and the one at a place in the load's order.
@@ -295,7 +351,7 @@ impl<'h, 'r> Host<'h, 'r> {
     /// other call.
     pub fn change_text(&self, new: bool) -> &str {
         match self.change(new) {
-            Some(crabsim::Value::Number(value)) if value >= 0.0 => self.shared.options.texts.get(value as usize).map_or("", String::as_str),
+            Some(crabsim::Value::Number(value)) => self.run.text(value).unwrap_or(""),
             _ => "",
         }
     }
@@ -389,6 +445,14 @@ impl<'h, 'r> Host<'h, 'r> {
         self.acted(outcome)
     }
 
+    pub fn set_object_value(&mut self, object: u32, attribute: u32, value: f64) -> bool {
+        let outcome = match crabsim::AttributeId::try_from(attribute) {
+            Ok(attribute) => self.run.set_object_value(object, attribute, value),
+            Err(_) => Err(crabsim::Refusal(format!("the model has no attribute {attribute}"))),
+        };
+        self.acted(outcome)
+    }
+
     /// `place`: a place on the carrier, or below 0 for its first free one.
     pub fn load_onto(&mut self, mu: u32, carrier: u32, place: i32) -> bool {
         let outcome = self.run.load_onto(mu, carrier, u32::try_from(place).ok());
@@ -428,7 +492,7 @@ impl<'h, 'r> Host<'h, 'r> {
             return;
         }
         let at = match &self.call.kind {
-            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::Changed { object, .. } => Some(*object),
+            CallKind::Entry { object, .. } | CallKind::Exit { object, .. } | CallKind::Distribution { object, .. } | CallKind::ProcessTime { object, .. } | CallKind::Changed { object, .. } => Some(*object),
             _ => None,
         };
         if shown {

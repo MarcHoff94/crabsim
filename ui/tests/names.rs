@@ -102,7 +102,7 @@ fn every_figure_is_shown_by_its_name_in_statistics_and_a_run_s_tables() {
     let stored: Vec<&str> = Figure::ALL
         .into_iter()
         .filter(|figure| !figure.kinds().is_empty())
-        .filter(|figure| !matches!(figure, Figure::Mus | Figure::LeadTime | Figure::State | Figure::Count))
+        .filter(|figure| !matches!(figure, Figure::Mus | Figure::LeadTime | Figure::State | Figure::Count | Figure::OwnAttribute))
         .map(Figure::name)
         .collect();
     let all: Map<String, Value> = stored.iter().map(|name| (name.to_string(), json!(1.0))).collect();
@@ -135,6 +135,8 @@ fn every_attribute_is_shown_by_its_name() {
             assert!(Attribute::ALL.iter().any(|attribute| attribute.name() == view.attribute), "{} isn't an attribute's name", view.attribute);
             shown.push(view.attribute);
         }
+        // A class's window has `own_attributes` too, which an instance can't declare.
+        shown.extend(workspace.class_attributes(built_in).unwrap().into_iter().map(|view| view.attribute));
         std::fs::remove_dir_all(&folder).unwrap();
     }
     for name in crabsim_ui::attributes::weighable() {

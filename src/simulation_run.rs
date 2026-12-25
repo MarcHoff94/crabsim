@@ -1,3 +1,4 @@
+use crate::attributes::AttributeId;
 use crate::error::{AdvanceFailure, RunError};
 use crate::event::{EventContext, EventType, ScheduledEvent, NO_OBJECT};
 use crate::flows::{EventInterface, MaterialFlow, Offer};
@@ -27,6 +28,10 @@ struct RunExtras {
     loads: Option<crate::loads::Loads>,
     /// The MU attributes declared, in a model with any (ADR 0036): no MU having values yet.
     values: Option<crate::attributes::MuValues>,
+    /// Objects' own attributes as Reset puts them back (ADR 0044), and the texts values are the
+    /// places of.
+    objects: Option<crate::attributes::ObjectValues>,
+    texts: Option<crate::attributes::Texts>,
     /// The MU classes counted (ADR 0036), counting nothing yet.
     classes: Option<crate::mu_classes::ClassCounts>,
 }
@@ -187,6 +192,8 @@ impl SimulationRun {
                 && extras.times.is_none()
                 && extras.loads.is_none()
                 && extras.values.is_none()
+                && extras.objects.is_none()
+                && extras.texts.is_none()
                 && extras.classes.is_none()
         }) {
             self.expectations = None;
@@ -263,7 +270,17 @@ impl SimulationRun {
                     .and_then(|extras| extras.loads.as_ref()),
             )
             .with_values(self.expectations.as_ref().and_then(|extras| extras.values.as_ref()))
+            .with_object_values(
+                self.expectations.as_ref().and_then(|extras| extras.objects.as_ref()).map(crate::attributes::ObjectValues::fresh),
+                self.expectations.as_ref().and_then(|extras| extras.texts.clone()),
+            )
             .with_classes(self.expectations.as_ref().and_then(|extras| extras.classes.as_ref()))
+    }
+
+    /// A context for the run's start that keeps objects' own attributes as they were set before it
+    /// (ADR 0044), as a process time set before Init is kept.
+    fn starting_context(&self) -> EventContext {
+        self.default_context().with_object_values(self.context.object_values().cloned(), self.context.texts().cloned())
     }
 
     /// Counts the MUs of these MU classes in the run (ADR 0036), each class given as its kinds and
@@ -274,7 +291,7 @@ impl SimulationRun {
     pub fn count_mu_classes(&mut self, groups: Vec<Vec<crate::flows::MuKindId>>) {
         self.expectations.get_or_insert_with(Box::default).classes =
             (!groups.is_empty()).then(|| crate::mu_classes::ClassCounts::new(&groups));
-        self.set_context(self.default_context());
+        self.set_context(self.starting_context());
     }
 
     /// Lets the run's MUs carry others (ADR 0036): a carrier of each MU kind carries up to its
@@ -289,6 +306,16 @@ impl SimulationRun {
     /// Source's values. Only a model declaring some has a table of values.
     pub(crate) fn attach_values(&mut self, declared: crate::attributes::Declared) {
         self.expectations.get_or_insert_with(Box::default).values = Some(crate::attributes::MuValues::new(Arc::new(declared)));
+        self.set_context(self.default_context());
+    }
+
+    /// Gives objects attributes of their own (ADR 0044), and the run the texts of its attributes.
+    pub(crate) fn attach_object_values(&mut self, declared: &std::collections::HashMap<u32, Vec<(crate::attributes::AttributeId, f64)>>, texts: &[String]) {
+        let values = (!declared.is_empty()).then(|| crate::attributes::ObjectValues::new(self.objects.len(), declared));
+        let texts = (!texts.is_empty()).then(|| crate::attributes::Texts::new(texts));
+        let extras = self.expectations.get_or_insert_with(Box::default);
+        extras.objects = values;
+        extras.texts = texts;
         self.set_context(self.default_context());
     }
 
@@ -502,9 +529,62 @@ impl SimulationRun {
         }
     }
 
-    /// Makes what changed during the run part of the default state, so Reset keeps it. So far
-    /// that is each Station's process time.
+    /// The object's value of its own attribute (ADR 0044), if it has it.
+    pub fn object_value(&self, object: u32, attribute: AttributeId) -> Option<f64> {
+        self.context.object_values()?.get(object, attribute)
+    }
+
+    /// Sets an object's own attribute (ADR 0044) from now on: a number as the run holds it, or a
+    /// text. Before Init too; Reset returns to the value it was configured with. It schedules
+    /// nothing, so it costs nothing per event. Its observer is called as the run goes on.
+    pub fn set_object_value(&mut self, object: u32, attribute: AttributeId, to: crate::attributes::SetTo) -> Result<(), RunError> {
+        if object as usize >= self.objects.len() {
+            return Err(RunError::UnknownObject(object));
+        }
+        if self.object_value(object, attribute).is_none() {
+            return Err(RunError::NoAttribute { object, attribute });
+        }
+        let value = match to {
+            crate::attributes::SetTo::Number(value) => Some(value),
+            crate::attributes::SetTo::Text(text) => self.context.texts_mut().and_then(|texts| texts.value(&text)),
+        };
+        let value = value.filter(|value| value.is_finite()).ok_or(RunError::BadValue { object, attribute })?;
+        if let Some(call) = self.change_object_value(object, attribute, value) {
+            self.context.note(call);
+        }
+        Ok(())
+    }
+
+    /// Whether an attribute can be set to this: a finite number, or a text the run has or has room
+    /// to add, with room to spare for those a run going back adds on its way.
+    pub(crate) fn can_be(&self, to: &crate::attributes::SetTo) -> bool {
+        match to {
+            crate::attributes::SetTo::Number(value) => value.is_finite(),
+            crate::attributes::SetTo::Text(text) => self.context.texts().is_some_and(|texts| texts.has_room_for(text)),
+        }
+    }
+
+    /// Sets it, giving the call its observer makes for the change (ADR 0038), if any.
+    fn change_object_value(&mut self, object: u32, attribute: AttributeId, value: f64) -> Option<HookCall> {
+        let before = self.context.object_values_mut()?.set(object, attribute, value)?;
+        if !self.observed {
+            return None;
+        }
+        let observer = self.hook_table.as_ref()?.object_observer(object)?;
+        crate::observers::object_value_changed(observer, object, attribute, before, value)
+    }
+
+    /// Makes what changed during the run part of the default state, so Reset keeps it: each
+    /// Station's process time, and objects' own attributes (ADR 0044).
     pub fn keep_changes_as_default(&mut self) {
+        if let Some(extras) = self.expectations.as_deref_mut() {
+            if let Some(values) = self.context.object_values_mut() {
+                values.keep();
+                extras.objects = Some(values.clone());
+            }
+            // A value kept may be the place of a text the run added.
+            extras.texts = self.context.texts().cloned();
+        }
         for object in &mut self.objects {
             if let Some((now, configured)) = object.process_times_mut() {
                 *configured = *now;
@@ -521,7 +601,7 @@ impl SimulationRun {
         if let Some(error) = self.hook_error.take() {
             return Err(error);
         }
-        self.set_context(self.default_context());
+        self.set_context(self.starting_context());
         self.context.time = SimTime::ZERO;
         self.context.record(OccurrenceKind::RunInitialised);
         self.lifecycle(Lifecycle::BeforeInit)?;
@@ -637,6 +717,9 @@ impl SimulationRun {
     fn make_calls(&mut self) -> Result<(), RunError> {
         let mut hit = None;
         while let Some(call) = self.context.next_call() {
+            if !self.still_asks(&call) {
+                continue;
+            }
             if self.context.may_break() && self.context.breaks_at(&call) {
                 if self.context.breaks_before() {
                     let function = self.hooks.as_ref().and_then(|hooks| hooks.function_name(call.function));
@@ -659,19 +742,31 @@ impl SimulationRun {
             };
             // Where the occurrences of what the call does begin, for observers.
             let start = self.context.occurrence_count();
-            // A distribution's decision is recorded with what the code read, if the run keeps them.
-            let noted = (matches!(call.kind, CallKind::Distribution { .. }) && self.context.records_decisions()).then(Vec::new);
+            // A distribution's or a process time's decision is recorded with what the code read, if
+            // the run keeps them.
+            let decides = matches!(call.kind, CallKind::Distribution { .. } | CallKind::ProcessTime { .. });
+            let noted = (decides && self.context.records_decisions()).then(Vec::new);
             let mut hook_run = HookRun { run: self, access, noted, actions: None };
             let answer = hooks.call(&call, &mut hook_run);
             let noted = hook_run.noted.take();
             self.hooks = Some(hooks);
             let decision = answer.map_err(|HookError(message)| RunError::hook(&call, self.time, message))?;
-            if let CallKind::Distribution { object, mu } = &call.kind {
-                let decision = decision.unwrap_or(Decision::Default);
-                if let Some(read) = noted {
-                    self.record_code_decision(*object, mu, read, decision);
+            match &call.kind {
+                CallKind::Distribution { object, mu } => {
+                    let decision = decision.unwrap_or(Decision::Default);
+                    if let Some(read) = noted {
+                        self.record_code_decision(*object, mu, read, decision);
+                    }
+                    self.deliver(*object, mu.id, decision, &call)?;
                 }
-                self.deliver(*object, mu.id, decision, &call)?;
+                CallKind::ProcessTime { object, mu } => {
+                    let decision = decision.unwrap_or(Decision::Default);
+                    if let Some(read) = noted {
+                        self.record_code_time(*object, mu, read, decision);
+                    }
+                    self.deliver_time(*object, mu.id, decision, &call)?;
+                }
+                _ => {}
             }
             // What the call did may have changed what observers watch.
             if self.observing.is_some() {
@@ -749,6 +844,11 @@ impl SimulationRun {
                 self.deliver(*object, mu.id, decision, &call)?;
                 Some(decision)
             }
+            CallKind::ProcessTime { object, mu } => {
+                let decision = decision.unwrap_or(Decision::Default);
+                self.deliver_time(*object, mu.id, decision, &call)?;
+                Some(decision)
+            }
             _ => None,
         };
         Ok(Some(crate::hooks::CallReport { decision, read, actions }))
@@ -762,10 +862,50 @@ impl SimulationRun {
             Decision::Successor(to) => Answer::Successor(to),
             Decision::Hold => Answer::Hold,
             Decision::Default => Answer::OwnStrategy,
+            // Refused as it is delivered.
+            Decision::Time(time) => Answer::Time(time),
         };
         let step = self.routing.next_destination(mu);
         let decision = RecordedDecision { object, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::Code, line: None, read, answer };
         self.context.record_decision(decision);
+    }
+
+    /// Records code's answer to how long the MU is worked on (ADR 0044), as `record_code_decision`
+    /// does a distribution's.
+    fn record_code_time(&mut self, object: u32, mu: &crate::flows::MoveableUnit, read: Vec<crate::decisions::Read>, decision: Decision) {
+        use crate::decisions::{Answer, DecidedBy, RecordedDecision};
+        let answer = match decision {
+            Decision::Time(time) => Answer::Time(time),
+            _ => Answer::OwnTime(self.objects[object as usize].process_time().unwrap_or(SimTime::ZERO)),
+        };
+        let step = self.routing.next_destination(mu);
+        self.context.record_decision(RecordedDecision { object, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::ProcessTimeCode, line: None, read, answer });
+    }
+
+    /// Whether the call is still to be made: one asking a process time (ADR 0044) isn't where the
+    /// Station took the MU as a part or an Indexing table took it, or where a call made since has
+    /// moved the MU on.
+    fn still_asks(&self, call: &HookCall) -> bool {
+        match &call.kind {
+            CallKind::ProcessTime { object, mu } => self.objects.get(*object as usize).is_some_and(|object| object.awaits_process_time(mu.id)),
+            _ => true,
+        }
+    }
+
+    /// Has the Station work on the MU for the time code answered (ADR 0044), unless code moved the
+    /// MU on as it was asked.
+    fn deliver_time(&mut self, object: u32, mu: u32, decision: Decision, call: &HookCall) -> Result<(), RunError> {
+        match decision {
+            Decision::Default => {}
+            Decision::Time(time) => {
+                if self.still_asks(call) {
+                    self.objects[object as usize].give_process_time(mu, time, &mut self.context);
+                    self.queue_scheduled();
+                }
+            }
+            Decision::Successor(_) | Decision::Hold => return Err(RunError::hook(call, self.time, "it answered where the MU goes, not how long it is worked on".to_string())),
+        }
+        Ok(())
     }
 
     /// Counts one more thing happening at this time, refusing once too many have.
@@ -790,6 +930,9 @@ impl SimulationRun {
             if !target.successor_ids().contains(&to) {
                 return Err(RunError::hook(call, self.time, format!("it chose object {to}, which isn't a successor of object {object}")));
             }
+        }
+        if let Decision::Time(_) = decision {
+            return Err(RunError::hook(call, self.time, "it answered a time, not where the MU goes".to_string()));
         }
         if let Some(Distributing::Code(coded)) = target.distribution_mut() {
             coded.decide(mu, decision);
@@ -893,7 +1036,7 @@ impl SimulationRun {
         let in_buffers: usize = self.objects.iter().map(|object| if let ModelObject::Buffer(buffer) = object { buffer.content_bytes() } else { 0 }).sum();
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
-        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes);
+        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes) + self.context.object_values().map_or(0, crate::attributes::ObjectValues::bytes);
         let observing = self.observing.as_ref().map_or(0, |observing| observing.bytes());
         (size_of::<SimulationRun>()
             + objects
@@ -995,6 +1138,8 @@ impl SimulationRun {
                 .loads()
                 .map_or_else(Vec::new, crate::loads::Loads::report),
             attributes: self.context.values().map_or_else(Vec::new, crate::attributes::MuValues::report),
+            object_attributes: self.context.object_values().map_or_else(Vec::new, crate::attributes::ObjectValues::report),
+            added_texts: self.context.texts().map_or_else(Vec::new, crate::attributes::Texts::added),
             mu_classes: self.context.classes().map_or_else(Vec::new, |classes| classes.report(self.time)),
         }
     }
@@ -1327,6 +1472,30 @@ impl HookRun<'_> {
         self.run.context.mu_value(mu, attribute)
     }
 
+    /// The object's value of its own attribute, if it has it (ADR 0044).
+    pub fn object_value(&self, object: u32, attribute: AttributeId) -> Option<f64> {
+        self.run.object_value(object, attribute)
+    }
+
+    /// Sets an object's own attribute (ADR 0044), before Init and after Reset too.
+    pub fn set_object_value(&mut self, object: u32, attribute: AttributeId, value: f64) -> Result<(), Refusal> {
+        let done = self.set_object_value_unnoted(object, attribute, value);
+        self.note_action(crate::hooks::Action::SetObjectValue { object, attribute, value }, &done);
+        done
+    }
+
+    /// The text a `String` attribute's value is the place of.
+    pub fn text(&self, value: f64) -> Option<&str> {
+        self.run.context.texts()?.text(value)
+    }
+
+    /// The value a text has, which the run keeps from now on if it is new.
+    pub fn text_value(&mut self, text: &str) -> Result<f64, Refusal> {
+        self.allow(false)?;
+        let texts = self.run.context.texts_mut().ok_or_else(|| Refusal::new("the model has no text attributes"))?;
+        texts.value(text).ok_or_else(|| Refusal::new(format!("the run has set {} texts its model doesn't have: a text attribute is for a few words, not a new one for every MU", crate::attributes::ADDED_TEXTS_LIMIT)))
+    }
+
     /// The MUs on the carrier `mu`, in place order, each with its place (ADR 0036).
     pub fn load_of(&self, mu: u32) -> Vec<(u32, u32)> {
         self.run.context.loads().map_or_else(Vec::new, |loads| loads.load_of(mu).iter().map(|carried| (carried.place, carried.mu.id)).collect())
@@ -1365,6 +1534,31 @@ impl HookRun<'_> {
         Ok(())
     }
 
+    fn set_object_value_unnoted(&mut self, object: u32, attribute: AttributeId, value: f64) -> Result<(), Refusal> {
+        self.allow(false)?;
+        self.exists(object)?;
+        if self.object_value(object, attribute).is_none() {
+            return Err(Refusal::new(format!("object {object} has no attribute {attribute} of its own")));
+        }
+        if !value.is_finite() {
+            return Err(Refusal::new(format!("{value} is no value an attribute can have")));
+        }
+        if let Some(call) = self.run.change_object_value(object, attribute, value) {
+            self.note_in_order(call);
+        }
+        Ok(())
+    }
+
+    /// Notes a call an attribute's change makes, which runs after this one: among those of the
+    /// objects code changes, in the order it changes them, when objects are observed.
+    fn note_in_order(&mut self, call: HookCall) {
+        let count = self.run.context.occurrence_count();
+        match self.run.observing.as_mut() {
+            Some(observing) => observing.called_by_code(count, call),
+            None => self.run.context.note(call),
+        }
+    }
+
     /// Notes the calls the MU's class's observer makes for its value changing (ADR 0038), which
     /// run after this call.
     fn observe_value(&mut self, mu: u32, attribute: crate::attributes::AttributeId, before: f64, after: f64) {
@@ -1381,12 +1575,7 @@ impl HookRun<'_> {
         };
         let Some(observer) = table.mu_kind_observer(unit.kind()) else { return };
         let Some(call) = crate::observers::mu_value_changed(observer, object, &unit, attribute, before, after) else { return };
-        // Among the objects code changes, in the order it changes them, when objects are observed.
-        let count = self.run.context.occurrence_count();
-        match self.run.observing.as_mut() {
-            Some(observing) => observing.called_by_code(count, call),
-            None => self.run.context.note(call),
-        }
+        self.note_in_order(call);
     }
 
     /// The object holding the MU, or carrying it at any depth, and a copy of it.
@@ -1470,10 +1659,9 @@ impl HookRun<'_> {
             return Err(Refusal::new(format!("object {to} doesn't take an MU now")));
         }
         let unloaded = run.context.unload(mu, to).expect("checked it is carried");
-        let (before, to_object) = run.objects.split_at_mut(to as usize);
-        let (object, after) = to_object.split_at_mut(1);
-        let _ = (before, after);
-        let entered = object[0].enter(unloaded, &mut run.context).expect("an object that takes an MU now takes it");
+        // It enters as any MU does: with the time the Station's lines or code give it.
+        run.context.unloaded_into(to, &unloaded);
+        let entered = crate::materialflow_objects::model_object::enter_unloaded(&mut run.objects, to, unloaded, &mut run.context).expect("an object that takes an MU now takes it");
         if let Some(entered) = entered {
             run.context.schedule(entered);
         }

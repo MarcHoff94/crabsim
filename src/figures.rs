@@ -166,6 +166,9 @@ pub enum Figure {
     Load,
     /// The MU's value of one of its attributes, read by the attribute's own name (ADR 0036).
     MuAttribute,
+    /// An object's value of one of its own attributes, read by the attribute's own name (ADR 0044):
+    /// from `RunState::object_attributes`, not by [`Figure::value`].
+    OwnAttribute,
 }
 
 use Figure::*;
@@ -188,7 +191,7 @@ const ALWAYS: &[ScopeKind] = &[ScopeKind::Always];
 
 impl Figure {
     /// Every figure, in the order the results store writes them.
-    pub const ALL: [Figure; 47] = [
+    pub const ALL: [Figure; 48] = [
         MusIn,
         MusOut,
         WorkingShare,
@@ -236,6 +239,7 @@ impl Figure {
         EmptyShare,
         Load,
         MuAttribute,
+        OwnAttribute,
     ];
 
     /// The figure called `name`.
@@ -293,6 +297,7 @@ impl Figure {
             EmptyShare => "empty_share",
             Load => "load",
             MuAttribute => "mu_attribute",
+            OwnAttribute => "own_attribute",
         }
     }
 
@@ -344,6 +349,7 @@ impl Figure {
             Step => "the MU's current step, by the class or instance it names: its detour's while it has one, else its work plan's current step's, none without a plan or past its last step; always: each MU's as it enters an object, as a limit on which it takes",
             Load => "how many MUs the MU carries, those on it and not what they carry in turn, of one MU class with `load.<class>`; always: each MU's as it enters an object, as a limit",
             MuAttribute => "the MU's value of an attribute its class declares, read by the attribute's name, such as `entering_mu.order`; always: each MU's as it enters an object, as a limit, an MU without the attribute not judged",
+            OwnAttribute => "an object's value of an attribute its class declares, read by the attribute's name, such as `Weld 1.tool_wear now <= 80%`: its value as the run ends",
             EmptyShare => "for an MU class of carriers, the share of its carriers carrying nothing, weighted by time: its MUs with a capacity, a derived class's included",
             Orientation => "how the MU lies, `lengthwise` or `crosswise`, as it enters an object: crosswise off a conveyor it lies across, having turned at a cross conveyor; an object without geometry passes MUs on lengthwise; always: each MU's as it enters, as a limit on which it takes",
         }
@@ -358,7 +364,7 @@ impl Figure {
             ThroughputPerHour => Unit::PerHour,
             MeanLeadTime | MeanCrossingTime | MaxCrossingTime | MeanCycleTime | MeanDwellTime | LeadTime => Unit::Time,
             State => Unit::State,
-            MuClass | NextDestination | Step | Orientation | MuAttribute => Unit::Name,
+            MuClass | NextDestination | Step | Orientation | MuAttribute | OwnAttribute => Unit::Name,
         }
     }
 
@@ -373,7 +379,7 @@ impl Figure {
     /// The kinds of object it is a figure of. Empty for an MU's figures.
     pub fn kinds(self) -> &'static [ObjectKind] {
         match self {
-            MusIn | MusOut | WorkingShare | BlockedShare | IdleShare | ReceivingShare | FailedShare | PausedShare | Failures | Availability | State => ALL_KINDS,
+            MusIn | MusOut | WorkingShare | BlockedShare | IdleShare | ReceivingShare | FailedShare | PausedShare | Failures | Availability | State | OwnAttribute => ALL_KINDS,
             WorkingFullShare | WorkingNotFullShare | WorkingPartlyBlockedShare => PARTS,
             ThroughputPerHour | MeanLeadTime | LeadTime => DRAIN,
             MeanMus | MinMus | MaxMus | MedianMus => FILL_KINDS,
@@ -444,7 +450,7 @@ impl Figure {
             LeadTime => ALWAYS,
             MuClass | Step => NOW_AND_ALWAYS,
             Orientation | Load | MuAttribute => ALWAYS,
-            State | NextDestination | PlanStep => NOW,
+            State | NextDestination | PlanStep | OwnAttribute => NOW,
             _ => SINCE_AND_LAST,
         }
     }
@@ -498,7 +504,7 @@ impl Figure {
             MeanDwellTime => object.table.as_ref().and_then(|table| table.figures.mean_dwell()).map(SimTime::as_secs_f64),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().map(|cross| cross.mus_out[self.side().index()] as f64),
             Mus => Some(object.contents.len() as f64),
-            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute => None,
+            LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute | OwnAttribute => None,
         }
     }
 
@@ -514,7 +520,7 @@ impl Figure {
             }
             MusOnPlan | MusOffPlan => object.plan.is_some_and(|plan| plan.on_plan + plan.off_plan > 0),
             MusOutFront | MusOutBack | MusOutLeft | MusOutRight => object.cross.as_ref().is_some_and(|cross| cross.mus_out[self.side().index()] > 0),
-            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute => false,
+            Mus | LeadTime | State | MuClass | NextDestination | PlanStep | Step | Orientation | Count | EmptyShare | Load | MuAttribute | OwnAttribute => false,
             _ => true,
         };
         if kept { self.value(object) } else { None }

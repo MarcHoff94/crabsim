@@ -11,14 +11,15 @@ use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, E
 /// The import module's name.
 const IMPORTS: &str = "crabsim";
 /// Every function crabsim offers a module.
-const IMPORT_NAMES: [&str; 42] = [
+const IMPORT_NAMES: [&str; 48] = [
     "now", "object_count", "object_kind", "object_name", "find_object", "successor_count", "successor", "predecessor_count", "predecessor", "process_time",
     "object_state", "mus_held", "content", "statistic", "mu_kind", "mu_class_name", "mu_location", "mu_left_source", "param_int", "param_float", "param_text", "change_int", "change_float", "change_text",
     "random", "move_mu", "place_mu", "set_process_time", "set_work_time", "pause", "stop", "call_at", "refusal", "log", "fail",
     "find_attribute", "mu_value", "set_mu_value", "load_count", "load_mu", "load_onto", "unload_to",
+    "object_value", "set_object_value", "text", "text_value", "give_int", "give_float",
 ];
 /// The custom section holding the functions a module declares, a line each, every line beginning
-/// with the interface version it was built against: `1|every_nth(n:Int,left:Object)`.
+/// with the interface version it was built against: `1.3|every_nth(n:Int,left:Object)->Answer`.
 const FUNCTIONS_SECTION: &str = "crabsim-functions";
 /// What a hook function's export is called: this, then the function's name.
 pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
@@ -511,6 +512,27 @@ fn define_imports(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     });
     import!("mu_value", |caller, mu: i32, attribute: i32| -> f64 { Ok(unsafe { host(&caller) }.mu_value(mu as u32, attribute as u32)) });
     import!("set_mu_value", |caller, mu: i32, attribute: i32, value: f64| -> i32 { Ok(unsafe { host(&caller) }.set_mu_value(mu as u32, attribute as u32, value) as i32) });
+    import!("object_value", |caller, o: i32, attribute: i32| -> f64 { Ok(unsafe { host(&caller) }.object_value(o as u32, attribute as u32)) });
+    import!("set_object_value", |caller, o: i32, attribute: i32, value: f64| -> i32 { Ok(unsafe { host(&caller) }.set_object_value(o as u32, attribute as u32, value) as i32) });
+    import!("text", |caller, value: i32, ptr: i32, cap: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        match host.text(value as u32) {
+            Some(text) => write_text(&mut caller, ptr, cap, text),
+            None => Ok(-1),
+        }
+    });
+    import!("text_value", |caller, ptr: i32, len: i32| -> i32 {
+        let text = read_text(&mut caller, ptr, len)?;
+        Ok(unsafe { host(&caller) }.text_value(&text).map_or(-1, |value| value as i32))
+    });
+    import!("give_int", |caller, value: i64| -> () {
+        unsafe { host(&caller) }.give_int(value);
+        Ok(())
+    });
+    import!("give_float", |caller, value: f64| -> () {
+        unsafe { host(&caller) }.give_float(value);
+        Ok(())
+    });
     import!("load_count", |caller, mu: i32| -> i32 { Ok(unsafe { host(&caller) }.load_count(mu as u32) as i32) });
     import!("load_mu", |caller, mu: i32, at: i32| -> i64 { Ok(unsafe { host(&caller) }.load_mu(mu as u32, at as u32).map_or(-1, i64::from)) });
     import!("load_onto", |caller, mu: i32, carrier: i32, place: i32| -> i32 { Ok(unsafe { host(&caller) }.load_onto(mu as u32, carrier as u32, place) as i32) });

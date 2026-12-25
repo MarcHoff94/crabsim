@@ -4,7 +4,7 @@
 mod common;
 
 use common::Setup;
-use crabsim_catalogue::commands::{attribute, complete, find, parse, Context, Parsed, WindowCommand};
+use crabsim_catalogue::commands::{attribute, complete, find, parse, Context, Named, Parsed, WindowCommand};
 use serde_json::{json, Value};
 
 /// A Source feeding two Mills of one class, which feed a Drain, all placed.
@@ -92,7 +92,8 @@ fn a_refusal_names_the_command_by_its_place() {
     assert!(refused("connect In > Out; connect Mill > Out").starts_with("2nd command (connect Mill > Out): `Mill` could be `Mill 1`, `Mill 2`"), "{}", refused("connect In > Out; connect Mill > Out"));
     assert!(refused("remove Nobody").contains("no instance is called anything like `Nobody`"));
     assert!(refused("fly In").contains("there is no command `fly`"));
-    assert!(refused("set In.pace 4").contains("name.attribute"), "{}", refused("set In.pace 4"));
+    assert!(refused("set In.pace 4").contains("no attribute is called anything like `pace`"), "{}", refused("set In.pace 4"));
+    assert!(refused("set In").contains("name.attribute"), "{}", refused("set In"));
     assert!(refused("connect In Out").contains("write it as connect … > …"));
     assert!(refused("add Mill; goto 2d").contains("give it a line of its own"), "a line is model changes or one window command");
 }
@@ -354,10 +355,10 @@ impl Agent {
 #[test]
 fn an_attribute_beginning_with_what_was_typed_wins_over_others_holding_it() {
     use crabsim_model::Attribute;
-    assert_eq!(attribute("dwell"), Ok(Attribute::DwellingTime), "stop_freezes_dwelling holds it too, but doesn't begin with it");
-    assert_eq!(attribute("freez"), Ok(Attribute::StopFreezesDwelling));
-    assert_eq!(attribute("proc"), Ok(Attribute::ProcessTime));
-    assert!(attribute("t").is_err(), "several begin with it, or none does and several hold it");
+    assert_eq!(attribute("dwell", &[]), Ok(Named::BuiltIn(Attribute::DwellingTime)), "stop_freezes_dwelling holds it too, but doesn't begin with it");
+    assert_eq!(attribute("freez", &[]), Ok(Named::BuiltIn(Attribute::StopFreezesDwelling)));
+    assert_eq!(attribute("proc", &[]), Ok(Named::BuiltIn(Attribute::ProcessTime)));
+    assert!(attribute("t", &[]).is_err(), "several begin with it, or none does and several hold it");
 }
 
 // ---------- Failure profiles (spec issue 122, PR 3) ----------

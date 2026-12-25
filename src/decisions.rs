@@ -15,7 +15,7 @@
 //!   retry while the MU waits), a conveyor's as its front MU reaches its end, a cross conveyor's as
 //!   it lets the MU in.
 //! - A Station's process-time lines, as the MU enters it.
-//! - User code's distribution hook, each time it answers.
+//! - User code's distribution hook, each time it answers, and a Station's process time by code.
 //!
 //! Where the MU went is not part of the record: it is the next `MuMoved` of the MU out of the
 //! deciding object, which a reader pairs with the last decision there before it.
@@ -58,7 +58,7 @@ pub fn made(occurrences: &[crate::report::Occurrence], decisions: &[RecordedDeci
 /// Gives a move of the MU from `from` into `to` to the decision it followed: the latest of `made`
 /// for the MU at `from` by a distribution, if it has no move yet. `made` is in time order.
 pub fn moved(made: &mut [Made], mu: u32, from: u32, to: u32) {
-    let latest = made.iter_mut().rev().find(|made| made.decision.mu == mu && made.decision.object == from && made.decision.by != DecidedBy::ProcessTime);
+    let latest = made.iter_mut().rev().find(|made| made.decision.mu == mu && made.decision.object == from && !matches!(made.decision.by, DecidedBy::ProcessTime | DecidedBy::ProcessTimeCode));
     if let Some(made) = latest.filter(|made| made.went_to.is_none()) {
         made.went_to = Some(to);
     }
@@ -73,6 +73,8 @@ pub enum DecidedBy {
     ProcessTime,
     /// User code's distribution hook.
     Code,
+    /// A Station's process time by code (ADR 0044).
+    ProcessTimeCode,
     /// The object's own built-in strategy (spec issue 253): round robin, weighted, by destination,
     /// or a cross conveyor's choice of exit.
     Builtin,
@@ -128,6 +130,8 @@ pub enum Readout {
     ProcessTime { object: u32, time: Option<SimTime> },
     /// The MU's value of an attribute, `None` where its class lacks it (ADR 0036).
     Attribute { attribute: crate::attributes::AttributeId, value: Option<f64> },
+    /// An object's value of its own attribute, `None` where it lacks it (ADR 0044).
+    ObjectAttribute { object: u32, attribute: crate::attributes::AttributeId, value: Option<f64> },
     /// How many MUs the MU carries, of these kinds or of any with none listed (ADR 0036).
     Load { kinds: Vec<crate::flows::MuKindId>, count: u32 },
 }
@@ -144,7 +148,7 @@ pub enum Answer {
     Weighted(Vec<u32>),
     /// The object's own strategy: a rule's `default`, no line holding, or code's default.
     OwnStrategy,
-    /// A process time from a line.
+    /// A process time from a line or from code.
     Time(SimTime),
     /// The Station's own process time: a line's `default`, or no line holding.
     OwnTime(SimTime),

@@ -97,8 +97,26 @@ fn a_row_is_offered_only_the_functions_its_attribute_fits_and_adds_only_what_no_
 
 #[test]
 fn a_hook_is_never_offered_a_function_taking_a_change() {
-    let hooks: Vec<String> = crabsim_ui::attributes::hook_functions(&functions()).into_iter().map(|function| function.function).collect();
+    let names = crabsim_ui::attributes::Names { functions: functions(), ..Default::default() };
+    let form = Form::for_attribute("on_exit", None, &[], &names);
+    let hooks: Vec<&str> = form.hook.as_ref().unwrap().functions.iter().map(|function| function.function.as_str()).collect();
     assert_eq!(hooks, ["lines.route"]);
+}
+
+/// A function that takes a row's change but gives something back isn't offered, and one the file
+/// names says why it doesn't fit.
+#[test]
+fn a_row_is_never_offered_a_function_that_gives_something_back() {
+    let answers = CodeFunction::from_listed("lines.decide", &["change: Change<Int>".into()]).observing(Some("Change<Int>")).giving(Some("Answer"));
+    let mut table = ObserverTable::from_rows(&[]);
+    table.observable = station();
+    table.declare(&functions().into_iter().chain([answers]).collect::<Vec<_>>(), &Default::default());
+    let fitting: Vec<String> = table.fitting("mus").into_iter().map(|function| function.function).collect();
+    assert_eq!(fitting, ["lines.count"]);
+    table.add("mus");
+    let code = &mut table.adding.as_mut().unwrap().code;
+    code.choose("lines.decide");
+    assert_eq!(code.shown(), "lines.decide (gives back Answer)");
 }
 
 #[test]

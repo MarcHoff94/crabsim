@@ -33,8 +33,10 @@ pub const INTERFACE_VERSION: u32 = 1;
 
 /// The additions to the interface since its version began that this crate speaks, declared with
 /// the version as `1.<addition>`: 1, observers' calls (ADR 0038); 2, observers' rows, each call
-/// giving its attribute's old and new value as a `Change<T>` (ADR 0038 as amended).
-pub const INTERFACE_ADDITION: u32 = 2;
+/// giving its attribute's old and new value as a `Change<T>` (ADR 0038 as amended); 3, functions
+/// declaring what they give back, a process time by code, the measures and objects' own attributes
+/// (ADR 0044).
+pub const INTERFACE_ADDITION: u32 = 3;
 
 /// A whole-number parameter.
 pub type Int = i64;
@@ -65,6 +67,48 @@ impl Time {
     pub fn secs(self) -> f64 {
         self.0 as f64 / 1000.0
     }
+}
+
+impl std::ops::Add for Time {
+    type Output = Time;
+    fn add(self, other: Time) -> Time {
+        Time(self.0 + other.0)
+    }
+}
+
+impl std::ops::Sub for Time {
+    type Output = Time;
+    fn sub(self, other: Time) -> Time {
+        Time(self.0 - other.0)
+    }
+}
+
+/// A type of measure: a number in one unit, so a length can't be taken for a speed.
+macro_rules! measures {
+    ($($(#[$meta:meta])* $name:ident, $read:ident;)*) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
+            pub struct $name(pub f64);
+
+            impl $name {
+                pub const fn $read(self) -> f64 {
+                    self.0
+                }
+            }
+        )*
+    };
+}
+
+measures! {
+    /// A length, in metres.
+    Length, metres;
+    /// A speed, in metres a second.
+    Speed, metres_per_second;
+    /// A part of a whole, 1 being all of it: 97% is `Share(0.97)`.
+    Share, of_one;
+    /// An angle, in degrees.
+    Angle, degrees;
 }
 
 /// An object of the model, by id.
@@ -107,10 +151,38 @@ pub enum Answer {
     Successor(Object),
 }
 
-/// What a hook function returns: an answer, nothing (the default), or a result whose error ends
-/// the run with its message, so actions can use `?`.
+/// What a hook function returns: an answer, nothing (the default), a value, such as a process
+/// time's [`Time`], or a result whose error ends the run with its message, so actions can use `?`.
 pub trait IntoAnswer {
+    /// What it is, as the function declares it: `Answer`, `()` or a type.
+    const GIVES: &'static str = "Answer";
     fn into_answer(self) -> i32;
+}
+
+/// The values a function can give back, each through one of crabsim's two functions for it.
+macro_rules! gives {
+    ($($ty:ty, $name:literal, $give:ident, |$value:ident| $number:expr;)*) => {
+        $(impl IntoAnswer for $ty {
+            const GIVES: &'static str = $name;
+            fn into_answer(self) -> i32 {
+                let $value = self;
+                sys::$give($number);
+                -1
+            }
+        })*
+    };
+}
+
+gives! {
+    i64, "Int", give_int, |value| value;
+    bool, "Bool", give_int, |value| i64::from(value);
+    Time, "Time", give_int, |value| value.0;
+    Object, "Object", give_int, |value| i64::from(value.0);
+    f64, "Float", give_float, |value| value;
+    Length, "Length", give_float, |value| value.0;
+    Speed, "Speed", give_float, |value| value.0;
+    Share, "Share", give_float, |value| value.0;
+    Angle, "Angle", give_float, |value| value.0;
 }
 
 impl IntoAnswer for Answer {
@@ -124,12 +196,14 @@ impl IntoAnswer for Answer {
 }
 
 impl IntoAnswer for () {
+    const GIVES: &'static str = "()";
     fn into_answer(self) -> i32 {
         -1
     }
 }
 
 impl<T: IntoAnswer, E: std::fmt::Display> IntoAnswer for Result<T, E> {
+    const GIVES: &'static str = T::GIVES;
     fn into_answer(self) -> i32 {
         match self {
             Ok(answer) => answer.into_answer(),
@@ -173,6 +247,9 @@ pub enum CallKind {
     Exit { at: Point, to: Object },
     /// The call's MU wants to leave the call's object: which successor gets it?
     Distribution,
+    /// The call's MU came into the call's object, a Station: how long is it worked on? Answered by
+    /// the [`Time`] the function gives back.
+    ProcessTime,
     /// A timer the code started, with the number it gave.
     Timer { data: u32 },
     BeforeInit,
@@ -196,11 +273,11 @@ pub enum Observed {
     Mus,
     /// A Station's process time: a `Change<Time>`.
     ProcessTime,
-    /// The MU's value of an attribute, of its declared type.
+    /// An attribute the MU's class or the object declares, of its declared type.
     Attribute(Attribute),
 }
 
-/// An MU attribute, as a call names it.
+/// An MU's or an object's own attribute, as a call names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attribute(u32);
 
@@ -245,6 +322,7 @@ impl Call {
                 };
                 CallKind::Changed { attribute }
             }
+            9 => CallKind::ProcessTime,
             _ => CallKind::AfterReset,
         };
         Call { kind, object: some_id(object).map(Object), mu: some_id(mu).map(Mu) }
@@ -431,6 +509,26 @@ impl Object {
         done(sys::set_work_time(self.n(), mu.0 as i32, time.0))
     }
 
+    /// Its value of an attribute of its own (ADR 0044), read as the attribute's type:
+    /// `call.this().value::<Time>("setup")`. `None` if it has no such attribute.
+    pub fn value<T: AttributeValue>(self, attribute: &str) -> Option<T> {
+        let id = sys::find_attribute(attribute);
+        if id < 0 {
+            return None;
+        }
+        let value = sys::object_value(self.n(), id);
+        (!value.is_nan()).then(|| T::of(value))
+    }
+
+    /// Sets its value of an attribute of its own.
+    pub fn set_value<T: AttributeValue>(self, attribute: &str, value: T) -> Result<(), Refusal> {
+        let id = sys::find_attribute(attribute);
+        if id < 0 {
+            return Err(Refusal(format!("the model has no attribute named {attribute}")));
+        }
+        done(sys::set_object_value(self.n(), id, value.number()?))
+    }
+
     /// Pauses it, or ends the pause.
     pub fn pause(self, on: bool) -> Result<(), Refusal> {
         done(sys::pause(self.n(), on as i32))
@@ -500,6 +598,17 @@ impl Mu {
             return Err(Refusal(format!("the model has no MU attribute named {attribute}")));
         }
         done(sys::set_mu_value(self.n(), id, value))
+    }
+
+    /// Its value of an attribute its class declares, read as the attribute's type:
+    /// `mu.value::<String>("recipe")`. `None` if its class has no such attribute.
+    pub fn value<T: AttributeValue>(self, attribute: &str) -> Option<T> {
+        self.get(attribute).map(T::of)
+    }
+
+    /// Sets its value of an attribute its class declares, as the attribute's type.
+    pub fn set_value<T: AttributeValue>(self, attribute: &str, value: T) -> Result<(), Refusal> {
+        self.set(attribute, value.number()?)
     }
 
     /// Takes it out of the object holding it and loads it onto `carrier`, which an object holds, at
@@ -577,6 +686,52 @@ pub fn with_state<T: Any + Clone + Default + Send + Sync, R>(f: impl FnOnce(&mut
     }
 }
 
+/// A type an attribute of an MU class or an object can have, which a run holds as a number: a
+/// `Time` in milliseconds, a `Bool` as 1 or 0, an `Object` by its id, a `String`, and a word of an
+/// enum, as the place of its text.
+pub trait AttributeValue: Sized {
+    #[doc(hidden)]
+    fn of(number: f64) -> Self;
+    #[doc(hidden)]
+    fn number(self) -> Result<f64, Refusal>;
+}
+
+macro_rules! attribute_values {
+    ($($ty:ty, |$number:ident| $of:expr, |$value:ident| $into:expr;)*) => {
+        $(impl AttributeValue for $ty {
+            fn of($number: f64) -> $ty {
+                $of
+            }
+            fn number(self) -> Result<f64, Refusal> {
+                let $value = self;
+                Ok($into)
+            }
+        })*
+    };
+}
+
+attribute_values! {
+    i64, |number| number as i64, |value| value as f64;
+    f64, |number| number, |value| value;
+    bool, |number| number != 0.0, |value| f64::from(u8::from(value));
+    Time, |number| Time(number as i64), |value| value.0 as f64;
+    Object, |number| Object(number as u32), |value| f64::from(value.0);
+    Length, |number| Length(number), |value| value.0;
+    Speed, |number| Speed(number), |value| value.0;
+    Share, |number| Share(number), |value| value.0;
+    Angle, |number| Angle(number), |value| value.0;
+}
+
+impl AttributeValue for String {
+    fn of(number: f64) -> String {
+        sys::attribute_text(number as i32).unwrap_or_default()
+    }
+    fn number(self) -> Result<f64, Refusal> {
+        let value = sys::text_value(&self);
+        if value >= 0 { Ok(f64::from(value)) } else { Err(Refusal(sys::refusal())) }
+    }
+}
+
 /// A parameter's type, read from the hook's values.
 pub trait Param: Sized {
     fn read(index: i32) -> Self;
@@ -623,11 +778,33 @@ impl Changes for String {
         sys::change_text(new as i32)
     }
 }
+impl Changes for Object {
+    fn read(new: bool) -> Object {
+        Object(sys::change_int(new as i32) as u32)
+    }
+}
 impl Changes for State {
     fn read(new: bool) -> State {
         State::of(sys::change_int(new as i32) as i32)
     }
 }
+
+macro_rules! measured {
+    ($($name:ident)*) => {
+        $(impl Changes for $name {
+            fn read(new: bool) -> $name {
+                $name(sys::change_float(new as i32))
+            }
+        }
+        impl Param for $name {
+            fn read(index: i32) -> $name {
+                $name(sys::param_float(index))
+            }
+        })*
+    };
+}
+
+measured!(Length Speed Share Angle);
 
 impl<T: Changes> Param for Change<T> {
     fn read(_index: i32) -> Change<T> {
@@ -686,30 +863,49 @@ pub fn __run(kind: i32, object: i32, mu: i32, extra: i32, body: impl FnOnce(Call
     body(Call::decode(kind, object, mu, extra))
 }
 
+/// `call` and `gives` as one text, `N` bytes long.
 #[doc(hidden)]
-pub const fn __bytes<const N: usize>(text: &str) -> [u8; N] {
-    let bytes = text.as_bytes();
+pub const fn __declaration<const N: usize>(call: &str, gives: &str, end: &str) -> [u8; N] {
+    let parts = [call.as_bytes(), gives.as_bytes(), end.as_bytes()];
     let mut out = [0u8; N];
-    let mut i = 0;
-    while i < N {
-        out[i] = bytes[i];
-        i += 1;
+    let (mut part, mut at) = (0, 0);
+    while part < parts.len() {
+        let mut i = 0;
+        while i < parts[part].len() {
+            out[at] = parts[part][i];
+            at += 1;
+            i += 1;
+        }
+        part += 1;
     }
     out
 }
 
+#[doc(hidden)]
+pub const fn __text(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => panic!("made of texts"),
+    }
+}
+
 /// Writes hook functions. Each is `fn name(call: Call, param: Type, …) -> R`, its parameters of
-/// the types `Int`, `Float`, `Bool`, `Time`, `Object` or `String`, written by those names, and `R`
-/// an [`Answer`], `()` or a `Result` of either. A model's hook names it with values for its
+/// the types `Int`, `Float`, `Bool`, `Time`, `Length`, `Speed`, `Share`, `Angle`, `Object` or
+/// `String`, written by those names, and `R` an [`Answer`], `()`, one of those types but `String`,
+/// or a `Result` of any. What it gives back says where a model can name it: a distribution needs an
+/// `Answer`, a process time by code a `Time`. A model's hook names it with values for its
 /// parameters by name, which crabsim checks before the run. An observer's function also takes
-/// one [`Change`] of the observed attribute's type, `Change<Bool>`, `Change<Int>`, `Change<Float>`,
-/// `Change<Time>`, `Change<String>` or `Change<State>`, which the call gives rather than the model.
+/// one [`Change`] of the observed attribute's type, any of those or `State`, `Change<Bool>` for
+/// one, which the call gives rather than the model.
 ///
-/// Each function is exported for crabsim, declared with its parameters in the module, and also a
+/// Each function is exported for crabsim, declared with its parameters and what it gives back in
+/// the module, and also a
 /// module of the same name holding its `SIGNATURE`, to register it natively:
 /// `NativeModule::new("routing").function(every_nth::SIGNATURE, every_nth)`.
 #[macro_export]
 macro_rules! hook {
+    (@gives) => { <() as $crate::IntoAnswer>::GIVES };
+    (@gives $ret:ty) => { <$ret as $crate::IntoAnswer>::GIVES };
     (@call $kind:ident, $object:ident, $mu:ident, $extra:ident, $call:ident $(, $param:ident : $ty:ident $(<$arg:ident>)?)* $(-> $ret:ty)? $body:block) => {{
         #[allow(unused_variables)]
         fn body($call: $crate::Call $(, $param: $ty $(<$arg>)?)*) $(-> $ret)? $body
@@ -723,16 +919,21 @@ macro_rules! hook {
         $(
             #[allow(non_snake_case, dead_code)]
             pub mod $name {
-                /// What crabsim reads of the function: its name and parameters.
-                pub const SIGNATURE: &str = concat!(stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), $("<", stringify!($arg), ">",)? ",",)* ")");
+                #[allow(unused_imports)]
+                use super::*;
+                const CALL: &str = concat!(stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), $("<", stringify!($arg), ">",)? ",",)* ")->");
+                const GIVES: &str = $crate::hook!(@gives $($ret)?);
+                /// What crabsim reads of the function: its name, parameters and what it gives
+                /// back.
+                pub const SIGNATURE: &str = $crate::__text(&$crate::__declaration::<{ CALL.len() + GIVES.len() }>(CALL, GIVES, ""));
             }
 
             #[cfg(target_arch = "wasm32")]
             const _: () = {
-                const LINE: &str = concat!("1.2|", stringify!($name), "(", $(stringify!($param), ":", stringify!($ty), $("<", stringify!($arg), ">",)? ",",)* ")\n");
+                const LENGTH: usize = "1.3|".len() + $name::SIGNATURE.len() + 1;
                 #[unsafe(link_section = "crabsim-functions")]
                 #[used]
-                static DECLARED: [u8; LINE.len()] = $crate::__bytes::<{ LINE.len() }>(LINE);
+                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.3|", $name::SIGNATURE, "\n");
             };
 
             $(#[$meta])*

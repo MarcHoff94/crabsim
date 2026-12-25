@@ -84,7 +84,7 @@ pub struct DecisionOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     /// `rules` (a distribution's), `process_time` (a Station's process-time lines), `code` (a
-    /// distribution hook) or `strategy` (the object's own: round robin, weighted, by destination,
+    /// distribution hook), `process_time_code` (a Station's process time by code) or `strategy` (the object's own: round robin, weighted, by destination,
     /// or a cross conveyor's choice of exit).
     pub by: String,
     /// The line that held, from 1, and its text as the model writes it: left out when none held,
@@ -107,7 +107,7 @@ pub struct DecisionOutput {
 
 impl Operation for GetDecisions {
     const NAME: &'static str = "get_decisions";
-    const DESCRIPTION: &'static str = "The decision record: why an MU went where it went, or took the process time it took. Runs one observation of a stored run again, exactly, with its seed and model as the run stored them, recording each decision by rules (a distribution's when/then lines, read again on every retry while an MU waits), by a Station's process-time lines (as each MU enters), by user code's distribution hook, and by the objects' own strategies (with the successors in the order offered, each refusal with why, and for a cross conveyor the exits listing the MU's destination), and gives the latest decisions asked for: by `mu`, by `object` (the instance deciding), between `from` and `to`, or all, at most `limit` (20, at most 200). Each gives the MU, its class and step, what decided, the line that held with its text, what it read with each value found (`line 2: Line A.working_share last 30min = 62.5%`), its answer, and where the MU went next from that object. Runs record nothing themselves, so this runs again for as long as it takes to get there: until the MU asked about has left, `to`, or the observation's end; a model with code runs with its code as it is in `code/` now.";
+    const DESCRIPTION: &'static str = "The decision record: why an MU went where it went, or took the process time it took. Runs one observation of a stored run again, with the seed and model the run stored, recording each decision by rules (a distribution's when/then lines, read again on every retry while an MU waits), by a Station's process-time lines (as each MU enters), by user code (a distribution's or a process time's), and by the objects' own strategies (with the successors in the order offered, each refusal with why, and for a cross conveyor the exits listing the MU's destination), and gives the latest decisions asked for: by `mu`, by `object` (the instance deciding), between `from` and `to`, or all, at most `limit` (20, at most 200). Each gives the MU, its class and step, what decided, the line that held with its text, what it read with each value found (`line 2: Line A.working_share last 30min = 62.5%`), its answer, and where the MU went next from that object. Runs again for as long as it takes to get there: until the MU asked about has left, `to`, or the observation's end; a model with code runs with its code as it is in `code/` now.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetDecisionsInput;
     type Output = GetDecisionsOutput;

@@ -474,7 +474,7 @@ fn mu_classes_are_a_tree_of_their_own_chosen_for_a_source_and_never_placed() {
     assert_eq!(workspace.mu_classes(), ["MU", "Tote"]);
     let tote = workspace.class_attributes("Tote").unwrap();
     let names: Vec<&str> = tote.iter().map(|view| view.attribute.as_str()).collect();
-    assert_eq!(names, ["capacity", "mu_attributes", "description", "length", "width", "booking_point", "work_plan", "on_change"]);
+    assert_eq!(names, ["capacity", "own_attributes", "description", "length", "width", "booking_point", "work_plan", "on_change"]);
 
     let refused = workspace.add_instance("Tote", Position { x: 0.0, y: 8.0, z: 0.0 }, false).unwrap_err();
     assert!(refused.to_string().contains("`Tote` is an MU class"), "{refused}");

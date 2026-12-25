@@ -17,8 +17,8 @@ pub use crate::flaws::Issue;
 use crate::flaws::Flaws;
 use crate::history::{Entry, History};
 use crate::attributes::Names;
-use crate::entry_rows::MuField;
-use crate::pick::Entry as Offered;
+use crate::entry_rows::OwnField;
+use crate::pick::{Entries, Entry as Offered};
 use crate::view::{Change, Point, Shape, ShapePoint, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
 use crate::behind::{Answer, Behind};
@@ -32,7 +32,7 @@ use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
-use crabsim_model::{own_name, Attribute, ClashChoice, LibraryRefused, MeetingChoice, Model, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES};
+use crabsim_model::{own_name, Attribute, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -282,15 +282,26 @@ fn values_of<'v>(values: impl IntoIterator<Item = (&'v str, &'v str, Value)>) ->
 
 /// The calls that make `instances` ones of the new class `added`, called `name`: the values it
 /// takes over, `moved`, come off them.
-fn made_a_class(added: Value, name: &str, instances: Vec<&str>, moved: &[Attribute]) -> Vec<Call> {
+fn made_a_class(added: Value, name: &str, instances: Vec<&str>, moved: &[&str]) -> Vec<Call> {
     let mut calls = vec![("add_classes", json!({ "classes": [added] }))];
     if !moved.is_empty() {
-        let restored = instances.iter().flat_map(|instance| moved.iter().map(|attribute| (*instance, attribute.name(), Value::Null)));
+        let restored = instances.iter().flat_map(|instance| moved.iter().map(|attribute| (*instance, *attribute, Value::Null)));
         calls.push(("set_instance_values", values_of(restored)));
     }
     let classes: Vec<Value> = instances.iter().map(|instance| json!({ "name": instance, "class": name })).collect();
     calls.push(("change_class", json!({ "instances": classes })));
     calls
+}
+
+/// The attributes set on an instance itself, by name, those of one's own included.
+fn set_on(instance: &crabsim_model::Instance) -> Vec<&str> {
+    let own = instance.attributes.own_values.iter().map(|(name, _)| name.as_str());
+    Attribute::ALL.into_iter().filter(|&attribute| instance.attributes.is_set(attribute)).map(|attribute| attribute.name()).chain(own).collect()
+}
+
+/// An enum's words as a list offers them.
+fn words_of(words: &[String]) -> Entries {
+    Arc::new(words.iter().map(|word| Offered::from(word.as_str())).collect())
 }
 
 /// What the workspace knows about the open model file as it last read it.
@@ -327,6 +338,8 @@ pub struct Workspace {
     /// The names its decisions are worded with (ADR 0030's decision record), worked out the first
     /// time an MU's decisions are shown.
     decision_names: std::sync::OnceLock<crabsim_model::DecisionNames>,
+    /// The same for its attributes of one's own (`attribute_table`).
+    attribute_table: std::sync::OnceLock<AttributeTable>,
     /// Its path, until one is opened none.
     opened: Option<String>,
     /// The open file as last read.
@@ -486,6 +499,7 @@ impl Workspace {
             code_read: None,
             not_renamed: Vec::new(),
             decision_names: std::sync::OnceLock::new(),
+            attribute_table: std::sync::OnceLock::new(),
             opened: None,
             read: None,
             pending: None,
@@ -628,6 +642,7 @@ impl Workspace {
         self.model = loaded.model;
         self.flaws = loaded.flaws;
         self.decision_names = std::sync::OnceLock::new();
+        self.attribute_table = std::sync::OnceLock::new();
         self.play(playing.as_deref());
     }
 
@@ -1206,15 +1221,29 @@ impl Workspace {
     }
 
     /// Every attribute the instance's built-in class has, with its value and where it comes
-    /// from, as `get_attributes` gives them.
+    /// from, as `get_attributes` gives them, then those of one's own its classes declare.
     pub fn attributes(&self, instance: &str) -> Result<Vec<AttributeView>, String> {
-        self.attributes_of(json!({ "instance": instance }))
+        let mut values = self.attributes_of(json!({ "instance": instance }))?;
+        // Attributes of one's own are declared on classes alone (ADR 0044).
+        values.retain(|view| view.attribute != crabsim_model::Attribute::OwnAttributes.name());
+        Ok(values)
     }
 
     /// Every attribute a class gives its instances, with its value and where it comes from: the
-    /// class itself, a class it derives from, or built in. `class` may be a built-in class.
+    /// class itself, a class it derives from, or built in. `class` may be a built-in class. Of the
+    /// attributes of one's own, `own_attributes` has those the class declares, each with the value
+    /// it gives there, and those of the classes it derives from stand on their own.
     pub fn class_attributes(&self, class: &str) -> Result<Vec<AttributeView>, String> {
+        let declares: Vec<&str> = self.declares(class);
         let mut values = self.attributes_of(json!({ "class": class }))?;
+        values.retain(|view| !declares.contains(&view.attribute.as_str()));
+        for view in values.iter_mut().filter(|view| view.attribute == Attribute::OwnAttributes.name()) {
+            if let Some(Value::Object(declared)) = view.value.as_mut() {
+                declared.retain(|name, _| declares.contains(&name.as_str()));
+            }
+            view.value.take_if(|_| declares.is_empty());
+            view.from = if declares.is_empty() { ValueFrom::NotSet } else { ValueFrom::Instance };
+        }
         // What the class sets itself is set here, as on an instance.
         for view in &mut values {
             if view.from == ValueFrom::Class(class.to_string()) {
@@ -1236,14 +1265,22 @@ impl Workspace {
         self.set_class_attribute(class, attribute, Value::Null, take_over)
     }
 
+    /// The attributes of one's own that `class` declares itself, by name.
+    fn declares(&self, class: &str) -> Vec<&str> {
+        let class = self.latest().classes.iter().find(|known| known.name == class);
+        class.and_then(|class| class.attributes.own_attributes.as_ref()).into_iter().flatten().map(|own| own.name.as_str()).collect()
+    }
+
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let mut got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true })).map_err(|error| error.to_string())?;
-        Ok(got["attributes"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
+        // The attributes of one's own after the built-in ones, whose names none of them can have.
+        let mut own: Vec<Value> = got["own"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        let mut built_in: Vec<Value> = got["attributes"].as_array_mut().map(std::mem::take).unwrap_or_default();
+        Ok(built_in
+            .iter_mut()
+            .chain(own.iter_mut())
             .map(|attribute| AttributeView {
                 attribute: attribute["attribute"].as_str().unwrap_or_default().to_string(),
                 // Taken rather than copied: a work plan may have thousands of steps.
@@ -1251,7 +1288,8 @@ impl Workspace {
                 from: match attribute["from"].as_str() {
                     Some("instance") => ValueFrom::Instance,
                     Some("class") => ValueFrom::Class(attribute["class"].as_str().unwrap_or_default().to_string()),
-                    Some("built_in") => ValueFrom::BuiltIn,
+                    // One of one's own has its type's plain value from the class that declares it.
+                    Some("built_in") => attribute["declared_by"].as_str().map_or(ValueFrom::BuiltIn, |class| ValueFrom::Class(class.to_string())),
                     _ => ValueFrom::NotSet,
                 },
             })
@@ -1276,17 +1314,21 @@ impl Workspace {
         let values: Vec<(&str, &str, Value)> = changes
             .iter()
             .map(|change| {
-                let time = json!(crabsim::time::format_time_exact(change.value));
-                // A Station's process time by MU keeps its lines: the run changed its own time.
-                let lines = (change.attribute == "process_time")
+                // A Station's process time by lines or a function keeps them: the run changed its
+                // own time.
+                let given = (change.attribute == "process_time")
                     .then(|| self.model.instances.iter().position(|instance| instance.name == change.name).and_then(|index| self.model.resolve(index)))
                     .flatten()
-                    .and_then(|resolved| resolved.attributes.process_time_rules);
-                let value = match lines {
-                    Some(lines) => json!({ "rules": lines, "default": time }),
-                    None => time,
+                    .and_then(|resolved| resolved.attributes.to_json().get("process_time").cloned())
+                    .filter(Value::is_object);
+                let value = match given {
+                    Some(mut given) => {
+                        given["default"] = change.value.clone();
+                        given
+                    }
+                    None => change.value.clone(),
                 };
-                (change.name.as_str(), change.attribute, value)
+                (change.name.as_str(), change.attribute.as_str(), value)
             })
             .collect();
         self.change("set_instance_values", values_of(values), take_over)
@@ -1612,9 +1654,9 @@ impl Workspace {
         self.object_classes().map(|(class, _)| class.to_string()).chain(self.model.instances.iter().map(|instance| instance.name.clone())).collect()
     }
 
-    /// The model's own object classes that stand for objects, each with how many.
-    fn object_classes(&self) -> impl Iterator<Item = (&str, usize)> {
-        self.model.classes.iter().filter_map(|class| Some((class.name.as_str(), self.model.destination_members(&class.name)?.len())))
+    /// The model's own object classes that stand for objects, each with which, by index.
+    fn object_classes(&self) -> impl Iterator<Item = (&str, Vec<usize>)> {
+        self.model.classes.iter().filter_map(|class| Some((class.name.as_str(), self.model.destination_members(&class.name)?)))
     }
 
     /// The open model's instances, each with its class.
@@ -1634,11 +1676,13 @@ impl Workspace {
     /// destinations, instances and functions.
     pub fn names(&self) -> Names {
         let instances = self.instance_entries();
-        let classes = self.object_classes().map(|(class, count)| Offered::new(class, format!("class, {count} object{}", if count == 1 { "" } else { "s" })));
+        let object_classes: Vec<(String, Entries)> =
+            self.object_classes().map(|(class, objects)| (class.to_string(), Arc::new(objects.into_iter().map(|index| instances[index].clone()).collect()))).collect();
+        let classes = object_classes.iter().map(|(class, objects)| Offered::new(class, format!("class, {} object{}", objects.len(), if objects.len() == 1 { "" } else { "s" })));
         let destinations = classes.chain(instances.iter().cloned()).collect();
-        let mut known: Vec<MuField> = Vec::new();
+        let mut known: Vec<OwnField> = Vec::new();
         for class in self.model.mu_classes() {
-            let fresh: Vec<MuField> = self.mu_fields(class).into_iter().filter(|field| !known.iter().any(|known| known.name == field.name)).collect();
+            let fresh: Vec<OwnField> = self.mu_fields(class).into_iter().filter(|field| !known.iter().any(|known| known.name == field.name)).collect();
             known.extend(fresh);
         }
         let instances = Arc::new(instances);
@@ -1651,8 +1695,10 @@ impl Workspace {
             successors: instances.clone(),
             instances,
             mu_attributes: Vec::new(),
+            own: Arc::default(),
             known_attributes: Arc::new(known),
-            enums: Arc::new(self.model.enums.iter().map(|own| (own.name.clone(), own.words.clone())).collect()),
+            enums: Arc::new(self.model.enums.iter().map(|own| (own.name.clone(), words_of(&own.words))).collect()),
+            object_classes: Arc::new(object_classes),
         }
     }
 
@@ -1663,27 +1709,54 @@ impl Workspace {
         let passes_to = self.model.successors(name);
         // One not connected yet is offered every instance, as its class is.
         let successors = if passes_to.is_empty() { names.successors.clone() } else { Arc::new(passes_to.iter().filter_map(|to| names.instances.iter().find(|entry| entry.name == **to).cloned()).collect()) };
-        let makes = self.model.instances.iter().position(|instance| instance.name == name).and_then(|index| self.model.resolve(index)).and_then(|resolved| resolved.attributes.mu_class);
-        Names { successors, mu_attributes: makes.map_or(names.mu_attributes, |class| self.mu_fields(&class)), ..names }
+        let resolved = self.model.instances.iter().position(|instance| instance.name == name).and_then(|index| self.model.resolve(index));
+        let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| (self.own_fields(&resolved.own, &names), resolved.attributes.mu_class));
+        Names { successors, own: Arc::new(own), mu_attributes: makes.map_or(names.mu_attributes, |class| self.mu_fields(&class)), ..names }
     }
 
     /// The names a class's fields offer, an MU class's too: a rule every instance.
     pub fn names_of_class(&self, class: &str) -> Names {
-        let makes = self.model.resolve_class(class).and_then(|resolved| resolved.attributes.mu_class);
+        let names = self.names();
+        let (own, makes) = self.model.resolve_class(class).map_or((Vec::new(), None), |resolved| {
+            let inherited: Vec<OwnResolved> = resolved.own.into_iter().filter(|own| own.declared_by != class).collect();
+            (self.own_fields(&inherited, &names), resolved.attributes.mu_class)
+        });
         let built_in = self.built_in_of(class).unwrap_or_default().to_string();
-        Names { built_in, mu_attributes: makes.map_or_else(Vec::new, |class| self.mu_fields(&class)), ..self.names() }
+        Names { built_in, own: Arc::new(own), mu_attributes: makes.map_or_else(Vec::new, |class| self.mu_fields(&class)), ..names }
+    }
+
+    /// Attributes of one's own as fields for their values, one of type Object offering the objects
+    /// it can be.
+    fn own_fields(&self, own: &[OwnResolved], names: &Names) -> Vec<OwnField> {
+        let offers = |kind: &Type| match kind {
+            Type::Enum(name) => words_of(&self.model.enum_words(name).unwrap_or_default()),
+            Type::Object(None) => names.instances.clone(),
+            Type::Object(Some(class)) => match names.object_classes.iter().find(|(known, _)| known == class) {
+                Some((_, objects)) => objects.clone(),
+                // A built-in class, which the model gives no values of its own.
+                None => Arc::new(self.model.destination_members(class).into_iter().flatten().filter_map(|index| names.instances.get(index).cloned()).collect()),
+            },
+            _ => Entries::default(),
+        };
+        own.iter().map(|own| OwnField { name: own.name.clone(), kind: own.kind.clone(), offers: offers(&own.kind), default: own.value.written(), declared_by: own.declared_by.clone() }).collect()
     }
 
     /// The attributes MUs of an MU class have, as fields for their values.
-    fn mu_fields(&self, class: &str) -> Vec<MuField> {
-        let field = |attribute: &crabsim_model::MuAttribute| {
-            let words = match &attribute.kind {
-                crabsim_model::Type::Enum(name) => self.model.enum_words(name).unwrap_or_default(),
-                _ => Vec::new(),
-            };
-            MuField { name: attribute.name.clone(), kind: attribute.kind.clone(), words, default: self.model.default_of(attribute).written() }
-        };
-        self.model.mu_attributes_of(class).iter().map(field).collect()
+    fn mu_fields(&self, class: &str) -> Vec<OwnField> {
+        let own = self.model.resolve_class(class).filter(|resolved| resolved.built_in == BUILT_IN_MU_CLASS).map(|resolved| resolved.own).unwrap_or_default();
+        self.own_fields(&own, &Names { instances: self.objects_offered(&own), ..Names::default() })
+    }
+
+    /// The model's instances where one of `own` is an object, which offers them. Making the list
+    /// for nothing would cost a large model time.
+    fn objects_offered(&self, own: &[OwnResolved]) -> Entries {
+        if own.iter().any(|own| matches!(own.kind, Type::Object(_))) { Arc::new(self.instance_entries()) } else { Entries::default() }
+    }
+
+    /// The ids a run gives the open model's attributes of one's own, and the texts and objects they
+    /// can be, worked out once for each model.
+    pub fn attribute_table(&self) -> &AttributeTable {
+        self.attribute_table.get_or_init(|| self.model.attribute_table())
     }
 
     /// Writes the code's log lines to `logs/<model>.log` in the models folder, one a line as the
@@ -1751,7 +1824,7 @@ impl Workspace {
             .flat_map(|module| module["functions"].as_array().cloned().unwrap_or_default())
             .map(|function| {
                 let parameters: Vec<String> = function["parameters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-                crate::attributes::CodeFunction::from_listed(function["function"].as_str().unwrap_or_default(), &parameters).observing(function["observes"].as_str())
+                crate::attributes::CodeFunction::from_listed(function["function"].as_str().unwrap_or_default(), &parameters).observing(function["observes"].as_str()).giving(function["gives"].as_str())
             })
             .collect()
     }
@@ -2094,13 +2167,9 @@ impl Workspace {
         if found.iter().any(|instance| instance.class != first.class) {
             return Err(Refusal::Invalid("a class can only be made from instances of one class, so it can derive from it".into()));
         }
-        let shared: Vec<Attribute> = Attribute::ALL
-            .into_iter()
-            .filter(|&attribute| first.attributes.is_set(attribute))
-            .filter(|&attribute| found.iter().all(|instance| instance.attributes.to_json().get(attribute.name()) == first.attributes.to_json().get(attribute.name())))
-            .collect();
-        let values = first.attributes.to_json();
-        let class_values: serde_json::Map<String, Value> = shared.iter().filter_map(|attribute| Some((attribute.name().to_string(), values.get(attribute.name())?.clone()))).collect();
+        let written: Vec<Value> = found.iter().map(|instance| instance.attributes.to_json()).collect();
+        let shared: Vec<&str> = set_on(first).into_iter().filter(|&attribute| written.iter().all(|values| values.get(attribute) == written[0].get(attribute))).collect();
+        let class_values: serde_json::Map<String, Value> = shared.iter().filter_map(|attribute| Some((attribute.to_string(), written[0].get(*attribute)?.clone()))).collect();
         let added = json!({ "name": name, "parent": first.class, "attributes": class_values });
         let calls = made_a_class(added, name, found.iter().map(|instance| instance.name.as_str()).collect(), &shared);
         self.together(calls, take_over)
@@ -2441,7 +2510,7 @@ impl Workspace {
     /// nothing.
     pub fn make_class(&mut self, instance: &str, name: &str, take_over: bool) -> Result<(), Refusal> {
         let found = self.model.instances.iter().find(|candidate| candidate.name == instance).ok_or_else(|| Refusal::Invalid(format!("no instance is called `{instance}`")))?;
-        let set: Vec<Attribute> = Attribute::ALL.into_iter().filter(|&attribute| found.attributes.is_set(attribute)).collect();
+        let set = set_on(found);
         let added = json!({ "name": name, "parent": found.class, "attributes": found.attributes.to_json() });
         self.together(made_a_class(added, name, vec![instance], &set), take_over)
     }

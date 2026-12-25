@@ -331,7 +331,7 @@ fn same_check(before: &Model, was: &Expectation, after: &Model, now: &Expectatio
     };
     // A name the line held that named nothing before, its subject removed by the user, may name
     // something again: adding it back mends the line rather than changing it (spec issue 353).
-    let names = |name: &str| old.renamed(name, "\0", false).is_some() || old.renamed(name, "\0", true).is_some() || old.renamed_mu_class(name, "\0").is_some();
+    let names = |name: &str| old.renamed(name, "\0", false).is_some() || old.renamed(name, "\0", true).is_some() || old.renamed_mu_class(name, "\0").is_some() || (before.compares_object(&old) && old.renamed_value(name, "\0").is_some());
     let mended: Vec<String> = after
         .instances
         .iter()
@@ -347,6 +347,7 @@ fn same_check(before: &Model, was: &Expectation, after: &Model, now: &Expectatio
 /// same exactly when they check the same things. `side` keeps an instance without a stream from
 /// ever being the same as one. Names in `mended` stay as they are written.
 fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str, mended: &[String]) -> Check {
+    let mut names_object = model.compares_object(&check);
     for instance in model.instances.iter().filter(|instance| !mended.contains(&instance.name)) {
         let identity = match instance.stream {
             Some(stream) => format!("\0instance {stream}"),
@@ -354,6 +355,11 @@ fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str, mende
         };
         if let Some(renamed) = check.renamed(&instance.name, &identity, false) {
             check = renamed;
+        }
+        // The object an attribute of the user's own is compared with (ADR 0044).
+        if names_object && let Some(renamed) = check.renamed_value(&instance.name, &identity) {
+            check = renamed;
+            names_object = false;
         }
     }
     // A rename keeps a class's place in the list, so the nth class gone pairs with the nth one new.

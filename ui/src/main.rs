@@ -52,8 +52,8 @@ use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Openin
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
-use crabsim_ui::at_object::About;
-use crabsim_ui::attributes::{BetweenKind, Form, RepairKind};
+use crabsim_ui::at_object::{About, What};
+use crabsim_ui::attributes::{BetweenKind, Form, GivenBy, RepairKind};
 use crabsim_ui::entry_rows::{EntryRows, Of};
 use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
 use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
@@ -64,6 +64,7 @@ use crabsim_ui::groups::{Folds, Group};
 use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
 use crabsim_ui::help;
 use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, ReadValues, Refused, Section, Unapplied};
+use crabsim_ui::own_values::{self, OwnNow};
 use crabsim_ui::history::{Entry, History, HistoryRow, Jump};
 use crabsim_ui::status::{line_parts, Question, RequestLine, Status, StatusAction, StatusTab};
 use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
@@ -717,6 +718,7 @@ fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit)
         crabsim::CallKind::Entry { object, mu, .. } => (format!(" on entry to {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Exit { object, mu, .. } => (format!(" on exit from {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Distribution { object, mu } => (format!(", distributing at {}", name(*object)), format!(", MU {}", mu.id)),
+        crabsim::CallKind::ProcessTime { object, mu } => (format!(", giving the process time at {}", name(*object)), format!(", MU {}", mu.id)),
         crabsim::CallKind::Timer { .. } => (", a timer".to_string(), String::new()),
         crabsim::CallKind::Lifecycle(_) => (String::new(), String::new()),
         // The row's attribute and its old and new value, as the decision record words them.
@@ -917,7 +919,7 @@ fn status_asked(ui: &mut Ui, asked: StatusAsk) {
                 status_act(ui, question.action, true, question.take_over);
             }
         }
-        StatusAsk::Act(action) => status_act(ui, action, false, false),
+        StatusAsk::Act(action) => status_act(ui, *action, false, false),
     }
 }
 
@@ -1749,11 +1751,13 @@ struct ClassWindow {
     folds: Folds,
     /// Failure profiles not applied when the values were last to be read again.
     unapplied: Unapplied,
+    /// It opened to add an attribute of one's own, which waits for its values.
+    adds_own: bool,
 }
 
 impl ClassWindow {
     fn new(class: String, focus: Option<String>) -> ClassWindow {
-        ClassWindow { class, statistics: None, widening: Default::default(), values: None, to_read: true, read: 0, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default() }
+        ClassWindow { class, statistics: None, widening: Default::default(), values: None, to_read: true, read: 0, forms: HashMap::new(), focus, refused: None, folds: Folds::default(), unapplied: Unapplied::default(), adds_own: false }
     }
 }
 
@@ -2404,6 +2408,12 @@ fn canvas_input(
         ui.press = None;
         ui.view.commanded(ui.clock.elapsed());
         save_move(ui, &moving);
+    }
+    // So does a rectangle, or it would stay on the canvas, such as when a press beside a window's
+    // edge began one and resized the window too.
+    if !buttons.pressed(MouseButton::Left) && !buttons.just_released(MouseButton::Left) {
+        ui.press = None;
+        ui.boxing = None;
     }
     if buttons.just_released(MouseButton::Left)
         && let Some((at, travelled)) = ui.press.take()
@@ -3122,7 +3132,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     if several.len() > 1 && (ui.several.0 != several || ui.several_again) {
         let selected: Vec<String> = several.iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
         let shared = shared_values(&ui.workspace, &selected);
-        let names = selected.first().and_then(|first| ui.workspace.class_of(first)).map_or_else(|| ui.workspace.names(), |class| ui.workspace.names_of_class(class));
+        let names = selected.first().map_or_else(|| ui.workspace.names(), |first| ui.workspace.names_of_instance(first));
         let typed = std::mem::take(&mut ui.several_forms);
         ui.several_forms = shared.iter().map(|view| {
             let form = Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names);
@@ -4169,23 +4179,28 @@ enum SeveralAsk {
     Set(String, serde_json::Value),
 }
 
-/// The attributes several instances share, which they have when they come from one built-in class:
-/// each with a value only where all of them have the same one. None when their built-in classes
-/// differ.
+/// The attributes several instances share, which they have when they come from one built-in class,
+/// and those of one's own that each of them has: each with a value only where all of them have the
+/// same one. None when their built-in classes differ.
 fn shared_values(workspace: &Workspace, names: &[String]) -> Vec<AttributeView> {
     let all: Vec<Vec<AttributeView>> = names.iter().filter_map(|name| workspace.attributes(name).ok()).collect();
     let Some(first) = all.first() else { return Vec::new() };
-    if all.len() != names.len() || all.iter().any(|views| views.iter().map(|view| &view.attribute).ne(first.iter().map(|view| &view.attribute))) {
+    let built_in = |view: &&AttributeView| crabsim_ui::groups::is_built_in(&view.attribute);
+    let built_in_names = |views: &[AttributeView]| views.iter().filter(built_in).map(|view| view.attribute.clone()).collect::<Vec<_>>();
+    let kind = built_in_names(first);
+    if all.len() != names.len() || all.iter().any(|views| !views.iter().filter(built_in).map(|view| &view.attribute).eq(kind.iter())) {
         return Vec::new();
     }
-    first
-        .iter()
-        .enumerate()
-        .map(|(place, view)| {
-            let alike = all.iter().all(|views| views[place].value == view.value);
-            AttributeView { attribute: view.attribute.clone(), value: if alike { view.value.clone() } else { None }, from: view.from.clone() }
-        })
-        .collect()
+    let shared = first.iter().enumerate().filter_map(|(place, view)| {
+        let mut alike = true;
+        for views in &all {
+            // At the same place in most, and only those of one's own can be elsewhere or missing.
+            let same = views.get(place).filter(|other| other.attribute == view.attribute).or_else(|| views.iter().find(|other| other.attribute == view.attribute))?;
+            alike &= same.value == view.value;
+        }
+        Some(AttributeView { attribute: view.attribute.clone(), value: if alike { view.value.clone() } else { None }, from: view.from.clone() })
+    });
+    shared.collect()
 }
 
 /// Several selected objects: their names, Remove, Make a class from them, and the values they
@@ -4234,6 +4249,9 @@ fn several_view(
     ui.label(egui::RichText::new("Empty where they differ. A value applied is set on every one of them.").weak());
     let (built_in, folds) = grouping;
     for (group, views) in crabsim_ui::groups::grouped(&several.1, built_in) {
+        if views.is_empty() {
+            continue;
+        }
         let open = folds.is_open(group);
         if group_header(ui, group, built_in, &views, open, 0, "several ").clicked() {
             folds.toggle(group);
@@ -5334,7 +5352,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 }
                 let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
                 if let Some(values) = &window.values
-                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, (window.refused.as_mut(), &mut window.unapplied), "class ", None)
+                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, (window.refused.as_mut(), &mut window.unapplied), "class ", None, None)
                 {
                     asked = Some(ClassWindowAsk::Change(change, take_over));
                 }
@@ -6617,6 +6635,8 @@ enum WindowAsk {
     RowBreakpoint(String, bool),
     /// The class's window, from the link under the object's name.
     OpenClass(String),
+    /// The class's window with a new attribute of one's own to fill in.
+    AddOwn(String),
 }
 
 /// Opens the window of the object with this id, or brings forward the one open.
@@ -6640,12 +6660,13 @@ fn open_window_at(ctx: &egui::Context, ui: &mut Ui, id: u32, field: &str) {
 /// session refused.
 fn send_intervention(ui: &mut Ui, session: &Session, id: u32, intervention: Intervention, wall: Duration) {
     let session = session.0.lock().expect("the session lock is never poisoned");
-    let sent = match intervention {
+    let sent = match &intervention {
         Intervention::Pause => session.pause(id),
         Intervention::Resume => session.resume(id),
         Intervention::Stop => session.stop_object(id),
         Intervention::EndStop => session.end_stop(id),
-        Intervention::SetProcessTime(time) => session.set_process_time(id, time),
+        Intervention::SetProcessTime(time) => session.set_process_time(id, *time),
+        Intervention::SetOwn(own) => session.set_object_value(id, own.id, own.to.clone()),
     };
     match sent {
         Ok(()) => ui.view.intervened(id, intervention, wall),
@@ -6744,7 +6765,16 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let of = About::Object(name.clone());
         let status = status.as_ref().and_then(|(status, read)| Some((status.as_ref().ok()?, *read)));
         let mut shown_expected = expected.shown(&of, &model_key, workspace, status, played.as_deref(), &status_tab.starting, &mut wanted);
-        let live = |figure: crabsim::figures::Figure| {
+        // Its own attributes as the run has them (ADR 0044): none before Init.
+        let now = view.full_state().filter(|state| running && state.initialised).map(|state| own_values::now(workspace.attribute_table(), state, id)).unwrap_or_default();
+        let configured = |name: &str| workspace.model().resolve(id as usize)?.own(name).map(|own| own.value.clone());
+        let own = OwnLive { table: workspace.attribute_table(), now: &now, configured: &configured };
+        let live = |what: &What| {
+            let figure = match what {
+                What::Figure(figure) => *figure,
+                What::Own(name) => return now.iter().find(|own| own.name == *name).map(|own| own.now.clone()),
+                _ => return None,
+            };
             let state = view.full_state().filter(|state| state.initialised)?.objects.iter().find(|object| object.id == id)?;
             match figure {
                 crabsim::figures::Figure::State => Some(inspection.as_ref()?.state.to_lowercase()),
@@ -6781,7 +6811,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             close = object_window_title(window, &name, placeholder.is_none().then_some(built_in), inspector);
             let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes, in_play: &in_play };
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
-                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut(), (&mut shown_expected, &live)) {
+                for ask in object_window_contents(body, stream, inspector, inspection.as_ref(), what, decisions.as_ref(), editable, running, breakpoint, breaks.as_mut(), (&mut shown_expected, &live), own) {
                     asked.push((id, stream, ask));
                 }
             });
@@ -6856,6 +6886,12 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             WindowAsk::OpenClass(class) => {
                 show_class(ui, class);
             }
+            WindowAsk::AddOwn(class) => {
+                show_class(ui, class);
+                if let Some(window) = ui.class_window.as_mut() {
+                    (window.focus, window.adds_own) = (Some("own_attributes".to_string()), true);
+                }
+            }
         }
     }
 }
@@ -6917,6 +6953,58 @@ struct WhatItIs<'a> {
     in_play: &'a [String],
 }
 
+/// An object's own attributes during a run (ADR 0044), for reading and setting them.
+#[derive(Clone, Copy)]
+struct OwnLive<'a> {
+    table: &'a crabsim_model::AttributeTable,
+    now: &'a [OwnNow],
+    /// What the model gives one of them on this object.
+    configured: &'a dyn Fn(&str) -> Option<crabsim_model::OwnValue>,
+}
+
+/// An object's own attributes in its Interventions section: what each is now, and a field of its
+/// type that sets it, as picked or with Set. `forms` have what each one's field offers, and
+/// `typed` what stands in it.
+fn own_now(ui: &mut egui::Ui, own: OwnLive, forms: &HashMap<String, Form>, typed: &mut HashMap<String, String>, stream: u64) -> Option<Intervention> {
+    let mut asked = None;
+    for held in own.now {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|row| {
+            row.label(&held.name);
+            type_tag(row, &held.kind.to_string());
+            row.label(egui::RichText::new(&held.now).strong());
+        });
+        let mut field = forms.get(&held.name).and_then(|form| form.parts.first()).cloned().unwrap_or_else(|| Part::new("", held.kind.clone(), None));
+        field.text = typed.get(&held.name).cloned().unwrap_or_default();
+        // A menu, even for a yes or no: a tick would say what it is now.
+        if matches!(held.kind, crabsim_model::Type::Bool | crabsim_model::Type::Enum(_)) {
+            field.empty = Some("choose".to_string());
+        }
+        let mut done = false;
+        ui.horizontal(|row| {
+            row.label("Change to");
+            let left = part_field(row, &mut field, 120.0, ("own now", stream, &held.name), Some(&Section::focus_key(stream, &held.name)));
+            let set = || own_values::set(own.table, &held.name, &field, (own.configured)(&held.name).as_ref());
+            if field.drawn() != Drawn::Text {
+                // Picked, but for "choose" itself.
+                done = left;
+            } else {
+                let ready = set();
+                let button = row
+                    .add_enabled(ready.is_ok(), egui::Button::new("Set"))
+                    .on_hover_text("From now on, in this run. Code may change it again")
+                    .on_disabled_hover_text(ready.err().map_or_else(String::new, |why| crabsim_ui::status::capitalised(&why)));
+                done = button.clicked() || (left && row.input(|input| input.key_pressed(egui::Key::Enter)));
+            }
+            if done && let Ok(set) = set() {
+                asked = Some(Intervention::SetOwn(set));
+            }
+        });
+        typed.insert(held.name.clone(), if done { String::new() } else { field.text });
+    }
+    asked
+}
+
 /// What an object window shows, in its sections, in order. Returns what it was asked for.
 #[allow(clippy::too_many_arguments)]
 fn object_window_contents(
@@ -6930,7 +7018,8 @@ fn object_window_contents(
     running: bool,
     breakpoint: Option<bool>,
     mut breaks: Option<&mut RowBreaks>,
-    (expected, live): (&mut expected_section::Shown, &dyn Fn(crabsim::figures::Figure) -> Option<String>),
+    (expected, live): (&mut expected_section::Shown, &dyn Fn(&What) -> Option<String>),
+    own: OwnLive,
 ) -> Vec<WindowAsk> {
     let mut asked = Vec::new();
     let Some(inspection) = inspection else {
@@ -7091,7 +7180,7 @@ fn object_window_contents(
         let is_station = inspection.kind == crabsim::ObjectKind::Station;
         let open = inspector.is_open(Section::Interventions, running);
         let toggled = {
-            let process_time_text = &mut inspector.process_time_text;
+            let Inspector { process_time_text, own_texts, forms, .. } = &mut *inspector;
             section_header(window, Section::Interventions, open, |section| {
                 // A breakpoint on its code, for a model with code, before a run too.
                 if let Some(mut on) = breakpoint {
@@ -7107,9 +7196,13 @@ fn object_window_contents(
                 if let Some(intervention) = intervention_buttons(section, offered, Some(stream)) {
                     asked.push(WindowAsk::Intervention(intervention));
                 }
+                if let Some(intervention) = own_now(section, own, forms, own_texts, stream) {
+                    asked.push(WindowAsk::Intervention(intervention));
+                }
                 if !is_station {
                     return;
                 }
+                section.add_space(4.0);
                 // The process time in force shows once, here, with the configured one only if it differs.
                 if let Some(text) = inspection.details.as_ref().and_then(Details::process_time_text) {
                     section.horizontal(|row| {
@@ -7143,7 +7236,7 @@ fn object_window_contents(
     let open = inspector.is_open(Section::Statistics, running || !expected.lines.is_empty() || expected.setting.is_some());
     let widens = inspector.statistics.widens(open);
     if section_header(window, Section::Statistics, open, |section| {
-        use crabsim_ui::at_object::{Values, What};
+        use crabsim_ui::at_object::Values;
         if widens {
             section.set_min_width(STATISTICS_WIDTH);
         }
@@ -7179,10 +7272,15 @@ fn object_window_contents(
     let toggled = {
         let Inspector { attributes, forms, refused, unapplied, folds, .. } = &mut *inspector;
         section_header(window, Section::Attributes, open, |section| {
+            let mut add = false;
+            let adds_own = what.class.map(|class| AddsOwn { class, asked: &mut add });
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, (refused.as_mut(), unapplied), &salt, breaks.as_deref_mut())
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, (refused.as_mut(), unapplied), &salt, breaks.as_deref_mut(), adds_own)
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
+            }
+            if let Some(class) = what.class.filter(|_| add) {
+                asked.push(WindowAsk::AddOwn(class.to_string()));
             }
         })
     };
@@ -8402,7 +8500,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut Form, limits: (f64, Option<f64>, f6
         return path_fields(ui, rows, limits, key);
     }
     if let Some(choice) = form.distribution.as_mut() {
-        return distribution_fields(ui, choice, key);
+        return distribution_fields(ui, choice, &GivenBy::of(&form.label.ways), key);
     }
     if let Some(hook) = form.hook.as_mut() {
         return hook_fields(ui, hook, key);
@@ -8415,7 +8513,7 @@ fn form_fields(ui: &mut egui::Ui, form: &mut Form, limits: (f64, Option<f64>, f6
     }
     let mut commit = false;
     if form.attribute == "process_time" {
-        commit |= time_rules_field(ui, form, key);
+        commit |= time_given_field(ui, form, key);
     }
     match form.parts.as_mut_slice() {
         [] => {}
@@ -8494,6 +8592,8 @@ fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
     if count == 0 {
         ui.label(egui::RichText::new(of.none()).weak());
     }
+    // The keyboard goes to the first, or to a new one still without a name.
+    let first = if of == Of::OwnAttributes { entries.rows.iter().position(|row| row[0].is_empty()).unwrap_or(0) } else { 0 };
     for place in 0..count {
         ui.horizontal(|row| {
             row.label(egui::RichText::new(format!("{} {}", of.entry(), place + 1)).weak());
@@ -8506,7 +8606,7 @@ fn entry_fields(ui: &mut egui::Ui, entries: &mut EntryRows, key: &str) -> bool {
         if of != Of::Places {
             let mut left = false;
             ui.indent((key, "entry", place), |fields| {
-                left = named_fields(fields, &mut entries.rows[place], &format!("{key} {place}"), true, (place == 0).then_some(key));
+                left = named_fields(fields, &mut entries.rows[place], &format!("{key} {place}"), true, (place == first).then_some(key));
             });
             if left {
                 entries.follow(place);
@@ -8854,6 +8954,13 @@ struct RowBreaks {
     toggled: Option<(String, bool)>,
 }
 
+/// The class of the object whose window it is, on which its attributes of one's own are declared
+/// (ADR 0044), and whether adding one there was asked for.
+struct AddsOwn<'a> {
+    class: &'a str,
+    asked: &'a mut bool,
+}
+
 /// When values change, said while a run keeps them from changing.
 const CHANGE_WHEN: &str = "Attributes change before Init or after Reset.";
 
@@ -8874,6 +8981,7 @@ fn attributes_section(
     gone_wrong: (Option<&mut Refused>, &mut Unapplied),
     salt: &str,
     mut breaks: Option<&mut RowBreaks>,
+    mut adds_own: Option<AddsOwn>,
 ) -> Option<(AttributeChange, bool)> {
     let editable = locked.is_none();
     let of_attribute = |attribute: &str| problems.iter().copied().filter(|problem| problem.attribute().as_deref() == Some(attribute)).collect::<Vec<_>>();
@@ -8941,6 +9049,9 @@ fn attributes_section(
             continue;
         }
         ui.indent((salt, *group), |ui| {
+            if *group == Group::Own && views.is_empty() {
+                ui.label(egui::RichText::new("None yet.").weak());
+            }
             if !editable {
                 for view in views {
                     // An observer's rows, each with where it comes from and, in an object
@@ -9076,6 +9187,14 @@ fn attributes_section(
                         ui.scroll_to_rect(shown, None);
                     }
                 }
+            }
+            if *group == Group::Own
+                && let Some(adds) = adds_own.as_mut()
+            {
+                ui.add_space(4.0);
+                let every = format!("+ Add one to every {}", own_name(adds.class));
+                let hover = format!("Opens the window of the class {}. A class declares an attribute of your own, with its type, and every object of the class then has it, each with a value of its own", adds.class);
+                *adds.asked |= ui.link(every).on_hover_text(hover).clicked();
             }
         });
     }
@@ -9399,6 +9518,11 @@ fn read_class_window(ui: &mut Ui) {
                 }
                 window.forms = forms;
                 window.unapplied.give_back(&values, &mut window.forms);
+                if std::mem::take(&mut window.adds_own)
+                    && let Some(rows) = window.forms.get_mut("own_attributes").and_then(|form| form.entries.as_mut())
+                {
+                    rows.add();
+                }
                 Ok(values)
             }
             Err(why) => Err(why),
@@ -9929,26 +10053,34 @@ fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Optio
         }
     };
     if !ui.view.allows_building() {
-        // During a run a process time changes as an intervention, and nothing else changes.
-        let mut changes = Vec::new();
+        // During a run a process time or an attribute of one's own changes as an intervention, and
+        // nothing else changes.
+        let mut changes: Vec<(u32, Intervention)> = Vec::new();
         for change in planned.iter().flat_map(|command| &command.changes) {
             let name = change["target"]["instance"].as_str();
-            let id = name.and_then(|name| ui.view.objects().iter().find(|object| object.name == name).filter(|object| object.kind == crabsim::ObjectKind::Station).map(|object| object.id));
+            let object = name.and_then(|name| ui.view.objects().iter().find(|object| object.name == name));
             let time = change["value"].as_str().and_then(parse_time).filter(|&time| time > SimTime::ZERO);
-            match (change["change"].as_str(), change["attribute"].as_str(), id, time) {
-                (Some("set_attribute"), Some("process_time"), Some(id), Some(time)) => changes.push((id, time)),
+            let table = ui.workspace.attribute_table();
+            match (change["change"].as_str(), change["attribute"].as_str(), object, time) {
+                (Some("set_attribute"), Some("process_time"), Some(object), Some(time)) if object.kind == crabsim::ObjectKind::Station => changes.push((object.id, Intervention::SetProcessTime(time))),
+                (Some("set_attribute"), Some(attribute), Some(object), _) if table.id(attribute).is_some() => {
+                    let configured = ui.workspace.model().resolve(object.id as usize).and_then(|resolved| resolved.own(attribute).map(|own| own.value.clone()));
+                    match own_values::set_to(table, attribute, &change["value"], configured.as_ref()) {
+                        Ok(set) => changes.push((object.id, Intervention::SetOwn(set))),
+                        Err(why) => {
+                            ui.view.show_error(crabsim_ui::status::capitalised(&why));
+                            return None;
+                        }
+                    }
+                }
                 _ => {
-                    ui.view.show_error(format!("{RESET_FIRST}: during a run a line can only set a Station's process_time"));
+                    ui.view.show_error(format!("{RESET_FIRST}: during a run a line can only set a Station's process_time or an object's attribute of your own"));
                     return None;
                 }
             }
         }
-        let session = session.0.lock().expect("the session lock is never poisoned");
-        for (id, time) in changes {
-            match session.set_process_time(id, time) {
-                Ok(()) => ui.view.intervened(id, Intervention::SetProcessTime(time), wall),
-                Err(error) => ui.view.observe(&crabsim::SessionOutput::Error(error), wall),
-            }
+        for (id, intervention) in changes {
+            send_intervention(ui, session, id, intervention, wall);
         }
         return None;
     }
@@ -11384,40 +11516,55 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Issue> {
     clicked
 }
 
-/// A Station's process time by MU (ADR 0030): a Rules box, ticked for rows of an MU class and its
-/// time, the field below being the Station's own time. Returns whether to apply them now.
-fn time_rules_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
-    let mut ruled = form.time_rules.is_some();
-    if ui
-        .checkbox(&mut ruled, "Rules")
-        .on_hover_text("A time for each MU class, or by any when/then line, the first that holds giving it. A work plan step's own time wins")
-        .changed()
+/// How `attribute` is given (ADR 0044): a menu of its ways, the one in force shown. Returns the
+/// one chosen instead. `focus` is what the window's wish to give a field the keyboard calls it.
+fn given_by_field(ui: &mut egui::Ui, label: &str, attribute: &str, now: GivenBy, ways: &[GivenBy], salt: &str, focus: Option<&str>) -> Option<GivenBy> {
+    let mut chosen = None;
+    ui.horizontal(|row| {
+        row.label(label);
+        let menu = egui::ComboBox::from_id_salt((label, attribute, salt)).selected_text(now.words()).show_ui(row, |menu| {
+            for way in ways {
+                if menu.selectable_label(*way == now, way.words()).on_hover_text(way.about(attribute)).clicked() && *way != now {
+                    chosen = Some(*way);
+                }
+            }
+        });
+        let menu = menu.response.on_hover_text(now.about(attribute));
+        if let Some(focus) = focus {
+            focus_if_wanted(row, &menu, focus);
+        }
+    });
+    chosen
+}
+
+/// A Station's process time by MU (ADR 0030, ADR 0044): how it is given, and rows of an MU class
+/// and its time or a function and what it takes, the field below being the Station's own time.
+/// Returns whether to apply them now.
+fn time_given_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
+    let ways = GivenBy::of(&form.label.ways);
+    if ways.len() > 1
+        && let Some(way) = given_by_field(ui, "given by", "process_time", form.given_by(), &ways, key, None)
     {
-        form.set_time_rules(ruled);
+        form.give_by(way);
     }
-    let Some(rules) = form.time_rules.as_mut() else { return false };
-    let commit = rule_fields(ui, rules, &form.mu_classes, &Entries::default(), key);
-    ui.label(egui::RichText::new("else its own time").weak().small());
+    let (commit, own) = if let Some(rules) = form.time_rules.as_mut() {
+        (rule_fields(ui, rules, &form.mu_classes, &Entries::default(), key), "else its own time")
+    } else if let Some(code) = form.time_code.as_mut() {
+        (hook_fields(ui, code, key), "its own time, which the function can read")
+    } else {
+        return false;
+    };
+    ui.label(egui::RichText::new(own).weak().small());
     commit
 }
 
-/// A distribution strategy's choices: Round robin or Weighted, and for Weighted what it weighs,
-/// which totals come first, what it ranks, and the Drains it counts.
-fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, salt: &str) -> bool {
+/// A distribution's choices: how it is given (ADR 0044), a function, lines or a strategy, and what
+/// decides where a function doesn't. A strategy is Round robin or Weighted, and for Weighted what
+/// it weighs, which totals come first, what it ranks, and the Drains it counts.
+fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, ways: &[GivenBy], salt: &str) -> bool {
     let mut commit = false;
-    // Code deciding first (ADR 0029), offered once the models folder has functions or it is set.
-    let mut coded = choice.code.is_some();
-    if (coded || !choice.functions.is_empty())
-        && ui
-            .checkbox(&mut coded, "Code")
-            .on_hover_text("A function of a code module decides where each MU goes: a successor, hold it, or what's below. Asked when the MU wants to leave, or as it enters")
-            .changed()
-    {
-        choice.code = coded.then(|| {
-            let mut code = crabsim_ui::attributes::HookForm::distribution(&serde_json::json!({}));
-            code.declare(&choice.functions, &choice.objects);
-            code
-        });
+    if let Some(way) = given_by_field(ui, "given by", "distribution", choice.given_by(), ways, salt, Some(salt)) {
+        choice.give_by(way);
     }
     if let Some(code) = choice.code.as_mut() {
         commit |= hook_fields(ui, code, salt);
@@ -11437,19 +11584,10 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
             .response
             .on_hover_text("When it is asked: as the MU wants to leave, or as it enters, its answer kept until then. A cross conveyor always asks as it lets the MU in");
         });
-        ui.label(egui::RichText::new("else").weak().small());
-    }
-    let mut ruled = choice.rules.is_some();
-    if ui
-        .checkbox(&mut ruled, "Rules")
-        .on_hover_text("Where each MU class goes, or any when/then line, the first that holds deciding. What's below decides otherwise")
-        .changed()
-    {
-        choice.rules = ruled.then(|| {
-            let mut rules = RuleRows::from_lines(Gives::Object, []);
-            rules.add_class();
-            rules
-        });
+        let others: Vec<GivenBy> = ways.iter().copied().filter(|way| *way != GivenBy::Function).collect();
+        if let Some(way) = given_by_field(ui, "else given by", "distribution", choice.otherwise(), &others, salt, None) {
+            choice.otherwise_by(way);
+        }
     }
     if let Some(rules) = choice.rules.as_mut() {
         commit |= rule_fields(ui, rules, &choice.mu_classes, &choice.successors, salt);
@@ -11462,8 +11600,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
         ui.label(egui::RichText::new("then").weak().small());
     }
     ui.horizontal(|row| {
-        let first = row.selectable_value(&mut choice.weighted, false, "Round robin").on_hover_text("Each successor in turn");
-        focus_if_wanted(row, &first, salt);
+        row.selectable_value(&mut choice.weighted, false, "Round robin").on_hover_text("Each successor in turn");
         row.selectable_value(&mut choice.weighted, true, "Weighted")
             .on_hover_text("The best-ranked successor that can take the MU, those ranking equal taking turns");
     });
@@ -11506,25 +11643,23 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
 /// now, as when a field is left or a choice made.
 fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, salt: &str) -> bool {
     let mut commit = false;
-    let known = hook.functions.iter().any(|function| function.function == hook.function);
     let none = if hook.optional { "none" } else { "choose a function" };
-    let shown = if known || !hook.is_set() { hook.function.clone() } else { format!("{} (not in code/)", hook.function) };
+    let shown = hook.shown();
     let field = PickField {
         value: &hook.function,
         shown: &shown,
         hint: none,
-        hover: "The function it calls, `<module>.<function>`, of the modules in the models folder's code/. Type to narrow the list",
+        hover: "The function it calls, `<module>.<function>`, of the modules in the models folder's code/. Only those that fit here are listed. Type to narrow the list",
         width: 220.0,
         height: 0.0,
         focus: Some(salt),
     };
     let chosen = pick_field(ui, ("function", salt), &field, || {
         let none = hook.optional.then(|| Offered::shown("", none, "calls nothing"));
-        let takes = |function: &crabsim_ui::attributes::CodeFunction| function.parameters.iter().map(|(name, ty)| format!("{name}: {ty}")).collect::<Vec<_>>().join(", ");
-        Arc::new(none.into_iter().chain(hook.functions.iter().map(|function| Offered::new(function.function.clone(), takes(function)))).collect())
+        Arc::new(none.into_iter().chain(hook.functions.iter().map(|function| Offered::new(function.function.clone(), function.says()))).collect())
     });
-    if hook.functions.is_empty() {
-        ui.label(egui::RichText::new("No code module in the models folder's code/ declares a function").weak().small());
+    if let Some(note) = hook.note() {
+        ui.add(egui::Label::new(egui::RichText::new(note).weak().small()).wrap());
     }
     if let Some(function) = chosen {
         hook.choose(&function);
@@ -11615,8 +11750,8 @@ fn observer_fields(ui: &mut egui::Ui, table: &mut crabsim_ui::observer::Observer
             ui.indent(("row", &key), |fields| {
                 let commit = hook_fields(fields, &mut row.code, &key);
                 // A function the file names that takes another change, or none.
-                let offered = row.code.functions.iter().any(|function| function.function == row.code.function);
-                if row.code.is_set() && !offered && all_functions.iter().any(|function| function.function == row.code.function) {
+                let takes = |function: &crabsim_ui::attributes::CodeFunction| change.is_none() || function.observes == change;
+                if all_functions.iter().any(|function| function.function == row.code.function && !takes(function)) {
                     let wants = change.as_deref().unwrap_or("change");
                     fields.colored_label(c32(pal().problem), format!("`{}` doesn't take the {wants} a row on `{}` gives.", row.code.function, row.attribute));
                 }
@@ -15002,7 +15137,7 @@ pub(crate) mod tests {
             let output = self.ctx.clone().run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |panel| {
                     egui::ScrollArea::vertical().stick_to_bottom(true).show(panel, |inside| {
-                        asked = asked.take().or(attributes_section(inside, &attributes, forms, ("Station", folds), None, &[], (refused.as_mut(), unapplied), "test ", None));
+                        asked = asked.take().or(attributes_section(inside, &attributes, forms, ("Station", folds), None, &[], (refused.as_mut(), unapplied), "test ", None, None));
                     });
                 });
             });
@@ -16035,7 +16170,7 @@ pub(crate) mod tests {
         frame(Vec::new(), &mut state);
         frame(Vec::new(), &mut state);
         assert!(state.had_keyboard, "t5 puts the keyboard in the tab");
-        assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Act(StatusAction::Run(vec!["Without breakdowns".to_string()]))), "on the next step's Run");
+        assert_eq!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state), Some(StatusAsk::Act(Box::new(StatusAction::Run(vec!["Without breakdowns".to_string()])))), "on the next step's Run");
         frame(vec![key(egui::Key::Tab, egui::Modifiers::NONE)], &mut state);
         assert!(frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)], &mut state).is_none());
         frame(Vec::new(), &mut state);
@@ -16311,7 +16446,7 @@ pub(crate) mod tests {
                         of: &of, in_which, scenarios: scenarios.clone(), block: None, lines: Arc::default(), checked: None, unread: None, model: &model, hash: None,
                         setting: None, wanted: false, checks: &mut checks, starting: false,
                     };
-                    let live = |_| None;
+                    let live = |_: &What| None;
                     let values = if running { Values::Live(vec![(What::Figure(crabsim::figures::Figure::MusIn), "12".to_string())], &live) } else { Values::Check(None) };
                     expected_section::section(root, &mut shown, Some(crabsim::ObjectKind::Drain), values, running);
                 });
@@ -16365,7 +16500,7 @@ pub(crate) mod tests {
                 let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
                     egui::CentralPanel::default().show(root, |panel| {
                         egui::ScrollArea::vertical().show(panel, |inside| {
-                            attributes_section(inside, &attributes, &mut forms, (built_in, &mut folds), None, &[], (None, &mut unapplied), name, None);
+                            attributes_section(inside, &attributes, &mut forms, (built_in, &mut folds), None, &[], (None, &mut unapplied), name, None, None);
                         });
                     });
                 });
@@ -16411,12 +16546,14 @@ pub(crate) mod tests {
         let long = "when mu.colour = black and time > 14:00 then smallest working_share of Paint booth 1, Paint booth 2";
         let values = [
             ("distribution", json!({ "rules": ["when class = Frame then to Paint booth 1", long], "default": { "weighted": { "by": "process_time", "order": "smallest", "rank": "route" } } })),
+            ("process_time", json!({ "code": { "function": "a_long_module.with_a_long_function_name", "with": { "setup": "0:30" } }, "default": "0:40" })),
+            ("distribution", json!({ "code": { "function": "routing.every_nth", "with": { "n": 3, "left": "Paint booth 1" } }, "default": { "rules": [long], "default": "round_robin" }, "asked_on_entry": "booking_point" })),
             ("process_time", json!({ "rules": ["when class = Frame then 0:30", "when class = Frame and time > 14:00 then default"], "default": "0:40" })),
             ("work_plan", json!([{ "at": "Paint booth 1", "process_time": "0:40" }, { "at": "Out" }, { "at": "Out" }])),
             ("mu_values", json!({ "length": 1.2, "work_plan": [{ "at": "Paint booth 1" }] })),
             ("parts", json!([{ "class": "Frame", "count": "mu.doors", "process_time": "0:20", "match": "colour" }])),
             ("unload", json!([{ "where": { "attribute": "colour", "equals": "red" }, "exit": 1 }])),
-            ("mu_attributes", json!({ "a_rather_long_name": { "type": "String", "default": "a rather long text" } })),
+            ("own_attributes", json!({ "a_rather_long_name": { "type": "String", "default": "a rather long text" } })),
             ("places", json!([{ "process_time": "0:20" }, { "process_time": "0" }])),
             ("failures", json!([{ "name": "Robot", "stream": 0, "availability": "97%", "repair_time": { "normal": { "mean": "0:05:00", "std": "0:01:00" } }, "time_between_failures": { "uniform": { "min": "1h", "max": "2h" } } }])),
             ("exits", json!({ "left": ["Paint booth 1"] })),

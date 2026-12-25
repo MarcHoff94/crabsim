@@ -1729,6 +1729,77 @@ fn only_a_station_has_a_process_time_to_change_in_a_session() {
     );
 }
 
+// ---------- Objects' own attributes ----------
+
+/// The line whose Station has a limit of 5 and a colour, `blue`.
+fn line_with_attributes() -> SimulationRun {
+    let mut model = ModelDescription::new();
+    let source = model.add_source(secs(10));
+    let station = model.add_station(secs(8), FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0));
+    let drain = model.add_drain();
+    model.connect(source, station);
+    model.connect(station, drain);
+    model.set_texts(vec!["blue".to_string()]);
+    model.set_object_attributes(station, vec![(0, 5.0), (1, 0.0)]);
+    model.build(7)
+}
+
+#[test]
+fn an_objects_own_attribute_is_changed_and_going_back_undoes_it() {
+    let mut watched = Watched::new(line_with_attributes);
+    watched.session.start().unwrap();
+    watched.at(1_000);
+    watched.look();
+    watched.session.set_object_value(STATION, 0, 9.0.into()).unwrap();
+    watched.at(1_100);
+    watched.look_without_errors();
+    watched.session.set_object_value(STATION, 1, "red".into()).unwrap();
+    watched.at(1_200);
+    watched.look_without_errors();
+    let state = watched.state_now();
+    assert_eq!((state.object_attributes[0].values.clone(), state.added_texts), (vec![(0, 9.0), (1, 1.0)], vec!["red".to_string()]));
+    // Back between the two, the first stays; before both, neither.
+    watched.session.go_back(secs(1_050)).unwrap();
+    watched.look_without_errors();
+    let state = watched.state_now();
+    assert_eq!((state.object_attributes[0].values.clone(), state.added_texts), (vec![(0, 9.0), (1, 0.0)], Vec::new()));
+    watched.session.go_back(secs(500)).unwrap();
+    watched.look_without_errors();
+    assert_eq!(watched.state_now().object_attributes[0].values, [(0, 5.0), (1, 0.0)]);
+}
+
+#[test]
+fn an_attribute_an_object_lacks_or_a_value_it_cant_have_is_refused_in_a_session() {
+    let mut watched = Watched::new(line_with_attributes);
+    watched.session.start().unwrap();
+    watched.look();
+    watched.session.set_object_value(0, 0, 1.0.into()).unwrap();
+    watched.session.set_object_value(STATION, 0, f64::NAN.into()).unwrap();
+    watched.session.set_object_value(99, 0, 1.0.into()).unwrap();
+    let refused = [RunError::NoAttribute { object: 0, attribute: 0 }, RunError::BadValue { object: STATION, attribute: 0 }, RunError::UnknownObject(99)];
+    assert_eq!(watched.look().errors, refused.map(SessionError::Run));
+}
+
+#[test]
+fn reset_puts_an_objects_own_attribute_back_or_keeps_it() {
+    for keep in [false, true] {
+        let mut watched = Watched::new(line_with_attributes);
+        watched.session.set_reset_keeps_changes(keep).unwrap();
+        watched.session.start().unwrap();
+        watched.at(1_000);
+        watched.look();
+        watched.session.set_object_value(STATION, 0, 9.0.into()).unwrap();
+        watched.session.set_object_value(STATION, 0, 7.0.into()).unwrap();
+        watched.session.set_object_value(STATION, 1, "red".into()).unwrap();
+        watched.at(1_100);
+        watched.look_without_errors();
+        watched.session.reset().unwrap();
+        watched.look_without_errors();
+        let expected = if keep { [(0, 7.0), (1, 1.0)] } else { [(0, 5.0), (1, 0.0)] };
+        assert_eq!(watched.state.as_ref().unwrap().object_attributes[0].values, expected);
+    }
+}
+
 // ---------- Reset keeping changes ----------
 
 #[test]

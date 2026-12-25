@@ -65,6 +65,72 @@ hook! {
         log!("{tag}");
         seen(call, change);
     }
+
+    /// A process time no run can have.
+    fn minus_a_second(_call: Call) -> Time {
+        Time::from_secs(-1)
+    }
+
+    /// Gives back a number, which is no time.
+    fn a_share(_call: Call) -> Share {
+        Share(0.5)
+    }
+
+    /// Gives back a time, or an error that ends the run.
+    fn a_time_or_not(call: Call, limit: Time) -> Result<Time, Refusal> {
+        match call.mu() {
+            Some(mu) if mu.id() < 3 => Ok(limit),
+            _ => Err(Refusal("no more MUs".to_string())),
+        }
+    }
+
+    /// Works for as long as `length` takes at `speed`, a `share` of it, logging them all.
+    fn by_measures(_call: Call, length: Length, speed: Speed, share: Share, angle: Angle) -> Time {
+        log!("{length:?} {speed:?} {share:?} {angle:?}");
+        Time::from_secs_f64(length.metres() / speed.metres_per_second() * share.of_one())
+    }
+
+    /// Reads the called object's own attributes, each as its type, and sets them.
+    fn own_attributes(call: Call) -> Result<(), Refusal> {
+        let this = call.this();
+        let (setup, reach) = (this.value::<Time>("setup"), this.value::<Length>("reach"));
+        let (colour, open, next) = (this.value::<String>("colour"), this.value::<Bool>("open"), this.value::<Object>("next"));
+        log!("{setup:?} {reach:?} {colour:?} {open:?} {:?}", next.map(Object::name));
+        log!("{:?} {:?}", this.value::<Int>("weight"), this.value::<Int>("nothing"));
+        this.set_value("setup", setup.unwrap_or_default() + Time::from_secs(1))?;
+        this.set_value("reach", Length(reach.map_or(0.0, Length::metres) * 2.0))?;
+        this.set_value("colour", format!("{}!", colour.unwrap_or_default()))?;
+        this.set_value("open", !open.unwrap_or_default())?;
+        this.set_value("next", this)?;
+        if let Err(refusal) = this.set_value::<Int>("weight", 1) {
+            log!("refused: {refusal}");
+        }
+        if let Err(refusal) = this.set_value::<Int>("nothing", 1) {
+            log!("refused: {refusal}");
+        }
+        Ok(())
+    }
+
+    /// Reads and sets an MU's attributes as their types.
+    fn mus_attributes(call: Call) -> Result<(), Refusal> {
+        if let Some(mu) = call.mu() {
+            log!("{:?} {:?}", mu.value::<Int>("weight"), mu.value::<String>("colour"));
+            mu.set_value("weight", 7_i64)?;
+            mu.set_value("colour", "green".to_string())?;
+            log!("{:?} {:?}", mu.value::<Int>("weight"), mu.value::<String>("colour"));
+        }
+        Ok(())
+    }
+
+    /// The same as `seen_bool` for a length.
+    fn seen_length(call: Call, change: Change<Length>) {
+        seen(call, change);
+    }
+
+    /// The same for an object.
+    fn seen_object(call: Call, change: Change<Object>) {
+        seen(call, change);
+    }
 }
 
 fn seen<T: std::fmt::Debug>(call: Call, change: Change<T>) {

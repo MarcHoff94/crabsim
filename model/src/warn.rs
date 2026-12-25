@@ -71,8 +71,8 @@ impl Model {
                         let (time, at_once) = match built_in[other] {
                             "Source" => (has.interval, 1),
                             // A Station with capacity works on that many at once. Its time by
-                            // MU depends on which come.
-                            "Station" if has.process_time_rules.is_some() => (None, 1),
+                            // MU depends on which come, and by code on the function.
+                            "Station" if has.process_time_rules.is_some() || has.process_time_code.is_some() => (None, 1),
                             "Station" => (has.process_time, has.capacity.map_or(1, crate::Capacity::limit)),
                             // An Indexing table passes on one MU at an index, after its work at the
                             // unload place.

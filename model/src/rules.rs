@@ -15,7 +15,9 @@
 //! (or `!=`, a comma-separated list for any of them), `destination = <destination>` (or `!=`),
 //! `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>` (or `!=`), or a figure
 //! `<instance>.<figure> <now|since start|last <time>>` compared with a value with its unit or
-//! another figure. An action is `to <successor>`, `smallest` or `largest <figure> <scope>`, `of`
+//! another figure. The MU's attributes are read as `mu.<attribute>` (ADR 0036) and an object's own
+//! as `this.<attribute>`, the object deciding, or `<instance>.<attribute>` (ADR 0044), compared
+//! with a value or with another attribute or figure of the same type. An action is `to <successor>`, `smallest` or `largest <figure> <scope>`, `of`
 //! some successors or all, `among those free` (the default: the best free one takes it) or
 //! `and wait` (only the best, waited for), `round robin` among some or all, `weighted among`
 //! some (by the object's own weighted ranking), or `default`.
@@ -28,6 +30,7 @@ use crate::{DistributionStrategy, Model, Origin, Problem, State};
 use crabsim::figures::{Figure, Scope, Subject};
 use crabsim::rules::{Action, Compare, Condition, Operand, Reading, RuleLine, RuleScope, Rules, StateName, TimeRules};
 use crabsim::{DestinationId, MuKindId, SimTime};
+use std::cell::OnceCell;
 use std::collections::HashMap;
 
 /// Whether `text` can name an MU attribute: letters, digits and `_`, starting with a letter.
@@ -67,6 +70,9 @@ impl Named {
 pub enum Against {
     Value(Target),
     Figure(Named),
+    /// An attribute of the user's own (ADR 0044): the instance `object`'s, the deciding object's
+    /// for `this`, or the MU's for `mu`.
+    Own { object: String, name: String },
 }
 
 /// One condition, by name.
@@ -83,6 +89,10 @@ pub enum Cond {
     /// The MU's value of one of its attributes, `mu.<attribute>`, against a value as written, read
     /// by the attribute's type once checked (ADR 0036).
     Attribute { name: String, comparison: Comparison, value: String },
+    /// An object's value of an attribute of the user's own (ADR 0044), `this.<attribute>` for the
+    /// object deciding or `<instance>.<attribute>`, against a value as written, read as
+    /// `Attribute`'s is.
+    Own { object: String, name: String, comparison: Comparison, value: String },
     /// How many MUs the MU carries, `mu.load`, or how many of an MU class and those derived from
     /// it, `mu.load.<class>` (ADR 0036).
     Load { class: Option<String>, comparison: Comparison, count: u32 },
@@ -207,6 +217,13 @@ fn reading(text: &str) -> Result<(Named, &str), String> {
     Ok((Named { name: name.to_string(), figure, scope, last_written }, rest))
 }
 
+/// `<object>.<attribute>` as an attribute of the user's own is read, if `text` has its form: `this`,
+/// `mu` or an instance's name, and a name an attribute can have, which no figure's is.
+fn own_read(text: &str) -> Option<(&str, &str)> {
+    let (object, name) = text.trim().rsplit_once('.')?;
+    (!object.is_empty() && is_name(name) && Figure::named(name).is_none()).then(|| (object.trim_end(), name))
+}
+
 pub(crate) fn comparison(text: &str) -> Option<(Comparison, &str)> {
     let text = text.trim_start();
     COMPARISONS.iter().find(|(written, _)| text.starts_with(written)).map(|(written, comparison)| (*comparison, text[written.len()..].trim()))
@@ -260,9 +277,21 @@ fn condition(text: &str) -> Result<Cond, String> {
     }
     // The figure read runs to the first comparison.
     let Some(at) = text.find(['<', '>', '=', '!']) else {
+        if own_read(text).is_some() {
+            return Err(format!("a comparison comes after `{text}`: >=, <=, >, <, = or !="));
+        }
         let (left, _) = reading(text)?;
         return Err(format!("a comparison comes after `{}`: >=, <=, >, <, = or !=", left.text()));
     };
+    if let Some((object, name)) = own_read(&text[..at]) {
+        let Some((comparison, value)) = comparison(&text[at..]) else {
+            return Err(format!("a comparison comes after `{object}.{name}`: >=, <=, >, <, = or !="));
+        };
+        if value.is_empty() {
+            return Err(format!("`{object}.{name} {}` compares with nothing", written(comparison)));
+        }
+        return Ok(Cond::Own { object: object.to_string(), name: name.to_string(), comparison, value: value.to_string() });
+    }
     let (left, rest) = reading(&text[..at])?;
     if !rest.trim().is_empty() {
         return Err(format!("`{}` is followed by `{}` before its comparison", left.text(), rest.trim()));
@@ -283,6 +312,8 @@ fn condition(text: &str) -> Result<Cond, String> {
             return Err(format!("`{}` and `{}` aren't in the same unit", left.figure.name(), named.figure.name()));
         }
         Against::Figure(named)
+    } else if let Some((object, name)) = own_read(right).filter(|_| unit != crabsim::figures::Unit::State) {
+        Against::Own { object: object.to_string(), name: name.to_string() }
     } else {
         Against::Value(target(unit, right)?)
     };
@@ -321,26 +352,27 @@ fn mu_condition(rest: &str) -> Result<Cond, String> {
 }
 
 /// A rule's value for an attribute of `kind`, as the run holds it, or why it isn't one.
-/// `reader` is how the line reads the MU: `mu` in a rule, `entering_mu` in an expectation.
-pub(crate) fn attribute_value(reader: &str, name: &str, kind: &crate::Type, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
+/// `named` is how the line reads the attribute: `mu.variant` in a rule, `entering_mu.variant` in an
+/// expectation, `variant` in an observer's row.
+pub(crate) fn attribute_value(named: &str, kind: &crate::Type, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
+    use crate::{OwnValue, Type};
+    ordered(named, kind, comparison)?;
+    let read = match kind {
+        Type::Int | Type::Float => value.parse::<f64>().ok().filter(|number| number.is_finite()).map(OwnValue::Number),
+        Type::Bool => value.parse().ok().map(OwnValue::Bool),
+        kind => crate::coerce(&OwnValue::Text(value.to_string()), kind),
+    };
+    read.map(|read| table.engine_value(&read, kind)).ok_or_else(|| format!("`{value}` is not a value of `{named}`, which is {}", crate::types::with_article(kind)))
+}
+
+/// Whether values of `kind` have an order, so `comparison` can compare them: the others are only
+/// equal or not.
+fn ordered(named: &str, kind: &crate::Type, comparison: Comparison) -> Result<(), String> {
     use crate::Type;
-    // An observer of an MU class names its attributes bare (ADR 0038).
-    let named = if reader.is_empty() { name.to_string() } else { format!("{reader}.{name}") };
-    if matches!(kind, Type::Bool | Type::String | Type::Enum(_)) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
+    if matches!(kind, Type::Bool | Type::String | Type::Enum(_) | Type::Object(_)) && !matches!(comparison, Comparison::Equal | Comparison::NotEqual) {
         return Err(format!("`{named}` is {}, compared with = or !=", crate::types::with_article(kind)));
     }
-    let read = match kind {
-        Type::Int | Type::Float => value.parse::<f64>().ok().filter(|number| number.is_finite()).map(crate::MuValue::Number),
-        Type::Bool => match value {
-            "true" => Some(crate::MuValue::Bool(true)),
-            "false" => Some(crate::MuValue::Bool(false)),
-            _ => None,
-        },
-        Type::Time => crabsim::time::parse_time(value).map(crate::MuValue::Time),
-        Type::String | Type::Enum(_) => Some(crate::MuValue::Text(value.to_string())),
-        _ => None,
-    };
-    read.map(|read| table.engine_value(&read)).ok_or_else(|| format!("`{value}` is not a value of `{named}`, which is {}", crate::types::with_article(kind)))
+    Ok(())
 }
 
 fn action(text: &str) -> Result<Act, String> {
@@ -429,16 +461,37 @@ fn when_then_text(when: &[Vec<Cond>], then: &str) -> String {
                 Against::Value(Target::Names(names)) => names.join(", "),
                 Against::Value(Target::Needed(needed)) => needed.text(),
                 Against::Value(Target::Typed(written)) => written.clone(),
+                Against::Value(Target::Own(own)) => own.written.clone(),
                 Against::Figure(named) => named.text(),
+                Against::Own { object, name } => format!("{object}.{name}"),
             };
             format!("{} {} {right}", left.text(), written(*comparison))
         }
         Cond::Attribute { name, comparison, value } => format!("mu.{name} {} {value}", written(*comparison)),
+        Cond::Own { object, name, comparison, value } => format!("{object}.{name} {} {value}", written(*comparison)),
         Cond::Load { class: None, comparison, count } => format!("mu.load {} {count}", written(*comparison)),
         Cond::Load { class: Some(class), comparison, count } => format!("mu.load.{class} {} {count}", written(*comparison)),
     };
     let when: Vec<String> = when.iter().map(|group| group.iter().map(condition).collect::<Vec<_>>().join(" and ")).collect();
     format!("when {} then {then}", when.join(" or "))
+}
+
+/// Renames the instance an attribute is compared with an attribute or figure of, if `value` reads
+/// one.
+fn rename_read(value: &mut String, rename: &mut impl FnMut(&mut String)) {
+    let read = own_read(value).map(|(object, name)| (object.to_string(), format!(".{name}")));
+    let read = read.or_else(|| {
+        let (mut named, rest) = reading(value).ok()?;
+        let object = std::mem::take(&mut named.name);
+        rest.trim().is_empty().then(|| (object, named.text()))
+    });
+    if let Some((mut object, rest)) = read {
+        let before = object.clone();
+        rename(&mut object);
+        if object != before {
+            *value = format!("{object}{rest}");
+        }
+    }
 }
 
 /// Renames the instance `from`, or with `class` the class or MU class `from`, in conditions,
@@ -453,6 +506,11 @@ fn rename_conditions(when: &mut [Vec<Cond>], from: &str, to: &str, class: bool) 
     };
     for condition in when.iter_mut().flatten() {
         match condition {
+            Cond::Own { object, value, .. } if !class => {
+                rename(object);
+                rename_read(value, &mut rename);
+            }
+            Cond::Attribute { value, .. } if !class => rename_read(value, &mut rename),
             Cond::Class { names, .. } if class => names.iter_mut().for_each(&mut rename),
             Cond::Load { class: Some(name), .. } if class => rename(name),
             // A destination or a step names an instance or a class.
@@ -460,8 +518,10 @@ fn rename_conditions(when: &mut [Vec<Cond>], from: &str, to: &str, class: bool) 
             Cond::Step { names, .. } => names.iter_mut().for_each(&mut rename),
             Cond::Compare { left, right, .. } if !class => {
                 rename(&mut left.name);
-                if let Against::Figure(named) = right {
-                    rename(&mut named.name);
+                match right {
+                    Against::Figure(named) => rename(&mut named.name),
+                    Against::Own { object, .. } => rename(object),
+                    Against::Value(_) => {}
                 }
             }
             _ => {}
@@ -570,11 +630,74 @@ struct Context<'m> {
     index: usize,
     /// Its successors' names, in exit order.
     successors: Vec<&'m str>,
+    /// The model's own attributes, worked out for the first line that reads one.
+    table: OnceCell<crate::AttributeTable>,
 }
 
-impl Context<'_> {
+impl<'m> Context<'m> {
+    fn new(model: &'m Model, index: usize, successors: Vec<&'m str>) -> Context<'m> {
+        Context { model, index, successors, table: OnceCell::new() }
+    }
+
+    fn table(&self) -> &crate::AttributeTable {
+        self.table.get_or_init(|| self.model.attribute_table())
+    }
+
+    /// The object an attribute of the user's own is read of, `this` for the one deciding.
+    fn object(&self, name: &str) -> Option<usize> {
+        if name == "this" { Some(self.index) } else { self.model.instances.iter().position(|instance| instance.name == name) }
+    }
+
+    /// The attribute `<object>.<name>` of the user's own as the run reads it, and its type: the
+    /// MU's for `mu`.
+    fn own(&self, object: &str, name: &str) -> Result<(Operand, crate::Type), String> {
+        let table = self.table();
+        if object == "mu" {
+            let declared = table.id(name).zip(table.kind(name)).filter(|_| self.model.mus_have(name));
+            return match declared {
+                Some((id, kind)) => Ok((Operand::Mu(id), kind.clone())),
+                None if matches!(name, "class" | "step" | "orientation") => Err(format!("`{name}` is read without `mu.`: `{name} = …`")),
+                None => {
+                    let guess = crate::suggest::did_you_mean(name, table.names.iter().map(String::as_str).filter(|name| self.model.mus_have(name)));
+                    Err(format!("no MU class has an attribute `{name}`{guess}"))
+                }
+            };
+        }
+        let index = self.object(object).ok_or_else(|| format!("there is no instance `{object}`"))?;
+        let resolved = self.model.resolve(index).ok_or_else(|| format!("`{object}` has a class that isn't sound"))?;
+        match (resolved.own(name), table.id(name)) {
+            (Some(own), Some(id)) => Ok((Operand::Object { object: index as u32, attribute: id }, own.kind.clone())),
+            _ => {
+                let figures: Vec<&str> = Figure::ALL.into_iter().filter(|figure| crate::expect::has_figure(resolved.built_in, *figure)).map(Figure::name).collect();
+                let guess = crate::suggest::did_you_mean(name, resolved.own.iter().map(|own| own.name.as_str()).chain(figures.iter().copied()));
+                let message = format!("`{}` has no attribute of its own `{name}`{guess}: a class declares one in `own_attributes`", self.model.instances[index].name);
+                Err(message)
+            }
+        }
+    }
+
+    /// What the attribute `named`, of `kind`, is compared with in a line: another attribute, a
+    /// figure, or a value of its type.
+    fn compared(&self, named: &str, kind: &crate::Type, comparison: Comparison, value: &str) -> Result<Operand, String> {
+        if let Some((object, name)) = own_read(value).filter(|(object, _)| *object == "mu" || self.object(object).is_some()) {
+            let (operand, other) = self.own(object, name)?;
+            ordered(named, kind, comparison)?;
+            if !comparable(kind, &other) {
+                return Err(format!("`{named}` is {} and `{object}.{name}` is {}: a line compares values of one type", crate::types::with_article(kind), crate::types::with_article(&other)));
+            }
+            return Ok(operand);
+        }
+        if let Some(named_figure) = reading(value).ok().filter(|(_, rest)| rest.trim().is_empty()).map(|(named, _)| named) {
+            fits_figure(named, kind, named_figure.figure)?;
+            return Ok(Operand::Figure(self.reading(&named_figure)?));
+        }
+        let this = matches!(kind, crate::Type::Object(_)) && value == "this";
+        let value = if this { &self.model.instances[self.index].name } else { value };
+        Ok(Operand::Number(self.model.value_compared(named, kind, comparison, value, self.table())?))
+    }
+
     fn instance(&self, name: &str) -> Result<usize, String> {
-        let index = self.model.instances.iter().position(|instance| instance.name == name).ok_or_else(|| format!("there is no instance `{name}`"))?;
+        let index = self.object(name).ok_or_else(|| format!("there is no instance `{name}`"))?;
         if index == self.index {
             return Err(format!("`{name}` is the object deciding: a rule reads other objects' figures"));
         }
@@ -599,6 +722,25 @@ impl Context<'_> {
 
     fn exits(&self, names: &[String]) -> Result<Vec<usize>, String> {
         names.iter().map(|name| self.exit(name)).collect()
+    }
+}
+
+/// Whether values of two types can be compared: of one type, or an Int with a Float.
+fn comparable(one: &crate::Type, other: &crate::Type) -> bool {
+    use crate::Type;
+    let number = |kind: &Type| matches!(kind, Type::Int | Type::Float);
+    (number(one) && number(other)) || matches!((one, other), (Type::Object(_), Type::Object(_))) || crate::carrying::same_type(one, other)
+}
+
+/// Whether the attribute `named`, of `kind`, can be compared with `figure`, or why not: a share
+/// with a Share, a count or a rate with a number.
+fn fits_figure(named: &str, kind: &crate::Type, figure: Figure) -> Result<(), String> {
+    use crate::Type;
+    use crabsim::figures::Unit;
+    match (figure.unit(), kind) {
+        (Unit::Share, Type::Share) | (Unit::Count | Unit::Mus | Unit::PerHour, Type::Int | Type::Float) => Ok(()),
+        (Unit::Time, Type::Time) => Err(format!("a line can't compare `{}` with a Time attribute yet: write the time in the line in place of `{named}`", figure.name())),
+        _ => Err(format!("`{}` and `{named}`, which is {}, aren't in the same unit", figure.name(), crate::types::with_article(kind))),
     }
 }
 
@@ -682,19 +824,15 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                 }
                 Cond::Orientation { crosswise, equal } => Condition::Orientation { crosswise: crosswise == equal },
                 Cond::Attribute { name, comparison, value } => {
-                    let table = context.model.mu_attribute_table();
-                    let Some((attribute, kind)) = table.id(name).zip(table.kind(name)) else {
-                        if matches!(name.as_str(), "class" | "step" | "orientation") {
-                            return Err(format!("`{name}` is read without `mu.`: `{name} = …`"));
-                        }
-                        return Err(format!("no MU class has an attribute `{name}`{}", crate::suggest::did_you_mean(name, table.names.iter().map(String::as_str))));
-                    };
-                    if matches!(kind, crate::Type::String | crate::Type::Enum(_))
-                        && let Some(problem) = context.model.text_problem(name, kind, value)
-                    {
-                        return Err(problem);
+                    let (left, kind) = context.own("mu", name)?;
+                    match (left, context.compared(&format!("mu.{name}"), &kind, *comparison, value)?) {
+                        (Operand::Mu(attribute), Operand::Number(value)) => Condition::Attribute { attribute, compare: compare(*comparison), value },
+                        (left, right) => Condition::Values { left, compare: compare(*comparison), right },
                     }
-                    Condition::Attribute { attribute, compare: compare(*comparison), value: attribute_value("mu", name, kind, *comparison, value, &table)? }
+                }
+                Cond::Own { object, name, comparison, value } => {
+                    let (left, kind) = context.own(object, name)?;
+                    Condition::Values { left, compare: compare(*comparison), right: context.compared(&format!("{object}.{name}"), &kind, *comparison, value)? }
                 }
                 Cond::Load { class, comparison, count } => {
                     let kinds = match class {
@@ -719,8 +857,13 @@ fn resolve_when(when: &[Vec<Cond>], context: &Context<'_>, ids: Option<&Ids<'_>>
                     compare: compare(*comparison),
                     right: match right {
                         Against::Value(Target::Number { value, .. }) => Operand::Number(*value),
-                        Against::Value(Target::State(_) | Target::Names(_) | Target::Needed(_) | Target::Typed(_)) => unreachable!("a state is handled above, and a rule compares no names"),
+                        Against::Value(Target::State(_) | Target::Names(_) | Target::Needed(_) | Target::Typed(_) | Target::Own(_)) => unreachable!("a state is handled above, and a rule compares no names"),
                         Against::Figure(named) => Operand::Figure(context.reading(named)?),
+                        Against::Own { object, name } => {
+                            let (operand, kind) = context.own(object, name)?;
+                            fits_figure(&format!("{object}.{name}"), &kind, left.figure)?;
+                            operand
+                        }
                     },
                 },
             });
@@ -763,6 +906,24 @@ impl Line {
 }
 
 impl Model {
+    /// The value a line compares the attribute `named` with, `mu.variant` or `entering_mu.variant`
+    /// as it reads it, as the run holds it: a value of its type `kind`, a text it can hold, an
+    /// object the model has, `none` for no object. Or why it isn't one.
+    pub(crate) fn value_compared(&self, named: &str, kind: &crate::Type, comparison: Comparison, value: &str, table: &crate::AttributeTable) -> Result<f64, String> {
+        use crate::{OwnValue, Type};
+        ordered(named, kind, comparison)?;
+        let problem = match kind {
+            Type::Object(_) if value == "none" && !self.instances.iter().any(|instance| instance.name == value) => return Ok(-1.0),
+            Type::Object(_) => self.unfit_value(&OwnValue::Text(value.to_string()), kind),
+            Type::String | Type::Enum(_) => self.text_problem(named.rsplit_once('.').map_or(named, |(_, name)| name), kind, value),
+            _ => None,
+        };
+        match problem {
+            Some(problem) => Err(problem),
+            None => attribute_value(named, kind, comparison, value, table),
+        }
+    }
+
     /// Every instance's rules that don't fit the model, pointing at the line where it is set: on
     /// the instance, or in the class it inherits it from, naming the instance.
     pub(crate) fn rule_problems(&self) -> Vec<Problem> {
@@ -778,7 +939,7 @@ impl Model {
                 },
                 _ => format!("/instances/{index}/attributes/distribution/rules"),
             };
-            let context = Context { model: self, index, successors: self.successors(name) };
+            let context = Context::new(self, index, self.successors(name));
             for (place, text) in rules.lines.iter().enumerate() {
                 // A line that doesn't read is a problem where it is read.
                 let Ok(line) = Line::parse(text) else { continue };
@@ -806,7 +967,7 @@ impl Model {
                 },
                 _ => format!("/instances/{index}/attributes/process_time/rules"),
             };
-            let context = Context { model: self, index, successors: Vec::new() };
+            let context = Context::new(self, index, Vec::new());
             for (place, text) in lines.iter().enumerate() {
                 let Ok(line) = TimeLine::parse(text) else { continue };
                 if let Err(message) = resolve_when(&line.when, &context, None, true) {
@@ -820,7 +981,7 @@ impl Model {
 
     /// A Station's process time by MU ready to run, for a valid model.
     pub(crate) fn time_rules_of(&self, index: usize, lines: &[String], ids: &Ids<'_>) -> TimeRules {
-        let context = Context { model: self, index, successors: Vec::new() };
+        let context = Context::new(self, index, Vec::new());
         let lines = lines
             .iter()
             .filter_map(|text| TimeLine::parse(text).ok())
@@ -864,7 +1025,7 @@ impl Model {
     /// An instance's rules ready to run, for a valid model.
     pub(crate) fn rules_of(&self, index: usize, rules: &RuleDistribution, ids: &Ids<'_>) -> Rules {
         let name = &self.instances[index].name;
-        let context = Context { model: self, index, successors: self.successors(name) };
+        let context = Context::new(self, index, self.successors(name));
         let lines = rules.lines.iter().filter_map(|text| Line::parse(text).ok()).filter_map(|line| line.resolve(&context, &rules.default, Some(ids)).ok()).collect();
         Rules { lines }
     }
@@ -888,6 +1049,9 @@ mod tests {
             ("when class != Frame, Panel then weighted among A, B", "when class != Frame, Panel then weighted among A, B"),
             ("when orientation = crosswise then to Turner", "when orientation = crosswise then to Turner"),
             ("when orientation!=lengthwise and class = Frame then to Turner", "when orientation != lengthwise and class = Frame then to Turner"),
+            ("when this.tool_wear>=80% then to Repair", "when this.tool_wear >= 80% then to Repair"),
+            ("when mu.weight > this.limit and Line A.partner = this then to A", "when mu.weight > this.limit and Line A.partner = this then to A"),
+            ("when Mill.mus now >= Mill.reorder_at then to A", "when Mill.mus now >= Mill.reorder_at then to A"),
             ("otherwise default", "otherwise default"),
             ("otherwise round robin", "otherwise round robin"),
             ("when Mill.working_share last 300 >= 50% then to A", "when Mill.working_share last 300s >= 50% then to A"),
@@ -915,6 +1079,8 @@ mod tests {
             ("when Mill.working_share since start >= 50 then to A", "percentage"),
             ("when Mill.median_mus since start >= 3 then to A", "can't read"),
             ("when Mill.working_share since start >= Mill.mus now then to A", "same unit"),
+            ("when this.tool_wear then to A", "a comparison comes after `this.tool_wear`"),
+            ("when this.tool_wear >= then to A", "compares with nothing"),
             ("otherwise smallest state now", "no smallest"),
             ("otherwise to", "isn't an action"),
             ("otherwise shortest mus now", "isn't an action"),
@@ -931,5 +1097,7 @@ mod tests {
         assert_eq!(renamed, "when class = Frame and Line 1.working_share last 30min < 80% and destination = Line 1 then smallest mus now of Line 1, Line B among those free");
         assert_eq!(line.renamed("Frame", "Big frame", true).unwrap().text().split(" and ").next().unwrap(), "when class = Big frame");
         assert!(line.renamed("Saw", "Saw 2", false).is_none());
+        let line = Line::parse("when Mill.limit < 3 or mu.weight > Mill.limit or mu.parts >= Mill.mus now or Saw.mus now > Mill.limit then default").unwrap();
+        assert_eq!(line.renamed("Mill", "Mill 2", false).unwrap().text(), "when Mill 2.limit < 3 or mu.weight > Mill 2.limit or mu.parts >= Mill 2.mus now or Saw.mus now > Mill 2.limit then default");
     }
 }

@@ -85,6 +85,10 @@ struct Extras {
     loads: Option<crate::loads::Loads>,
     /// Every MU's attributes (ADR 0036), in a run whose model declares any.
     values: Option<crate::attributes::MuValues>,
+    /// Every object's own attributes (ADR 0044), in a run whose model declares any.
+    objects: Option<crate::attributes::ObjectValues>,
+    /// The texts attributes' values are the places of, in a run whose model has any.
+    texts: Option<crate::attributes::Texts>,
     /// How many MUs of each class are in the run (ADR 0036), in a run asked to count them.
     classes: Option<crate::mu_classes::ClassCounts>,
     /// Why the object handling the event failed, when it can say more than that it failed: the run
@@ -145,6 +149,8 @@ impl EventContext {
                 && !extras.stop_next
                 && extras.loads.is_none()
                 && extras.values.is_none()
+                && extras.objects.is_none()
+                && extras.texts.is_none()
                 && extras.classes.is_none()
                 && extras.failure.is_none()
         }) {
@@ -184,6 +190,33 @@ impl EventContext {
         self
     }
 
+    /// The same, objects' own attributes and the texts being these (ADR 0044).
+    pub(crate) fn with_object_values(mut self, objects: Option<crate::attributes::ObjectValues>, texts: Option<crate::attributes::Texts>) -> EventContext {
+        let extras = self.extras();
+        extras.objects = objects;
+        extras.texts = texts;
+        self.tidy_extras();
+        self
+    }
+
+    /// Every object's own attributes, in a run whose model declares any (ADR 0044).
+    pub fn object_values(&self) -> Option<&crate::attributes::ObjectValues> {
+        self.expectations.as_ref().and_then(|extras| extras.objects.as_ref())
+    }
+
+    pub(crate) fn object_values_mut(&mut self) -> Option<&mut crate::attributes::ObjectValues> {
+        self.expectations.as_mut().and_then(|extras| extras.objects.as_mut())
+    }
+
+    /// The texts attributes' values are the places of.
+    pub(crate) fn texts(&self) -> Option<&crate::attributes::Texts> {
+        self.expectations.as_ref().and_then(|extras| extras.texts.as_ref())
+    }
+
+    pub(crate) fn texts_mut(&mut self) -> Option<&mut crate::attributes::Texts> {
+        self.expectations.as_mut().and_then(|extras| extras.texts.as_mut())
+    }
+
     /// The same, counting the MUs of these classes from nothing (ADR 0036).
     pub(crate) fn with_classes(mut self, classes: Option<&crate::mu_classes::ClassCounts>) -> EventContext {
         self.extras().classes = classes.map(crate::mu_classes::ClassCounts::fresh);
@@ -219,9 +252,10 @@ impl EventContext {
         }
     }
 
-    /// What a rule reads of an MU beyond itself: its attributes and load (ADR 0036).
+    /// What a rule reads beyond the MU and the objects: the MU's attributes and load (ADR 0036)
+    /// and objects' own attributes (ADR 0044).
     pub(crate) fn mu_facts(&self) -> crate::rules::MuFacts<'_> {
-        crate::rules::MuFacts { values: self.values(), loads: self.loads() }
+        crate::rules::MuFacts { values: self.values(), loads: self.loads(), objects: self.object_values() }
     }
 
     /// Every MU's attributes, in a run whose model declares any.
@@ -431,7 +465,7 @@ impl EventContext {
         // The watches and the values and loads they read, borrowed apart from one another.
         if let Some(extras) = self.expectations.as_deref_mut() {
             if let Some(watches) = extras.watches.as_mut() {
-                let facts = crate::rules::MuFacts { values: extras.values.as_ref(), loads: extras.loads.as_ref() };
+                let facts = crate::rules::MuFacts { values: extras.values.as_ref(), loads: extras.loads.as_ref(), objects: extras.objects.as_ref() };
                 watches.check(mu, to, step, crosswise, time, facts);
             }
         }
@@ -502,11 +536,31 @@ impl EventContext {
         let later = |now: crate::hooks::Points| ALL_POINTS & !now & REAR;
         self.note_exit(&table, from, mu, to, exit_now, later(exit_now));
         let mut arrived = mu.clone();
+        let mut arrival = crate::routing::Arrival::Unrouted;
         if arrived.is_routed() {
             // The MU as it comes in: reaching its next destination moves its plan on.
-            self.routing.arrive(&mut arrived, to);
+            arrival = self.routing.arrive(&mut arrived, to);
         }
+        // As it changes hands, before its hook on entry, whose action may change the time given.
+        self.note_process_time(&table, to, &arrived, arrival);
         self.note_entry(&table, to, &arrived, entry_now, later(entry_now));
+    }
+
+    /// Notes the call asking how long the MU entering `object` is worked on, if code gives the
+    /// Station's process time (ADR 0044) and the MU's work plan step has no time of its own.
+    fn note_process_time(&mut self, table: &crate::hooks::HookTable, object: u32, mu: &crate::flows::MoveableUnit, arrival: crate::routing::Arrival) {
+        let Some(function) = table.object(object).process_time else { return };
+        if !matches!(arrival, crate::routing::Arrival::OnPlan(Some(_))) {
+            self.calls.push_back(crate::hooks::HookCall { function, kind: crate::hooks::CallKind::ProcessTime { object, mu: mu.clone() } });
+        }
+    }
+
+    /// The same for a carried MU code unloads into `object`, which no move records.
+    pub(crate) fn unloaded_into(&mut self, object: u32, mu: &crate::flows::MoveableUnit) {
+        let Some(table) = self.hooks.clone() else { return };
+        let mut arrived = mu.clone();
+        let arrival = if arrived.is_routed() { self.routing.arrive(&mut arrived, object) } else { crate::routing::Arrival::Unrouted };
+        self.note_process_time(&table, object, &arrived, arrival);
     }
 
     /// The front of the MU a conveyor offers has crossed its end: `to` has reserved a place for it

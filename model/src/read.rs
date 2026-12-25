@@ -4,6 +4,7 @@
 
 use crate::{Attributes, Bend, Direction, DistributionStrategy, MuValues, Segment, WeightedStrategy, WEIGHABLE, BUILT_IN_CLASSES, Class, Connection, Failures, Instance, Model, Problem, TimeDistribution, State, StateNotes, WorkStep, FORMAT_VERSION, OLDER_VERSIONS, escape};
 use crate::form::*;
+use crate::carrying::OLDER_NAME;
 use crate::from_stages::Stages;
 use crabsim::time::parse_time;
 use crate::{exit_strategy_from_name, start_from_name, Capacity, Exits, ExitStrategy, Side, StartMode};
@@ -43,6 +44,12 @@ pub(crate) struct Broken {
     /// drawing and place, that weren't text.
     pub drawing_files: HashSet<usize>,
     pub layers: HashSet<(usize, usize)>,
+    /// What instances and classes give a name crabsim doesn't know that no value of an attribute of
+    /// the user's own is, such as a list: each with whether it is an instance's, its place, the name
+    /// and what it is given.
+    pub own_values: Vec<(bool, usize, String, Value)>,
+    /// Classes, by index, that declare their attributes under the name before ADR 0044.
+    pub older_names: HashSet<usize>,
     /// What of a layout's hall couldn't be read, by its pointer.
     pub hall: HashSet<String>,
     /// Enums, by name, whose words couldn't all be read.
@@ -196,18 +203,18 @@ impl Reader {
     }
 
     /// The fields of an object, with a problem for each one not in `known`. `None` if it isn't one.
+    /// Among attributes those are the user's own, checked once every class is read (`carrying`).
     fn object<'v>(&mut self, value: &'v Value, pointer: &str, name: Option<&str>, what: &str, known: &[&str]) -> Option<&'v Map<String, Value>> {
         let Some(fields) = value.as_object() else {
             self.problem(pointer.to_owned(), name, format!("{what} should be an object"));
             return None;
         };
         for key in fields.keys().filter(|key| !known.contains(&key.as_str())) {
+            if what == "attributes" {
+                continue;
+            }
             let guess = crate::suggest::did_you_mean(key, known.iter().copied());
-            let message = match what {
-                "attributes" => crate::observe::read_only_problem(key).unwrap_or_else(|| format!("unknown attribute `{key}`{guess}")),
-                _ => format!("unknown field `{key}` in {what}{guess}"),
-            };
-            self.problem(format!("{pointer}/{}", escape(key)), name, message);
+            self.problem(format!("{pointer}/{}", escape(key)), name, format!("unknown field `{key}` in {what}{guess}"));
         }
         Some(fields)
     }
@@ -1450,6 +1457,7 @@ impl Reader {
             instance.position = self.position(position, &format!("{pointer}/position"), name);
         }
         if let Some(attributes) = fields.get("attributes") {
+            self.own_values(attributes, true, index);
             let (attributes, broken) = self.attributes(attributes, &format!("{pointer}/attributes"), name);
             instance.attributes = attributes;
             self.broken.attributes.extend(broken.into_iter().map(|key| (index, key)));
@@ -1494,11 +1502,24 @@ impl Reader {
             self.problems.push(Problem { pointer: at, name: if key == "name" { None } else { readable_name.clone() }, message });
         }
         if let Some(attributes) = fields.get("attributes") {
+            self.own_values(attributes, false, index);
+            if attributes.get("own_attributes").is_none() && attributes.get(OLDER_NAME).is_some() {
+                self.broken.older_names.insert(index);
+            }
             let (attributes, broken) = self.attributes(attributes, &format!("{pointer}/attributes"), name);
             class.attributes = attributes;
             self.broken.class_attributes.extend(broken.into_iter().map(|key| (index, key)));
         }
         class
+    }
+
+    /// Notes what `attributes` gives names crabsim doesn't know that can't be an own attribute's value.
+    fn own_values(&mut self, attributes: &Value, instance: bool, index: usize) {
+        for (name, value) in attributes.as_object().into_iter().flatten().filter(|(name, _)| is_own(name)) {
+            if crate::types::own_value(value).is_none() {
+                self.broken.own_values.push((instance, index, name.clone(), value.clone()));
+            }
+        }
     }
 
     /// The attributes read, and those that were there but couldn't be read.
@@ -1508,11 +1529,21 @@ impl Reader {
         let Some(fields) = self.object(value, pointer, name, "attributes", &ATTRIBUTES) else {
             return (attributes, broken);
         };
+        attributes.own_values = fields.iter().filter(|(name, _)| is_own(name)).filter_map(|(name, value)| Some((name.clone(), crate::types::own_value(value)?))).collect();
+        if fields.contains_key("own_attributes") && fields.contains_key(OLDER_NAME) {
+            self.problem(format!("{pointer}/{OLDER_NAME}"), name, "`mu_attributes` is what `own_attributes` was called before: move its attributes there");
+        }
         for key in ATTRIBUTES {
-            let Some(value) = fields.get(key) else { continue };
-            let at = format!("{pointer}/{key}");
+            // Written before ADR 0044, an MU class's under another name.
+            let older = fields.get(OLDER_NAME).filter(|_| key == "own_attributes").map(|value| (OLDER_NAME, value));
+            let Some((written, value)) = fields.get(key).map(|value| (key, value)).or(older) else { continue };
+            let at = format!("{pointer}/{written}");
             let read = match key {
                 "interval" => self.time(value, &at, name).map(|time| attributes.interval = Some(time)),
+                "process_time" if value.get("code").is_some() => self.process_time_code(value, &at, name).map(|(code, default)| {
+                    attributes.process_time = Some(default);
+                    attributes.process_time_code = Some(code);
+                }),
                 "process_time" if value.is_object() => self.process_time_rules(value, &at, name).map(|(lines, default)| {
                     attributes.process_time = Some(default);
                     attributes.process_time_rules = Some(lines);
@@ -1528,7 +1559,7 @@ impl Reader {
                 }
                 "start" => self.start(value, &at, name).map(|start| attributes.start = Some(start)),
                 "limit" => self.count(value, &at, name).map(|limit| attributes.limit = Some(limit)),
-                "mu_attributes" => self.mu_attributes(value, &at, name).map(|declared| attributes.mu_attributes = Some(declared)),
+                "own_attributes" => self.own_attributes(value, &at, name).map(|declared| attributes.own_attributes = Some(declared)),
                 "main" => self.choose(value, &at, name, "an Assembly station's `main`").map(|main| attributes.main = Some(main)),
                 "parts" => self.parts(value, &at, name).map(|parts| attributes.parts = Some(parts)),
                 "parts_time" => self.parts_time(value, &at, name).map(|time| attributes.parts_time = Some(time)),
@@ -1791,17 +1822,12 @@ impl Reader {
         Some(values)
     }
 
-    /// A value of an MU attribute as written, its type checked later: a number, true or false,
+    /// A value of an own attribute as written, its type checked later: a number, true or false,
     /// or text, which a time attribute reads as a time.
-    fn mu_value(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::MuValue> {
-        let read = match value {
-            Value::Number(number) => number.as_f64().map(crate::MuValue::Number),
-            Value::Bool(answer) => Some(crate::MuValue::Bool(*answer)),
-            Value::String(text) => Some(crate::MuValue::Text(text.clone())),
-            _ => None,
-        };
+    fn mu_value(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::OwnValue> {
+        let read = crate::types::own_value(value);
         if read.is_none() {
-            self.problem(pointer.to_owned(), name, format!("{value} should be an MU attribute's value: a number, true or false, a time or text"));
+            self.problem(pointer.to_owned(), name, format!("{value} should be an attribute's value: a number, true or false, a time or text"));
         }
         read
     }
@@ -1825,11 +1851,11 @@ impl Reader {
         ok.then_some(carrier)
     }
 
-    /// An MU class's own attributes, `{"order": {"type": "Int", "default": 0}}`, in the order
-    /// written.
-    fn mu_attributes(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::MuAttribute>> {
+    /// The attributes of the user's own a class declares, `{"order": {"type": "Int", "default": 0}}`,
+    /// in the order written.
+    fn own_attributes(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<Vec<crate::OwnAttribute>> {
         let Some(fields) = value.as_object() else {
-            self.problem(pointer.to_owned(), name, r#"an MU class's attributes are an object of names, such as {"order": {"type": "Int", "default": 0}}"#);
+            self.problem(pointer.to_owned(), name, r#"a class's own attributes are an object of names, such as {"order": {"type": "Int", "default": 0}}"#);
             return None;
         };
         let mut declared = Vec::new();
@@ -1841,14 +1867,14 @@ impl Reader {
                 ok = false;
                 continue;
             }
-            let Some(declaration) = self.object(value, &at, name, "an MU attribute", &MU_ATTRIBUTE) else {
+            let Some(declaration) = self.object(value, &at, name, "an own attribute", &OWN_ATTRIBUTE) else {
                 ok = false;
                 continue;
             };
             let kind = match declaration.get("type") {
                 Some(Value::String(kind)) => {
                     let enums: Vec<&str> = self.enums.iter().map(String::as_str).collect();
-                    match crate::types::mu_attribute_type(kind, &enums) {
+                    match crate::types::own_attribute_type(kind, &enums) {
                         Ok(kind) => kind,
                         Err(message) => {
                             self.problem(format!("{at}/type"), name, message);
@@ -1863,7 +1889,7 @@ impl Reader {
                     continue;
                 }
                 None => {
-                    self.problem(at.clone(), name, "`type` is missing: Int, Float, Bool, Time, String or the name of an enum");
+                    self.problem(at.clone(), name, "`type` is missing: Int, Float, Bool, Time, Length, Speed, Share, Angle, String, Object or the name of an enum");
                     ok = false;
                     continue;
                 }
@@ -1886,7 +1912,7 @@ impl Reader {
                     }
                 }
             };
-            declared.push(crate::MuAttribute { name: attribute.clone(), kind, default });
+            declared.push(crate::OwnAttribute { name: attribute.clone(), kind, default });
         }
         ok.then_some(declared)
     }
@@ -2415,6 +2441,25 @@ impl Reader {
         Some((lines?, default?))
     }
 
+    /// A Station's process time by code, `{"code": {…}, "default": "20"}` (ADR 0044): the function
+    /// asked for each MU, and the Station's own time, needed as for lines, which its starting MUs
+    /// take and rankings and bounds read.
+    fn process_time_code(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<(crate::CodeCall, SimTime)> {
+        if value.get("rules").is_some() {
+            self.problem(format!("{pointer}/rules"), name, "a process time is given by `rules` or by `code`, not both: the function would answer for every MU and no line would be read");
+        }
+        let fields = self.object(value, pointer, name, "a process time by code", &["code", "default", "rules"])?;
+        let code = self.code_call(fields.get("code").expect("looked for"), &format!("{pointer}/code"), name);
+        let default = match fields.get("default") {
+            Some(default) => self.time(default, &format!("{pointer}/default"), name),
+            None => {
+                self.problem(format!("{pointer}/default"), name, "`default` is the Station's own time, which MUs it starts with take, such as \"20\"");
+                None
+            }
+        };
+        Some((code?, default?))
+    }
+
     /// `{"before_init": {"code": {…}}, "after_init": …, "before_reset": …, "after_reset": …}`.
     fn model_hooks(&mut self, value: &Value) -> crate::ModelHooks {
         let mut hooks = crate::ModelHooks::default();
@@ -2655,6 +2700,11 @@ impl Reader {
             Some(value) => self.time(value, &format!("{pointer}/{key}"), name),
         }
     }
+}
+
+/// Whether an attribute's name in a file is none of crabsim's, and so may be one of the user's own.
+fn is_own(name: &str) -> bool {
+    !ATTRIBUTES.contains(&name) && name != OLDER_NAME
 }
 
 /// "a repair time" as "repair time", to name a kind of it.

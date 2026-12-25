@@ -57,6 +57,7 @@ pub fn says(figure: Figure) -> &'static str {
         EmptyShare => "carriers carrying nothing, on average",
         Load => "MUs the MU carries",
         MuAttribute => "one of the MU's attributes",
+        OwnAttribute => "one of its own attributes, as the run ends",
     }
 }
 

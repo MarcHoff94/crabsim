@@ -363,7 +363,7 @@ Anything about a class or instance that a user can set, such as a process time, 
 _Avoid_: Parameter
 
 **Own attribute**:
-An attribute the user declares on a class, with a type and a starting value, such as `Tool wear`. On an MU class it is an MU attribute. Lines, code and tables read it, and code may change it during a run (ADR 0044).
+An attribute the user declares on a class, with a type and a starting value, such as `Tool wear`. On an MU class it is an MU attribute. Written `own_attributes` in a model file. Lines, code and tables read it, and code may change it during a run (ADR 0044).
 _Avoid_: Custom attribute, user-defined attribute, variable
 
 **Class**:
@@ -608,7 +608,7 @@ A compiled WebAssembly file in a model's own code folder or in a library, holdin
 _Avoid_: Library (a tree of classes and code modules), plugin, DLL
 
 **Hook**:
-A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole, except an observer's rows, which add up. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
+A point in a simulation run where a function of a code module runs, named on a class or instance with its parameters and inherited as a whole, except an observer's rows, which add up. Every object that holds an MU has three: **on entry**, as an MU comes in; **on exit**, as it leaves; and **distribution**, which chooses the successor. A Station also has a **process time by code**, asked once for each MU as it enters how long it is worked on. The model has four more: before and after Init, and before and after Reset, around crabsim's own. An object or MU class may also have an **observer**. A hook runs alone, and any hook its actions set off runs after it, at the same time.
 _Avoid_: Callback, event (an engine internal), trigger
 
 **Observer**:

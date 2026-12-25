@@ -454,6 +454,12 @@ impl MultiStation {
 		Ok(())
 	}
 
+	/// Whether the time code gives for this MU as it enters (ADR 0044) still has work to be the time
+	/// of. Never on an Indexing table, whose places have their own times.
+	pub(crate) fn awaits_process_time(&self, mu_id: u32) -> bool {
+		self.indexing.is_none() && self.places.iter().any(|place| place.mu.id == mu_id && !matches!(place.work, Work::ReadySince(_)))
+	}
+
 	/// The finished MU it passes on next: earliest finished first, ties by entry order. On an
 	/// Indexing table only the one at its unload place that has gone round to it.
 	fn offered(&self) -> Option<usize> {

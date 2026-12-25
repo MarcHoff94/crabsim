@@ -217,7 +217,7 @@
       "pattern": "^[^/@\\s]([^/@]*[^/@\\s])?(/[^/@\\s]([^/@]*[^/@\\s])?)*$"
     },
     "AttributesFile": {
-      "description": "The values a class or instance sets. Each applies to some built-in classes only, and anything left out is inherited.",
+      "description": "The values a class or instance sets. Each applies to some built-in classes only, and anything left out is inherited. Any other name is an attribute of the user's own that a class declares in `own_attributes` (ADR 0044), with its value here, such as `\"tool_wear\": \"5%\"`.",
       "type": "object",
       "properties": {
         "interval": {
@@ -225,7 +225,7 @@
           "$ref": "#/$defs/Time"
         },
         "process_time": {
-          "description": "Station: the time it works on each MU, or a time by MU as when/then lines with the Station's own time as `default`. 0 by default, a dummy Station that takes no time.",
+          "description": "Station: the time it works on each MU, or a time by MU, as when/then lines or by a code function, with the Station's own time as `default`. 0 by default, a dummy Station that takes no time.",
           "$ref": "#/$defs/ProcessTimeFile"
         },
         "failures": {
@@ -252,12 +252,20 @@
           "format": "uint64",
           "minimum": 0
         },
-        "mu_attributes": {
-          "description": "MU class: the attributes each of its MUs has (ADR 0036), by name, each with its type and a default, such as `{\"order\": {\"type\": \"Int\"}, \"colour\": {\"type\": \"String\", \"default\": \"red\"}}`. A derived class has its parent's and its own. Left out, its MUs have none.",
+        "own_attributes": {
+          "description": "A class: the attributes of the user's own its objects, or an MU class's MUs, have beside crabsim's (ADR 0044), by name, each with its type and the value it starts with, such as `{\"tool_wear\": {\"type\": \"Share\", \"default\": \"0%\"}, \"order\": {\"type\": \"Int\"}}`. A derived class has its parents' and its own. A derived class or an instance gives one another starting value by its name among its attributes. A name has one type in the whole model.",
           "type": "object",
           "additionalProperties": {
-            "$ref": "#/$defs/MuAttributeFile"
+            "$ref": "#/$defs/OwnAttributeFile"
           }
+        },
+        "mu_attributes": {
+          "description": "From an older file: what an MU class's `own_attributes` were called. Not written again.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/OwnAttributeFile"
+          },
+          "deprecated": true
         },
         "main": {
           "description": "AssemblyStation: the main MU, which the parts are loaded onto and which leaves carrying them, by entrance or by MU class (ADR 0036).",
@@ -456,7 +464,9 @@
           "minProperties": 1
         }
       },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/OwnValueFile"
+      }
     },
     "Time": {
       "description": "A time: a number with its unit, s, min, h or d, such as \"300s\", \"5min\", \"1.5h\" or \"2d\"; a bare number of seconds, such as \"300\"; or as crabsim's UI shows time: minutes and seconds, or hours, minutes and seconds, with days in front and a fraction of a second at the end, such as \"1:30\", \"8:00:00\", \"2d 06:00:00\" or \"0:00:12.5\". crabsim saves it as the UI shows it, \"300s\" as \"00:05:00\".",
@@ -464,13 +474,16 @@
       "pattern": "^\\s*((\\d+\\.?\\d*|\\.\\d+)\\s*(s|min|h|d)|\\d+\\s*d(\\s*((\\d+:)?\\d+:)?\\d+(\\.\\d+)?)?|((\\d+:)?\\d+:)?\\d+(\\.\\d+)?)\\s*$"
     },
     "ProcessTimeFile": {
-      "description": "A Station's process time: one time for every MU, or a time by MU.",
+      "description": "A Station's process time: one time for every MU, or a time by MU, by lines or by code.",
       "anyOf": [
         {
           "$ref": "#/$defs/Time"
         },
         {
           "$ref": "#/$defs/ProcessTimeRulesFile"
+        },
+        {
+          "$ref": "#/$defs/ProcessTimeCodeFile"
         }
       ]
     },
@@ -479,7 +492,7 @@
       "type": "object",
       "properties": {
         "rules": {
-          "description": "The lines, such as `when class = Frame then 30s`, `when step = Deburr, Grind then 1:20` or `otherwise default`. Conditions as a distribution's rules have them, without `destination`, and `step = <class or instance>`, the MU's current step: `class = <MU class>`, `step = <class or instance>`, `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, or `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, joined by `and` and `or`. A line's time has its unit, such as `30s`, `2min` or `1:30`, or is `default`, the Station's own.",
+          "description": "The lines, such as `when class = Frame then 30s`, `when step = Deburr, Grind then 1:20` or `otherwise default`. Conditions as a distribution's rules have them, without `destination`, and `step = <class or instance>`, the MU's current step: `class = <MU class>`, `step = <class or instance>`, `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, `mu.<attribute> <comparison> <value>`, or an attribute of the object's own, `this.<attribute> <comparison> <value>`, or of another's, `<instance>.<attribute>`, whose value may be another attribute, such as `mu.weight > this.limit`, joined by `and` and `or`. A line's time has its unit, such as `30s`, `2min` or `1:30`, or is `default`, the Station's own.",
           "type": "array",
           "items": {
             "type": "string"
@@ -495,6 +508,44 @@
       "required": [
         "rules",
         "default"
+      ]
+    },
+    "ProcessTimeCodeFile": {
+      "description": "A Station's process time by a code function (ADR 0044), asked once for each MU as it enters, which gives back a `Time`. A work plan step's own time wins for an MU on plan. Not together with `rules`.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/CodeCallFile"
+        },
+        "default": {
+          "description": "The Station's own time: what a weighted strategy weighs, and what applies to an MU the function isn't asked for, such as one the Station starts with.",
+          "$ref": "#/$defs/Time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "default"
+      ]
+    },
+    "CodeCallFile": {
+      "description": "A call of user code: a module's function and its parameters' values.",
+      "type": "object",
+      "properties": {
+        "function": {
+          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the models folder.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+$"
+        },
+        "with": {
+          "description": "Each parameter's value by name, as the function declares them: a number, true or false, a time as text such as \"300s\" or \"1:30\", or an instance's name.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "function"
       ]
     },
     "FailuresValue": {
@@ -860,16 +911,16 @@
         }
       ]
     },
-    "MuAttributeFile": {
-      "description": "An MU attribute an MU class declares.",
+    "OwnAttributeFile": {
+      "description": "An attribute of the user's own that a class declares.",
       "type": "object",
       "properties": {
         "type": {
-          "$ref": "#/$defs/MuAttributeTypeFile"
+          "$ref": "#/$defs/OwnAttributeTypeFile"
         },
         "default": {
-          "description": "Its value on every MU of the class unless a Source or code sets another. 0, false, 0 s, no text or an enum's first word by default.",
-          "$ref": "#/$defs/MuValueFile"
+          "description": "The value it starts a run with on every object or MU of the class, unless a derived class, an instance or a Source gives another. 0, false, 0 s, no text, no object or an enum's first word by default. Reset puts it back.",
+          "$ref": "#/$defs/OwnValueFile"
         }
       },
       "additionalProperties": false,
@@ -877,13 +928,13 @@
         "type"
       ]
     },
-    "MuAttributeTypeFile": {
-      "description": "An MU attribute's type (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `String`, or the name of an enum the model or a library it uses defines, such as `Colour` or `conveyors/Colour`. Read in any case, and `text`, its name before version 5, as `String`.",
+    "OwnAttributeTypeFile": {
+      "description": "The type of an attribute of the user's own (ADR 0044): `Int`, `Float`, `Bool`, `Time`, `Length`, `Speed`, `Share`, `Angle`, `String`, `Object`, an instance, or `Object<class>`, one of that class or derived from it, or the name of an enum the model or a library it uses defines, such as `Colour` or `conveyors/Colour`. Read in any case, and `text`, its name before version 5, as `String`.",
       "type": "string",
-      "pattern": "^\\s*([a-z][a-z0-9_]*(@\\d+)?/)?[A-Za-z][A-Za-z0-9_]*\\s*$"
+      "pattern": "^\\s*([Oo]bject\\s*<[^<>]+>|([a-z][a-z0-9_]*(@\\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\\s*$"
     },
-    "MuValueFile": {
-      "description": "An MU attribute's value: a number for an Int or a Float, true or false for a Bool, a time for a Time, as text or a number of seconds, text for a String, and one of its words for an enum.",
+    "OwnValueFile": {
+      "description": "The value of an attribute of the user's own, of its declared type: a number for an Int or a Float, true or false for a Bool, a time for a Time, as text or a number of seconds, a share as text such as `\"97%\"`, a length, speed or angle as a number in m, m/s or degrees or as text with its unit, text for a String, one of its words for an enum, and an instance's name for an Object, empty for none.",
       "anyOf": [
         {
           "type": "number",
@@ -1003,7 +1054,7 @@
           "type": "string"
         },
         "equals": {
-          "$ref": "#/$defs/MuValueFile"
+          "$ref": "#/$defs/OwnValueFile"
         }
       },
       "additionalProperties": false,
@@ -1305,26 +1356,6 @@
         "code"
       ]
     },
-    "CodeCallFile": {
-      "description": "A call of user code: a module's function and its parameters' values.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the models folder.",
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+$"
-        },
-        "with": {
-          "description": "Each parameter's value by name, as the function declares them: a number, true or false, a time as text such as \"300s\" or \"1:30\", or an instance's name.",
-          "type": "object",
-          "additionalProperties": true
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "function"
-      ]
-    },
     "CodeDefaultFile": {
       "description": "Round robin, weighted or by destination.",
       "anyOf": [
@@ -1352,7 +1383,7 @@
       "type": "object",
       "properties": {
         "rules": {
-          "description": "The lines, such as `when class = Frame then smallest working_share last 30min of Line A, Line B among those free`, `when time of day >= 22:00 then to Night shift` or `otherwise default`. Conditions: `class = <MU class>`, `destination = <destination>`, `step = <class or instance>` (the MU's current step), `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, or `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, joined by `and` and `or`. Actions: `to <successor>`, `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, `round robin [among <successors>]`, `weighted among <successors>` or `default`.",
+          "description": "The lines, such as `when class = Frame then smallest working_share last 30min of Line A, Line B among those free`, `when time of day >= 22:00 then to Night shift` or `otherwise default`. Conditions: `class = <MU class>`, `destination = <destination>`, `step = <class or instance>` (the MU's current step), `time of day <comparison> <hh:mm>`, `<instance>.state now = <state>`, `<instance>.<figure> <now|since start|last <time>> <comparison> <value or figure>`, `mu.<attribute> <comparison> <value>`, or an attribute of the object's own, `this.<attribute> <comparison> <value>`, or of another's, `<instance>.<attribute>`, whose value may be another attribute, such as `mu.weight > this.limit`, joined by `and` and `or`. Actions: `to <successor>`, `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, `round robin [among <successors>]`, `weighted among <successors>` or `default`.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1434,7 +1465,7 @@
       "description": "A value a Source gives an MU attribute: one for every MU, or a sequence.",
       "anyOf": [
         {
-          "$ref": "#/$defs/MuValueFile"
+          "$ref": "#/$defs/OwnValueFile"
         },
         {
           "$ref": "#/$defs/SequenceFile"
@@ -2613,7 +2644,7 @@
           "pattern": "^\\S+$"
         },
         "text": {
-          "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an object has no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press. entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. The figures are the results store's, which list_figures gives with their units and scopes, and the operation syntax gives each form with examples.",
+          "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an object has no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press. entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. An object's own attribute is read `now`, as the run ends, such as `Weld 1.tool_wear now <= 80%` (ADR 0044). The figures are the results store's, which list_figures gives with their units and scopes, and the operation syntax gives each form with examples.",
           "type": "string"
         },
         "scenarios": {

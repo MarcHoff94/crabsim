@@ -1,5 +1,6 @@
 //! Values of the wrong type, which no change saves (ADR 0044, spec issue 403, T3): an attribute's
-//! type is the same in every model, so a value of another one can never be right, unlike an object
+//! type is the same in every model, or for one of the user's own the one its class declares, so a
+//! value of another one can never be right, unlike an object
 //! that isn't there yet or a number out of range, which are problems a model may have between two
 //! changes (ADR 0041). A file changed outside crabsim opens with its wrong values as problems, and
 //! may be changed while it has them: a change is refused only for those it adds.
@@ -38,7 +39,16 @@ pub(crate) fn wrong_values(json: &Value, model: &Model) -> Vec<WrongValue> {
                 None => BUILT_IN_CLASSES.to_vec(),
             };
             for (written, value) in owner.get("attributes").and_then(Value::as_object).into_iter().flatten() {
-                let Some(attribute) = crabsim_model::Attribute::ALL.into_iter().find(|attribute| attribute.name() == written) else { continue };
+                let Some(attribute) = crabsim_model::Attribute::ALL.into_iter().find(|attribute| attribute.name() == written) else {
+                    // An attribute of the user's own, whose type its declaration gives.
+                    found.extend(model.wrong_own_value(written, value).map(|message| WrongValue {
+                        key: key(written, "", Some(value)),
+                        pointer: format!("/{list}/{place}/attributes/{}", written.replace('~', "~0").replace('/', "~1")),
+                        name: name.map(str::to_owned),
+                        message,
+                    }));
+                    continue;
+                };
                 let mut wrong = built_ins.iter().filter(|built_in| attribute.applies_to(built_in)).map(|built_in| model.wrong_types(attribute, built_in, value));
                 let Some(mut least) = wrong.next() else { continue };
                 for other in wrong {

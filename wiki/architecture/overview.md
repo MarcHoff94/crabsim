@@ -110,6 +110,7 @@ src/
   routing.rs          work plans and destinations
   distribution.rs     distribution strategies: round robin, weighted, by destination
   rules.rs            when/then lines for distribution and process times
+  attributes.rs       MU attributes, and objects' own
   watch.rs            limits on which MUs an object takes
   decisions.rs        the decision record
   hooks.rs            the Hooks trait user code is reached through

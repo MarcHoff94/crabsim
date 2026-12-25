@@ -985,7 +985,8 @@ fn reserve_by_code<T: SuccessorContainer + EventInterface>(obj: &mut T, context:
 			_ => None,
 		},
 		Some(crate::hooks::Decision::Hold) => None,
-		Some(crate::hooks::Decision::Default) => reserve_by_builtin(obj, context, others, mu_id, index, &mut coded.builtin),
+		// A time is refused as it is delivered, so none gets here.
+		Some(crate::hooks::Decision::Default | crate::hooks::Decision::Time(_)) => reserve_by_builtin(obj, context, others, mu_id, index, &mut coded.builtin),
 		None => {
 			ask_once(coded, context, *obj.get_object_id(), mu.clone());
 			None
@@ -1334,7 +1335,8 @@ fn move_by_code(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mut
 			_ => Ok(None),
 		},
 		Some(crate::hooks::Decision::Hold) => Ok(None),
-		Some(crate::hooks::Decision::Default) => move_by_builtin(obj, context, others, retry_from, &mut coded.builtin),
+		// A time is refused as it is delivered, so none gets here.
+		Some(crate::hooks::Decision::Default | crate::hooks::Decision::Time(_)) => move_by_builtin(obj, context, others, retry_from, &mut coded.builtin),
 		None => {
 			ask_once(coded, context, *obj.get_object_id(), mu.clone());
 			Ok(None)

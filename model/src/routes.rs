@@ -201,8 +201,8 @@ impl Model {
                 Some(step) => of(step == Some(name.as_str()), *equal),
             },
             // How an MU lies changes along its way (ADR 0034), so the run decides.
-            // An MU's values and load change along its way too.
-            Cond::TimeOfDay { .. } | Cond::Compare { .. } | Cond::Orientation { .. } | Cond::Attribute { .. } | Cond::Load { .. } => Truth::Run,
+            // An MU's values and load change along its way too, and an object's own through code.
+            Cond::TimeOfDay { .. } | Cond::Compare { .. } | Cond::Orientation { .. } | Cond::Attribute { .. } | Cond::Own { .. } | Cond::Load { .. } => Truth::Run,
         }
     }
 }

@@ -257,17 +257,21 @@ fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
     (description, Ids { mu_classes, kinds, destinations, order })
 }
 
-/// Carriers, joining and MU attributes (ADR 0036), once every Source's MU kinds are known: each
+/// Attributes of the user's own (ADR 0044), carriers and joining (ADR 0036), once every Source's MU
+/// kinds are known: each object's own attributes with the texts their values name, each
 /// kind's attributes and capacity from its class, each Source's values for its MUs, and each
 /// Assembly and Disassembly station's entries, a class standing for its kinds and an entrance for
 /// the object it comes from.
 fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[String], kinds: &HashMap<String, Vec<MuKindId>>, ids: &HashMap<&str, u32>) {
-    let table = model.mu_attribute_table();
+    let table = model.attribute_table();
+    if !table.names.is_empty() {
+        description.set_texts(table.texts.clone());
+    }
     for (kind, class) in mu_classes.iter().enumerate().filter(|(_, class)| !class.is_empty()) {
         let Some(resolved) = model.resolve_class(class) else { continue };
-        for attribute in resolved.attributes.mu_attributes.iter().flatten() {
+        for attribute in resolved.attributes.own_attributes.iter().flatten() {
             let Some(id) = table.id(&attribute.name) else { continue };
-            description.declare_attribute(kind as MuKindId, id, table.engine_value(&model.default_of(attribute)));
+            description.declare_attribute(kind as MuKindId, id, table.engine_value(&model.default_of(attribute), &attribute.kind));
         }
         if let Some(carrier) = resolved.attributes.carrier {
             description.set_carrier_places(kind as MuKindId, carrier.x, carrier.y, carrier.z);
@@ -279,6 +283,8 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
         let resolved = model.resolve(index).expect("checked: every instance's chain of classes is sound");
         let id = index as u32;
         let attributes = &resolved.attributes;
+        // The object's own attributes (ADR 0044), each with the value it starts a run with.
+        description.set_object_attributes(id, resolved.own.iter().filter_map(|own| Some((table.id(&own.name)?, table.engine_value(&own.value, &own.kind)))).collect());
         let select = |choose: &crate::Choose| match choose {
             crate::Choose::Entrance(entrance) => {
                 let from = model.connections_in(&instance.name).get(*entrance as usize - 1).map(|connection| ids[connection.from.as_str()]);
@@ -294,7 +300,7 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
                     let kind = declared.iter().find(|attribute| &attribute.name == name).map(|attribute| &attribute.kind)?;
                     let value = match value {
                         crate::SourceMuValue::Sequence => SourceValue::Sequence,
-                        crate::SourceMuValue::Value(value) => SourceValue::Value(table.engine_value(&crate::coerce(value, kind)?)),
+                        crate::SourceMuValue::Value(value) => SourceValue::Value(table.engine_value(&crate::coerce(value, kind)?, kind)),
                     };
                     Some((table.id(name)?, value))
                 });
@@ -321,7 +327,7 @@ fn carrying(model: &Model, description: &mut ModelDescription, mu_classes: &[Str
                         crate::UnloadChoose::Where { attribute, equals } => {
                             let kind = table.kind(attribute).expect("checked: an MU class has the attribute");
                             let equals = crate::coerce(equals, kind).expect("checked: a value of the attribute's type");
-                            UnloadSelect::Where { attribute: table.id(attribute).expect("checked"), equals: table.engine_value(&equals) }
+                            UnloadSelect::Where { attribute: table.id(attribute).expect("checked"), equals: table.engine_value(&equals, kind) }
                         }
                     },
                     count: line.count,

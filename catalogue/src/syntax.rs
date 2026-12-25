@@ -75,7 +75,13 @@ impl SyntaxKind {
             SyntaxKind::WorkPlan
         } else if ["/interval", "/process_time", "/load_time", "/unload_time", "/index_time", "/dwelling_time", "/switch_time", "/release_time", "/turn_time"].iter().any(|end| pointer.ends_with(end)) {
             SyntaxKind::Time
-        } else if pointer.starts_with("/enums") || pointer.contains("/mu_attributes") || pointer.contains("/mu_values") {
+        } else if pointer.starts_with("/enums") || pointer.contains("/own_attributes") || pointer.contains("/mu_attributes") || pointer.contains("/mu_values") {
+            SyntaxKind::Types
+        } else if let Some((_, name)) = pointer.rsplit_once("/attributes/")
+            && !name.contains('/')
+            && crabsim_model::Attribute::ALL.iter().all(|attribute| attribute.name() != name)
+        {
+            // A value of an attribute of the user's own, or of one no class declares.
             SyntaxKind::Types
         } else {
             return None;
@@ -147,6 +153,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example("model.throughput_per_hour since start >= 400/h", "every Drain together takes in at least 400 MUs an hour"),
                 example("Buffer X.mus always <= 20", "the instance Buffer X never holds more than 20 MUs"),
                 example("Press B.state now = busy", "Press B is busy at the run's end"),
+                example("every Press.tool_wear now <= 80%", "each Press ends the run with its `tool_wear`, a Share its class declares as an attribute of the user's own, at 80% at most"),
                 example("Pallet.empty_share since start <= 30%", "the MU class Pallet's carriers carry nothing at most 30% of the time; an MU class also has mus, mean_mus and max_mus, its MUs in the run"),
                 example("model.mean_lead_time_s last 8h <= 2h", "MUs reaching a Drain in the last 8 hours took 2 hours on average at most"),
                 example("Drain.throughput_per_hour since start = 4100/d ± 3%", "a reference figure from the real line: met once the 95% interval lies within 3% of 4100 a day"),
@@ -154,7 +161,7 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ],
             notes(&[
                 "The subject is an instance by its name, a class with `every` (each of its instances meets it) or `mean` (their mean), `model`, its Drains together, which has throughput_per_hour, mean_lead_time_s and lead_time_s, or an MU class, its MUs in the run, carried ones included: mus now or always, mean_mus, max_mus and empty_share since start. A name may hold spaces and dots.",
-                "The figure is one list_figures gives, one the subject's built-in class has: a Drain has no working_full_share.",
+                "The figure is one list_figures gives, one the subject's built-in class has: a Drain has no working_full_share. Or it is an attribute of the user's own that the subject's class declares (kind `types`), read `now` alone and compared by its type: a Bool, a String, an enum's word or an Object with = or != only.",
                 "The scope is `since start` (since statistics began, after the warm-up), `now` (at the run's end), `last <time>` (the stretch before the end, such as `last 1h`) or `always`, an upper limit at every moment, `<=` or `<`, as on `mus`; `mean` takes no `always`.",
                 "The comparison is >=, <=, >, <, = or !=; a state takes only = or !=.",
                 "The value has its unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time (`300s`, `30min`, `2h`, `1:30`, or a bare number of seconds, saved as `300s`; kind `time`), MUs and counts plainly (`20`), a state by its name (busy, holding, blocked, idle, receiving, loading, unloading, failed, stopped or paused). A bare number for a share or a rate is refused.",
@@ -222,14 +229,15 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example("when destination = Shipping then smallest mus now and wait", "an MU going to Shipping waits for the successor holding fewest MUs"),
                 example("when mu.colour = blue and mu.order > 100 then to Paint shop", "a blue MU whose order is above 100, by its own attributes, goes to Paint shop"),
                 example("when mu.load.Wheel < 4 then to Fit wheels", "a carrier with fewer than 4 Wheels on it goes back to Fit wheels"),
+                example("when this.tool_wear >= 80% or Press B.spare = this then to Press B", "once the object deciding is worn to 80%, or Press B names it as its spare, MUs go to Press B: `tool_wear` and `spare` are attributes of the user's own"),
                 example("otherwise default", "every other MU goes by the `default` strategy"),
             ],
             notes(&[
                 "The lines are read in order as the object passes an MU on, and the first that holds decides; `otherwise` always holds. When none holds, `default` decides.",
-                "Conditions join with `and`, which binds first, and `or`: `class = <MU classes>` or `!=`; `destination = <instance or class>` or `!=`, the MU's next one; `step = <classes or instances>` or `!=`, its current step; `orientation = lengthwise` or `crosswise`, or `!=`, how it lies, crosswise only off a cross conveyor that sent it out sideways; `time of day <comparison> <hh:mm>`; `<instance>.state now = <state>` or `!=`; and `<instance>.<figure> <now|since start|last <time>> <comparison> <value or another instance's figure>`, a figure the statistics keep as the run goes; `mu.<attribute> <comparison> <value>`, the MU's own value of an attribute its class declares, a Bool, a String or an enum's word with `=` or `!=` only, a Time with its unit; and `mu.load <comparison> <count>`, how many MUs it carries, or `mu.load.<MU class>`. A list means any of them; `mu.` always means the MU.",
+                "Conditions join with `and`, which binds first, and `or`: `class = <MU classes>` or `!=`; `destination = <instance or class>` or `!=`, the MU's next one; `step = <classes or instances>` or `!=`, its current step; `orientation = lengthwise` or `crosswise`, or `!=`, how it lies, crosswise only off a cross conveyor that sent it out sideways; `time of day <comparison> <hh:mm>`; `<instance>.state now = <state>` or `!=`; and `<instance>.<figure> <now|since start|last <time>> <comparison> <value or another instance's figure>`, a figure the statistics keep as the run goes; `mu.<attribute> <comparison> <value>`, the MU's own value of an attribute its class declares, a Bool, a String or an enum's word with `=` or `!=` only, a Time with its unit; and `mu.load <comparison> <count>`, how many MUs it carries, or `mu.load.<MU class>`; and `this.<attribute>` or `<instance>.<attribute> <comparison> <value>`, an object's own value of an attribute its class declares, `this` being the object deciding, compared as an MU's is, an Object with a name or `this`. An attribute may be compared with another of its type too: `mu.weight > this.limit`. A list means any of them; `mu.` always means the MU.",
                 "Actions: `to <successor>`, waited for alone; `smallest` or `largest <figure> <scope> [of <successors>] [among those free|and wait]`, the best free one, or only the best, waited for; `round robin [among <successors>]`; `weighted among <successors>`, by the object's own ranking, so `default` must be weighted; and `default`.",
                 "`default` is `round_robin` when left out, `{\"weighted\": {…}}` or `{\"by_destination\": {…}}`, never code or rules.",
-                "A rule never names the object deciding, and `always` is for expectations: a rule reads a figure now, since start or over the last stretch.",
+                "A rule reads no figure of the object deciding, and `always` is for expectations: a rule reads a figure now, since start or over the last stretch.",
                 "Problems point at the line, `/attributes/distribution/rules/<n>`; renaming an instance or class renames it in the lines.",
             ]),
         ),
@@ -241,12 +249,14 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example("when step = Deburr, Grind then 2min", "an MU on a step naming Deburr or Grind, for 2 minutes"),
                 example("when class = Door and time of day >= 22:00 then 45s", "a Door at night, for 45 seconds"),
                 example("when Oven.state now = failed then 90s", "every MU while Oven is failed, for 90 seconds"),
+                example("when this.tool_wear >= 80% then 40s", "every MU once the Station's `tool_wear`, an attribute of the user's own, has reached 80%, for 40 seconds"),
                 example("otherwise default", "every other MU, for the Station's own time"),
             ],
             notes(&[
                 "The lines are read in order as an MU enters the Station; the first that holds gives its time (`30s`, `2min`, `1:30`, or a bare number of seconds, saved as `30s`; kind `time`), or `default`.",
                 "`default` is required: the Station's own time, as any time in a model file (`\"20s\"`, `\"1:30\"`), saved as the window shows time. It is what an intervention changes and what applies when no line holds.",
-                "Conditions are a distribution rule's (kind `distribution_rules`) but for `destination`: `class`, `step`, `orientation`, `time of day`, another object's `state now` and figures, read as the MU is handed over, and `mu.<attribute>` and `mu.load`.",
+                "Conditions are a distribution rule's (kind `distribution_rules`) but for `destination`: `class`, `step`, `orientation`, `time of day`, another object's `state now` and figures, read as the MU is handed over, `this.<attribute>` and `<instance>.<attribute>`, and `mu.<attribute>` and `mu.load`.",
+                "Where lines don't say enough, code gives the time instead, never both: `{\"code\": {\"function\": \"times.by_wear\", \"with\": {\"slow\": \"9s\"}}, \"default\": \"4s\"}`, a function that gives a `Time` (get_code's `gives`), asked once as each MU enters. `default` is required here too, and a work plan step's own time still wins.",
                 "A work plan step's own time wins for an MU on plan at the Station; the lines decide for MUs off plan, without a plan, or on a step without a time. Starting MUs take the Station's own time.",
                 "Problems point at the line, `/attributes/process_time/rules/<n>`.",
                 "In the command language (run_commands, the window's `:` line) the lines go between `|`, with `default <time>` for the Station's own time, kept as it is when left out: `set Mill.process_time when class = Frame then 30s | otherwise default | default 20s`.",
@@ -311,8 +321,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
             ]),
         ),
         SyntaxKind::Types => (
-            "The types of values (ADR 0044): every attribute has one, the same in every model, which get_attributes gives with its value, and an MU attribute the one its class declares. A value of another type is refused by every change and never saved; one of the right type that doesn't fit yet, an object that isn't there or a number out of range, is saved, and a problem.",
-            "\"<attribute>\": <a value of its type>; an MU attribute: \"mu_attributes\": {\"<name>\": {\"type\": \"<Int, Float, Bool, Time, String or an enum>\"[, \"default\": <value>]}}",
+            "The types of values (ADR 0044): every attribute has one, the same in every model, which get_attributes gives with its value, and an attribute of the user's own the one its class declares. A value of another type is refused by every change and never saved; one of the right type that doesn't fit yet, an object that isn't there or a number out of range, is saved, and a problem.",
+            "\"<attribute>\": <a value of its type>; an attribute of one's own, on a class: \"own_attributes\": {\"<name>\": {\"type\": \"<Int, Float, Bool, String, Time, Length, Speed, Share, Angle, Object, Object<class> or an enum>\"[, \"default\": <value>]}}",
             vec![
                 example(r#"{"process_time": "90s"}"#, "a Time, as text (kind `time`)"),
                 example(r#"{"length": "600 mm"}"#, "a Length: a number in metres, or text with its unit, m, cm, mm or km"),
@@ -324,14 +334,17 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example(r#"{"direction": "backward"}"#, "one of crabsim's own enums, Direction: one of its words, which get_attributes lists"),
                 example(r#"{"detour": "Press B"}"#, "an Object, by its name, or a class standing for any of its objects"),
                 example(r#"{"mu_class": "Frame"}"#, "a Class<MU>: an MU class, by its name"),
-                example(r#"{"mu_attributes": {"order": {"type": "Int", "default": 1}, "colour": {"type": "Colour"}}}"#, "on an MU class: an Int, and an enum of the user's own, whose default is its first word"),
+                example(r#"{"own_attributes": {"tool_wear": {"type": "Share", "default": "5%"}, "spare": {"type": "Object<Station>"}}}"#, "on a class of objects: a Share each of them starts a run with at 5%, and a Station, none until one is given"),
+                example(r#"{"own_attributes": {"order": {"type": "Int", "default": 1}, "colour": {"type": "Colour"}}}"#, "on an MU class: an Int, and an enum of the user's own, whose default is its first word"),
                 example(r#"{"mu_values": {"colour": "blue", "order": 7}}"#, "on a Source: values of the types its MU class declares"),
             ],
             notes(&[
                 "An enum is a fixed list of words, defined once for the model in the file's `enums`, `{\"Colour\": [\"red\", \"blue\"]}`, with set_enums, and then a type by its name. Prefer one to a String wherever the words are known: a word it doesn't have is refused, and a line comparing with one is a problem. A library's is named with the library in front, `robots/Colour`.",
-                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it, but not in code, which reads a word as text and has to be changed too. A word a value still has can't go, and an enum that is an MU attribute's type can't be removed.",
-                "To give an MU attribute another type, set the values of the old type in the same call: only what a whole call leaves is judged. run_commands does it in one line for classes and instances both.",
-                "The type says what comes out, however it is given. get_attributes' `given_by` names what else than a fixed value an attribute takes: `lines` (kinds `process_time_rules`, `distribution_rules`), a code module's `function`, or a `strategy` of crabsim's own.",
+                "set_enums gives an enum all its words anew; rename_enum renames it, or one word of it with every value and line using it, but not in code, which reads a word as text and has to be changed too. A word a value still has can't go, and an enum that is an attribute's type can't be removed.",
+                "A class derived from the one declaring an attribute, or an instance, gives its own value by the attribute's name, as for any attribute: set_instance_values with `attribute` tool_wear and `value` \"15%\", `null` taking it back, or `set Press 1.tool_wear 15%` in a command. An Object's value is an instance's name, `\"\"` for none. `own_attributes` on a class is written as a whole, and adds to what its parents declare; get_attributes gives all an object has in `own`.",
+                "Lines read one as `this.<attribute>`, `<instance>.<attribute>` or `mu.<attribute>`, expectations as `<subject>.<attribute> now`, an observer at every change, and code reads and sets it. Reset puts it back.",
+                "To give an attribute of one's own another type, set the values of the old type in the same call: only what a whole call leaves is judged. run_commands does it in one line for classes and instances both.",
+                "The type says what comes out, however it is given. get_attributes' `given_by` names what else than a fixed value an attribute takes: `lines` (kinds `process_time_rules`, `distribution_rules`), a code module's `function`, which has to give that type back (get_code's `gives`; an `Answer` for a distribution), or a `strategy` of crabsim's own.",
                 "A list is `List<…>` and a group of fields `{field: type, …}`. `Int or unlimited` takes the word `\"unlimited\"` too.",
                 "A scenario's changed value has its attribute's type, or for a Time, a Length or a Speed a relative one, `\"+10%\"`.",
                 "A function's parameters have the types get_code gives them, checked with the code by validate_model rather than refused, since building the module again may change them.",
@@ -350,8 +363,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example(r#"{"quality": {"function": "lines.sort"}}"#, "on an MU class: as an MU's `quality`, an attribute it declares, changes: a `Change<String>`"),
             ],
             notes(&[
-                "An object observes `state`, each state its kind can be in as yes or no (`failed`, `blocked`, `busy`, `idle`, `paused`, `receiving`, `loading`, `unloading`, `waiting_for_parts`; a Buffer's `holding`), `mus` and a Station's `process_time`; an MU class each attribute it declares (topic `carriers`). Other attributes can't change during a run yet, so they can't be observed. An object or MU class observes each attribute once.",
-                "The function declares one parameter for the change, of the attribute's type (`change: Change<Bool>`, `Change<Int>`, `Change<Time>`, `Change<State>`, or an MU attribute's type), read as `change.old` and `change.new`; its other parameters go in `with`, as for any hook. A function may be on many rows of attributes of its type. Its module must be built with this crabsim's crabsim-guest.",
+                "An object observes `state`, each state its kind can be in as yes or no (`failed`, `blocked`, `busy`, `idle`, `paused`, `receiving`, `loading`, `unloading`, `waiting_for_parts`; a Buffer's `holding`), `mus`, a Station's `process_time` and each attribute of the user's own its class declares; an MU class each attribute it declares (topic `carriers`). Other attributes can't change during a run yet, so they can't be observed. An object or MU class observes each attribute once.",
+                "The function declares one parameter for the change, of the attribute's type (`change: Change<Bool>`, `Change<Int>`, `Change<Time>`, `Change<State>`, or the type of an attribute of the user's own, an enum's being `String`), read as `change.old` and `change.new`; its other parameters go in `with`, as for any hook. A function may be on many rows of attributes of its type. Its module must be built with this crabsim's crabsim-guest.",
                 "Prefer a yes/no state to `state`: `failed` calls at failures and repairs only. There are no conditions: compare the new value in the function. `state`, the states and `mus` are read-only: observe them, never set them.",
                 "An instance gets every row of its classes and adds its own; its row on an attribute replaces the class's, and `\"off\"` switches it off. Calls come after the event, object by object in the order they changed; a value that changes and changes back within one event calls nothing, and nothing calls at Init.",
                 "Change one row with set_instance_values or set_class_values, `attribute` `on_change.failed` and `value` the row or \"off\", and take it back with `value` null on `on_change.failed` (on `on_change`, every row of its own); on the : line, `set F03.on_change.failed lines.down_or_up {\"group\": \"F03\"}` and `restore F03.on_change.failed`. get_attributes gives every row that applies, with the class it comes from.",

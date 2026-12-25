@@ -59,7 +59,7 @@ fn read(catalogue: &Catalogue, status: &Status, scenario: &str, about: &About) -
     Checked::read(&catalogue.call("run_results", Checked::question(&run, about)).unwrap())
 }
 
-fn row<'a>(rows: &'a [Row], figure: Figure) -> Vec<&'a Row> {
+fn row(rows: &[Row], figure: Figure) -> Vec<&Row> {
     rows.iter().filter(|row| row.what == What::Figure(figure)).collect()
 }
 
@@ -129,7 +129,7 @@ fn a_run_on_the_canvas_shows_its_own_values_beside_the_expectations() {
         { "id": "busy", "text": "Hang door.working_share since start >= 80%", "scenarios": [{ "scenario": "Normal day", "verdict": "met", "current": true, "found": "96%" }] },
         { "id": "holds", "text": "Hang door.mus always <= 1", "scenarios": [{ "scenario": "Normal day" }] }] }));
     let expected = lines(&About::Object("Hang door".into()), "Normal day", &status, &model(), None);
-    let live = |figure: Figure| (figure == Figure::Mus).then(|| "0".to_string());
+    let live = |what: &What| (*what == What::Figure(Figure::Mus)).then(|| "0".to_string());
     let of_the_run = vec![(What::Figure(Figure::WorkingShare), "12.5 %".to_string()), (What::Pauses, "2".to_string())];
     let rows = rows(Some(ObjectKind::Station), Values::Live(of_the_run, &live), &expected);
     assert_eq!(rows.iter().map(|row| row.value.as_str()).collect::<Vec<_>>(), ["12.5 %", "2", "0"]);

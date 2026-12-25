@@ -176,6 +176,28 @@ impl ModelObject {
         }
     }
 
+    /// Whether it is a Station that code's process time for this MU, which has just entered, is
+    /// still for (ADR 0044): not one that took it as a part, or no longer holds it.
+    pub(crate) fn awaits_process_time(&self, mu_id: u32) -> bool {
+        match self {
+            ModelObject::Station(station) => station.awaits_process_time(mu_id),
+            ModelObject::MultiStation(station) => station.awaits_process_time(mu_id),
+            _ => false,
+        }
+    }
+
+    /// Works on the MU for the time code gave (ADR 0044), at a Station that awaits it.
+    pub(crate) fn give_process_time(&mut self, mu_id: u32, time: SimTime, context: &mut EventContext) {
+        match self {
+            ModelObject::Station(station) => station.give_process_time(mu_id, time, context),
+            ModelObject::MultiStation(station) => {
+                // It awaits the time, so it isn't refused.
+                let _ = station.set_work_time(mu_id, time, context);
+            }
+            _ => {}
+        }
+    }
+
     /// Whether it asks which MU it is offered before taking one: an object whose geometry counts.
     #[inline]
     pub fn reads_mu_kind(&self) -> bool {
@@ -380,12 +402,33 @@ impl MaterialFlow for ModelObject {
 #[cold]
 #[inline(never)]
 pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: MoveableUnit, crosswise: bool, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
-    let decided = if context.records_decisions() {
-        decide_time_recorded(others, to, giver, &mu, crosswise, context)
-    } else {
-        context.time_rules(to).and_then(|times| times.decide(&mu, context.mu_facts(), context.routing.next_destination(&mu), crosswise, &crate::rules::Peers { others, giver }, context.time))
-    };
+    let own = others.get(to).process_time();
+    let decided = decide_time(others, to, giver, own, &mu, crosswise, context);
     others.get_mut(to).enter_timed(mu, decided, context)
+}
+
+/// The time the lines of `to`, whose own process time is `own`, give the MU, if it has any.
+#[inline]
+fn decide_time(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, own: Option<SimTime>, mu: &MoveableUnit, crosswise: bool, context: &mut EventContext) -> Option<SimTime> {
+    if context.records_decisions() {
+        return decide_time_recorded(others, to, giver, own, mu, crosswise, context);
+    }
+    context.time_rules(to).and_then(|times| times.decide(mu, context.mu_facts(), context.routing.next_destination(mu), crosswise, &crate::rules::Peers { others, giver }, context.time))
+}
+
+/// Hands `to` an MU user code takes off its carrier, deciding its time as `enter_deciding_time`
+/// does. No object hands it over, so every one but `to` is among the others: the giver is one the
+/// lines can't name, `to` itself.
+#[cold]
+#[inline(never)]
+pub(crate) fn enter_unloaded(objects: &mut [ModelObject], to: u32, mu: MoveableUnit, context: &mut EventContext) -> Result<Option<EventTemplate>, MaterialflowError> {
+    let (before, to_object) = objects.split_at_mut(to as usize);
+    let (object, after) = to_object.split_at_mut(1);
+    let others = OtherObjects::new(before, after);
+    let giver = crate::rules::Peer { id: to, keeper: object[0].statistics_keeper(), kind: object[0].kind() };
+    let own = object[0].process_time();
+    let decided = decide_time(&others, to, giver, own, &mu, false, context);
+    object[0].enter_timed(mu, decided, context)
 }
 
 /// Decides the MU's time at `to` as `enter_deciding_time` does, and records the decision with what
@@ -393,7 +436,7 @@ pub(crate) fn enter_deciding_time(others: &mut OtherObjects<'_>, to: u32, giver:
 /// work plan step's own time, which wins over the lines.
 #[cold]
 #[inline(never)]
-fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, mu: &MoveableUnit, crosswise: bool, context: &mut EventContext) -> Option<SimTime> {
+fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>, own: Option<SimTime>, mu: &MoveableUnit, crosswise: bool, context: &mut EventContext) -> Option<SimTime> {
     use crate::decisions::{Answer, DecidedBy, Noting, RecordedDecision};
     let step = context.routing.next_destination(mu);
     let mut noting = Noting::default();
@@ -402,7 +445,7 @@ fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules:
     let answer = match (context.routing.arrive(&mut arriving, to), decided) {
         (Arrival::OnPlan(Some(time)), _) => Answer::PlanStep(time),
         (_, Some(time)) => Answer::Time(time),
-        (_, None) => Answer::OwnTime(others.get(to).process_time().unwrap_or(SimTime::ZERO)),
+        (_, None) => Answer::OwnTime(own.unwrap_or(SimTime::ZERO)),
     };
     let decision = RecordedDecision { object: to, mu: mu.id, kind: mu.kind(), step, by: DecidedBy::ProcessTime, line, read: noting.read, answer };
     context.record_decision(decision);

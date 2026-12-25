@@ -178,11 +178,31 @@ impl<'m> Checker<'m> {
                 self.problem(owner, "/parent", format!("the classes derive from each other in a circle: {}", circle.join(" → ")));
             }
         }
-        if self.broken.class_names.contains(&index) || self.broken.class_parents.contains(&index) {
+        let chain = if self.broken.class_names.contains(&index) || self.broken.class_parents.contains(&index) { None } else { model.chain(&class.name) };
+        self.own_values(owner, &class.attributes, chain.as_ref().map(|(chain, built_in)| (&chain[..], *built_in)));
+        if let Some((_, built_in)) = chain {
+            self.attributes(owner, &class.attributes, built_in);
+        }
+    }
+
+    /// The values an instance or class gives attributes of the user's own, those of a class whose
+    /// chain is broken only by names nothing declares. In a library, such a class may derive from
+    /// another library's, which declares them.
+    fn own_values(&mut self, owner: Owner, attributes: &Attributes, chain: Option<(&[&crate::Class], &str)>) {
+        if chain.is_none() && self.in_library && !self.model.libraries.is_empty() {
             return;
         }
-        if let Some((_, built_in)) = model.chain(&class.name) {
-            self.attributes(owner, &class.attributes, built_in);
+        let whose = match owner {
+            Owner::Class(index) => (false, index),
+            Owner::Instance(index) => (true, index),
+            Owner::Connection(_) => return,
+        };
+        let unread: Vec<(String, serde_json::Value)> = self.broken.own_values.iter().filter(|(instance, index, ..)| (*instance, *index) == whose).map(|(_, _, name, value)| (name.clone(), value.clone())).collect();
+        if attributes.own_values.is_empty() && unread.is_empty() {
+            return;
+        }
+        for (at, message) in self.model.given_problems(attributes, chain.map(|(chain, _)| chain), chain.map(|(_, built_in)| built_in), &unread) {
+            self.problem(owner, &format!("/attributes{at}"), message);
         }
     }
 
@@ -298,6 +318,11 @@ impl<'m> Checker<'m> {
         {
             let message = self.unknown_class(&instance.class);
             self.problem(owner, "/class", message);
+        }
+        let chain = if self.broken.classes.contains(&index) { None } else { model.chain(&instance.class) };
+        self.own_values(owner, &instance.attributes, chain.as_ref().map(|(chain, built_in)| (&chain[..], *built_in)));
+        if instance.attributes.own_attributes.is_some() && self.built_in(index) != Some(crate::BUILT_IN_MU_CLASS) {
+            self.problem(owner, "/attributes/own_attributes", "an instance declares no attributes of its own: its class does, in `own_attributes`, and the instance gives its own value by the attribute's name, such as \"tool_wear\": \"5%\"");
         }
         if self.built_in(index) == Some(crate::BUILT_IN_MU_CLASS) {
             self.problem(

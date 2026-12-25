@@ -2,7 +2,7 @@
 //! saved canonical, checked and run.
 
 use crabsim::SimTime;
-use crabsim_model::{load, Choose, MuValue, PartsCount, SourceMuValue, Type, UnloadChoose};
+use crabsim_model::{load, Choose, OwnValue, PartsCount, SourceMuValue, Type, UnloadChoose};
 use serde_json::{json, Value};
 
 /// A loop of 3 pallets: the Assembly station loads 2 parts onto each, the Disassembly station
@@ -59,7 +59,7 @@ fn a_carrier_loop_is_read_saved_canonical_and_read_back_the_same() {
         ("checked", Type::Bool),
         ("baked", Type::Time)
     ]);
-    assert_eq!(part[3].default, Some(MuValue::Time(SimTime::from_secs(90))));
+    assert_eq!(part[3].default, Some(OwnValue::Time(SimTime::from_secs(90))));
     let assembly = &model.instances[index(&model, "Assembly")].attributes;
     assert_eq!(assembly.main, Some(Choose::Class("Pallet".into())));
     assert_eq!(assembly.parts.as_ref().unwrap()[0].count, PartsCount::Fixed(2));
@@ -73,7 +73,7 @@ fn a_carrier_loop_is_read_saved_canonical_and_read_back_the_same() {
     assert_eq!(load(&saved).unwrap(), model);
     assert_eq!(load(&saved).unwrap().save(), saved);
     // Attributes get ids in alphabetical order, texts sorted after no text.
-    let table = model.mu_attribute_table();
+    let table = model.attribute_table();
     assert_eq!(table.names, ["baked", "checked", "colour", "order"]);
     assert_eq!(table.texts, ["", "blue", "red"]);
 }

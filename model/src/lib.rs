@@ -34,6 +34,8 @@ pub use expect::Expectation;
 pub mod hall;
 pub use hall::{Hall, Misfit};
 pub mod layout;
+mod layout_rule;
+pub use layout_rule::{LayoutFigure, LayoutJudgement, LayoutRule, LayoutUnit};
 pub use layout::{is_layout, load_layout, load_layout_what_can_be_read, Drawing, Layout, LayoutUse, LAYOUTS_FOLDER};
 pub use crabsim_code;
 pub mod needed;

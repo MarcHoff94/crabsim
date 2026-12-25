@@ -2362,7 +2362,7 @@
           "type": "string"
         },
         "scenarios": {
-          "description": "The scenarios it is to count in, by name, at least one: the model's or its request's own.",
+          "description": "The scenarios it is to count in, by name, at least one: the model's or its request's own. A layout rule counts in none.",
           "type": "array",
           "items": {
             "type": "string"
@@ -2644,11 +2644,11 @@
           "pattern": "^\\S+$"
         },
         "text": {
-          "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an object has no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press. entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. An object's own attribute is read `now`, as the run ends, such as `Weld 1.tool_wear now <= 80%` (ADR 0044). The figures are the results store's, which list_figures gives with their units and scopes, and the operation syntax gives each form with examples.",
+          "description": "The check as one line: `[every|mean] <instance, class or model>.<figure> <now|since start| last <time>|always> <comparison> <value>`, such as `every Press.working_share since start >= 60%`, `Buffer X.mus always <= 20` or `model.throughput_per_hour last 8h >= 400/h`. A reference figure, measured on the real line, is `=` with a tolerance after `±`: in the figure's unit, or a percentage of the value for a figure not in shares, such as `Drain.throughput_per_hour since start = 4100/d ± 3%`. A line about each MU entering an object has no scope word: `[every] <instance or class>.entering_mu.<class, step or lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press. entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. An object's own attribute is read `now`, as the run ends, such as `Weld 1.tool_wear now <= 80%` (ADR 0044). A layout rule is about the model itself, judged without a run (ADR 0046): `model.<floor_space_m2, floor_length_m, floor_width_m, cross_conveyors, curves, overlaps, collisions or out_of_place> <comparison> <value>` or `<MU class>.<length or width> <comparison> <value>`, such as `model.curves = 0` or `Pallet.length = 1.8 m`. The figures of a run are the results store's, which list_figures gives with their units and scopes, and the operation syntax gives each form with examples.",
           "type": "string"
         },
         "scenarios": {
-          "description": "The scenarios it counts in, by name, at least one, with a verdict for each.",
+          "description": "The scenarios it counts in, by name, at least one, with a verdict for each. A layout rule counts in none and leaves them out.",
           "type": "array",
           "items": {
             "type": "string"

@@ -101,7 +101,7 @@ The Layout panel's Hall section (`ui/src/hall_section.rs`, spec issue 416, L6) s
 
 ### The layout figures
 
-`Model::layout_figures` works out what describes a model's layout without a run: `floor_space_m2`, `floor_length_m` (along x) and `floor_width_m` (along y) of the rectangle around all objects along the model's axes; `cross_conveyors`; `curves`, the segments of conveyors' paths that bend; `overlaps`, the pairs of objects taking the same floor, also where one passes under the other; and `out_of_place`, the objects that don't fit in the hall, or none when no hall is known. Objects without a position count for no figure about places.
+`Model::layout_figures` works out what describes a model's layout without a run: `floor_space_m2`, `floor_length_m` (along x) and `floor_width_m` (along y) of the rectangle around all objects along the model's axes; `cross_conveyors`; `curves`, the segments of conveyors' paths that bend; `overlaps`, the pairs of objects taking the same floor, also where one passes under the other; `collisions`, those of them that would run into each other; and `out_of_place`, the objects that don't fit in the hall, or none when no hall is known. Objects without a position count for no figure about places. Layout rules are expectations on these figures and on the size of MUs, judged without a run: "Layout rules" in [model-file.md](model-file.md).
 
 ## A model's `layout`
 

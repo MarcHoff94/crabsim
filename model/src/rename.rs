@@ -106,6 +106,12 @@ impl Model {
             instance.attributes.rename_class(from, to);
         }
         let rename_line = |text: &mut String| {
+            if let Some(rule) = crate::LayoutRule::parse(text) {
+                if let Some(renamed) = rule.ok().and_then(|rule| rule.renamed(from, to)) {
+                    *text = renamed.text();
+                }
+                return;
+            }
             let Ok(check) = crate::expect::Check::parse(text) else { return };
             if let Some(renamed) = renamed_check(&check, from, to, true, mu_class) {
                 *text = renamed.text();
@@ -365,6 +371,9 @@ pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &s
     let mut in_line = |owner: &mut Value, pointer: String| {
         let Some(text) = owner.get_mut("text") else { return };
         renaming.line(text, || format!("{pointer}/text"), |text, from, to| {
+            if let Some(rule) = crate::LayoutRule::parse(text) {
+                return rule.map(|_| None).map_err(drop);
+            }
             let mut check = crate::expect::Check::parse(text).map_err(drop)?;
             Ok(rename_target(&mut check, &its, from, to).then(|| check.text()))
         });
@@ -691,6 +700,9 @@ impl FileRenaming<'_> {
         let class = self.class;
         let (instances, objects) = (std::mem::take(&mut self.instances), std::mem::take(&mut self.objects));
         self.line(text, || format!("{pointer}/text"), |text, from, to| {
+            if let Some(rule) = crate::LayoutRule::parse(text) {
+                return Ok(rule.map_err(drop)?.renamed(from, to).filter(|_| class).map(|rule| rule.text()));
+            }
             let check = crate::expect::Check::parse(text).map_err(drop)?;
             let renamed = renamed_check(&check, from, to, class, class && !instances.contains(from));
             let mut check = renamed.clone().unwrap_or(check);

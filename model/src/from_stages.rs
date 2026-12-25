@@ -48,7 +48,7 @@ impl Model {
     /// into "With breakdowns", which a model gets even with no line in them. Lines checked with
     /// other settings than their stage's first count in a scenario of their own, named by what
     /// differs, such as "With breakdowns, 5 days". An answered request's drafts are its record
-    /// and stay as they were.
+    /// and stay as they were, and a layout rule counts in no scenario.
     pub(crate) fn turn_stages_into_scenarios(&mut self, stages: &Stages) {
         let random = self.can_break_down();
         // Code may draw random numbers, so its runs differ with nothing breaking down.
@@ -57,7 +57,7 @@ impl Model {
             // The settings its lines are checked with, in the order first met, and whether a file
             // gave the number of runs.
             let mut groups: Vec<(Settings, bool)> = Vec::new();
-            for line in self.judged_lines().map(|line| line.in_stage.unwrap_or_default()).filter(|line| line.validation == validation) {
+            for line in self.judged_lines().filter(|line| !line.is_layout_rule()).map(|line| line.in_stage.unwrap_or_default()).filter(|line| line.validation == validation) {
                 let given = line.run.observations.or(stages.of(validation).observations).is_some();
                 let settings = stages.settings(&line);
                 match groups.iter_mut().find(|(known, _)| *known == settings) {
@@ -83,7 +83,7 @@ impl Model {
                 };
                 self.scenarios.push(Scenario { name: name.clone(), run, ..kind() });
             }
-            for line in self.judged_lines_mut().filter(|line| line.scenarios.is_empty()) {
+            for line in self.judged_lines_mut().filter(|line| line.scenarios.is_empty() && !line.is_layout_rule()) {
                 let in_stage = line.in_stage.unwrap_or_default();
                 if in_stage.validation != validation {
                     continue;

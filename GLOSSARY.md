@@ -678,7 +678,10 @@ _Avoid_: Estimate, limit (a Limit is an expectation)
 What crabsim says of an expectation: **met**, **not met**, **undecided**, when an experiment's 95% interval straddles its limit and more observations would tell, or **error**, when it couldn't be judged. In a single run or a live session, met so far.
 
 **Layout rule**:
-An expectation about the model itself rather than a run, such as "no curves" or at most so much floor space. It counts in no scenario and is judged after each change. Once agreed, an agent can't change a fixed size or add a curve against it (ADR 0046).
+An expectation about the model itself rather than a run, such as "no curves" (`model.curves = 0`) or at most so much floor space. It counts in no scenario and is judged after each change. Once agreed, an agent can't change a fixed size or add a curve against it (ADR 0046).
+
+**Overlap** and **collision**:
+Two objects overlap when they take the same floor seen from above, also when one passes under the other. They collide when neither does, so they would run into each other. Two connected objects may meet at their ends, which is neither.
 
 **Scenario**:
 The conditions a model is checked under, defined by the user or proposed by an agent in a request: a name, a length, a warm-up, a number of runs and the changed values that differ from the model's, such as "Without breakdowns" or "A bad month". Each expectation names the scenarios it counts in and gets a verdict in each. A scenario is met when every expectation in it is. It replaces the stages verification, goal and validation (ADR 0043).

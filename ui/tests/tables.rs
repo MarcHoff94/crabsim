@@ -370,6 +370,22 @@ fn a_column_of_another_type_says_how_many_cells_it_would_empty() {
 }
 
 #[test]
+fn a_list_is_given_another_type_in_the_same_form() {
+    let (_folder, mut workspace) = open("list-type");
+    let list = opened(&workspace, "Pauses");
+    let mut form = ColumnsForm::of(&list.columns);
+    form.rows[0].kind = "String".into();
+    let (kind, rows) = {
+        let names = Names::new(workspace.latest());
+        let kind = form.columns(&names).unwrap().columns[0].kind.clone();
+        let rows = tables::values_as(&list.rows, &Type::Time, &kind, &names).0;
+        (kind, rows)
+    };
+    make(&mut workspace, TableChange::ValueType { table: "Pauses".into(), kind, rows: Some(rows) }).unwrap();
+    assert_eq!(grid(&workspace, "Pauses"), ["00:00:30", "00:00:45"]);
+}
+
+#[test]
 fn a_form_of_columns_names_what_is_missing() {
     let (_folder, workspace) = open("form");
     let names = Names::new(workspace.latest());
@@ -525,6 +541,18 @@ fn a_lookup_goes_down_into_the_table_in_a_cell() {
     let kept = crabsim_ui::table_lookup::LookupForm::read("Weld 2.times[Time, mu.class]", lookup.offers().clone());
     assert_eq!((kept.text().unwrap().as_str(), kept.unfinished()), ("Weld 2.times[Time, mu.class]", false));
     assert_eq!(kept.tables_offered()[0].value, "Weld 2.times");
+}
+
+/// A cell a process time needs can't be emptied by hand, and the refusal names the Station rather
+/// than a place in the file.
+#[test]
+fn a_cell_a_station_needs_stays() {
+    let (_folder, mut workspace) = open("needed");
+    workspace.set_attribute("Weld 1", "process_time", json!({ "table": "Cycle times[this, mu.class]", "default": "30s" }), false).unwrap();
+    workspace.check();
+    workspace.apply_pending();
+    let why = workspace.change_table(&TableChange::Rows { table: "Cycle times".into(), edits: vec![Edit::set(at(0, 1), None)], by_entry: None }, false).unwrap_err().to_string();
+    assert_eq!(why, "it would give the model a problem.\nWeld 1: for an MU of class `Frame`: the cell `Cycle times[this, mu.class]` is empty");
 }
 
 // ---------- During a run ----------

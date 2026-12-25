@@ -545,6 +545,7 @@ fn main() {
                 request_details,
                 apply_shades,
                 canvas_input.run_if(not(egui_wants_any_pointer_input)),
+                leave_the_press.run_if(egui_wants_any_pointer_input),
                 place_camera,
                 hall_scene::draw_hall,
                 judge_the_hall,
@@ -2554,6 +2555,16 @@ fn canvas_input(
     pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
 }
 
+/// Ends what a press began on the canvas that was a window's or a panel's after all, as one is that
+/// comes in the frame the pointer arrives in. It would last until the pointer is back on the canvas,
+/// and nothing saved is taken in meanwhile (`pick_up_changes`).
+fn leave_the_press(mut ui: ResMut<Ui>) {
+    if ui.boxing.is_some() || ui.connecting.is_some() || ui.moving.as_ref().is_some_and(|moving| !moving.dragged) {
+        (ui.press, ui.boxing, ui.connecting) = (None, None, None);
+        ui.moving.take_if(|moving| !moving.dragged);
+    }
+}
+
 /// Pans the canvas by dragging with the right or middle button, and zooms it with the wheel.
 fn pan_and_zoom(ui: &mut Ui, canvas: egui::Rect, motion: &AccumulatedMouseMotion, scroll: &AccumulatedMouseScroll, buttons: &ButtonInput<MouseButton>, window: &Window) {
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
@@ -4177,6 +4188,9 @@ fn confirm_replacing(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
         modal.set_max_width(420.0);
         modal.heading(format!("Open {path}?"));
         modal.label("The run in progress ends, with everything it has done.");
+        if table_window::may_have_changed(ui) && ui.workspace.playing().is_none() {
+            modal.label("Tables that keep what code changes are saved to the model first.");
+        }
         modal.add_space(8.0);
         if let Some(chosen) = answers(modal, &["Open", "Cancel"]) {
             answer = Some(chosen == 0);

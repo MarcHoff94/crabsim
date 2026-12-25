@@ -236,11 +236,37 @@ fn draft_files(catalogue: &Catalogue, path: &str, model: &Model) -> Vec<PathBuf>
     model.libraries.iter().flat_map(files).collect()
 }
 
+/// The most problems a refusal names one by one.
+const PROBLEMS_NAMED: usize = 4;
+
+/// The problems a change would have made, by what they are about: where in the file each is, and the
+/// operation that says how to write it right, are an agent's.
+fn would_be_problems(problems: &[crabsim_catalogue::ModelProblem]) -> String {
+    let mut said = match problems.len() {
+        1 => "it would give the model a problem.".to_string(),
+        count => format!("it would give the model {count} problems."),
+    };
+    for problem in problems.iter().take(PROBLEMS_NAMED) {
+        let about = match (&problem.count, &problem.name) {
+            (Some(count), _) if *count > problem.names.len() => format!("{} and {} more: ", problem.names.join(", "), count - problem.names.len()),
+            (Some(_), _) => format!("{}: ", problem.names.join(", ")),
+            (None, Some(name)) => format!("{name}: "),
+            (None, None) => String::new(),
+        };
+        said += &format!("\n{about}{}", problem.message.replace(" → ", " to "));
+    }
+    if problems.len() > PROBLEMS_NAMED {
+        said += &format!("\nand {} more", problems.len() - PROBLEMS_NAMED);
+    }
+    said
+}
+
 /// A refusal of the catalogue's in the window's words.
 fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
     match error.kind {
         ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
         ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
+        ErrorKind::InvalidModel if !error.problems.is_empty() => Refusal::Invalid(would_be_problems(&error.problems)),
         // The window's font has no arrow, so a connection's name reads "In to Mill" there.
         _ => Refusal::Invalid(error.to_string().replace(" → ", " to ")),
     }

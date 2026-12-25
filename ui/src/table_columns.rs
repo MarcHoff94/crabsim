@@ -80,7 +80,8 @@ impl ColumnsForm {
         let model = names.model();
         let mut columns: Vec<TableColumn> = Vec::with_capacity(self.rows.len());
         for (place, row) in self.rows.iter().enumerate() {
-            if row.heading.trim().is_empty() {
+            // A list's values stand under no heading.
+            if row.heading.trim().is_empty() && row.was != Some(Heading::Name(String::new())) {
                 return Err(format!("Column {} has no heading: a column is found by it", place + 1));
             }
             let heading = heading_of(&row.heading, row.was.as_ref(), names);

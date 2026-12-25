@@ -926,7 +926,7 @@ pub fn made_of(cells: &[Vec<String>], names: &Names) -> Result<MadeOf, String> {
     reading.done()?;
     let types: Vec<String> = columns.columns.iter().take(4).map(|column| format!("{} is {}", column.heading.text(), crabsim_model::types::with_article(&column.kind))).collect();
     let more = if columns.columns.len() > 4 { ", \u{2026}" } else { "" };
-    let mut said = format!("Made {} column{} and {}: {}{more}. Change them under Columns", width, if width == 1 { "" } else { "s" }, count_words(rows.len(), false), types.join(", "));
+    let mut said = format!("Made {} column{} and {}: {}{more}. Change columns sets others", width, if width == 1 { "" } else { "s" }, count_words(rows.len(), false), types.join(", "));
     if columns.row_index.is_some() {
         said += ". The first column has an entry twice, so rows are found by their number only";
     }

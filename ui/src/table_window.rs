@@ -130,6 +130,11 @@ pub struct TableViews {
     windows: Vec<Floating>,
     counted: u64,
     raise: Option<u64>,
+    /// The grid that had the keyboard last.
+    keyboard: Option<egui::Id>,
+    /// What code made of tables that keep it and have their rows in a CSV file, which waits for the
+    /// user to say whether the model takes them: each table with its rows and that file.
+    pub in_files: Vec<(String, Rows, String)>,
 }
 
 impl TableViews {
@@ -161,6 +166,12 @@ impl TableViews {
     /// Lets the grid of `table` take the keyboard when it is next drawn, as when its window opens.
     pub fn give_keyboard(&mut self, table: &str) {
         self.views.entry(table.to_string()).or_default().wants_keyboard = true;
+    }
+
+    /// Whether a grid has the keyboard, so that Delete empties its cells rather than removing what is
+    /// selected on the canvas.
+    pub fn has_keyboard(&self, ctx: &egui::Context) -> bool {
+        self.keyboard.is_some() && ctx.memory(|memory| memory.focused()) == self.keyboard
     }
 
     fn say(&mut self, table: &str, words: String, refused: bool) {
@@ -203,7 +214,12 @@ impl TableView {
             return;
         }
         self.read_at = Some(now);
-        self.in_run = source.run.and_then(|run| run.find(name));
+        let in_run = source.run.and_then(|run| run.find(name));
+        // What was said of the run's rows is over with the run.
+        if self.in_run.is_some() && in_run.is_none() {
+            self.said = None;
+        }
+        self.in_run = in_run;
         self.take(Opened::read(source.model(self.in_run.is_some()), name));
     }
 
@@ -256,7 +272,7 @@ pub fn section(ui: &mut egui::Ui, views: &mut TableViews, source: &Source, name:
             let names = Names::new(source.model(view.in_run.is_some()));
             let what = Drawn { name, opened: &opened, shown: &shown, names: &names, locked: locked.or(in_file), source, in_run: view.in_run };
             if opened.columns.columns.is_empty() {
-                no_columns(ui, &mut view, &what, &mut asked);
+                no_columns(ui, views, &mut view, &what, &mut asked);
             } else {
                 toolbar(ui, &mut view, &what, &mut asked);
                 grid(ui, views, &mut view, &what, room, &mut asked);
@@ -519,7 +535,7 @@ fn pasted(event: &egui::Event, held: egui::Modifiers) -> Option<&str> {
 }
 
 /// A table without columns: what to do, taking a paste.
-fn no_columns(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, asked: &mut Vec<Ask>) {
+fn no_columns(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &Drawn, asked: &mut Vec<Ask>) {
     let words = "Copy cells in Excel, headings included, and paste them here with Ctrl+V. Or add columns with Change columns.";
     let shown = egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width().min(460.0));
@@ -535,6 +551,7 @@ fn no_columns(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, asked: &mut
     if !zone.has_focus() {
         return;
     }
+    views.keyboard = Some(id);
     ui.painter().rect_stroke(shown.response.rect, 4.0, egui::Stroke::new(1.5, c32(pal().accent)), egui::StrokeKind::Inside);
     let pasted_now = ui.input(|input| input.events.iter().find_map(|event| pasted(event, input.modifiers).map(str::to_string)));
     if let Some(text) = pasted_now {
@@ -722,6 +739,9 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
         };
         pointer(ui, view, what, &response, &under, &cell_rect, asked);
         let has_keyboard = response.has_focus();
+        if has_keyboard {
+            views.keyboard = Some(id);
+        }
         if has_keyboard && view.typing.is_none() {
             keys(ui, view, what, id, lines, ((body.height() / ROW) as usize).max(1), asked);
         }
@@ -1362,6 +1382,7 @@ fn edit_in_run(ui: &mut Ui, session: &Session, table: String, edit: Edit, (id, s
     let run = Run { model: workspace.model(), texts: workspace.attribute_table(), state };
     let Some(contents) = run.table(id).map(|table| table.rows.clone()) else { return };
     let edits = run.edits(&contents, &edit);
+    let keeps = tables.views.get(&table).and_then(|its| its.opened.as_ref()?.as_ref().ok()).is_some_and(|opened| !opened.reset_to_default);
     if let Some(its) = tables.views.get_mut(&table)
         && let Some(Ok(opened)) = &its.opened
     {
@@ -1383,10 +1404,88 @@ fn edit_in_run(ui: &mut Ui, session: &Session, table: String, edit: Edit, (id, s
     let work = move |workspace: &mut Workspace| workspace.change_table(&change, false).map_err(|refusal| (refusal, change));
     save_change(ui, &format!("Changing {table}"), false, work, move |ui, done| match done {
         Ok(0) => ui.history = None,
+        Ok(_) if keeps => ui.tables.say(&table, "Reset saves this to the model, with what code changed: the table keeps its changes".to_string(), false),
         Ok(missing) => ui.tables.say(&table, format!("Changed for this run only: the model has no such {}, which code made", if missing == 1 { "row" } else { "rows" }), false),
         Err((Refusal::Invalid(why), _)) => ui.tables.say(&table, format!("Changed for this run only, since the model refused it: {why}"), true),
         Err((refusal, change)) => built(ui, Building::Table(change), Err(refusal)),
     });
+}
+
+/// Whether a run goes on whose code may have changed tables, so that Reset, or leaving the model,
+/// has to ask it for what they keep.
+pub fn may_have_changed(ui: &Ui) -> bool {
+    ui.view.run_in_progress() && ui.workspace.model().has_code() && ui.workspace.model().has_tables()
+}
+
+/// Resets the run and saves what its code made of the tables that keep it, or with Keep changes of
+/// every table, on a new session of the model. A scenario's run writes nothing back. Says whether
+/// there was something to keep.
+///
+/// Waits for the run's last state on the drawing thread: what the tables hold is known only once the
+/// run has stood still, and nothing may start in between.
+pub fn reset_and_keep(ui: &mut Ui, session: &Session, wall: Duration) -> bool {
+    let playing = ui.workspace.playing().is_some();
+    let kept = if playing { Vec::new() } else { kept_by_the_run(ui, session, wall) };
+    let state_of_files = |table: &str| Opened::read(ui.workspace.latest(), table).ok().and_then(|opened| opened.file);
+    let (in_files, own): (Vec<_>, Vec<_>) = kept.into_iter().map(|(table, rows)| (state_of_files(&table), table, rows)).partition(|(file, ..)| file.is_some());
+    let keeps = !in_files.is_empty() || !own.is_empty();
+    ui.workspace.apply_pending();
+    crate::replace_session(ui, session, false, wall);
+    ui.tables.in_files = in_files.into_iter().filter_map(|(file, table, rows)| Some((table, rows, file?))).collect();
+    if !own.is_empty() {
+        crate::build(ui, Building::Table(TableChange::Keep { tables: own.into_iter().map(|(_, table, rows)| (table, rows)).collect() }));
+    }
+    keeps
+}
+
+fn kept_by_the_run(ui: &mut Ui, session: &Session, wall: Duration) -> Vec<(String, Rows)> {
+    let session = session.0.lock().expect("the session lock is never poisoned");
+    let asked = session.set_reset_keeps_changes(ui.keep_changes).and_then(|()| session.reset()).and_then(|()| session.request_state());
+    if let Err(error) = asked {
+        ui.view.observe(&crabsim::SessionOutput::Error(error), wall);
+        return Vec::new();
+    }
+    // Outputs are read until the session has nothing left to say.
+    let mut last = None;
+    loop {
+        let synced = session.sync();
+        for output in session.outputs().try_iter() {
+            if let crabsim::SessionOutput::State(state) = &output
+                && !state.initialised
+            {
+                last = Some(state.clone());
+            }
+            ui.view.observe(&output, wall);
+        }
+        if !matches!(synced, Err(crabsim::SessionError::Backlogged)) {
+            break;
+        }
+    }
+    let Some(state) = last else { return Vec::new() };
+    let run = Run { model: ui.workspace.model(), texts: ui.workspace.attribute_table(), state: &state };
+    run.to_save(ui.workspace.latest())
+}
+
+/// Asks whether the model takes the rows that code made of tables whose rows lie in a CSV file,
+/// which crabsim doesn't write.
+pub fn confirm_files(ctx: &egui::Context, ui: &mut Ui) {
+    let Some((table, _, file)) = ui.tables.in_files.first() else { return };
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("table rows in a file")).show(ctx, |modal| {
+        modal.set_max_width(460.0);
+        modal.heading(format!("Keep what code wrote to {table}?"));
+        modal.label(format!("The table keeps its changes, but its rows lie in {file}, which crabsim reads and never writes. The model can take the rows, as they are now, in place of the file's."));
+        modal.add_space(8.0);
+        answer = crate::answers(modal, &["Take the rows into the model", "Leave the file's rows"]).map(|chosen| chosen == 0);
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    let Some(takes) = answer else { return };
+    let (table, rows, _) = ui.tables.in_files.remove(0);
+    if takes {
+        crate::build(ui, Building::Table(TableChange::Keep { tables: vec![(table, rows)] }));
+    }
 }
 
 /// The value of an attribute of the user's own that is a table: how many rows it has, a click on

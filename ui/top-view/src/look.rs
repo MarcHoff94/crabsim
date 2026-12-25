@@ -18,6 +18,10 @@ pub const STRAIGHT_WAY: Colour = [1.0, 1.0, 1.0, 0.18];
 pub const PLACEHOLDER: Colour = [0.85, 0.87, 0.95, 0.8];
 /// An object's name under it.
 pub const NAME: [u8; 3] = [211, 211, 211];
+/// What is written along a conveyor: its rises, helices and heights.
+pub const PATH_LABEL: [u8; 3] = [200, 200, 140];
+/// Where a cross conveyor's exit leads, written beside it.
+pub const EXIT_LABEL: [u8; 3] = [150, 200, 230];
 
 /// The hall's outline: its walls.
 pub const WALLS: Colour = [0.80, 0.83, 0.90, 0.9];

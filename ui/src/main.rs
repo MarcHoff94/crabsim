@@ -11861,6 +11861,11 @@ fn row_break(ui: &mut egui::Ui, breaks: &mut RowBreaks, attribute: &str) {
     }
 }
 
+/// The colour of something written on the canvas, which `crabsim-top-view` names.
+fn written([r, g, b]: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(r, g, b)
+}
+
 /// Each object's name under it, and counts of MUs where they aren't drawn, `text_size` pixels
 /// tall, clipped to the canvas.
 fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: egui::Rect, text_size: f32, shown: Labels) {
@@ -11873,20 +11878,20 @@ fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: eg
         let at = camera.to_screen(floor, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32 + text_size / 4.0);
         let font = egui::FontId::proportional(text_size);
-        painter.text(at, egui::Align2::CENTER_TOP, &object.name, font, egui::Color32::LIGHT_GRAY);
+        painter.text(at, egui::Align2::CENTER_TOP, &object.name, font, written(crabsim_top_view::look::NAME));
     }
     // Along each conveyor, its rises, helices and heights, smaller than names, when annotations
     // are shown.
     for (floor, text) in view.top().path_labels().into_iter().filter(|_| annotations) {
         let at = camera.to_screen(floor, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
-        painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), egui::Color32::from_rgb(200, 200, 140));
+        painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), written(crabsim_top_view::look::PATH_LABEL));
     }
     // Beside each cross conveyor's exit side, the destinations MUs turn there for.
     for (floor, text) in view.top().exit_labels().into_iter().filter(|_| annotations) {
         let at = camera.to_screen(floor, size);
         let at = egui::pos2(canvas.min.x + at.x as f32, canvas.min.y + at.y as f32);
-        painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), egui::Color32::from_rgb(150, 200, 230));
+        painter.text(at, egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(text_size * 0.85), written(crabsim_top_view::look::EXIT_LABEL));
     }
     // In the outline of an object whose class can't be worked out, that class's name, cut to fit.
     for (id, why) in view.placeholders() {

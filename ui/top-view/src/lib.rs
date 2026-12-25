@@ -7,7 +7,7 @@
 pub mod look;
 mod place;
 
-pub use place::{lay_out, shapes_of};
+pub use place::{exit_lists_of, lay_out, shapes_of, PlacedHall};
 
 use crabsim::{ModelDescription, ObjectKind, Side};
 use crabsim_model::{Model, SketchedConnection};
@@ -217,14 +217,15 @@ impl TopView {
     }
 
     /// The view of a model file as far as it can be read, whatever its problems: every instance,
-    /// conveyors along their paths and every connection whose two ends exist. What has no place
-    /// is laid out ([`lay_out`]).
+    /// conveyors along their paths, cross conveyors with where their sides lead, and every
+    /// connection whose two ends exist. What has no place is laid out ([`lay_out`]).
     pub fn of(model: &Model) -> TopView {
         let mut sketch = model.sketch();
         lay_out(&mut sketch.description);
         let mut view = TopView::new(&sketch.description);
         view.set_connections(&sketch.connections);
         view.set_shapes(shapes_of(model));
+        view.set_exit_lists(exit_lists_of(model));
         view
     }
 
@@ -467,8 +468,6 @@ impl ObjectView {
         Some((world(first), world(last)))
     }
 
-    /// Where `count` MUs sit in the footprint: spread over a grid, in the order held, starting
-    /// at the top left. One sits in the middle.
     /// How long and wide each place is when it holds `count` MUs, as `mu_spots` lays them out.
     pub fn mu_cell(&self, count: usize) -> (f64, f64) {
         let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
@@ -476,6 +475,8 @@ impl ObjectView {
         (self.length / columns as f64, self.width / rows as f64)
     }
 
+    /// Where `count` MUs sit in the footprint: spread over a grid, in the order held, starting
+    /// at the top left. One sits in the middle.
     pub fn mu_spots(&self, count: usize) -> Vec<Point> {
         let columns = (count as f64).sqrt().ceil().max(1.0) as usize;
         let rows = count.div_ceil(columns).max(1);

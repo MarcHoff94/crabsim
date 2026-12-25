@@ -539,7 +539,7 @@ Built on 2026-12-25 on L4's hall, for ADR 0046. What each operation does is in `
 - **Drawn with** `tiny-skia`, `ttf-parser` and `png`, all in the lock file through the window already, rather than by the window's own renderer, which needs a graphics card, or an SVG, which an agent can't look at.
 - **An image in an MCP answer** goes without structured content and its tool without an output schema: Claude Code leaves images out beside structured content (reported in its issues in 2026).
 - **Folding:** more than ten objects out of place with the same part of the hall become the five worst and one warning with the count. The window gets each one.
-- **Budget:** BUDGETWORDS
+- **Budget:** the list stays within 87,050 bytes, at 86.9 KB. The hall and `draw_model` cost about 2,600, paid for by `syntax`'s kinds (a description each made a third of it) and by words said twice in `start_run`, `export_model` and the operations reading results.
 - **Tried:** the first battery trial's model in its 72 by 48 m hall warns of S05B, S08C and the conveyor CV_S07A_S08A. The picture was compared by eye with the window's canvas on the example models.
 - **Tests:** `catalogue/tests/draw.rs`, `catalogue/tests/layouts.rs`, `ui/top-view/tests/top_view.rs`, `mcp/tests/stdio.rs`, `cli/tests/cli.rs`.
 

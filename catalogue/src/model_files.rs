@@ -749,14 +749,14 @@ pub(crate) fn pinned_commit() -> &'static str {
 pub const FORMAT_TOPICS: [(&str, &str, &str); 10] = [
     ("objects", "Objects and flow", "how MUs move along connections; Source, Station, Buffer and Drain; failures; random numbers; distribution round robin and weighted; positions, dimensions and state notes"),
     ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where a value comes from; every attribute by class with its default; renaming"),
-    ("mu_classes", "MU classes and work plans", "MU classes, footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
+    ("mu_classes", "MU classes and work plans", "footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
     ("carriers", "Carriers, joining and MU attributes", "an MU class's capacity as a carrier; Assembly and Disassembly stations, their main MU, parts and unload entries; carrier loops and a Source's limit; MU attributes, their types and values"),
-    ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride and are handed over; a cross conveyor's sides, exits, switch and release times"),
+    ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride; a cross conveyor's sides, exits, switch and release times"),
     ("layouts", "Layouts and the hall", "where models stand: walls, pillars and areas kept clear; what doesn't fit; looking with draw_model"),
     ("rules", "Rules", "distribution by when/then lines, their conditions, figures and actions; a Station's process time by MU"),
-    ("expectations", "Expectations, requests and scenarios", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; scenarios, their changed values"),
-    ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
-    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, what code can do, and writing and building a module with crabsim-guest"),
+    ("expectations", "Expectations, requests and scenarios", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; scenarios"),
+    ("statistics", "Statistics", "what a run measures, states, the bottleneck, the operations reading results"),
+    ("code", "User code", "hooks on entry, exit and around Init and Reset, a distribution by code, what code can do, writing and building a module with crabsim-guest"),
 ];
 
 /// The whole document, with its list of topics and its example filled in. Its line ends are

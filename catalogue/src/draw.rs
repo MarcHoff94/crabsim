@@ -6,18 +6,18 @@
 //! The image comes in the output's `image`, in Base64. A front-end takes it out ([`take_image`])
 //! and hands it on its own way: `crabsim-mcp` as an image in the answer, the CLI as a file.
 //!
-//! Cost: a run draws nothing. An image of a model of thousands of objects takes tens of
-//! milliseconds, and the DXF files of its layout are read only when asked for.
+//! Cost: a run draws nothing. In a debug build an image of 56 objects takes 0.2 s and one of 5,000
+//! takes 1 s, and the DXF files of its layout are read only when asked for.
 
 use crate::error::OperationError;
 use crate::layouts::PlanPoint;
-use crate::paint::{name_colour, Painter, TEXT};
+use crate::paint::{name_colour, of_bytes, Painter, TEXT};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use base64::Engine;
 use crabsim::ObjectKind;
 use crabsim_model::layout::{drawing_path, LengthUnit, Point as LayoutPoint};
 use crabsim_model::{Drawing, Hall, LayoutUse, Model};
-use crabsim_top_view::{distance, look, PlaceRole, Point, Rect, TopView};
+use crabsim_top_view::{distance, look, PlaceRole, PlacedHall, Point, Rect, TopView};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -160,27 +160,10 @@ impl Scene {
         Scene { view: TopView::of(model), names, dashed, misfits, hall: layout.hall, drawings: layout.drawings, stands, notes }
     }
 
-    /// A place in the layout, in the model.
-    fn placed(&self, point: LayoutPoint) -> Point {
-        let at = self.stands.in_model(point);
-        Point { x: at.x, y: at.y }
-    }
-
-    /// The hall's pillars, each as its four corners.
-    fn pillars(&self) -> Vec<[Point; 4]> {
-        let corners = |size: LayoutPoint, at: LayoutPoint| {
-            let (x, y) = (size.x / 2.0, size.y / 2.0);
-            [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| self.placed(LayoutPoint { x: at.x + x, y: at.y + y }))
-        };
-        self.hall.pillars.iter().flat_map(|pillars| pillars.middles().map(|at| corners(pillars.size, at)).collect::<Vec<_>>()).collect()
-    }
-
     fn draw(mut self, catalogue: &Catalogue, input: DrawModelInput) -> Result<DrawModelOutput, OperationError> {
         let around = self.named(&input)?;
         let read = if input.drawings { self.read_drawings(catalogue) } else { Vec::new() };
-        let pillars = self.pillars();
-        let outline: Vec<Point> = self.hall.outline.iter().map(|&corner| self.placed(corner)).collect();
-        let areas: Vec<(String, Vec<Point>)> = self.hall.keep_clear.iter().map(|area| (area.name.clone(), area.area.iter().map(|&corner| self.placed(corner)).collect())).collect();
+        let PlacedHall { outline, pillars, keep_clear: areas } = PlacedHall::of(&self.hall, &self.stands);
 
         let mut extent = Extent::default();
         if around.is_empty() {
@@ -329,10 +312,10 @@ impl Scene {
         // What the canvas writes smaller, and close by the conveyors' names too, where there is
         // room left.
         for (at, text) in self.view.path_labels() {
-            painter.write(text, &[(at, 0.0)], TEXT * 0.85, [0.78, 0.78, 0.55, 1.0]);
+            painter.write(text, &[(at, 0.0)], TEXT * 0.85, of_bytes(look::PATH_LABEL));
         }
         for (at, text) in self.view.exit_labels() {
-            painter.write(&text, &[(at, 0.0)], TEXT * 0.85, [0.59, 0.78, 0.90, 1.0]);
+            painter.write(&text, &[(at, 0.0)], TEXT * 0.85, of_bytes(look::EXIT_LABEL));
         }
         let conveyors = shown.iter().filter(|_| !around.is_empty()).map(|&id| &self.view.objects[id as usize]).filter(|object| object.shape.is_some() && !done.contains(&object.id));
         for object in conveyors {

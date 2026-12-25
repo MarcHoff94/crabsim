@@ -2,7 +2,7 @@
 
 A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, connections, what the model must achieve, its scenarios and the user's requests, never an experiment's settings. Change it through crabsim's operations: the change operations, such as `add_instances` or `connect`, `run_commands` with command lines, or `write_model` with a whole text. A model is saved with the problems a change leaves, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value, and `list_figures` the figures.
 
-This is the overview of ten topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
+The ten topics, each a file beside this one in `.crabsim/format/`, or by name from `model_file_format`; read only what you need:
 
 {topics}
 

@@ -242,7 +242,7 @@ impl Painter {
         encoder.set_color(png::ColorType::Rgb);
         encoder.set_depth(png::BitDepth::Eight);
         // Nothing shows through the ground, so its fourth number says nothing.
-        let colours: Vec<u8> = self.pixels.data().chunks_exact(4).flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
+        let colours: Vec<u8> = self.pixels.data().as_chunks::<4>().0.iter().flat_map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect();
         encoder.write_header().and_then(|mut writer| writer.write_image_data(&colours)).expect("an image in memory is written");
         file
     }
@@ -250,7 +250,12 @@ impl Painter {
 
 /// The colour names are written in.
 pub(crate) fn name_colour() -> Colour {
-    let [r, g, b] = NAME.map(|part| part as f32 / 255.0);
+    of_bytes(NAME)
+}
+
+/// A colour given as bytes, solid.
+pub(crate) fn of_bytes(colour: [u8; 3]) -> Colour {
+    let [r, g, b] = colour.map(|part| part as f32 / 255.0);
     [r, g, b, 1.0]
 }
 

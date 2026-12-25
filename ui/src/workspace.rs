@@ -26,7 +26,7 @@ use crate::playing::{known_as, Playing, Run};
 use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
-pub use crabsim_top_view::{lay_out, shapes_of};
+pub use crabsim_top_view::{exit_lists_of, lay_out, shapes_of};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
 use crate::agents::ChatAgent;
@@ -1364,16 +1364,10 @@ impl Workspace {
         (0..self.model.instances.len()).map(|index| (index as u32, self.model.end_fits(index))).filter(|(_, fits)| !fits.is_empty()).collect()
     }
 
-    /// Each cross conveyor's exits as the view labels them (spec issue 148): by id, each side's
-    /// destinations as the open model names them, inherited ones included.
+    /// Each cross conveyor's exits as the view labels them (spec issue 148): `exit_lists_of` the open
+    /// model.
     pub fn exit_lists(&self) -> Vec<(u32, Vec<(Side, Vec<String>)>)> {
-        (0..self.model.instances.len())
-            .filter_map(|index| {
-                let resolved = self.model.resolve(index).filter(|resolved| resolved.built_in == "CrossConveyor")?;
-                let exits = resolved.attributes.exits.unwrap_or_default();
-                Some((index as u32, exits.into_iter().collect()))
-            })
-            .collect()
+        exit_lists_of(&self.model)
     }
 
     /// Moves the instance to `to`, saving the model file, with every position rounded to the

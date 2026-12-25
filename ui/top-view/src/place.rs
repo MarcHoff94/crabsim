@@ -1,7 +1,10 @@
-//! Where a view puts what a model leaves unplaced, and conveyors' paths as it draws them.
+//! Where a view puts what a model leaves unplaced, and what of a model file it draws: conveyors'
+//! paths, cross conveyors' exits, and the hall of its layout.
 
 use crate::{Point, Shape, ShapePoint};
-use crabsim::{Dimensions, ModelDescription, ObjectKind, Position};
+use crabsim::{Dimensions, ModelDescription, ObjectKind, Position, Side};
+use crabsim_model::layout::Point as LayoutPoint;
+use crabsim_model::{Hall, LayoutUse};
 use std::collections::VecDeque;
 
 /// Space left between objects the window places itself, in metres.
@@ -18,6 +21,46 @@ pub fn shapes_of(model: &crabsim_model::Model) -> Vec<(u32, Shape)> {
             Some((index as u32, Shape { width: drawing.width, points: drawing.points.iter().map(point).collect(), labels }))
         })
         .collect()
+}
+
+/// Each cross conveyor's exits as the view labels them (spec issue 148): by id, each side's
+/// destinations as the model names them, inherited ones included.
+pub fn exit_lists_of(model: &crabsim_model::Model) -> Vec<(u32, Vec<(Side, Vec<String>)>)> {
+    (0..model.instances.len())
+        .filter_map(|index| {
+            let resolved = model.resolve(index).filter(|resolved| resolved.built_in == "CrossConveyor")?;
+            let exits = resolved.attributes.exits.unwrap_or_default();
+            Some((index as u32, exits.into_iter().collect()))
+        })
+        .collect()
+}
+
+/// A layout's hall as a model stands in it (ADR 0046), in the model's coordinates. A closing
+/// corner isn't repeated.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PlacedHall {
+    pub outline: Vec<Point>,
+    pub pillars: Vec<[Point; 4]>,
+    /// Each area kept clear, by name.
+    pub keep_clear: Vec<(String, Vec<Point>)>,
+}
+
+impl PlacedHall {
+    pub fn of(hall: &Hall, stands: &LayoutUse) -> PlacedHall {
+        let placed = |point: LayoutPoint| {
+            let at = stands.in_model(point);
+            Point { x: at.x, y: at.y }
+        };
+        let pillars = hall.pillars.iter().flat_map(|pillars| {
+            let (x, y) = (pillars.size.x / 2.0, pillars.size.y / 2.0);
+            pillars.middles().map(move |at| [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| placed(LayoutPoint { x: at.x + x, y: at.y + y })))
+        });
+        PlacedHall {
+            outline: hall.outline.iter().map(|&corner| placed(corner)).collect(),
+            pillars: pillars.collect(),
+            keep_clear: hall.keep_clear.iter().map(|area| (area.name.clone(), area.area.iter().map(|&corner| placed(corner)).collect())).collect(),
+        }
+    }
 }
 
 /// How far an object reaches from its centre along x and y, with its rotation.

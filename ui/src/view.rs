@@ -260,7 +260,6 @@ pub fn wall_time_roughly(wall: Duration) -> String {
 /// How far past an object's outgoing side its connect handle sits, in metres.
 pub const HANDLE_GAP: f64 = 0.3;
 
-
 /// How long an object an agent changed stays lit, fading.
 pub const LIT_FOR: Duration = Duration::from_millis(2500);
 

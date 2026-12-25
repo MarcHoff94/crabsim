@@ -126,7 +126,7 @@ A layout is a file like a model's to every operation that takes a path: `claim_m
 
 A layout models stand in isn't deleted: the refusal names them. No operation renames one (copy it, have its models use the copy, delete it), changes the order of its drawings or deletes a DXF. Connecting a model to another layout doesn't outdate its scenarios' checks, since no run reads a layout. Changing a layout changes it for every model that stands in it, and agents may do so while no agreed layout rule uses it (ADR 0046).
 
-**What they cost:** nothing in a run. `get_layouts` reads every model file in the folder to say who stands in what, about 100 ms for ten models of 1.7 MB (`what_layouts_cost_beside_large_models_and_drawings`, a debug build in the container, 2026-12-24), so a front-end that draws calls it away from its drawing thread, as it does `set_layout` with `from`, which copies the DXF. `draw_model` takes 0.2 s for a model of 56 objects in a debug build, most of it writing the PNG.
+**What they cost:** nothing in a run. `get_layouts` reads every model file in the folder to say who stands in what, about 100 ms for ten models of 1.7 MB (`what_layouts_cost_beside_large_models_and_drawings`, a debug build in the container, 2026-12-24), so a front-end that draws calls it away from its drawing thread, as it does `set_layout` with `from`, which copies the DXF. `draw_model` takes 0.2 s for a model of 56 objects and 1 s for one of 5,000, in a debug build.
 
 ## The JSON Schema
 

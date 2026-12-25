@@ -59,6 +59,10 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             Some(path) => format!("Read {path}"),
             None => "Read the layouts".to_string(),
         }),
+        "read_drawing" => same(match ["walls", "pillars", "keep_clear"].iter().any(|part| input[part].as_array().is_some_and(|layers| !layers.is_empty())) {
+            true => format!("Looked for the hall in the drawing of {path}"),
+            false => format!("Read the drawing of {path}"),
+        }),
         "draw_model" => same(match input["around"].as_array().filter(|around| !around.is_empty()) {
             Some(around) => format!("Looked at {path} around {}", around.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
             None => format!("Looked at {path} from above"),

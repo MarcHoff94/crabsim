@@ -178,7 +178,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 80, "{listed}");
+    assert_eq!(tools.len(), 81, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
@@ -187,7 +187,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     for given_by_a_profile in ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"] {
         assert!(!tools.iter().any(|tool| tool["name"] == given_by_a_profile), "{given_by_a_profile} only where a profile names it");
     }
-    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop", "draw_model"] {
+    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop", "draw_model", "read_drawing"] {
         assert_eq!(tool(read_only)["annotations"]["readOnlyHint"], true, "{read_only}");
     }
     for destructive in ["write_model", "remove_instances", "set_instance_values", "write_code", "edit_code", "undo_code", "delete_model", "export_model", "forget_run"] {
@@ -350,7 +350,7 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 83, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 84, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
     let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
@@ -441,8 +441,9 @@ fn the_tool_lists_size() {
 /// about 1,200, layouts' three tools (spec issue 416, L2), about 3,600, and what own attributes
 /// and functions (spec issue 403, T7) added to descriptions, under 100, with no operation of
 /// their own. The hall in `set_layout` and `draw_model` (spec issue 416, L5) went 2,600 over and
-/// were paid for the same way, a third of it by `syntax`, whose kinds had a description each. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 87_050;
+/// were paid for the same way, a third of it by `syntax`, whose kinds had a description each. `read_drawing` (spec issue 416, L10) raised it by 800, what it
+/// measures, there being no words left that are said twice. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 87_850;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

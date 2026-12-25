@@ -10,6 +10,7 @@
 mod colours;
 mod curves;
 mod hatch;
+mod parts;
 mod picture;
 mod read;
 mod shapes;
@@ -17,6 +18,7 @@ mod tags;
 mod text;
 
 pub use colours::Rgb;
+pub use parts::{Contents, LayerName, Part, What};
 pub use picture::{Bounds, Corner, Layer, Picture};
 
 use std::io::BufRead;
@@ -34,7 +36,13 @@ pub struct Reading<'a> {
 
 /// Reads the DXF in `from`, or says why it can't be shown.
 pub fn read(from: impl BufRead, reading: Reading) -> Result<Picture, String> {
-    read::read(from, reading)
+    Ok(read::read(from, reading, false)?.picture)
+}
+
+/// Reads the DXF in `from` as [`read`] does, and keeps what its layers hold beside the picture.
+/// That takes two to three times the memory, so it is for who looks for something in the drawing.
+pub fn read_contents(from: impl BufRead, reading: Reading) -> Result<Contents, String> {
+    read::read(from, reading, true)
 }
 
 /// The units crabsim knows by their number in a DXF's `$INSUNITS`, with their names as a layout

@@ -564,6 +564,15 @@ Built on 2026-12-25 on L5's operations, for ADR 0046. What it finds and how is i
 - **Not tried:** a real DXF. The tests' files are made with ezdxf (`ui/dxf/tests/files/make.py`): the hall of L3, and a plant whose walls, pillars and areas are drawn in every way thought common.
 - **Tests:** `catalogue/tests/drawings.rs`, `ui/dxf/tests/files.rs`.
 
+### Finding the hall in the window (spec issue 416, PR L11)
+
+Built on 2026-12-25 on L10's `read_drawing`, which stayed as it was. What a user does with it is in `docs/design/layout-file.md`, "In the window".
+- **A preview is the hall:** while the user looks, the canvas and the marks on objects out of place draw what the hall would be (`Layouts::hall_on_canvas`), and nothing is saved before it is used.
+- **One question at a time:** each tick asks again from the whole DXF, away from the drawing thread, and only an answer to the ticks as they are now can be used.
+- **The drawing under it can change:** another unit, place or file is read again, layers gone from the file lose their ticks, and finding ends with the drawing or the layout.
+- **Tried:** in the real window under Xvfb, the battery line in the hall of L3 and L10's plant, and the trial network with 100,000 lines and 10,000 pillars (`docs/design/performance-trade-offs.md`). Not tried: a real DXF, Windows and a real graphics card.
+- **Tests:** `ui/tests/finding.rs`, the window's widths and ticks in `finding_window.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

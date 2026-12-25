@@ -17,6 +17,7 @@ pub mod entry_rows;
 pub mod expecting;
 pub mod fetch;
 pub mod figures;
+pub mod finding;
 pub mod flaws;
 pub mod groups;
 pub mod hall;

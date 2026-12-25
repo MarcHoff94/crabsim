@@ -4,6 +4,7 @@
 //! away from the drawing thread (`read`, `drawing_files`). Plain Rust with no egui or Bevy types.
 
 use crate::drawing_files::{Contents, DrawingFiles, Ready, Standing};
+use crate::finding::{self, Finding, Question, Shows};
 use crate::hall::{self, Held, Item, NewPillars};
 use crate::view::{Point, Rect};
 use crabsim_catalogue::Catalogue;
@@ -48,12 +49,15 @@ pub enum Next {
     List,
     /// The layout of this name, as its file has it.
     One(String),
+    /// What a drawing's layers hold, or the hall in those ticked.
+    Drawing(Question),
 }
 
 /// What was read.
 pub enum Answered {
     List(Result<Listed, String>),
     One(String, Result<Layout, String>),
+    Drawing(Question, finding::Read),
 }
 
 /// Reads what `next` asks for.
@@ -74,6 +78,7 @@ pub fn read(catalogue: &Catalogue, next: &Next) -> Answered {
             });
             Answered::One(name.clone(), read)
         }
+        Next::Drawing(question) => Answered::Drawing(question.clone(), finding::read(catalogue, question)),
     }
 }
 
@@ -284,6 +289,10 @@ pub struct Layouts {
     pub new_outline: [f64; 2],
     /// The name of the chosen area as it is being typed.
     pub area_typed: Option<String>,
+    /// The hall being found in a drawing of the selected layout.
+    finding: Option<Finding>,
+    /// What the layers to find it in are narrowed to.
+    pub find_hall_layer: String,
     /// What the lists of layers are narrowed to.
     pub find_layer: String,
     /// The scale as it is being typed, by file.
@@ -425,6 +434,9 @@ impl Layouts {
                 return Some(Next::One(name));
             }
         }
+        if let Some(question) = self.next_of_finding() {
+            return Some(Next::Drawing(question));
+        }
         if listing && !self.list_asked && self.list_read.is_none_or(|read| read.elapsed() >= READ_AGAIN) {
             self.list_asked = true;
             return Some(Next::List);
@@ -452,10 +464,17 @@ impl Layouts {
                     Err(why) => (Err(why), Layout::default()),
                 };
                 self.loaded.insert(known, Loaded { read, shown: layout.clone(), asked: layout, stamp, unsaved: 0, edits });
+                self.foresee();
                 self.revision += 1;
                 self.read_anew = true;
                 if self.chosen.is_some_and(|item| !self.hall().is_some_and(|(hall, _)| hall::has(hall, item))) {
                     self.choose(None);
+                }
+            }
+            Answered::Drawing(question, read) => {
+                if self.finding.as_mut().is_some_and(|finding| finding.came(question, read)) {
+                    self.foresee();
+                    self.revision += 1;
                 }
             }
         }
@@ -503,12 +522,18 @@ impl Layouts {
             let Some(loaded) = self.loaded(&name) else { continue };
             let shows = self.selected().is_some_and(|selected| same(selected, &name));
             let use_ = self.use_of(&name);
+            let pointed = self.finding.as_ref().filter(|_| shows).and_then(|finding| Some((finding.file.as_str(), finding.pointed.as_deref()?)));
             for drawing in &loaded.shown.drawings {
                 let file = drawing_path(root, &drawing.file);
                 let Some(ready) = self.files.ready(&file) else { continue };
                 let Some(place) = placement(drawing, &ready.contents, use_) else { continue };
                 let off: HashSet<String> = drawing.layers_off.iter().map(|layer| layer.to_lowercase()).collect();
-                let layers = ready.contents.layers.iter().map(|layer| !off.contains(&layer.name.to_lowercase())).collect();
+                let on = |layer: &str| match pointed {
+                    // The layer pointed at while the hall is looked for shows alone, also one that is off.
+                    Some((file, pointed)) => same(file, &drawing.file) && same(pointed, layer),
+                    None => !off.contains(&layer.to_lowercase()),
+                };
+                let layers = ready.contents.layers.iter().map(|layer| on(&layer.name)).collect();
                 drawn.push(OnCanvas { layout: name.clone(), file, ready: ready.clone(), place, strength: drawing.strength as f32, layers, shows });
             }
         }
@@ -623,6 +648,13 @@ impl Layouts {
         Some((&loaded.shown.hall, self.use_of(name)))
     }
 
+    /// The hall as the canvas draws it: the selected layout's, or as it would be with what was
+    /// found in a drawing.
+    pub fn hall_on_canvas(&self) -> Option<(&Hall, Option<&LayoutUse>)> {
+        let (hall, stands) = self.hall()?;
+        Some((self.finding.as_ref().and_then(|finding| finding.foreseen.as_ref()).unwrap_or(hall), stands))
+    }
+
     /// The hall the open model stands in, and where, also while another layout shows alone.
     pub fn models_hall(&self) -> Option<(&Hall, &LayoutUse)> {
         let use_ = self.model_use()?;
@@ -655,6 +687,7 @@ impl Layouts {
         self.choose(None);
         self.held = None;
         self.new_outline = [0.0; 2];
+        self.stop_finding();
     }
 
     /// Takes the chosen entry out of the hall.
@@ -676,8 +709,10 @@ impl Layouts {
 
     /// Whether a press on the canvas takes hold of the hall's pillars and areas: while they are
     /// being placed, and always in a layout shown alone, where there is nothing else to press.
+    /// Not while it is looked for in a drawing, when the canvas shows it as it would be.
     pub fn hall_is_held(&self) -> bool {
         match self.moving {
+            _ if self.finding.is_some() => false,
             Some(Moving::Hall) => true,
             Some(_) => false,
             None => self.alone.is_some(),
@@ -711,6 +746,127 @@ impl Layouts {
     /// Lets go of it. What saves its new place, if it has one.
     pub fn let_go(&mut self) -> Option<LayoutChange> {
         self.held.take()?;
+        self.save()
+    }
+
+    // ---------- Finding the hall in a drawing ----------
+
+    /// The hall being found in a drawing.
+    pub fn finding(&self) -> Option<&Finding> {
+        self.finding.as_ref()
+    }
+
+    /// The drawings of the selected layout a hall can be found in: those read, with a unit.
+    pub fn drawings_to_find_in(&self) -> Vec<&str> {
+        let Some(Ok(layout)) = self.shown() else { return Vec::new() };
+        let can = |drawing: &&Drawing| matches!(self.standing(&drawing.file), Some(Standing::Ready(ready)) if ready.contents.bounds.is_some() && drawing.unit.or(ready.contents.unit).is_some());
+        layout.drawings.iter().filter(can).map(|drawing| drawing.file.as_str()).collect()
+    }
+
+    /// Begins to find the hall in a drawing of the selected layout, shown whole.
+    pub fn begin_finding(&mut self, file: &str) {
+        if self.finding.as_ref().is_some_and(|finding| same(&finding.file, file)) {
+            return;
+        }
+        self.leave_the_hall();
+        self.moving = None;
+        self.finding = Some(Finding::new(file));
+        self.show_whole(Whole::Drawing(file.to_string()));
+        self.revision += 1;
+    }
+
+    /// Leaves the hall as it is.
+    pub fn stop_finding(&mut self) {
+        if self.finding.take().is_some() {
+            self.find_hall_layer.clear();
+            self.revision += 1;
+        }
+    }
+
+    /// The layers of the drawing the hall is found in, or why there are none, such as its file
+    /// being gone. None while it is read.
+    pub fn layers_to_find_in(&self) -> Option<Result<&Arc<Ready>, String>> {
+        let file = &self.finding.as_ref()?.file;
+        let drawing = self.shown()?.ok()?.drawings.iter().find(|drawing| same(&drawing.file, file))?;
+        match self.standing(file)? {
+            Standing::Reading(_) => None,
+            Standing::Failed(why) => Some(Err(format!("{file} can't be shown: {why}."))),
+            Standing::Ready(ready) if drawing.unit.or(ready.contents.unit).is_none() => Some(Err(format!("{file} names no unit. Choose one under \u{201c}Unit, scale and place\u{201d} first."))),
+            Standing::Ready(ready) => Some(Ok(ready)),
+        }
+    }
+
+    /// What is to be asked of the drawing next: once it is saved as it shows, since it is read as
+    /// its layout's file has it.
+    fn next_of_finding(&mut self) -> Option<Question> {
+        let file = self.finding.as_ref()?.file.clone();
+        let name = self.selected()?.to_string();
+        let loaded = self.loaded(&name)?;
+        let there = loaded.shown.drawings.iter().position(|drawing| same(&drawing.file, &file));
+        let Some(place) = there else {
+            // Taken out of the layout, here or by an agent.
+            self.stop_finding();
+            return None;
+        };
+        let drawing = loaded.shown.drawings[place].clone();
+        let saved = loaded.unsaved == 0 && loaded.asked.drawings.get(place) == Some(&drawing);
+        let ready = self.layers_to_find_in().and_then(Result::ok).filter(|_| saved).cloned();
+        let finding = self.finding.as_mut()?;
+        let Some(ready) = ready else {
+            finding.waits_for_the_drawing();
+            return None;
+        };
+        let had = finding.found().is_some();
+        let next = finding.next(&path_of(&name), &drawing, ready.number, ready.contents.layers.iter().map(|layer| layer.name.clone()));
+        // A newer version of the file may have none of the layers ticked.
+        if had && finding.found().is_none() {
+            self.foresee();
+            self.revision += 1;
+        }
+        next
+    }
+
+    /// Takes a layer of the drawing for the walls, the pillars or areas, or not.
+    pub fn tick_layer(&mut self, layer: &str, shows: Shows, on: bool) {
+        if let Some(finding) = &mut self.finding {
+            finding.tick(layer, shows, on);
+            self.foresee();
+            self.revision += 1;
+        }
+    }
+
+    /// Whether the hall's own pillars and areas stay beside those found.
+    pub fn keep_beside_found(&mut self, keep: bool) {
+        if let Some(finding) = &mut self.finding {
+            finding.set_keep(keep);
+            self.foresee();
+            self.revision += 1;
+        }
+    }
+
+    /// Has the canvas show this layer of the drawing alone, or all of it again.
+    pub fn point_at_layer(&mut self, layer: Option<&str>) {
+        if let Some(finding) = &mut self.finding
+            && finding.pointed.as_deref() != layer
+        {
+            finding.pointed = layer.map(str::to_string);
+            self.revision += 1;
+        }
+    }
+
+    fn foresee(&mut self) {
+        let Some(mut finding) = self.finding.take() else { return };
+        if let Some((hall, _)) = self.hall() {
+            finding.foresee(hall);
+        }
+        self.finding = Some(finding);
+    }
+
+    /// Takes what was found into the hall, as the canvas shows it.
+    pub fn use_found(&mut self) -> Option<LayoutChange> {
+        let hall = self.finding.as_mut().filter(|finding| finding.can_be_used())?.foreseen.take()?;
+        self.stop_finding();
+        self.edit_hall(|there| *there = hall);
         self.save()
     }
 

@@ -27,6 +27,11 @@ pub enum Ask {
     PutModel,
     Move(Option<Moving>),
     ShowWhole(Whole),
+    /// Opens the window finding the hall in this drawing.
+    Find(String),
+    StopFinding,
+    /// Takes what was found into the hall.
+    UseFound,
 }
 
 /// How tall a drawing's list of layers gets before it scrolls, and from how many layers on it has
@@ -75,7 +80,11 @@ pub fn follow(ui: &mut Ui) {
             (whole.min.x, whole.min.y) = (whole.min.x.min(model.min.x), whole.min.y.min(model.min.y));
             (whole.max.x, whole.max.y) = (whole.max.x.max(model.max.x), whole.max.y.max(model.max.y));
         }
-        ui.camera = Some(ViewCamera::fitting(whole, Point { x: canvas.width() as f64, y: canvas.height() as f64 }));
+        // Beside the window that finds the hall in it, while that is open.
+        let taken = if ui.layouts.finding().is_some() { f64::from(crate::finding_window::takes(canvas)) } else { 0.0 };
+        let mut camera = ViewCamera::fitting(whole, Point { x: f64::from(canvas.width()) - taken, y: f64::from(canvas.height()) });
+        camera.centre.x += taken / 2.0 / camera.pixels_per_metre;
+        ui.camera = Some(camera);
         ui.camera_moved = true;
     }
 }
@@ -103,6 +112,16 @@ pub fn does(ctx: &egui::Context, ui: &mut Ui, asked: Ask) {
         }
         Ask::Move(moving) => ui.layouts.move_on_canvas(moving),
         Ask::ShowWhole(whole) => ui.layouts.show_whole(whole),
+        Ask::Find(file) => {
+            ui.layouts.begin_finding(&file);
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, crate::finding_window::window_id()));
+        }
+        Ask::StopFinding => ui.layouts.stop_finding(),
+        Ask::UseFound => {
+            if let Some(change) = ui.layouts.use_found() {
+                build(ui, Building::Layout(change));
+            }
+        }
     }
 }
 
@@ -436,6 +455,9 @@ fn drawing_section(section: &mut egui::Ui, layouts: &mut Layouts, file: &str) ->
                 asked = Some(Ask::ShowWhole(Whole::Drawing(file.to_string())));
             }
             asked = move_button(row, layouts, Moving::Drawing(file.to_string()), "Drag the drawing to where it belongs in the layout.").or(asked.take());
+            if row.button("Find the hall in it\u{2026}").on_hover_text("Reads the walls, the pillars and the areas kept clear from the layers you name.").clicked() {
+                asked = Some(Ask::Find(file.to_string()));
+            }
         }
         asked = remove_button(row, layouts, file).or(asked.take());
     });

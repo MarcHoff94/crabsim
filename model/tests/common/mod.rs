@@ -129,6 +129,15 @@ pub fn valid_files() -> Vec<Value> {
         // Where versions of a library meet, the choices (ADR 0040, PR M4).
         "libraries": { "conveyors": { "version": 4, "kept": [3] }, "robots": { "version": 2, "uses": { "conveyors": 4 } }, "paint": 1 }
     });
+    // Layout rules (ADR 0046), which count in no scenario: agreed, and one a request proposes.
+    let layout_rules = json!({
+        "format_version": 5,
+        "classes": [{ "name": "Pallet", "parent": "MU", "attributes": { "length": 1.8 } }],
+        "instances": [{ "name": "In", "class": "Source", "attributes": { "interval": "10", "mu_class": "Pallet" } }, { "name": "Out", "class": "Drain" }],
+        "connections": [{ "from": "In", "to": "Out", "exit": 1, "entrance": 1 }],
+        "requests": [{ "id": "r1", "words": "keep it small", "agent": "claude-code", "drafts": [{ "id": "small", "text": "model.floor_space_m2 <= 2000", "replaces": "straight" }] }],
+        "expectations": [{ "id": "straight", "text": "model.curves = 0" }, { "id": "pallets", "text": "Pallet.length = 1800 mm", "assumptions": "Euro pallets lengthwise", "source": "the specification" }]
+    });
     // Carriers, joining and MU attributes (ADR 0036), and an Indexing table (ADR 0034).
     let joining = json!({
         "format_version": 3,
@@ -180,5 +189,5 @@ pub fn valid_files() -> Vec<Value> {
         "expectations": [{ "id": "worn", "text": "every Press.tool_wear now <= 80%", "scenarios": ["Normal"] }, { "id": "spare", "text": "Press 1.spare now = Press 2", "scenarios": ["Normal"] }],
         "scenarios": [{ "name": "Normal" }]
     });
-    vec![demo, everything, cross, code, older, folders, joining, typed]
+    vec![demo, everything, cross, code, older, folders, joining, typed, layout_rules]
 }

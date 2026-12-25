@@ -8,6 +8,7 @@ use bevy_egui::egui;
 use crabsim::figures::{ScopeKind, Unit};
 use crabsim_model::{Model, Type};
 use crabsim_ui::expecting::{self, Fields, Said, Unready};
+use crabsim_ui::layout_rules::{self, RuleFields, Rules, SaidRule};
 use crabsim_ui::pick::Entries;
 use crabsim_ui::status::LineChecks;
 use std::sync::Arc;
@@ -74,6 +75,16 @@ pub fn heads(row: &mut egui::Ui, columns: Columns, after: &str) {
 /// The first three columns of a line. Gives the object whose name was clicked.
 pub fn said_cells(row: &mut egui::Ui, text: &str, columns: Columns, names: &[String]) -> Option<String> {
     let mut clicked = None;
+    if let Some(rule) = SaidRule::of(text) {
+        cell(row, columns.subject, |inside| {
+            let about = if rule.subject == expecting::MODEL { "The model itself: all its objects".to_string() } else { format!("The MU class {}, those derived from it included", rule.subject) };
+            inside.label(crabsim_model::own_name(&rule.subject)).on_hover_text(about)
+        });
+        cell(row, columns.figure, |inside| inside.label(rule.figure.name()).on_hover_text(sentence(layout_rules::says(rule.figure))));
+        columns.wrap(row);
+        cell(row, columns.expected, |inside| inside.label(egui::RichText::new(&rule.expected).strong()).on_hover_text(text));
+        return None;
+    }
     match Said::of(text) {
         Said::Columns { subject, named, figure, own, expected } => {
             cell(row, columns.subject, |inside| {
@@ -104,6 +115,11 @@ pub fn said_cells(row: &mut egui::Ui, text: &str, columns: Columns, names: &[Str
         }
     }
     clicked
+}
+
+/// A list's few words as a sentence for a hover.
+fn sentence(words: &str) -> String {
+    format!("{}.", crabsim_ui::status::capitalised(words))
 }
 
 /// What a line about no single object is about, for a hover.
@@ -154,41 +170,87 @@ pub fn writing(ui: &mut egui::Ui, salt: &str, line: &mut Writing, model: &Model,
             row.add_space(6.0);
             as_text = row.small_button("Edit as text").on_hover_text("Write the line itself, as the model file has it").clicked();
         });
-        let written = fields.line();
-        *line.text = written.clone().unwrap_or_default();
-        said = written.err();
+        let text = fields.line();
+        *line.text = text.clone().unwrap_or_default();
+        said = text.err();
         if as_text {
             *line.fields = None;
             want_focus(ui.ctx(), &as_text_key);
         }
     } else {
-        if wanted {
-            want_focus(ui.ctx(), &as_text_key);
-        }
-        let field = ui.add(egui::TextEdit::singleline(line.text).id_salt((salt, "text")).font(egui::TextStyle::Monospace).hint_text("such as Press.working_share since start >= 60%").desired_width(f32::INFINITY));
-        focus_if_wanted(ui, &field, &as_text_key);
-        entered = enter(ui, &field);
         // An empty line has fields too, all of them empty.
-        let fields = if line.text.trim().is_empty() { Ok(Fields::default()) } else { Fields::of(line.text) };
-        let why_not = fields.as_ref().err().cloned().unwrap_or_default();
-        let back = ui.add_enabled(fields.is_ok(), egui::Button::new("Edit in fields").small()).on_hover_text("Choose it from lists instead").on_disabled_hover_ui(|hover| drop(prose_in(hover, &why_not, hover.visuals().text_color())));
-        if back.clicked()
-            && let Ok(fields) = fields
-        {
+        let back = |text: &str| if text.trim().is_empty() { Ok(Fields::default()) } else { Fields::of(text) };
+        let typed = as_text(ui, salt, line.text, "such as Press.working_share since start >= 60%", back, wanted);
+        entered = typed.0;
+        if let Some(fields) = typed.1 {
             want_next(ui.ctx(), salt, &fields);
             *line.fields = Some(fields);
         }
     }
+    let check = |text: &str| checks.check(text, model, hash);
+    written(ui, line.text, said, entered, check)
+}
+
+/// A layout rule being written, as `writing` does a line about a run: its fields with what it reads
+/// now, or its text.
+pub fn writing_rule(ui: &mut egui::Ui, salt: &str, text: &mut String, fields: &mut Option<RuleFields>, rules: &Rules, model: &Model, wanted: bool) -> Written {
+    let mut entered = false;
+    let mut said = None;
+    if let Some(chosen) = fields {
+        let mut to_text = false;
+        ui.horizontal_wrapped(|row| {
+            entered = rule_fields_row(row, salt, chosen, rules, model, wanted);
+            row.add_space(6.0);
+            to_text = row.small_button("Edit as text").on_hover_text("Write the rule itself, as the model file has it").clicked();
+        });
+        let line = chosen.line();
+        *text = line.clone().unwrap_or_default();
+        said = line.err();
+        if to_text {
+            *fields = None;
+            want_focus(ui.ctx(), &format!("{salt} text"));
+        }
+    } else {
+        let back = |text: &str| if text.trim().is_empty() { Ok(RuleFields::default()) } else { RuleFields::of(text).ok_or_else(|| "Fields can't show a rule that can't be read".to_string()) };
+        let typed = as_text(ui, salt, text, "such as model.curves = 0", back, wanted);
+        entered = typed.0;
+        if let Some(chosen) = typed.1 {
+            want_next_of_rule(ui.ctx(), salt, &chosen);
+            *fields = Some(chosen);
+        }
+    }
+    written(ui, text, said, entered, |text| layout_rules::check_rule(text, model))
+}
+
+/// A line written as text, with the button that goes back to its fields where `back` gives them.
+/// Gives whether Enter was pressed, and the fields once the button was.
+fn as_text<F>(ui: &mut egui::Ui, salt: &str, text: &mut String, hint: &str, back: impl Fn(&str) -> Result<F, String>, wanted: bool) -> (bool, Option<F>) {
+    let key = format!("{salt} text");
+    if wanted {
+        want_focus(ui.ctx(), &key);
+    }
+    let field = ui.add(egui::TextEdit::singleline(text).id_salt((salt, "text")).font(egui::TextStyle::Monospace).hint_text(hint).desired_width(f32::INFINITY));
+    focus_if_wanted(ui, &field, &key);
+    let entered = enter(ui, &field);
+    let fields = back(text);
+    let why_not = fields.as_ref().err().cloned().unwrap_or_default();
+    let button = ui.add_enabled(fields.is_ok(), egui::Button::new("Edit in fields").small()).on_hover_text("Choose it from lists instead").on_disabled_hover_ui(|hover| drop(prose_in(hover, &why_not, hover.visuals().text_color())));
+    (entered, fields.ok().filter(|_| button.clicked()))
+}
+
+/// Whether a line can be saved: `said` is what its fields lack, and `check` reads what they or
+/// the user wrote. What is wrong stands under it.
+fn written(ui: &mut egui::Ui, text: &str, said: Option<Unready>, entered: bool, check: impl FnOnce(&str) -> Result<(), String>) -> Written {
     let red = c32(pal().problem);
-    let missing = matches!(said, Some(Unready::Missing(_))) || (said.is_none() && line.text.trim().is_empty());
+    let missing = matches!(said, Some(Unready::Missing(_))) || (said.is_none() && text.trim().is_empty());
     let ready = match said {
         Some(Unready::Missing(what)) => Err(what.to_string()),
         Some(Unready::Wrong(why)) => {
             prose_in(ui, &why, red);
             Err(why)
         }
-        None if line.text.trim().is_empty() => Err("Write what the model must do first".to_string()),
-        None => checks.check(line.text, model, hash).inspect_err(|why| drop(prose_in(ui, why, red))),
+        None if text.trim().is_empty() => Err("Write what the model must do first".to_string()),
+        None => check(text).inspect_err(|why| drop(prose_in(ui, why, red))),
     };
     Written { said: ready.is_err() && !missing, ready, entered }
 }
@@ -209,6 +271,60 @@ fn key(salt: &str, field: &str) -> String {
 pub fn want_next(ctx: &egui::Context, salt: &str, fields: &Fields) {
     let next = if fields.subject.is_empty() { "subject" } else if fields.figure.is_none() { "figure" } else { "value" };
     want_focus(ctx, &key(salt, next));
+}
+
+/// As `want_next`, for a layout rule, whose subject is chosen from the start.
+fn want_next_of_rule(ctx: &egui::Context, salt: &str, fields: &RuleFields) {
+    want_focus(ctx, &key(salt, if fields.figure.is_none() { "figure" } else { "value" }));
+}
+
+/// A layout rule's fields in a row, with what its figure is in the model now beside them.
+fn rule_fields_row(row: &mut egui::Ui, salt: &str, fields: &mut RuleFields, rules: &Rules, model: &Model, wanted: bool) -> bool {
+    let (first, second, value) = (key(salt, "subject"), key(salt, "figure"), key(salt, "value"));
+    if wanted {
+        want_next_of_rule(row.ctx(), salt, fields);
+    }
+    let shown = crabsim_model::own_name(&fields.subject).to_string();
+    let field = PickField { value: &fields.subject, shown: &shown, hint: "Model or MU class", hover: "What it is about: the model as a whole, or how large the MUs of a class are. Type to narrow the list", width: 200.0, height: HEIGHT, focus: Some(&first) };
+    let picked = pick_in_a_row(row, (salt, "subject"), &field, || Arc::new(layout_rules::subjects(model)));
+    if let Some(subject) = picked.value {
+        fields.choose_subject(subject);
+    }
+    if picked.done {
+        want_next_of_rule(row.ctx(), salt, fields);
+    }
+    let name = fields.figure.map(|figure| figure.name()).unwrap_or_default();
+    let meaning = fields.figure.map_or_else(|| "What is counted or measured. Type to narrow the list".to_string(), |figure| sentence(layout_rules::says(figure)));
+    let field = PickField { value: name, shown: name, hint: "Figure", hover: &meaning, width: 220.0, height: HEIGHT, focus: Some(&second) };
+    // Given its size, so that it goes to the next line where there is no room for it.
+    let picked = row.allocate_ui(egui::vec2(field.width, field.height), |inside| pick_in_a_row(inside, (salt, "figure"), &field, || Arc::new(layout_rules::offered(&fields.subject)))).inner;
+    if let Some(name) = picked.value {
+        fields.choose(&name);
+    }
+    if picked.done {
+        want_next_of_rule(row.ctx(), salt, fields);
+    }
+    // A menu doesn't wrap by itself.
+    if row.available_size_before_wrap().x < 130.0 {
+        row.end_row();
+    }
+    egui::ComboBox::from_id_salt((salt, "comparison")).width(96.0).selected_text(expecting::in_words(fields.comparison)).show_ui(row, |menu| {
+        for &comparison in fields.comparisons() {
+            if menu.selectable_label(fields.comparison == comparison, expecting::in_words(comparison)).clicked() {
+                fields.comparison = comparison;
+                want_next_of_rule(menu.ctx(), salt, fields);
+            }
+        }
+    });
+    let entered = typed(row, &value, &mut fields.value, "Value", 74.0, "The value it is compared with. A length can have a unit, such as 1800 mm");
+    let unit = fields.unit_beside();
+    if !unit.is_empty() {
+        row.weak(unit);
+    }
+    if let Some(now) = rules.now(fields) {
+        row.weak(format!("now {now}")).on_hover_text("What it is in the model as it is");
+    }
+    entered
 }
 
 fn enter(ui: &egui::Ui, field: &egui::Response) -> bool {

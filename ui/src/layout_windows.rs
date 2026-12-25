@@ -332,6 +332,12 @@ fn layout_head(panel: &mut egui::Ui, ui: &mut Ui, name: &str) -> Option<Ask> {
         return asked;
     }
     let Some(use_) = ui.layouts.model_use().cloned() else { return asked };
+    if let (Some(model), Some((hall, _))) = (&model, ui.layouts.models_hall())
+        && !hall.is_empty()
+        && !ui.status_tab.rules.agreed().is_empty()
+    {
+        panel.weak(format!("{model} has agreed layout rules, so agents can't change this layout.")).on_hover_text("Agents are held to the rules agreed for the model, so the hall they are judged against is yours. An agent that needs another hall proposes it as a copy, which you put under the model yourself.");
+    }
     egui::CollapsingHeader::new("Where it lies under the model").id_salt("in the model").show(panel, |section| {
         let mut save = false;
         let (mut x, mut y, mut turn) = (use_.position.x, use_.position.y, use_.rotation_degrees);

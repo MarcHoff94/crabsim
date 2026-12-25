@@ -46,6 +46,8 @@ pub struct Opened {
     pub class_gives: bool,
     /// Whether Reset takes back what code did to its rows.
     pub reset_to_default: bool,
+    /// The CSV file it remembers, which reading and writing one begin from.
+    pub file: Option<String>,
 }
 
 impl Opened {
@@ -57,6 +59,7 @@ impl Opened {
         let nested = !table.within.is_empty();
         let own = table.attribute != Attribute::Rows.name();
         let (mut columns_from, mut reset_to_default) = (None, true);
+        let file = resolved.as_ref().filter(|_| !own && !nested).and_then(|resolved| resolved.attributes.csv_file.clone());
         if let Some(resolved) = &resolved {
             if own {
                 let declared = resolved.own(&table.attribute);
@@ -80,6 +83,7 @@ impl Opened {
             columns_from: columns_from.filter(|_| !nested).map(here),
             class_gives,
             reset_to_default,
+            file,
             owner: table.owner,
             attribute: table.attribute,
             columns: table.columns,
@@ -89,6 +93,12 @@ impl Opened {
 
     pub fn is_list(&self) -> bool {
         self.columns.is_list()
+    }
+
+    /// Whether it has nowhere to keep the CSV file it was read from: only one that is an object, or a
+    /// class of them, has.
+    pub fn remembers_no_file(&self) -> bool {
+        self.nested || self.is_own()
     }
 
     /// Whether it is an attribute of the user's own of an object or class.
@@ -1001,6 +1011,11 @@ pub enum TableChange {
     Columns { table: String, columns: Columns, from: Vec<Option<usize>>, rows: Option<Rows> },
     /// The type of a list's values, with those it has of its own.
     ValueType { table: String, kind: Type, rows: Option<Rows> },
+    /// A CSV file's rows in place of its own, with the columns made of it where the table had none.
+    /// The table remembers the file.
+    Read { table: String, columns: Option<Columns>, rows: Rows, file: String },
+    /// The CSV file a table was written to, which it remembers.
+    File { table: String, file: String },
     /// What code made of these tables, where they keep it.
     Keep { tables: Vec<(String, Rows)> },
 }
@@ -1012,6 +1027,8 @@ impl TableChange {
             TableChange::Rows { table, .. } | TableChange::Replace { table, .. } => format!("Changing {table}"),
             TableChange::Columns { table, .. } => format!("Changing the columns of {table}"),
             TableChange::ValueType { table, .. } => format!("Changing the type of {table}"),
+            TableChange::Read { table, file, .. } => format!("Reading {file} into {table}"),
+            TableChange::File { table, file } => format!("Remembering {file} for {table}"),
             TableChange::Keep { tables } => match &tables[..] {
                 [(table, _)] => format!("Keeping what the run wrote to {table}"),
                 tables => format!("Keeping what the run wrote to {} tables", tables.len()),

@@ -2414,9 +2414,14 @@ impl Workspace {
 
     /// The `.crablib` files at the top of the models folder, which the import dialog offers.
     pub fn crablib_files(&self) -> Vec<String> {
+        self.files_ending(".crablib")
+    }
+
+    /// The files at the top of the models folder whose names end in `ending`, by name.
+    pub(crate) fn files_ending(&self, ending: &str) -> Vec<String> {
         let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
         let Ok(entries) = std::fs::read_dir(catalogue.folder().root()) else { return Vec::new() };
-        let mut files: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.to_lowercase().ends_with(".crablib")).collect();
+        let mut files: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.to_lowercase().ends_with(ending)).collect();
         files.sort();
         files
     }
@@ -2676,6 +2681,32 @@ impl Workspace {
                 set.extend(index.map(|index| ("row_index", json!(index))));
                 set.extend(rows.as_ref().map(|rows| ("rows", rows_json(rows))));
                 return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::Read { table, columns, rows, file } => {
+                let opened = open(self, table)?;
+                if opened.remembers_no_file() {
+                    let (table, rows) = (table.clone(), rows.clone());
+                    let change = match columns {
+                        Some(columns) => TableChange::Columns { table, columns: columns.clone(), from: vec![None; columns.columns.len()], rows: Some(rows) },
+                        None => TableChange::Replace { table, rows },
+                    };
+                    return self.change_table(&change, take_over);
+                }
+                let mut set = Vec::new();
+                if let Some(columns) = columns {
+                    set.push(("columns", crate::tables::columns_json(&columns.columns)));
+                    set.extend(columns.row_index.as_ref().map(|index| ("row_index", json!(index))));
+                }
+                set.push(("rows", rows_json(rows)));
+                set.extend((opened.file.as_ref() != Some(file)).then(|| ("csv_file", json!(file))));
+                return self.set_on_owner(&opened, set, take_over).map(|()| 0);
+            }
+            TableChange::File { table, file } => {
+                let opened = open(self, table)?;
+                if opened.remembers_no_file() || opened.file.as_ref() == Some(file) {
+                    return Ok(0);
+                }
+                return self.set_on_owner(&opened, vec![("csv_file", json!(file))], take_over).map(|()| 0);
             }
             TableChange::ValueType { table, kind, rows } => {
                 let opened = open(self, table)?;

@@ -23,6 +23,7 @@ mod layout_windows;
 mod must_do;
 mod pick_field;
 mod server_windows;
+mod csv_dialog;
 mod table_window;
 
 use must_do::{status_in_dock, StatusAsk};
@@ -455,6 +456,7 @@ fn main() {
             dragging: None,
             tree: LibraryTree::default(),
             library_dialog: None,
+            csv: csv_dialog::CsvAsk::default(),
             select_name: None,
             connecting: None,
             pointer_floor: None,
@@ -1387,6 +1389,8 @@ struct Ui {
     tree: LibraryTree,
     /// The dialog about libraries that is open.
     library_dialog: Option<LibraryDialog>,
+    /// Which CSV file to read into a table or write of one.
+    csv: csv_dialog::CsvAsk,
     /// An instance to select once the model it was just saved into is drawn, by name.
     select_name: Option<String>,
     /// The object a connection is being dragged from, by its connect handle.
@@ -2987,6 +2991,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let dialog_open = question_shown(&ctx)
         || ui.asking.is_some()
         || ui.library_dialog.is_some()
+        || ui.csv.is_open()
         || ui.confirm_macro.is_some()
         || ui.confirm_removal.is_some()
         || ui.confirm_building.is_some()
@@ -3541,7 +3546,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building);
     }
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
+    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.csv.is_open() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
     // While the hall's pillars and areas are moved, it is the one chosen of them.
     if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         remove_from_the_hall(ui);
@@ -3595,6 +3600,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         layout_windows::does(&ctx, ui, asked);
     }
     place_dragged_class(&ctx, ui, canvas);
+    csv_dialog::csv_dialog(&ctx, ui, &session, wall);
     if let Some(building) = library_dialog(&ctx, ui) {
         ui.view.commanded(wall);
         build(ui, building);
@@ -4036,6 +4042,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.status = None;
         ui.expected.another_model();
         ui.tables.another_model();
+        ui.csv = csv_dialog::CsvAsk::default();
     } else if ui.status.is_some() {
         ui.workspace.ask_status();
     }

@@ -151,6 +151,24 @@ impl<'r> Run<'r> {
         }
     }
 
+    /// Every row anew, as the session takes them.
+    pub fn whole(&self, contents: &Contents, rows: &[Row]) -> TableEdit {
+        let shape = contents.shape();
+        let mut cells = Vec::with_capacity(rows.len() * shape.columns().len());
+        for row in rows {
+            let list = is_list(contents);
+            for (at, column) in shape.columns().iter().enumerate() {
+                let value = match row {
+                    value if list => value,
+                    Some(OwnValue::List(cells)) => cells.get(at).unwrap_or(&None),
+                    _ => &None,
+                };
+                cells.push(self.set_to(&column.ty, value, shape.classes()));
+            }
+        }
+        TableEdit::Rows(cells.into())
+    }
+
     /// An edit of the rows as the run has them, as the session takes it. Cells that are tables or
     /// lists aren't among those a run takes.
     pub fn edits(&self, contents: &Contents, edit: &Edit) -> Vec<TableEdit> {

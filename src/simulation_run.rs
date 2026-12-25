@@ -10,6 +10,7 @@ use crate::routing::Routing;
 use std::sync::Arc;
 use crate::report::{Occurrence, OccurrenceKind, Recording, RunState};
 use crate::statistics::{ObjectStatistics, Periods};
+use crate::tables::{TableId, Unwritten};
 use crate::time::SimTime;
 use std::collections::BinaryHeap;
 use std::mem::size_of;
@@ -32,6 +33,8 @@ struct RunExtras {
     /// places of.
     objects: Option<crate::attributes::ObjectValues>,
     texts: Option<crate::attributes::Texts>,
+    /// The tables as Reset puts them back (ADR 0044).
+    tables: Option<crate::tables::Tables>,
     /// The MU classes counted (ADR 0036), counting nothing yet.
     classes: Option<crate::mu_classes::ClassCounts>,
 }
@@ -194,6 +197,7 @@ impl SimulationRun {
                 && extras.values.is_none()
                 && extras.objects.is_none()
                 && extras.texts.is_none()
+                && extras.tables.is_none()
                 && extras.classes.is_none()
         }) {
             self.expectations = None;
@@ -274,13 +278,14 @@ impl SimulationRun {
                 self.expectations.as_ref().and_then(|extras| extras.objects.as_ref()).map(crate::attributes::ObjectValues::fresh),
                 self.expectations.as_ref().and_then(|extras| extras.texts.clone()),
             )
+            .with_tables(self.expectations.as_ref().and_then(|extras| extras.tables.clone()))
             .with_classes(self.expectations.as_ref().and_then(|extras| extras.classes.as_ref()))
     }
 
-    /// A context for the run's start that keeps objects' own attributes as they were set before it
-    /// (ADR 0044), as a process time set before Init is kept.
+    /// A context for the run's start that keeps objects' own attributes and tables as they were set
+    /// before it (ADR 0044), as a process time set before Init is kept.
     fn starting_context(&self) -> EventContext {
-        self.default_context().with_object_values(self.context.object_values().cloned(), self.context.texts().cloned())
+        self.default_context().with_object_values(self.context.object_values().cloned(), self.context.texts().cloned()).with_tables(self.context.tables().cloned())
     }
 
     /// Counts the MUs of these MU classes in the run (ADR 0036), each class given as its kinds and
@@ -316,6 +321,16 @@ impl SimulationRun {
         let extras = self.expectations.get_or_insert_with(Box::default);
         extras.objects = values;
         extras.texts = texts;
+        self.set_context(self.default_context());
+    }
+
+    /// Gives the run its model's tables (ADR 0044), sharing their rows with the model until code
+    /// changes them, and the texts their cells may be the places of.
+    pub(crate) fn attach_tables(&mut self, tables: crate::tables::ModelTables, texts: &[String]) {
+        let tables = crate::tables::Tables::new(tables, self.objects.len() as u32);
+        let extras = self.expectations.get_or_insert_with(Box::default);
+        extras.tables = Some(tables);
+        extras.texts.get_or_insert_with(|| crate::attributes::Texts::new(texts));
         self.set_context(self.default_context());
     }
 
@@ -574,9 +589,45 @@ impl SimulationRun {
         crate::observers::object_value_changed(observer, object, attribute, before, value)
     }
 
+    /// The run's tables (ADR 0044), if its model has any.
+    pub fn tables(&self) -> Option<&crate::tables::Tables> {
+        self.context.tables()
+    }
+
+    /// Changes a table by hand (ADR 0044), from now on: a change to the model, so it stays over
+    /// Reset, unlike code's. Before Init too. It schedules nothing. Refused, it changes nothing.
+    pub fn edit_table(&mut self, table: crate::tables::TableId, edit: &crate::tables::TableEdit) -> Result<(), RunError> {
+        let (tables, texts) = self.context.tables_mut().ok_or_else(|| RunError::TableEdit("the model has no tables".to_string()))?;
+        tables.edit(table, edit, texts).map_err(RunError::TableEdit)
+    }
+
+    /// Makes every table's rows as they are now, those code changed too, what Reset puts back.
+    pub fn keep_tables(&mut self) {
+        if let Some((tables, _)) = self.context.tables_mut() {
+            tables.keep();
+        }
+    }
+
+    /// Takes over the changes by hand that another run of the model, further on in the same way,
+    /// was given to its tables: a live session going back keeps them. A cell may be the place of a
+    /// text that run added, and its texts are this run's with those added since.
+    pub(crate) fn adopt_tables(&mut self, tables: &crate::tables::Tables, texts: Option<&crate::attributes::Texts>) {
+        if let Some((own, own_texts)) = self.context.tables_mut() {
+            own.adopt(tables);
+            if let (Some(own), Some(texts)) = (own_texts, texts) {
+                *own = texts.clone();
+            }
+        }
+    }
+
+    pub(crate) fn texts(&self) -> Option<&crate::attributes::Texts> {
+        self.context.texts()
+    }
+
     /// Makes what changed during the run part of the default state, so Reset keeps it: each
-    /// Station's process time, and objects' own attributes (ADR 0044).
+    /// Station's process time, and objects' own attributes and tables (ADR 0044).
     pub fn keep_changes_as_default(&mut self) {
+        self.keep_tables();
         if let Some(extras) = self.expectations.as_deref_mut() {
             if let Some(values) = self.context.object_values_mut() {
                 values.keep();
@@ -768,6 +819,12 @@ impl SimulationRun {
                 }
                 _ => {}
             }
+            // Code that appended a row too many ends the run as it returns (ADR 0044).
+            if self.context.has_failure() {
+                if let Some(error) = self.context.take_failure() {
+                    return Err(error);
+                }
+            }
             // What the call did may have changed what observers watch.
             if self.observing.is_some() {
                 self.look(start);
@@ -851,6 +908,9 @@ impl SimulationRun {
             }
             _ => None,
         };
+        if let Some(error) = self.context.take_failure() {
+            return Err(error);
+        }
         Ok(Some(crate::hooks::CallReport { decision, read, actions }))
     }
 
@@ -1036,7 +1096,7 @@ impl SimulationRun {
         let in_buffers: usize = self.objects.iter().map(|object| if let ModelObject::Buffer(buffer) = object { buffer.content_bytes() } else { 0 }).sum();
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
-        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes) + self.context.object_values().map_or(0, crate::attributes::ObjectValues::bytes);
+        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes) + self.context.object_values().map_or(0, crate::attributes::ObjectValues::bytes) + self.context.tables().map_or(0, crate::tables::Tables::bytes);
         let observing = self.observing.as_ref().map_or(0, |observing| observing.bytes());
         (size_of::<SimulationRun>()
             + objects
@@ -1087,6 +1147,7 @@ impl SimulationRun {
         self.periods = None;
         self.period_end = SimTime::MAX;
         self.clear_stretches();
+        self.reset_tables();
         self.set_context(self.default_context());
         self.rank_successors();
         if let Some(hooks) = &mut self.hooks {
@@ -1095,6 +1156,18 @@ impl SimulationRun {
                 self.hook_error.get_or_insert(error);
             }
         }
+    }
+
+    /// Has the run begin again with its tables as Reset leaves them (ADR 0044): changes by hand
+    /// stay, and those by code only in a table that isn't reset, or that were kept, with the texts
+    /// they may be the places of.
+    fn reset_tables(&mut self) {
+        let (Some(tables), Some(extras)) = (self.context.tables(), self.expectations.as_deref_mut()) else { return };
+        let tables = tables.at_reset();
+        if tables.has_own_rows() {
+            extras.texts = self.context.texts().cloned();
+        }
+        extras.tables = Some(tables);
     }
 
     /// Queues an event from outside the model at a given simulation time.
@@ -1139,6 +1212,7 @@ impl SimulationRun {
                 .map_or_else(Vec::new, crate::loads::Loads::report),
             attributes: self.context.values().map_or_else(Vec::new, crate::attributes::MuValues::report),
             object_attributes: self.context.object_values().map_or_else(Vec::new, crate::attributes::ObjectValues::report),
+            tables: self.context.tables().map_or_else(Vec::new, crate::tables::Tables::report),
             added_texts: self.context.texts().map_or_else(Vec::new, crate::attributes::Texts::added),
             mu_classes: self.context.classes().map_or_else(Vec::new, |classes| classes.report(self.time)),
         }
@@ -1246,7 +1320,8 @@ impl SimulationRun {
             // A timer is queued for no object, so the check every event makes finds it too.
             return match event.eventtype {
                 EventType::Timer { function, data } => self.timer(function, data),
-                _ => Err(RunError::UnknownObject(event.object_id)),
+                // A line of the event before read a table's cell without a value.
+                _ => Err(self.context.take_failure().unwrap_or(RunError::UnknownObject(event.object_id))),
             };
         }
         // A run with observed objects takes a path of its own, so the others pay one check.
@@ -1489,11 +1564,89 @@ impl HookRun<'_> {
         self.run.context.texts()?.text(value)
     }
 
+    /// The value a text has, if the run has the text: only asked, so it adds none.
+    pub fn find_text(&self, text: &str) -> Option<f64> {
+        self.run.context.texts()?.find(text)
+    }
+
     /// The value a text has, which the run keeps from now on if it is new.
     pub fn text_value(&mut self, text: &str) -> Result<f64, Refusal> {
         self.allow(false)?;
         let texts = self.run.context.texts_mut().ok_or_else(|| Refusal::new("the model has no text attributes"))?;
         texts.value(text).ok_or_else(|| Refusal::new(format!("the run has set {} texts its model doesn't have: a text attribute is for a few words, not a new one for every MU", crate::attributes::ADDED_TEXTS_LIMIT)))
+    }
+
+    /// The model's tables with their rows now (ADR 0044), if it has any.
+    pub fn tables(&self) -> Option<&crate::tables::Tables> {
+        self.run.context.tables()
+    }
+
+    /// The rows of a table now.
+    pub fn table(&self, table: TableId) -> Option<&crate::tables::Contents> {
+        self.run.context.tables()?.get(table)
+    }
+
+    /// Reads a table's cell, `None` where it is empty or there is none, noting it for the decision
+    /// record while something keeps what the code reads.
+    pub fn cell(&mut self, table: TableId, column: u32, row: u32) -> Option<f64> {
+        let value = self.table(table)?.cell(column, row)?;
+        if self.notes_reads() {
+            self.note_read(crate::decisions::Readout::Cell { table, column, row, value });
+        }
+        Some(value)
+    }
+
+    /// Sets a cell of a table (ADR 0044), before Init and after Reset too, `tables::EMPTY` emptying
+    /// it. Refused where its value doesn't fit its column's type, or another row has it as its entry
+    /// in the row index.
+    pub fn set_cell(&mut self, table: TableId, column: u32, row: u32, value: f64) -> Result<(), Refusal> {
+        let done = self.change_table(|tables, texts| tables.set_cell(table, column, row, value, texts));
+        self.note_action(crate::hooks::Action::SetCell { table, column, row, value }, &done);
+        done
+    }
+
+    /// Appends a row to a table, one value for each column, refused as `set_cell` is. One more than
+    /// the table may have ends the run once this call returns.
+    pub fn append_row(&mut self, table: TableId, values: &[f64]) -> Result<(), Refusal> {
+        let mut full = false;
+        let mut done = self.change_table(|tables, texts| {
+            tables.append(table, values, texts).or_else(|why| match why {
+                Unwritten::Refused(why) => Err(why),
+                Unwritten::Full => {
+                    full = true;
+                    Ok(())
+                }
+            })
+        });
+        if full {
+            let error = self.run.context.tables().expect("it has the table").full(table, self.run.time);
+            done = Err(Refusal::new(error.to_string()));
+            self.run.context.fail(error);
+        }
+        if self.actions.is_some() {
+            self.note_action(crate::hooks::Action::AppendRow { table, values: values.to_vec() }, &done);
+        }
+        done
+    }
+
+    /// Deletes a row of a table, those after it moving up by one.
+    pub fn delete_row(&mut self, table: TableId, row: u32) -> Result<(), Refusal> {
+        let done = self.change_table(|tables, _| tables.delete(table, row));
+        self.note_action(crate::hooks::Action::DeleteRow { table, row }, &done);
+        done
+    }
+
+    /// Gives a table its class's rows again, or none if its class has none.
+    pub fn restore_table(&mut self, table: TableId) -> Result<(), Refusal> {
+        let done = self.change_table(|tables, _| tables.restore(table));
+        self.note_action(crate::hooks::Action::RestoreTable { table }, &done);
+        done
+    }
+
+    fn change_table(&mut self, change: impl FnOnce(&mut crate::tables::Tables, Option<&crate::attributes::Texts>) -> Result<(), String>) -> Result<(), Refusal> {
+        self.allow(false)?;
+        let (tables, texts) = self.run.context.tables_mut().ok_or_else(|| Refusal::new("the model has no tables"))?;
+        change(tables, texts.map(|texts| &*texts)).map_err(Refusal::new)
     }
 
     /// The MUs on the carrier `mu`, in place order, each with its place (ADR 0036).

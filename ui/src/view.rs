@@ -2263,6 +2263,10 @@ impl ViewState {
         let mut with_plans = false;
         for object in &state.objects {
             let Some(view) = self.objects.get(object.id as usize) else { continue };
+            // A table has no statistics.
+            if view.kind == ObjectKind::Table {
+                continue;
+            }
             let statistics = &object.statistics;
             let measured = statistics.measured_time().as_millis() as f64;
             let share = |time: SimTime| if measured > 0.0 { time.as_millis() as f64 / measured } else { 0.0 };

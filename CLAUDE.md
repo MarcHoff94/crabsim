@@ -60,6 +60,10 @@ cargo test --release --test simulation_run -- --ignored --nocapture the_demo_mod
 # Run the benchmark (about five minutes)
 cargo bench --bench reference
 
+# What reading a table by index costs, by each kind of entry on tables of 10 to 100,000 rows, from lines and from code (under a minute each)
+cargo bench --bench tables
+cargo bench -p crabsim-code --bench tables
+
 # Build the MCP server, then run it as `crabsim-mcp --models <folder>` from a harness, over stdio.
 # Rebuild it after pulling: nothing else does, and a running one locks its .exe on Windows
 cargo build --release -p crabsim-mcp

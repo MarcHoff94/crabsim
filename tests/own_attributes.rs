@@ -123,7 +123,7 @@ fn a_time_line_reads_it_of_any_object() {
     let Sorter { mut model, station, light, .. } = sorter();
     model.set_object_attributes(light, vec![(LIMIT, 3.0)]);
     let over = Condition::Values { left: Operand::Object { object: light, attribute: LIMIT }, compare: Compare::Below, right: Operand::Mu(WEIGHT) };
-    model.set_time_rules(station, TimeRules { lines: vec![TimeLine { when: vec![vec![over]], then: Some(secs(8)) }] });
+    model.set_time_rules(station, TimeRules { lines: vec![TimeLine { when: vec![vec![over]], then: Some(secs(8).into()) }] });
     let mut run = model.build(0);
     run.set_recording(Recording::ALL);
     let mut occurrences = run.init().unwrap();

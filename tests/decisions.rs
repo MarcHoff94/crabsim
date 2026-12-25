@@ -199,7 +199,7 @@ fn plain_and_frames(frame_plan: Option<SimTime>) -> (ModelDescription, u32, crab
     model.connect(plain, station);
     model.connect(frames, station);
     model.connect(station, drain);
-    let frames_30s = TimeLine { when: vec![vec![Condition::Class { kinds: vec![frame], equal: true }]], then: Some(secs(30)) };
+    let frames_30s = TimeLine { when: vec![vec![Condition::Class { kinds: vec![frame], equal: true }]], then: Some(secs(30).into()) };
     model.set_time_rules(station, TimeRules { lines: vec![frames_30s, TimeLine { when: Vec::new(), then: None }] });
     (model, station, frame)
 }

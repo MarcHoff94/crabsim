@@ -985,7 +985,7 @@ impl Model {
         let lines = lines
             .iter()
             .filter_map(|text| TimeLine::parse(text).ok())
-            .filter_map(|line| Some(crabsim::rules::TimeLine { when: resolve_when(&line.when, &context, Some(ids), true).ok()?, then: line.time() }))
+            .filter_map(|line| Some(crabsim::rules::TimeLine { when: resolve_when(&line.when, &context, Some(ids), true).ok()?, then: line.time().map(Into::into) }))
             .collect();
         TimeRules { lines }
     }

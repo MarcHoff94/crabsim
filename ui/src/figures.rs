@@ -122,6 +122,8 @@ pub fn shown(kind: crabsim::ObjectKind) -> &'static [Figure] {
             MusIn, MusOut, WorkingShare, SwitchingShare, BlockedShare, IdleShare, MusOutFront, MusOutBack, MusOutLeft, MusOutRight, MeanCrossingTime, FailedShare,
             PausedShare, Failures, Availability,
         ],
+        // It holds values, no MUs, and has no statistics.
+        crabsim::ObjectKind::Table => &[],
     }
 }
 

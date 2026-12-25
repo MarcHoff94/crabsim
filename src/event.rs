@@ -89,11 +89,20 @@ struct Extras {
     objects: Option<crate::attributes::ObjectValues>,
     /// The texts attributes' values are the places of, in a run whose model has any.
     texts: Option<crate::attributes::Texts>,
+    /// The tables' rows (ADR 0044), in a run whose model has any.
+    tables: Option<crate::tables::Tables>,
     /// How many MUs of each class are in the run (ADR 0036), in a run asked to count them.
     classes: Option<crate::mu_classes::ClassCounts>,
     /// Why the object handling the event failed, when it can say more than that it failed: the run
     /// reports this rather than `RunError::ObjectFailed`.
     failure: Option<crate::error::RunError>,
+}
+
+impl Extras {
+    #[inline]
+    fn facts(&self) -> crate::rules::MuFacts<'_> {
+        crate::rules::MuFacts { values: self.values.as_ref(), loads: self.loads.as_ref(), objects: self.objects.as_ref(), tables: self.tables.as_ref(), texts: self.texts.as_ref() }
+    }
 }
 
 impl EventContext {
@@ -151,6 +160,7 @@ impl EventContext {
                 && extras.values.is_none()
                 && extras.objects.is_none()
                 && extras.texts.is_none()
+                && extras.tables.is_none()
                 && extras.classes.is_none()
                 && extras.failure.is_none()
         }) {
@@ -197,6 +207,24 @@ impl EventContext {
         extras.texts = texts;
         self.tidy_extras();
         self
+    }
+
+    /// The same, with these tables (ADR 0044).
+    pub(crate) fn with_tables(mut self, tables: Option<crate::tables::Tables>) -> EventContext {
+        self.extras().tables = tables;
+        self.tidy_extras();
+        self
+    }
+
+    /// The tables, in a run whose model has any (ADR 0044).
+    pub fn tables(&self) -> Option<&crate::tables::Tables> {
+        self.expectations.as_ref().and_then(|extras| extras.tables.as_ref())
+    }
+
+    /// The tables, and the texts their cells may be the places of.
+    pub(crate) fn tables_mut(&mut self) -> Option<(&mut crate::tables::Tables, Option<&mut crate::attributes::Texts>)> {
+        let extras = self.expectations.as_deref_mut()?;
+        Some((extras.tables.as_mut()?, extras.texts.as_mut()))
     }
 
     /// Every object's own attributes, in a run whose model declares any (ADR 0044).
@@ -252,10 +280,11 @@ impl EventContext {
         }
     }
 
-    /// What a rule reads beyond the MU and the objects: the MU's attributes and load (ADR 0036)
-    /// and objects' own attributes (ADR 0044).
+    /// What a rule reads beyond the MU and the objects: the MU's attributes and load (ADR 0036),
+    /// objects' own attributes and tables (ADR 0044).
+    #[inline]
     pub(crate) fn mu_facts(&self) -> crate::rules::MuFacts<'_> {
-        crate::rules::MuFacts { values: self.values(), loads: self.loads(), objects: self.object_values() }
+        self.expectations.as_deref().map_or_else(Default::default, Extras::facts)
     }
 
     /// Every MU's attributes, in a run whose model declares any.
@@ -404,6 +433,22 @@ impl EventContext {
         self.extras().failure = Some(error);
     }
 
+    /// Ends the run because a line read a cell for `mu` that has no value (ADR 0044). The object
+    /// that read it finishes its event as if the line gave nothing, and an event of no object, at
+    /// this time, then reports it: so no path an MU takes has to pass an error on. The first is
+    /// the one reported.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fail_reading(&mut self, missing: crate::tables::Missing, mu: &crate::flows::MoveableUnit) {
+        if self.has_failure() {
+            return;
+        }
+        let Some(tables) = self.tables() else { return };
+        let error = tables.missing(missing, mu, self.mu_facts(), self.time);
+        self.fail(error);
+        self.schedule(EventTemplate { eventtype: EventType::Decided, exec_time: SimTime::ZERO, object_id: NO_OBJECT });
+    }
+
     /// Whether an object noted why it is failing, which the event it queued for that reports.
     pub(crate) fn has_failure(&self) -> bool {
         self.expectations
@@ -465,7 +510,7 @@ impl EventContext {
         // The watches and the values and loads they read, borrowed apart from one another.
         if let Some(extras) = self.expectations.as_deref_mut() {
             if let Some(watches) = extras.watches.as_mut() {
-                let facts = crate::rules::MuFacts { values: extras.values.as_ref(), loads: extras.loads.as_ref(), objects: extras.objects.as_ref() };
+                let facts = crate::rules::MuFacts { values: extras.values.as_ref(), loads: extras.loads.as_ref(), objects: extras.objects.as_ref(), tables: extras.tables.as_ref(), texts: extras.texts.as_ref() };
                 watches.check(mu, to, step, crosswise, time, facts);
             }
         }
@@ -923,7 +968,8 @@ pub enum EventType {
     Timer { function: u32, data: u32 },
 }
 
-/// The object id a timer is queued for, which no object has.
+/// The object id a timer is queued for, and the end of a run that failed reading a table, which no
+/// object has.
 pub const NO_OBJECT: u32 = u32::MAX;
 
 /// An event an object wants to happen, `exec_time` from now.

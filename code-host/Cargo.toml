@@ -22,3 +22,7 @@ routing = { path = "../code-examples/routing" }
 [[bench]]
 name = "calls"
 harness = false
+
+[[bench]]
+name = "tables"
+harness = false

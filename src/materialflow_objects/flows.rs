@@ -1362,6 +1362,15 @@ impl DistributionStrategy for Listed<'_> {
 	fn moved(&mut self, _idx: usize, _n: usize, _pointer: &mut usize) {}
 }
 
+/// A line read a cell that has no value (ADR 0044): the run ends once this event is done, the MU
+/// going on by the object's own strategy until then.
+#[cold]
+#[inline(never)]
+fn unread(missing: crate::tables::Missing, context: &mut EventContext, mu: &MoveableUnit) -> crate::rules::Decided {
+	context.fail_reading(missing, mu);
+	crate::rules::Decided::Default
+}
+
 /// Passes on the MU `obj` offers as its rules decide (ADR 0030): to the exits a rule lists, in
 /// order, the first free taking it; round robin or the object's ranking among some; or its own
 /// strategy. With `retry_from`, it answers that successor's retry, if the rules would offer the
@@ -1389,6 +1398,7 @@ fn move_by_rules(obj: &mut dyn PassesOn, context: &mut EventContext, others: &mu
 	} else {
 		ruled.decide(&mu, context.mu_facts(), destination, false, obj.successors(), others, context.time)
 	};
+	let decided = decided.unwrap_or_else(|missing| unread(missing, context, &mu));
 	let result = match decided {
 		crate::rules::Decided::Listed => match index {
 			Some(index) if ruled.order.contains(&index) => try_to_move_to_successor_with_strategy(obj, context, others, &mut ByRules(OnlySuccessor(index, &mut Listed(&ruled.order)))),
@@ -1430,6 +1440,7 @@ fn reserve_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, context
 	} else {
 		ruled.decide(&mu, context.mu_facts(), destination, crosswise, obj.successors(), others, context.time)
 	};
+	let decided = decided.unwrap_or_else(|missing| unread(missing, context, &mu));
 	let reserved = match decided {
 		crate::rules::Decided::Listed => match index {
 			Some(index) if ruled.order.contains(&index) => reserve_with_strategy(obj, context, others, mu_id, &mut ByRules(OnlySuccessor(index, &mut Listed(&ruled.order)))),
@@ -1478,6 +1489,7 @@ pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T,
 	} else {
 		ruled.decide(mu, context.mu_facts(), destination, crosswise, obj.successors(), others, now)
 	};
+	let decided = decided.unwrap_or_else(|missing| unread(missing, context, mu));
 	let mut pointer = obj.succ_pointer();
 	let successors = obj.successors();
 	let exit = match decided {

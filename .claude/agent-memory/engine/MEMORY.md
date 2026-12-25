@@ -16,6 +16,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - One `Type` in `src/types.rs` is every value's type (ADR 0044, issue 403, 2026-12-23), checked as a model is loaded or changed and never read by a run. What a parameter of code may be is `Parameter::read` in the code host, apart from what a type is.
 - What a function gives back is declared in its module (interface addition 3), and a value crosses by an import, `give_int` or `give_float`, so a call's four numbers and its answer stay as they were (issue 403 T5, 2026-12-24).
 - A process time by code is asked after the event, as every hook is, and replaces the time the MU entered with: objects never call code. That leaves the hot path alone and costs one stale exit an MU, only where it is used.
+- A table's cells are `f64`s behind an `Arc` in the context's extras, found through places worked out before the run (ADR 0044, issue 403 T9, 2026-12-25): objects, classes and texts are places in arrays, only numbers far apart are hashed. A cell without a value never makes the hot path fallible: the line falls back and an event of no object ends the run at that time.
 
 ## Lessons
 

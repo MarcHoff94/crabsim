@@ -227,6 +227,8 @@ impl DecisionNames {
             Readout::ObjectAttribute { object, attribute, value } => {
                 format!("{}.{} = {}", self.object(*object), self.attribute(*attribute), value.map_or_else(none, |value| self.attribute_value(*attribute, value)))
             }
+            // By their places, counted from 1 as in `Cycle times[#2, #5]`.
+            Readout::Cell { table, column, row, value } => format!("table #{}[#{}, #{}] = {value}", table + 1, column + 1, row + 1),
             Readout::Load { kinds, count } => match (kinds.as_slice(), self.class_of_kinds(kinds)) {
                 ([], _) => format!("mu.load = {count}"),
                 (_, Some(class)) => format!("mu.load.{class} = {count}"),

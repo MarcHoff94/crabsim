@@ -325,6 +325,12 @@ pub enum Action {
     SetValue { mu: u32, attribute: crate::attributes::AttributeId, value: f64 },
     /// Sets an object's own attribute (ADR 0044).
     SetObjectValue { object: u32, attribute: crate::attributes::AttributeId, value: f64 },
+    /// Sets a cell of a table (ADR 0044), its column and row counted from 0, to nothing with `NAN`.
+    SetCell { table: crate::tables::TableId, column: u32, row: u32, value: f64 },
+    AppendRow { table: crate::tables::TableId, values: Vec<f64> },
+    DeleteRow { table: crate::tables::TableId, row: u32 },
+    /// Gives a table its class's rows again.
+    RestoreTable { table: crate::tables::TableId },
     /// Loads an MU onto a carrier, at a place or its first free one.
     LoadOnto { mu: u32, carrier: u32, place: Option<u32> },
     /// Takes a carried MU off its carrier into an object.

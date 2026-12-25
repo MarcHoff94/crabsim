@@ -25,6 +25,9 @@
 //! `NativeModule` (see [`native`]) and runs the model with them in its own process.
 
 mod sys;
+mod tables;
+
+pub use tables::{Cell, Class, Column, ColumnKey, Row, RowKey, Table};
 
 use std::any::Any;
 
@@ -34,9 +37,9 @@ pub const INTERFACE_VERSION: u32 = 1;
 /// The additions to the interface since its version began that this crate speaks, declared with
 /// the version as `1.<addition>`: 1, observers' calls (ADR 0038); 2, observers' rows, each call
 /// giving its attribute's old and new value as a `Change<T>` (ADR 0038 as amended); 3, functions
-/// declaring what they give back, a process time by code, the measures and objects' own attributes
-/// (ADR 0044).
-pub const INTERFACE_ADDITION: u32 = 3;
+/// declaring what they give back, a process time by code, the measures and objects' own attributes;
+/// 4, tables and classes (ADR 0044).
+pub const INTERFACE_ADDITION: u32 = 4;
 
 /// A whole-number parameter.
 pub type Int = i64;
@@ -356,6 +359,7 @@ pub enum Kind {
     Drain,
     Conveyor,
     CrossConveyor,
+    Table,
 }
 
 /// What an object is doing.
@@ -415,8 +419,15 @@ impl Object {
             3 => Kind::Drain,
             4 => Kind::Conveyor,
             5 => Kind::CrossConveyor,
+            6 => Kind::Table,
             _ => return None,
         })
+    }
+
+    /// The table it is, if it is one placed in the model (ADR 0044). An object's own attribute of
+    /// the type `Table` is read with `value::<Table>` instead.
+    pub fn table(self) -> Option<Table> {
+        some_id(sys::table_of(self.n())).map(Table)
     }
 
     /// Its successors, in the order of its exits.
@@ -716,6 +727,8 @@ attribute_values! {
     bool, |number| number != 0.0, |value| f64::from(u8::from(value));
     Time, |number| Time(number as i64), |value| value.0 as f64;
     Object, |number| Object(number as u32), |value| f64::from(value.0);
+    Class, |number| Class(number as u32), |value| f64::from(value.0);
+    Table, |number| Table(number as u32), |value| f64::from(value.0);
     Length, |number| Length(number), |value| value.0;
     Speed, |number| Speed(number), |value| value.0;
     Share, |number| Share(number), |value| value.0;
@@ -930,10 +943,10 @@ macro_rules! hook {
 
             #[cfg(target_arch = "wasm32")]
             const _: () = {
-                const LENGTH: usize = "1.3|".len() + $name::SIGNATURE.len() + 1;
+                const LENGTH: usize = "1.4|".len() + $name::SIGNATURE.len() + 1;
                 #[unsafe(link_section = "crabsim-functions")]
                 #[used]
-                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.3|", $name::SIGNATURE, "\n");
+                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.4|", $name::SIGNATURE, "\n");
             };
 
             $(#[$meta])*

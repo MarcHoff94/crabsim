@@ -26,6 +26,7 @@ pub fn built_in(kind: ObjectKind) -> &'static str {
         ObjectKind::Drain => "Drain",
         ObjectKind::Conveyor => "Conveyor",
         ObjectKind::CrossConveyor => "CrossConveyor",
+        ObjectKind::Table => "Table",
     }
 }
 

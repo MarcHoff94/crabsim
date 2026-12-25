@@ -47,6 +47,8 @@ impl Dimensions {
             ObjectKind::Conveyor => (5.0, 0.6, 0.5),
             // A conveyor's default width each way, so default conveyors meet every side.
             ObjectKind::CrossConveyor => (0.6, 0.6, 0.5),
+            // Its icon's: a table takes no room in the hall.
+            ObjectKind::Table => (1.0, 1.0, 0.0),
         };
         Dimensions { length, width, height, rotation_degrees: 0.0 }
     }
@@ -121,6 +123,8 @@ pub struct ModelDescription {
     object_attributes: std::collections::HashMap<u32, Vec<(crate::attributes::AttributeId, f64)>>,
     /// The texts `String` attributes' values are the places of.
     texts: Vec<String>,
+    /// The tables, the lookups that read them and the classes they go by (ADR 0044).
+    tables: crate::tables::ModelTables,
 }
 
 impl Default for ModelDescription {
@@ -142,6 +146,7 @@ impl Default for ModelDescription {
             attributes: Default::default(),
             object_attributes: Default::default(),
             texts: Vec::new(),
+            tables: Default::default(),
         }
     }
 }
@@ -715,6 +720,7 @@ impl ModelDescription {
     /// or an exit side, never both, and has one connection.
     pub fn connect_at(&mut self, from: u32, from_side: Option<Side>, to: u32, to_side: Option<Side>) {
         assert!((to as usize) < self.objects.len(), "object {to} is not in the model");
+        assert!(!matches!(self.objects[to as usize], ModelObject::Table(_)), "object {to} is a table: no connection leads into one");
         // Either would panic in a run, as an MU is offered to them: refused here, as a model file's
         // check refuses both.
         assert_ne!(from, to, "object {from} can't lead to itself");
@@ -821,6 +827,9 @@ impl ModelDescription {
         if !self.object_attributes.is_empty() || self.attributes.by_kind.iter().any(|declared| !declared.is_empty()) {
             run.attach_object_values(&self.object_attributes, &self.texts);
         }
+        if !self.tables.tables.is_empty() {
+            run.attach_tables(self.tables.clone(), &self.texts);
+        }
         if !self.hook_table.is_empty() {
             let hooks = self.hooks.clone().expect("a model with hooks has user code: set it with set_hooks");
             run.attach_hooks(self.hook_table.clone(), hooks);
@@ -850,6 +859,54 @@ impl ModelDescription {
     /// The object's own attributes, with the values they start with.
     pub fn object_attributes(&self, id: u32) -> &[(crate::attributes::AttributeId, f64)] {
         self.object_attributes.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// Adds a table as an object of the model (ADR 0044), giving the object's id and the table's.
+    /// Lines read its cells through lookups, code reads and changes them, and
+    /// `SimulationRun::edit_table` changes them from outside. Nothing connects to it.
+    ///
+    /// # Panics
+    /// If a cell holds a table that isn't in the model yet: those in cells are added first.
+    pub fn add_table(&mut self, table: crate::tables::TableDescription) -> (u32, crate::tables::TableId) {
+        let object = self.add(ModelObject::Table(Box::new(crate::materialflow_objects::TableObject::new(self.next_id()))));
+        let id = self.add_inner_table(table);
+        self.tables.objects[id as usize] = Some(object);
+        (object, id)
+    }
+
+    /// Adds a table that isn't an object: the value of an object's own attribute of type `Table`,
+    /// or of a cell of another table, which is its id.
+    ///
+    /// # Panics
+    /// As `add_table` does.
+    pub fn add_inner_table(&mut self, table: crate::tables::TableDescription) -> crate::tables::TableId {
+        let id = self.tables.tables.len() as crate::tables::TableId;
+        table.check_inner(id);
+        self.tables.tables.push(table);
+        self.tables.objects.push(None);
+        id
+    }
+
+    /// The model's tables, by id.
+    pub fn tables(&self) -> &[crate::tables::TableDescription] {
+        &self.tables.tables
+    }
+
+    /// Adds a lookup, a table's cell that lines read (`rules::Operand::Cell`,
+    /// `rules::LineTime::Cell`), giving its number: the same one for the same cell.
+    pub fn add_lookup(&mut self, lookup: crate::tables::Lookup) -> crate::tables::LookupId {
+        let lookups = &mut self.tables.lookups;
+        let at = lookups.iter().position(|own| *own == lookup).unwrap_or_else(|| {
+            lookups.push(lookup);
+            lookups.len() - 1
+        });
+        at as crate::tables::LookupId
+    }
+
+    /// Sets the model's classes as code reads them: the same its tables' columns were made with
+    /// (`tables::Shape::new`).
+    pub fn set_classes(&mut self, classes: std::sync::Arc<crate::tables::ClassTree>) {
+        self.tables.classes = classes;
     }
 
     /// Sets the texts that `String` attributes' values, MUs' and objects', are the places of.
@@ -991,7 +1048,7 @@ impl ModelDescription {
             ModelObject::MultiStation(station) => &station.succ,
             ModelObject::Buffer(buffer) => &buffer.succ,
             ModelObject::Conveyor(conveyor) => &conveyor.succ,
-            ModelObject::Drain(_) => &[],
+            ModelObject::Drain(_) | ModelObject::Table(_) => &[],
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => &[],
         }

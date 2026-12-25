@@ -4,7 +4,7 @@
 use super::flows::{BaseObject, EventInterface, MaterialFlow, MoveableUnit};
 #[cfg(test)]
 use super::records_then_fails::RecordsThenFails;
-use super::{Buffer, Conveyor, Drain, MultiStation, SingleStation, Source};
+use super::{Buffer, Conveyor, Drain, MultiStation, SingleStation, Source, TableObject};
 use super::flows::{MuKindId, Offer, SuccessorContainer};
 use crate::flows::FailureProfile;
 use crate::error::{InitError, MaterialflowError, RunTimeError};
@@ -26,6 +26,9 @@ pub enum ModelObject {
     /// Boxed: it holds its MUs and the model's MU kinds, and every object in a run takes the size
     /// of the largest.
     Conveyor(Box<Conveyor>),
+    /// A table (ADR 0044), which holds a place in the list and takes part in nothing. Boxed, so it
+    /// is out of the way of the objects that do.
+    Table(Box<TableObject>),
     /// No real object fails part way through an event, so only tests can exercise that.
     #[cfg(test)]
     RecordsThenFails(RecordsThenFails),
@@ -41,6 +44,7 @@ macro_rules! on_the_object {
             ModelObject::Buffer($object) => $body,
             ModelObject::Drain($object) => $body,
             ModelObject::Conveyor($object) => $body,
+            ModelObject::Table($object) => $body,
             #[cfg(test)]
             ModelObject::RecordsThenFails($object) => $body,
         }
@@ -87,6 +91,7 @@ impl ModelObject {
             ModelObject::Buffer(buffer) => buffer.interruptions.failure_profiles(),
             ModelObject::Drain(drain) => drain.interruptions.failure_profiles(),
             ModelObject::Conveyor(conveyor) => conveyor.interruptions.failure_profiles(),
+            ModelObject::Table(_) => &[],
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => &[],
         }
@@ -101,6 +106,7 @@ impl ModelObject {
             ModelObject::Buffer(buffer) => buffer.interruptions.set_failure_profiles(failures),
             ModelObject::Drain(drain) => drain.interruptions.set_failure_profiles(failures),
             ModelObject::Conveyor(conveyor) => conveyor.interruptions.set_failure_profiles(failures),
+            ModelObject::Table(_) => {}
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => {}
         }
@@ -125,7 +131,7 @@ impl ModelObject {
             ModelObject::MultiStation(station) => &station.succ,
             ModelObject::Buffer(buffer) => &buffer.succ,
             ModelObject::Conveyor(conveyor) => &conveyor.succ,
-            ModelObject::Drain(_) => &[],
+            ModelObject::Drain(_) | ModelObject::Table(_) => &[],
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => &[],
         }
@@ -162,6 +168,7 @@ impl ModelObject {
             ModelObject::Buffer(buffer) => buffer.take_out(mu_id, context, others),
             ModelObject::Drain(_) => Err(crate::hooks::Refusal::new(format!("object {} is a Drain, which holds no MU", self.get_object_id()))),
             ModelObject::Conveyor(conveyor) => conveyor.take_out(mu_id, context, others),
+            ModelObject::Table(_) => Err(crate::hooks::Refusal::new(format!("object {} is a table, which holds no MU", self.get_object_id()))),
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => Err(crate::hooks::Refusal::new("a test object holds no MU")),
         }
@@ -266,6 +273,7 @@ impl ModelObject {
             ModelObject::Drain(_) => ObjectKind::Drain,
             ModelObject::Conveyor(conveyor) if conveyor.cross().is_some() => ObjectKind::CrossConveyor,
             ModelObject::Conveyor(_) => ObjectKind::Conveyor,
+            ModelObject::Table(_) => ObjectKind::Table,
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => ObjectKind::Station,
         }
@@ -280,6 +288,7 @@ impl ModelObject {
             ModelObject::Buffer(object) => &object.statistics,
             ModelObject::Drain(object) => &object.statistics,
             ModelObject::Conveyor(object) => &object.statistics,
+            ModelObject::Table(object) => &object.statistics,
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => unreachable!("a test object has no rules"),
         }
@@ -294,6 +303,7 @@ impl ModelObject {
             ModelObject::Buffer(object) => &mut object.statistics,
             ModelObject::Drain(object) => &mut object.statistics,
             ModelObject::Conveyor(object) => &mut object.statistics,
+            ModelObject::Table(object) => &mut object.statistics,
             #[cfg(test)]
             ModelObject::RecordsThenFails(_) => unreachable!("a test object has no rules"),
         }
@@ -413,7 +423,12 @@ fn decide_time(others: &OtherObjects<'_>, to: u32, giver: crate::rules::Peer<'_>
     if context.records_decisions() {
         return decide_time_recorded(others, to, giver, own, mu, crosswise, context);
     }
-    context.time_rules(to).and_then(|times| times.decide(mu, context.mu_facts(), context.routing.next_destination(mu), crosswise, &crate::rules::Peers { others, giver }, context.time))
+    let decided = context.time_rules(to)?.decide(mu, context.mu_facts(), context.routing.next_destination(mu), crosswise, &crate::rules::Peers { others, giver }, context.time);
+    // A cell without a value ends the run, once this event is done: until then the Station's own.
+    decided.unwrap_or_else(|missing| {
+        context.fail_reading(missing, mu);
+        None
+    })
 }
 
 /// Hands `to` an MU user code takes off its carrier, deciding its time as `enter_deciding_time`
@@ -440,7 +455,14 @@ fn decide_time_recorded(others: &OtherObjects<'_>, to: u32, giver: crate::rules:
     use crate::decisions::{Answer, DecidedBy, Noting, RecordedDecision};
     let step = context.routing.next_destination(mu);
     let mut noting = Noting::default();
-    let (line, decided) = context.time_rules(to)?.decide_noting(mu, context.mu_facts(), step, crosswise, &crate::rules::Peers { others, giver }, context.time, &mut noting);
+    let decided = context.time_rules(to)?.decide_noting(mu, context.mu_facts(), step, crosswise, &crate::rules::Peers { others, giver }, context.time, &mut noting);
+    let (line, decided) = match decided {
+        Ok(decided) => decided,
+        Err(missing) => {
+            context.fail_reading(missing, mu);
+            return None;
+        }
+    };
     let mut arriving = mu.clone();
     let answer = match (context.routing.arrive(&mut arriving, to), decided) {
         (Arrival::OnPlan(Some(time)), _) => Answer::PlanStep(time),

@@ -782,7 +782,7 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
         }
         if let Some(typing) = view.typing.take() {
             let rect = cell_rect(view, typing.at);
-            field(ui, view, what, typing, rect, id, lines, asked);
+            field(ui, view, what, typing, (rect, id, lines), asked);
         }
         if std::mem::take(&mut view.follow)
             && let Some(selection) = view.selection
@@ -1031,7 +1031,7 @@ fn keys(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, id: egui::Id, lin
 }
 
 /// The field over the cell being typed into, and what comes of leaving it.
-fn field(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, mut typing: Typing, rect: egui::Rect, grid: egui::Id, lines: usize, asked: &mut Vec<Ask>) {
+fn field(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, mut typing: Typing, (rect, grid, lines): (egui::Rect, egui::Id, usize), asked: &mut Vec<Ask>) {
     if std::mem::take(&mut typing.waits) {
         ui.ctx().request_repaint();
         view.typing = Some(typing);
@@ -1270,11 +1270,11 @@ const EMPTIES: &str = "empties ";
 /// Makes the change `of` works out away from the drawing thread, which may take a long table's rows
 /// through another type.
 fn change(ui: &mut Ui, table: String, of: impl FnOnce(&Workspace) -> Result<Option<TableChange>, Refusal> + Send + 'static) {
-    let made = move |workspace: &mut Workspace| -> Result<(), (Refusal, Option<TableChange>)> {
-        let Some(change) = of(workspace).map_err(|refusal| (refusal, None))? else { return Ok(()) };
-        workspace.change_table(&change, false).map(|_| ()).map_err(|refusal| (refusal, Some(change)))
+    let made = move |workspace: &mut Workspace| -> Result<(), Box<(Refusal, Option<TableChange>)>> {
+        let Some(change) = of(workspace).map_err(|refusal| Box::new((refusal, None)))? else { return Ok(()) };
+        workspace.change_table(&change, false).map(|_| ()).map_err(|refusal| Box::new((refusal, Some(change))))
     };
-    save_change(ui, &format!("Changing {table}"), false, made, move |ui, done| match done {
+    save_change(ui, &format!("Changing {table}"), false, made, move |ui, done| match done.map_err(|refused| *refused) {
         Ok(()) => {
             ui.history = None;
             if let Some(view) = ui.tables.views.get_mut(&table) {
@@ -1327,7 +1327,7 @@ fn save_edit(ui: &mut Ui, table: String, edit: Edit) {
             }
         }
         let change = TableChange::Rows { table: of, edits, by_entry: None };
-        workspace.change_table(&change, false).map(|_| count).map_err(|refusal| (refusal, change))
+        workspace.change_table(&change, false).map(|_| count).map_err(|refusal| Box::new((refusal, change)))
     };
     save_change(ui, &format!("Changing {table}"), false, work, move |ui, done| {
         let Some(view) = ui.tables.views.get_mut(&table) else { return };
@@ -1338,7 +1338,8 @@ fn save_edit(ui: &mut Ui, table: String, edit: Edit) {
                 view.read_at = None;
                 ui.history = None;
             }
-            Err((refusal, change)) => {
+            Err(refused) => {
+                let (refusal, change) = *refused;
                 view.unsaved.clear();
                 locked(&view.waiting).clear();
                 view.read_at = None;
@@ -1382,8 +1383,8 @@ fn edit_in_run(ui: &mut Ui, session: &Session, table: String, edit: Edit, (id, s
         Err(error) => ui.view.observe(&crabsim::SessionOutput::Error(error), wall),
     }
     let change = TableChange::Rows { table: table.clone(), edits: vec![edit], by_entry: Some(seen) };
-    let work = move |workspace: &mut Workspace| workspace.change_table(&change, false).map_err(|refusal| (refusal, change));
-    save_change(ui, &format!("Changing {table}"), false, work, move |ui, done| match done {
+    let work = move |workspace: &mut Workspace| workspace.change_table(&change, false).map_err(|refusal| Box::new((refusal, change)));
+    save_change(ui, &format!("Changing {table}"), false, work, move |ui, done| match done.map_err(|refused| *refused) {
         Ok(0) => ui.history = None,
         Ok(_) if keeps => ui.tables.say(&table, "Reset saves this to the model, with what code changed: the table keeps its changes".to_string(), false),
         Ok(missing) => ui.tables.say(&table, format!("Changed for this run only: the model has no such {}, which code made", if missing == 1 { "row" } else { "rows" }), false),

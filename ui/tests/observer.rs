@@ -205,6 +205,7 @@ fn each_row_is_switched_off_added_and_restored_on_its_own() {
     let apply = |workspace: &mut Workspace, change: AttributeChange| match change {
         AttributeChange::Set(attribute, value) => workspace.set_attribute("Press", &attribute, value, false),
         AttributeChange::Restore(attribute) => workspace.restore("Press", &attribute, false),
+        AttributeChange::OpenTable(table) => panic!("no observer opens {table}"),
     };
     let class = || "Seat station".to_string();
 

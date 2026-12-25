@@ -51,7 +51,7 @@ impl<'r> Run<'r> {
             id = inner(contents, at, place as usize)?;
             let next = match cell(&rows, list, Cell { row, column: at }) {
                 Some(OwnValue::List(rows)) => rows.clone(),
-                _ => return Some(id).filter(|_| open.within.last() == Some(&(row, column))),
+                _ => return (open.within.last() == Some(&(row, column))).then_some(id),
             };
             columns = columns.inside(at)?;
             rows = next;

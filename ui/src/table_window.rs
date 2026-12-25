@@ -157,7 +157,7 @@ impl TableViews {
             self.counted
         });
         self.raise = Some(id);
-        self.views.entry(table.to_string()).or_default().wants_keyboard = true;
+        self.views.entry(table.to_string()).or_default().opens();
     }
 
     pub fn close(&mut self, id: u64) {
@@ -166,7 +166,7 @@ impl TableViews {
 
     /// Lets the grid of `table` take the keyboard when it is next drawn, as when its window opens.
     pub fn give_keyboard(&mut self, table: &str) {
-        self.views.entry(table.to_string()).or_default().wants_keyboard = true;
+        self.views.entry(table.to_string()).or_default().opens();
     }
 
     /// Whether a grid has the keyboard, so that Delete empties its cells rather than removing what is
@@ -207,6 +207,12 @@ impl<'a> Source<'a> {
 }
 
 impl TableView {
+    /// Its window opens: the keyboard goes to it, and what was said in it before is over.
+    fn opens(&mut self) {
+        self.wants_keyboard = true;
+        self.said = None;
+    }
+
     /// Reads the table again where the model or the run isn't the one it was read from.
     fn read(&mut self, name: &str, source: &Source) {
         // Until the first state of a run is there, it is read again each frame.
@@ -216,8 +222,8 @@ impl TableView {
         }
         self.read_at = Some(now);
         let in_run = source.run.and_then(|run| run.find(name));
-        // What was said of the run's rows is over with the run.
-        if self.in_run.is_some() && in_run.is_none() {
+        // What was said of the model's rows is over as a run begins, and of a run's with the run.
+        if self.in_run.is_some() != in_run.is_some() {
             self.said = None;
         }
         self.in_run = in_run;

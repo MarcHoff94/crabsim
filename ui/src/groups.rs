@@ -185,6 +185,11 @@ pub fn value_words(attribute: &str, value: &Value) -> String {
             };
             declared.iter().map(words).collect::<Vec<_>>().join(", ")
         }),
+        // The rows of a table or the values of a list of one's own.
+        _ if value.is_array() && crabsim_model::Attribute::ALL.iter().all(|built_in| built_in.name() != attribute) => value.as_array().map(|rows| match rows.first() {
+            Some(first) => crate::tables::count_words(rows.len(), !first.is_array()),
+            None => "empty".to_string(),
+        }),
         // No text or no object of one's own.
         _ if value.as_str() == Some("") => Some("none".to_string()),
         // A length or a speed in its unit.

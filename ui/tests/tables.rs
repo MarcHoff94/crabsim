@@ -684,6 +684,9 @@ fn a_table_has_no_figures_and_is_no_subject_of_an_expectation() {
     let place = model.instances.iter().position(|instance| instance.name == "Pauses").unwrap() as u32;
     assert!(view.is_table(place) && !view.is_table(1));
     assert_eq!(crabsim_ui::groups::value_words("own_attributes", &json!({ "times": { "type": "Table", "default": [["Frame", "20s"]] }, "pauses": { "type": "List<Time>" } })), "times Table 1 row, pauses List<Time>");
+    for (value, words) in [(json!([["Frame", "20s"], ["Door", null]]), "2 rows"), (json!(["20s"]), "1 value"), (json!([]), "empty")] {
+        assert_eq!(crabsim_ui::groups::value_words("times", &value), words);
+    }
 }
 
 /// The time each thing takes on a table of 100,000 rows in a model of 3,000 objects: what is done on

@@ -258,6 +258,8 @@ enum Action {
 struct Adopted {
     tables: Tables,
     texts: Option<Texts>,
+    /// The rows deleted by hand after that time, in order.
+    deleted: Vec<(TableId, u32)>,
 }
 
 impl PartialEq for Adopted {
@@ -711,7 +713,7 @@ fn apply_action(run: &mut SimulationRun, action: &Action) {
         &Action::SetProcessTime(id, time) => run.set_process_time(id, time).expect("checked to be a Station"),
         Action::SetObjectValue(id, attribute, to) => run.set_object_value(*id, *attribute, to.clone()).expect("checked to be a value it can have"),
         Action::EditTable(table, edit) => run.edit_table(*table, edit).expect("it was made before it was logged"),
-        Action::AdoptTables(adopted) => run.adopt_tables(&adopted.tables, adopted.texts.as_ref()),
+        Action::AdoptTables(adopted) => run.adopt_tables(&adopted.tables, adopted.texts.as_ref(), &adopted.deleted),
         &Action::Stop(id) => run.schedule_event(at, EventType::StopOn, id).expect("the run has been initialised"),
         &Action::EndStop(id) => run.schedule_event(at, EventType::StopOff, id).expect("the run has been initialised"),
     }
@@ -1085,7 +1087,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         match then {
             // It may be refused, and Reset leaves nobody to tell.
             Some(AfterReplay::Intervene(Action::EditTable(table, edit))) => drop(run.edit_table(table, &edit)),
-            Some(AfterReplay::GoBack(Some(adopted))) => run.adopt_tables(&adopted.tables, adopted.texts.as_ref()),
+            Some(AfterReplay::GoBack(Some(adopted))) => run.adopt_tables(&adopted.tables, adopted.texts.as_ref(), &adopted.deleted),
             _ => {}
         }
         self.run = run;
@@ -1413,8 +1415,16 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             self.goal = None;
             // A change of a table by hand is a change to the model (ADR 0044), which going back
             // doesn't undo. The run has them all, however far ahead of shown time it is.
-            let by_hand = self.log.iter().any(|(at, action)| *at > to && matches!(action, Action::EditTable(..) | Action::AdoptTables(..)));
-            let adopted = self.run.tables().filter(|_| by_hand).map(|tables| Box::new(Adopted { tables: tables.clone(), texts: self.run.texts().cloned() }));
+            let after = || self.log.iter().filter(|(at, _)| *at > to).map(|(_, action)| action);
+            let by_hand = after().any(|action| matches!(action, Action::EditTable(..) | Action::AdoptTables(..)));
+            let adopted = self.run.tables().filter(|_| by_hand).map(|tables| {
+                let deleted = after().flat_map(|action| match action {
+                    Action::EditTable(table, TableEdit::Delete(row)) => vec![(*table, *row)],
+                    Action::AdoptTables(adopted) => adopted.deleted.clone(),
+                    _ => Vec::new(),
+                });
+                Box::new(Adopted { tables: tables.clone(), texts: self.run.texts().cloned(), deleted: deleted.collect() })
+            });
             self.abandon_future_and_replay_to(to, AfterReplay::GoBack(adopted));
         }
     }

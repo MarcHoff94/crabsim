@@ -16,6 +16,13 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Order lists behind the check for a Source's limit (2026-12-25, ADR 0044, spec issue 403 T13)
+- **Chosen:** a Source working off an order list has a limit of 0, so it leaves the path every Source takes at the check for its limit, which each makes anyway, and makes its MUs on a cold path of its own. How far it has come lies beside the run's tables rather than in the Source. Its rows are read again for each MU, rather than an order copied as it begins, so that a change by code or by hand holds from the next MU on.
+- **Cost, for the models without order lists:** instructions against `master` (callgrind, 15 days, 3 for the crowded buffer, 2 hours for the 6,006 objects): demo +0.10%, demo with occurrences +0.07%, buffered line +0.04%, conveyor line +0.01%, cross line +0.01%, crowded buffer +0.11%, 6,006 objects +0.08%. Every scenario's final state, with two seeds, and every occurrence of the demo is the same as `master`'s.
+- **Cost, for a Source with one:** 24 to 26 ns an MU, of about 115 in all from Source through Station to Drain, with an MU an order, the dearest, and the same for 10, 1,000 and 100,000 orders (`cargo bench --bench tables`, cloud container). That includes what any run with tables pays to look for an MU's time as it enters (`decides_times`).
+- **Events:** a Source waiting for a start has at most one event queued for it, and one more at a time its list changes, however many cells code sets then. Without that, code setting a cell every second while a Source waits would queue an event each time until the start.
+- **Decided by** the engine specialist, building what the owner agreed in the spec.
+
 ### Tables in the window (2026-12-25, ADR 0044, spec issue 403 T12)
 - **Chosen:** a table's grid reads the rows the window has in memory anyway, shares them without a copy and draws only those in view. A cell typed shows at once and is saved beside the window, those typed meanwhile together. An entry typed into the row index is compared with the others in one pass rather than all of them put into a map. `get_attributes`, which a table's window asks for its other attributes, counts rows over 1,000 without writing them out first.
 - **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test tables -- --nocapture long_table`, best of 3, a model of 3,000 Stations and a table of 100,000 rows and 4 columns:

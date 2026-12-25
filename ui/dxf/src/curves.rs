@@ -25,6 +25,16 @@ pub(crate) fn arc(centre: Point, radius: f64, from: f64, sweep: f64, tolerance: 
     ellipse(centre, [radius, 0.0], [0.0, radius], from, sweep, tolerance)
 }
 
+/// A circle's points, the first again at the end. A quarter of them lies in each quarter, so what
+/// is round is as wide in them as it is.
+pub(crate) fn circle(centre: Point, radius: f64, tolerance: Tolerance) -> impl Iterator<Item = Point> {
+    let pieces = tolerance.pieces(radius, TAU).next_multiple_of(4);
+    (0..=pieces).map(move |piece| {
+        let (sin, cos) = (TAU * piece as f64 / pieces as f64).sin_cos();
+        [centre[0] + radius * cos, centre[1] + radius * sin]
+    })
+}
+
 /// How far an arc given by two angles in degrees goes, counter-clockwise.
 pub(crate) fn sweep(from_degrees: f64, to_degrees: f64) -> f64 {
     let sweep = (to_degrees - from_degrees).rem_euclid(360.0);

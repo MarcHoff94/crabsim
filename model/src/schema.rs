@@ -747,7 +747,8 @@ pub struct DraftLineFile {
     pub id: String,
     /// The check as one line, as an expectation's `text`.
     pub text: String,
-    /// The scenarios it is to count in, by name, at least one: the model's or its request's own.
+    /// The scenarios it is to count in, by name, at least one: the model's or its request's own. A
+    /// layout rule counts in none.
     pub scenarios: Option<Vec<String>>,
     /// From before scenarios, as are `length`, `warm_up` and `observations`: only a request
     /// answered then still has them, as its record.
@@ -822,10 +823,14 @@ pub struct ExpectationFile {
     /// lead_time_s> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Press.
     /// entering_mu.class in Frame, Door` or `Shipping.entering_mu.lead_time_s <= 1h`. An
     /// object's own attribute is read `now`, as the run ends, such as `Weld 1.tool_wear now <= 80%`
-    /// (ADR 0044). The figures are the results store's, which list_figures gives with their units and scopes, and the
+    /// (ADR 0044). A layout rule is about the model itself, judged without a run (ADR 0046):
+    /// `model.<floor_space_m2, floor_length_m, floor_width_m, cross_conveyors, curves, overlaps,
+    /// collisions or out_of_place> <comparison> <value>` or `<MU class>.<length or width>
+    /// <comparison> <value>`, such as `model.curves = 0` or `Pallet.length = 1.8 m`. The figures of a run are the results store's, which list_figures gives with their units and scopes, and the
     /// operation syntax gives each form with examples.
     pub text: String,
-    /// The scenarios it counts in, by name, at least one, with a verdict for each.
+    /// The scenarios it counts in, by name, at least one, with a verdict for each. A layout rule
+    /// counts in none and leaves them out.
     pub scenarios: Option<Vec<String>>,
     /// From an older file, as are `length`, `warm_up` and `observations`, which its scenarios
     /// have now. Not written again.

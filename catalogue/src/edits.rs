@@ -233,6 +233,10 @@ pub struct ChangeOutput {
     /// What keeps the scenarios from running that this change gave: the model itself runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenario_problems: Vec<crate::ModelProblem>,
+    /// The agreed layout rules the model doesn't meet now, each with what was found and why: they
+    /// need no run, and get_status gives every one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout_rules: Vec<String>,
     /// While nothing is agreed about the model and no request waits: what to do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
@@ -350,6 +354,7 @@ impl ChangeOutput {
             valid: changed.problems.is_empty(),
             problems: changed.problems.len(),
             scenario_problems: changed.scenario_problems.iter().map(crate::ModelProblem::from).collect(),
+            layout_rules: changed.layout_rules,
             next: changed.next,
         }
     }
@@ -1536,7 +1541,7 @@ pub struct NewExpectation {
     pub id: Option<String>,
     /// Such as `every Press.working_share since start >= 60%`: syntax gives the form.
     pub text: String,
-    /// The scenarios it counts in, by name, at least one.
+    /// The scenarios it counts in, by name, at least one; none for a layout rule.
     pub scenarios: Option<Vec<String>>,
     pub assumptions: Option<String>,
     pub source: Option<String>,

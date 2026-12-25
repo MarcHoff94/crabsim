@@ -282,6 +282,12 @@ impl Check {
     /// Reads a line. Names aren't looked up: that's `Model::expectation_problems`.
     pub fn parse(text: &str) -> Result<Check, LineError> {
         let error = |at: usize, message: String| Err(LineError { at: at + 1, message });
+        if let Some(rule) = crate::LayoutRule::parse(text) {
+            return match rule {
+                Ok(_) => error(0, "this is a layout rule, about the model itself: crabsim judges it without a run, so it counts in no scenario".into()),
+                Err(wrong) => Err(wrong),
+            };
+        }
         // Characters, so a position counts as people do, whatever the letters.
         let chars: Vec<char> = text.chars().collect();
         let mut at = skip_spaces(&chars, 0);
@@ -318,7 +324,15 @@ impl Check {
         }
         let Some((dot, figure)) = found else {
             let names: Vec<&str> = Figure::ALL.iter().filter(|figure| figure.subject() != FigureSubject::Mu && **figure != Figure::OwnAttribute).map(|figure| figure.name()).collect();
-            return error(at, format!("no figure after a `.`: {FORM}. The figures are {}; an object's own attribute is read `now`, such as `Weld 1.tool_wear now <= 80%`", names.join(", ")));
+            // One word off a layout figure, `model.curve = 0`, it is a layout rule that was meant.
+            let of_layout = (at..chars.len()).filter(|&i| chars[i] == '.').find_map(|dot| {
+                let name: String = chars[dot + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect();
+                crate::suggest::closest(&name, crate::LayoutFigure::ALL.map(crate::LayoutFigure::name)).map(|close| (dot + 1, name, close))
+            });
+            if let Some((name_at, name, close)) = of_layout {
+                return error(name_at, format!("there is no figure `{name}`: did you mean `{close}`? {}", crate::layout_rule::FORM));
+            }
+            return error(at, format!("no figure after a `.`: {FORM}. The figures are {}; an object's own attribute is read `now`, such as `Weld 1.tool_wear now <= 80%`. A layout rule, about the model itself, has no scope, such as `model.curves = 0`", names.join(", ")));
         };
         if figure == Figure::Count {
             return parse_needed(&chars, at, aggregate, dot);
@@ -680,7 +694,7 @@ impl Check {
     }
 }
 
-fn skip_spaces(chars: &[char], from: usize) -> usize {
+pub(crate) fn skip_spaces(chars: &[char], from: usize) -> usize {
     (from..chars.len()).find(|&i| !chars[i].is_whitespace()).unwrap_or(chars.len())
 }
 
@@ -994,7 +1008,7 @@ fn parse_needed(chars: &[char], at: usize, aggregate: Aggregate, dot: usize) -> 
 }
 
 /// A number as a line writes it: plain digits with an optional point, so `1.5`, never `1,5`.
-fn number(typed: &str) -> Option<f64> {
+pub(crate) fn number(typed: &str) -> Option<f64> {
     (!typed.is_empty() && typed.chars().all(|c| c.is_ascii_digit() || c == '.') && typed.chars().any(|c| c.is_ascii_digit()))
         .then(|| typed.parse::<f64>().ok())
         .flatten()
@@ -1188,7 +1202,8 @@ impl Model {
                 problem("/text", format!("an expectation needs its `text`: {FORM}"));
                 continue;
             }
-            if let Err(message) = self.read_line(&expectation.text) {
+            let read = self.read_layout_rule(&expectation.text).map(|rule| rule.map(drop)).unwrap_or_else(|| self.read_line(&expectation.text).map(drop));
+            if let Err(message) = read {
                 problem("/text", message);
             }
         }
@@ -1197,7 +1212,8 @@ impl Model {
 
     /// Reads a line and checks that it fits this model, without
     /// checking the rest of the model, so a line being written is judged as it will be in the file.
-    /// What is wrong with it otherwise, saying at which character where it can't be read.
+    /// What is wrong with it otherwise, saying at which character where it can't be read. A layout
+    /// rule, which no run judges, is for [`Model::read_layout_rule`].
     pub fn read_line(&self, text: &str) -> Result<Check, String> {
         let check = Check::parse(text).map_err(|error| error.to_string())?;
         self.fits(&check)?;

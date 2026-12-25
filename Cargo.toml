@@ -33,8 +33,8 @@ harness = false
 # of them (ADR 0009).
 [workspace]
 exclude = ["code-examples", "code-host/tests/modules"]
-members = ["model", "catalogue", "cli", "mcp", "ui", "ui/dxf", "code-host", "guest", "chat"]
-default-members = [".", "model", "catalogue", "cli", "code-host", "guest", "chat", "ui/dxf"]
+members = ["model", "catalogue", "cli", "mcp", "ui", "ui/dxf", "ui/top-view", "code-host", "guest", "chat"]
+default-members = [".", "model", "catalogue", "cli", "code-host", "guest", "chat", "ui/dxf", "ui/top-view"]
 
 # Measured with the reference benchmark: about 11% less time than the default on the demo model
 # and 7% on the large one. Fat LTO measured the same as thin and takes longer to build.

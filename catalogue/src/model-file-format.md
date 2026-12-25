@@ -2,7 +2,7 @@
 
 A crabsim model is a JSON file in the models folder, named by its path there, such as `line.json`. It holds the model only: classes, instances, connections, what the model must achieve, its scenarios and the user's requests, never an experiment's settings. Change it through crabsim's operations: the change operations, such as `add_instances` or `connect`, `run_commands` with command lines, or `write_model` with a whole text. A model is saved with the problems a change leaves, so it can be built over several calls. `write_model`, `run_commands` and the change operations taking a list take `file` instead, a file in your drafts folder; a whole text without `expectations`, `requests` and `scenarios` keeps the file's own. `validate_model` lists a file's problems and warnings, `syntax` gives the form of each kind of line or value, and `list_figures` the figures.
 
-This is the overview of nine topics, each a file beside this one in `.crabsim/format/`, so read only the one you need, or ask `model_file_format` for it by name:
+The ten topics, each a file beside this one in `.crabsim/format/`, or by name from `model_file_format`; read only what you need:
 
 {topics}
 
@@ -29,7 +29,7 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 - `format_version` is required, and is 5. Versions 2 to 4 are read and saved as 5 on their next change; version 1 is refused.
 - `$schema`, for an editor, is kept and ignored.
 - `description` is the model's, optional.
-- `layout` is where the model stands (`get_layouts`, `use_layout`); no run reads it.
+- `layout` is where the model stands (topic `layouts`); no run reads it.
 - `enums` are fixed lists of words, `{"Colour": ["red", "blue"]}`, types for MU attributes (topic `carriers`).
 - `instances` are the placed objects, in Init order. `classes` are optional, and `folders` lists only folders no class is in yet (topic `classes`).
 - `connections` are the edges MUs move along, in any order (topic `objects`).
@@ -347,6 +347,41 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 - It carries one MU at a time. An MU whose next destination an exit side's list stands for leaves by that side: it runs to the centre, stands for the switch time and leaves sideways, keeping its orientation, so it lies crosswise on what comes next until a side that `turns` or another cross conveyor turns it again or an object without geometry takes it. Several sides listing it, straight across included, are chosen among by its `distribution` as the MU is let in: the first in its order whose successor would take it then, otherwise the first, which it then waits for. Every MU no exit side lists goes straight across, without stopping. It takes the next MU once the last one's rear has left, and after a turned MU, once the release time is over.
 - `validate_model` warns about an entry side with no exit straight across where MUs can arrive going somewhere no exit lists, exits at a side no connection leaves by, and MUs that fit no way across. `get_attributes` gives its `sides`, each side's way, neighbour and exits.
 
+## Layouts and the hall
+
+A layout is what a model stands in: a file of its own, `layouts/<name>.json`, which several models can stand in. It holds CAD drawings shown under them and the hall crabsim checks their objects against. No run reads it, so it changes no result.
+
+- `get_layouts` reads layouts with the models standing in each. `set_layout` makes or changes one, for every model in it, under your claim on its path; claims, history, undo, copying and deleting take that path as they take a model's.
+- `use_layout` has a model stand in one. A model file's `layout`, `{"name": "hall 3", "position": {"x": 4, "y": 2.5}, "rotation_degrees": 90}`, says where the layout's zero lies in the model and how far it is turned about it, counter-clockwise. The objects stay where they are.
+
+**The hall** is given in metres, or with a unit (`"600 mm"`), in the layout's own coordinates, points and sizes as `[x, y]`. Each part is optional, so a hall of which only the pillars are known has only those. In `set_layout`'s `hall` a part given replaces that part, and `[]` or 0 removes it:
+
+```json
+{
+  "outline": [[0, 0], [72, 0], [72, 48], [0, 48]],
+  "wall_height": 8,
+  "pillars": [
+    { "size": [0.6, 0.6], "every": [12, 12], "from": [12, 12], "to": [60, 36] },
+    { "size": [0.8, 0.8], "at": [66, 6], "height": 5 }
+  ],
+  "keep_clear": [{ "name": "Aisle", "area": [[0, 22], [72, 22], [72, 26], [0, 26]], "up_to": 4 }],
+  "clearance": 0.5
+}
+```
+
+- `outline` is the inside of the walls, corner by corner, any shape that doesn't cross itself.
+- `pillars` are single ones, their middle in `at`, or grids, one `every` so far from `from` to `to`. **`size` is required, and specifications often leave it out: ask the user for it, or write in the layout's `description` what you assume.** A round pillar is the square around it. Without a `height` it reaches the roof.
+- `keep_clear` are named areas where no object may stand, up to `up_to` or all the way.
+- `clearance` is the distance objects keep from walls and pillars, not from areas or each other.
+
+**From a CAD drawing:** `read_drawing` on a layout that shows one tells what each layer holds. Name those with the walls, the pillars and the areas to keep clear, and it gives the `hall` it finds in them, with `notes` on what it guessed or left out. Show the user what was found before you give it to `set_layout`: a DXF doesn't say that a square is a pillar.
+
+**What doesn't fit** is a warning of `validate_model` on the object, never a problem: it reaches out of the hall, stands in or too close to a pillar, or in an area. What is higher than a pillar or an area's `up_to` passes over it. Where more than ten objects don't fit with the same part, the worst are listed and the rest told in one: then the hall or the layout's place in the model is more often wrong than the objects.
+
+**While a model has an agreed layout rule** (topic `expectations`), only the user changes the layout it stands in, once that has a hall, or where the model stands in it: move the objects, not the pillar. To propose another hall, copy the layout, change the copy and ask the user to have the model stand in that.
+
+**Look before you show it.** `draw_model` gives a picture from above of the model in its hall, all of it or `around` objects, with a ruler in metres and red outlines around what doesn't fit. Look at it after moving objects and before you tell the user about an arrangement: overlaps, a belt running the wrong way and wasted floor are seen at once. `describe_model`'s `floor` gives the figures to compare arrangements by: floor space, cross conveyors, curves, overlaps, collisions and objects out of place.
+
 ## Rules
 
 **Distribution rules** decide by when/then lines, on a Source, Station, Buffer, Conveyor or cross conveyor, inherited as a whole like any distribution:
@@ -413,7 +448,7 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
 ]
 ```
 
-- `id` is required, unique and without spaces. `text` is one line, saved canonical. `scenarios` names the scenarios it counts in, at least one, with a verdict in each. `assumptions` and `source` are optional text. `request` names the request it came from, none for the user's own.
+- `id` is required, unique and without spaces. `text` is one line, saved canonical. `scenarios` names the scenarios it counts in, at least one, with a verdict in each; a layout rule has none. `assumptions` and `source` are optional text. `request` names the request it came from, none for the user's own.
 - **A line** is `[every|mean] <subject>.<figure> <scope> <comparison> <value>`:
   - the subject is an instance by its name; a class with `every`, each of its instances meeting it, or `mean`, their mean; `model`, its Drains together; or an MU class, its MUs in the run (topic `carriers`);
   - the figure is one of `list_figures`', one its subject's class has;
@@ -422,6 +457,7 @@ This is the overview of nine topics, each a file beside this one in `.crabsim/fo
   - the value has an explicit unit: a share as a percentage (`60%`), a rate (`4000/h`, `70/min`, `96000/d`), a time with its unit (`90s`, `30min`, `2h`, `1:30`), MUs and counts plainly (`20`), a state by its name (`busy`). A bare number for a share or a time is a problem.
   - Such as `every Press.working_share since start >= 60%`, `mean Press.throughput_per_hour since start >= 4000/h`, `model.mean_lead_time_s last 8h <= 2h`.
 - **About each MU entering an object,** with no scope word: `[every] <instance or class>.entering_mu.<class, step, orientation, lead_time_s, load[.<MU class>] or an attribute> <comparison> <value>`, such as `Weld 1.entering_mu.class = Frame`, `Weld 1.entering_mu.orientation = lengthwise`, `Unload.entering_mu.load.Part = 2`, `Assembly.entering_mu.order >= 1`, `Press.entering_mu.class in Frame, Door`, `Mill.entering_mu.step in Welding, Deburr` or `Shipping.entering_mu.lead_time_s <= 1h`. `class` and `step` take `=` or `!=` with one name and `in` or `not in` with a list; `orientation` takes `=` or `!=` with `lengthwise` or `crosswise`, how the MU lies as it enters, crosswise only off a conveyor it lies across, having turned at a cross conveyor; `lead_time_s` takes `<=`, `<`, `>=` or `>`. `load` counts the MUs directly on the MU, `load.<MU class>` those of a class, with a whole number; an attribute is compared by its type, and an MU whose class lacks it isn't judged. On any object MUs enter, never a Source; `model.entering_mu.lead_time_s` is each MU into any Drain. A step is what the MU's detour names while it has one, else its plan's current step; an MU without one breaks the line. Its value is how many MUs broke it, and the first is reported with its time, MU, class and step.
+- **Layout rules** are about the model itself, not a run: `model.<figure> <comparison> <value>` on `floor_space_m2`, `floor_length_m`, `floor_width_m`, `cross_conveyors`, `curves`, `overlaps`, `collisions` (overlaps but for one object passing under another) or `out_of_place`, or `<MU class>.<length or width> <comparison> <value>`, such as `model.curves = 0`, `model.floor_space_m2 <= 2000` or `Pallet.length = 1.8 m`. They have no scope word and no `scenarios`, and are judged at each change: `get_status` gives each one's verdict in `layout_rule`. Propose what the user says about the arrangement or an MU's size as one. Once agreed, an agent's change that adds a curve or gives an MU another size against its rule is refused; the others are judged only. `syntax` with `layout_rule` gives them with examples.
 - **About an attribute of your own** on an object (topic `classes`), at the run's end: `[every|mean] <instance or class>.<attribute> now <comparison> <value>`, such as `Press 1.tool_wear now <= 80%`, the value of its type.
 - **Stations needed:** `<class>.count = needed for <rate>[, <share> <MU class>]... [± <points>%]`, such as `Weld.count = needed for 60/h, 30% Frame ± 2%`: met when the class has exactly as many Stations as the rate and mix need (the rate times the mix's mean process time, divided by capacity, rounded up; failures don't count; the share left over is the other MU classes reaching them), and the mix entering them in a run is the line's, each share within the tolerance, 5 points by default. Not met, it names both mixes. `query_model` `mix` works out the mix the model sends there without a run.
 - **A reference figure,** measured on the real line, is `=` with a tolerance after `±`: in the figure's own unit (`± 100/d`, `± 30s`, `± 5%` for a share) or, for a figure not in shares, a percentage of the value (`= 4100/d ± 3%`). Met once the 95% interval lies within it. Give its `source`, where it was measured, and have it count in a scenario with breakdowns, as the real line has them. `validate_model` warns of one without a tolerance or a source.

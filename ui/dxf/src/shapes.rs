@@ -3,6 +3,7 @@
 //! block's shapes are worked out once and put wherever it is inserted.
 
 use crate::colours::Rgb;
+use crate::parts::Parts;
 
 pub(crate) type Point = [f64; 2];
 
@@ -19,6 +20,11 @@ pub(crate) struct Placing {
 
 impl Placing {
     pub(crate) const AS_IT_IS: Placing = Placing { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+
+    /// How many times longer things become, both ways taken together.
+    pub(crate) fn times(self) -> f64 {
+        (self.a * self.d - self.b * self.c).abs().sqrt()
+    }
 
     pub(crate) fn of(self, [x, y]: Point) -> Point {
         [self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f]
@@ -117,11 +123,13 @@ pub(crate) struct Shapes {
     pub(crate) fill_points: Vec<Point>,
     /// The triangles' corners, each counted from its fill's first point.
     pub(crate) indices: Vec<u32>,
+    /// What they are, for who asked for it.
+    pub(crate) parts: Parts,
 }
 
 impl Shapes {
     pub(crate) fn is_empty(&self) -> bool {
-        self.strokes.is_empty() && self.fills.is_empty()
+        self.strokes.is_empty() && self.fills.is_empty() && self.parts.list.is_empty()
     }
 
     pub(crate) fn size(&self) -> usize {
@@ -143,7 +151,7 @@ impl Shapes {
 
     /// Moves every point by `placing`.
     pub(crate) fn place(&mut self, placing: Placing) {
-        self.points.iter_mut().chain(&mut self.fill_points).for_each(|point| *point = placing.of(*point));
+        self.points.iter_mut().chain(&mut self.fill_points).chain(&mut self.parts.points).for_each(|point| *point = placing.of(*point));
     }
 }
 
@@ -151,6 +159,9 @@ impl Shapes {
 pub(crate) trait Target {
     /// Takes `shapes`, placed by `placing`, as part of something drawn in the style `insert`.
     fn take(&mut self, shapes: &Shapes, placing: Placing, insert: Style);
+
+    /// The parts kept.
+    fn parts(&mut self) -> &mut Parts;
 
     /// Whether it takes no more.
     fn is_full(&self) -> bool;
@@ -168,9 +179,14 @@ impl Target for Shapes {
             let points = shapes.fill_points[fill.from..fill.to].iter().map(|&point| placing.of(point));
             self.fill(fill.style.within(insert), points, shapes.indices[fill.first_index..fill.last_index].iter().copied());
         }
+        self.parts.take(&shapes.parts, placing, insert);
+    }
+
+    fn parts(&mut self) -> &mut Parts {
+        &mut self.parts
     }
 
     fn is_full(&self) -> bool {
-        self.size() > FULL_BLOCK
+        self.size() > FULL_BLOCK || self.parts.are_full()
     }
 }

@@ -3,13 +3,13 @@
 //! layout, and the strip over the canvas while a layout shows alone or something is being placed.
 //! What they say and do is worked out in `crabsim_ui::layouts`.
 
-use crate::{answers, build, c32, focus_if_wanted, pal, plural, prose_in, read_layouts_behind, spinner, want_focus, Building, Ui};
+use crate::{answers, build, c32, focus_if_wanted, pal, plural, prose_in, read_layouts_behind, spinner, want_focus, Building, Ui, CLICK_PIXELS};
 use bevy_egui::egui;
 use crabsim_model::layout::{LengthUnit, Scale};
 use crabsim_model::{Drawing, LayoutUse};
 use crabsim_ui::camera::Camera as ViewCamera;
 use crabsim_ui::drawing_files::{Contents, Standing};
-use crabsim_ui::layouts::{size_words, LayoutChange, Layouts, Moving, Naming, Row, Step};
+use crabsim_ui::layouts::{size_words, LayoutChange, Layouts, Moving, Naming, Row, Step, Whole};
 use crabsim_ui::rail::Place;
 use crabsim_ui::view::Point;
 
@@ -26,7 +26,12 @@ pub enum Ask {
     /// Saves where the open model's layout was put.
     PutModel,
     Move(Option<Moving>),
-    ShowWhole(String),
+    ShowWhole(Whole),
+    /// Opens the window finding the hall in this drawing.
+    Find(String),
+    StopFinding,
+    /// Takes what was found into the hall.
+    UseFound,
 }
 
 /// How tall a drawing's list of layers gets before it scrolls, and from how many layers on it has
@@ -75,7 +80,11 @@ pub fn follow(ui: &mut Ui) {
             (whole.min.x, whole.min.y) = (whole.min.x.min(model.min.x), whole.min.y.min(model.min.y));
             (whole.max.x, whole.max.y) = (whole.max.x.max(model.max.x), whole.max.y.max(model.max.y));
         }
-        ui.camera = Some(ViewCamera::fitting(whole, Point { x: canvas.width() as f64, y: canvas.height() as f64 }));
+        // Beside the window that finds the hall in it, while that is open.
+        let taken = if ui.layouts.finding().is_some() { f64::from(crate::finding_window::takes(canvas)) } else { 0.0 };
+        let mut camera = ViewCamera::fitting(whole, Point { x: f64::from(canvas.width()) - taken, y: f64::from(canvas.height()) });
+        camera.centre.x += taken / 2.0 / camera.pixels_per_metre;
+        ui.camera = Some(camera);
         ui.camera_moved = true;
     }
 }
@@ -102,7 +111,17 @@ pub fn does(ctx: &egui::Context, ui: &mut Ui, asked: Ask) {
             }
         }
         Ask::Move(moving) => ui.layouts.move_on_canvas(moving),
-        Ask::ShowWhole(file) => ui.layouts.show_whole(&file),
+        Ask::ShowWhole(whole) => ui.layouts.show_whole(whole),
+        Ask::Find(file) => {
+            ui.layouts.begin_finding(&file);
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, crate::finding_window::window_id()));
+        }
+        Ask::StopFinding => ui.layouts.stop_finding(),
+        Ask::UseFound => {
+            if let Some(change) = ui.layouts.use_found() {
+                build(ui, Building::Layout(change));
+            }
+        }
     }
 }
 
@@ -119,7 +138,11 @@ pub fn placed(ui: &mut Ui) {
                 build(ui, Building::Layout(change));
             }
         }
-        None => {}
+        Some(Moving::Hall) | None => {
+            if let Some(change) = ui.layouts.let_go() {
+                build(ui, Building::Layout(change));
+            }
+        }
     }
 }
 
@@ -174,7 +197,7 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
         None => {}
         Some(Err(why)) => drop(prose_in(panel, why, c32(pal().problem))),
         Some(Ok(listed)) if listed.rows.is_empty() => {
-            panel.weak("A layout is what models stand on: a hall's CAD drawing, shown under them. This folder has none yet.");
+            panel.weak("A layout is where models stand: a hall with its walls and pillars, and CAD drawings of it. This folder has none yet.");
         }
         Some(Ok(listed)) => {
             egui::ScrollArea::vertical().id_salt("layouts").max_height(LIST_HEIGHT).show(panel, |list| {
@@ -192,7 +215,7 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
     panel.separator();
     let Some(name) = selected else {
         if let Some(model) = model_name(ui) {
-            panel.weak(format!("{model} stands in no layout. Add a drawing to put one under it, or click a layout above."));
+            panel.weak(format!("{model} stands in no layout. Make one, click one above, or add a drawing to put it under the model."));
         }
         if panel.button("Add a drawing\u{2026}").on_hover_text("A DXF file from your CAD program, copied into this folder. You can also drop it on the window.").clicked() {
             asked = Some(Ask::Add);
@@ -208,6 +231,8 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
         }
         Some(Ok(layout)) => layout.drawings.iter().map(|drawing| drawing.file.clone()).collect(),
     };
+    asked = crate::hall_section::section(panel, ui).or(asked);
+    panel.separator();
     for file in &files {
         panel.add_space(6.0);
         asked = panel.push_id(file, |section| drawing_section(section, &mut ui.layouts, file)).inner.or(asked);
@@ -260,10 +285,10 @@ fn layout_head(panel: &mut egui::Ui, ui: &mut Ui, name: &str) -> Option<Ask> {
     panel.horizontal(|row| {
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             if row.small_button("Redo").on_hover_text("Bring back the change to this layout that was last undone.").clicked() {
-                asked = ui.layouts.step(false).map(Ask::Change);
+                asked = ui.layouts.step(false, 1).map(Ask::Change);
             }
-            if row.small_button("Undo").on_hover_text("Take back the last change to this layout. The key u undoes the model's.").clicked() {
-                asked = ui.layouts.step(true).map(Ask::Change);
+            if row.small_button("Undo").on_hover_text("Take back the last change to this layout. The key u does it too while something of it is moved on the canvas, and otherwise undoes the model's.").clicked() {
+                asked = ui.layouts.step(true, 1).map(Ask::Change);
             }
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
                 row.add(egui::Label::new(egui::RichText::new(name).strong()).truncate());
@@ -350,12 +375,12 @@ fn degrees(row: &mut egui::Ui, value: &mut f64) -> bool {
 }
 
 /// Whether a value set by dragging or typing is done with.
-fn ended(response: &egui::Response) -> bool {
+pub fn ended(response: &egui::Response) -> bool {
     response.drag_stopped() || (response.changed() && !response.dragged())
 }
 
 /// The button that starts and ends placing something by dragging it on the canvas.
-fn move_button(row: &mut egui::Ui, layouts: &Layouts, moving: Moving, hint: &str) -> Option<Ask> {
+pub fn move_button(row: &mut egui::Ui, layouts: &Layouts, moving: Moving, hint: &str) -> Option<Ask> {
     let on = layouts.moving() == Some(&moving);
     let clicked = row.add(egui::Button::new(if on { "Done moving" } else { "Move on the canvas" }).selected(on)).on_hover_text(hint).clicked();
     clicked.then(|| Ask::Move((!on).then_some(moving)))
@@ -427,9 +452,12 @@ fn drawing_section(section: &mut egui::Ui, layouts: &mut Layouts, file: &str) ->
     section.horizontal_wrapped(|row| {
         if unit.is_some() && contents.bounds.is_some() {
             if row.button("Show it whole").on_hover_text("Zooms so that the whole drawing is in view.").clicked() {
-                asked = Some(Ask::ShowWhole(file.to_string()));
+                asked = Some(Ask::ShowWhole(Whole::Drawing(file.to_string())));
             }
             asked = move_button(row, layouts, Moving::Drawing(file.to_string()), "Drag the drawing to where it belongs in the layout.").or(asked.take());
+            if row.button("Find the hall in it\u{2026}").on_hover_text("Reads the walls, the pillars and the areas kept clear from the layers you name.").clicked() {
+                asked = Some(Ask::Find(file.to_string()));
+            }
         }
         asked = remove_button(row, layouts, file).or(asked.take());
     });
@@ -578,11 +606,11 @@ pub fn strip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) -> Option<Ask> {
         egui::Frame::new().fill(c32(pal().panel)).stroke(egui::Stroke::new(1.0, c32(pal().accent))).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 5)).show(area, |frame| {
             frame.horizontal(|row| {
                 if let Some(moving) = moving {
-                    let what = match moving {
-                        Moving::Drawing(file) => file.clone(),
-                        Moving::Layout => format!("the layout {}", ui.layouts.selected().unwrap_or_default()),
-                    };
-                    row.label(format!("Drag on the canvas to move {what}."));
+                    row.label(match moving {
+                        Moving::Drawing(file) => format!("Drag on the canvas to move {file}."),
+                        Moving::Layout => format!("Drag on the canvas to move the layout {}.", ui.layouts.selected().unwrap_or_default()),
+                        Moving::Hall => "Drag the hall's pillars and areas to where they belong.".to_string(),
+                    });
                     if row.button("Done").on_hover_text("Esc does the same.").clicked() {
                         asked = Some(Ask::Move(None));
                     }
@@ -606,8 +634,15 @@ pub fn strip(ctx: &egui::Context, ui: &Ui, canvas: egui::Rect) -> Option<Ask> {
             });
         });
     });
-    if moving.is_some() && ctx.pointer_hover_pos().is_some_and(|at| canvas.contains(at)) && !ctx.is_pointer_over_egui() {
-        ctx.set_cursor_icon(egui::CursorIcon::Move);
+    if let Some(at) = ctx.pointer_hover_pos().filter(|at| canvas.contains(*at) && !ctx.is_pointer_over_egui())
+        && let Some(camera) = ui.camera
+    {
+        let on = Point { x: f64::from(at.x - canvas.min.x), y: f64::from(at.y - canvas.min.y) };
+        let floor = camera.to_world(on, Point { x: f64::from(canvas.width()), y: f64::from(canvas.height()) });
+        let grips = if ui.layouts.hall_is_held() { ui.layouts.holds() || ui.layouts.under(floor, CLICK_PIXELS / camera.pixels_per_metre).is_some() } else { moving.is_some() };
+        if grips {
+            ctx.set_cursor_icon(egui::CursorIcon::Move);
+        }
     }
     asked
 }

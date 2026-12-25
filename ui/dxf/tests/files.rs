@@ -1,7 +1,7 @@
 //! Reads drawings another library made (`files/make.py`), and files that are broken, never end or
 //! are no DXF at all.
 
-use crabsim_dxf::{read, Layer, Picture, Reading};
+use crabsim_dxf::{read, read_contents, Contents, Layer, Picture, Reading, What};
 use std::fmt::Write;
 use std::sync::atomic::AtomicBool;
 
@@ -56,6 +56,50 @@ fn a_blocks_shapes_take_the_layer_and_colour_of_what_inserts_them() {
     let doors = layer(&hall, "Doors");
     let across = |from: f32, to: f32| doors.lines.iter().any(|corner| (from..to).contains(&(corner.at[0] + hall.origin[0] as f32)));
     assert!(across(19_000.0, 20_001.0) && across(51_999.0, 53_000.0));
+}
+
+/// What a layer holds, by kind, with its texts and the names of its blocks.
+fn held(contents: &Contents, layer: &str) -> Vec<(What, Option<String>)> {
+    let layer = contents.layers.iter().position(|there| there.name == layer).unwrap();
+    let mut held: Vec<_> = contents.parts.iter().filter(|part| part.layer == layer).map(|part| (part.what, part.text.as_deref().map(str::to_string))).collect();
+    held.sort();
+    held
+}
+
+#[test]
+fn what_layers_hold_is_kept_for_who_asks_and_the_picture_stays_the_same() {
+    for name in ["hall_r2018.dxf", "hall_binary.dxf", "plant.dxf"] {
+        let contents = read_contents(file(name).as_slice(), Reading::default()).unwrap();
+        assert_eq!(contents.picture, picture(name), "{name}");
+    }
+    let hall = read_contents(file("hall_r2018.dxf").as_slice(), Reading::default()).unwrap();
+    assert_eq!(held(&hall, "Aisles"), [(What::Polyline, None), (What::Hatch, None), (What::Hatch, None), (What::Text, Some("AISLE 4.0 m".to_string()))]);
+    assert_eq!(held(&hall, "Rooms").into_iter().filter_map(|(_, text)| text).collect::<Vec<_>>(), ["M\u{fc}llraum \u{d8}500", "STORE racks and bins, 120 places"]);
+    // A dimension is one thing, whatever the block that shows it holds.
+    assert_eq!(held(&hall, "Dimensions").into_iter().map(|(what, _)| what).collect::<Vec<_>>(), [What::Dimension, What::Leader]);
+    let walls = hall.parts.iter().find(|part| hall.layers[part.layer].name == "Walls").unwrap();
+    assert_eq!((walls.wide, hall.points_of(walls).len()), (300.0, 5), "closed, along the middle of its width");
+    // Pillars are a block's fills on the insert's layer, where they stand in the drawing.
+    let pillars: Vec<_> = hall.parts.iter().filter(|part| hall.layers[part.layer].name == "Pillars" && part.what == What::Fill).collect();
+    assert_eq!((pillars.len(), hall.points_of(pillars[0])[0]), (15, [11_750.0, 11_750.0]));
+    assert_eq!(held(&hall, "Pillars").iter().filter(|(what, name)| *what == What::Block && name.as_deref() == Some("PILLAR")).count(), 15);
+    assert!(hall.layers.iter().any(|layer| layer.name == "Alt" && layer.off));
+}
+
+/// A hall can be drawn as one large block, an external reference bound into the file.
+#[test]
+fn a_large_block_keeps_all_its_parts_where_the_picture_shows_it_whole() {
+    let mut text = String::from("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nHALL\n10\n0\n20\n0\n");
+    const CIRCLES: usize = 40_000;
+    for circle in 0..CIRCLES {
+        write!(text, "0\nCIRCLE\n8\nBolts\n10\n{}\n20\n{}\n40\n5\n", circle % 200 * 100, circle / 200 * 100).unwrap();
+    }
+    text += "0\nENDBLK\n0\nENDSEC\n";
+    text += &drawing("0=INSERT 8=0 2=HALL 10=0 20=0");
+    let contents = read_contents(text.as_bytes(), Reading::default()).unwrap();
+    assert!(!contents.picture.too_much);
+    let circles: Vec<_> = contents.parts.iter().filter(|part| part.what == What::Circle).collect();
+    assert_eq!((circles.len(), contents.points_of(circles[0]).len()), (CIRCLES, 13), "a small circle has few points");
 }
 
 #[test]
@@ -131,7 +175,7 @@ fn a_file_with_wrong_bytes_never_panics() {
                 let at = next() % broken.len();
                 broken[at] = b"0123456789-.e\n \xff\0"[next() % 17];
             }
-            let _ = read(broken.as_slice(), Reading::default());
+            let _ = read_contents(broken.as_slice(), Reading::default());
         }
     }
 }
@@ -150,6 +194,14 @@ fn numbers_no_drawing_has_are_left_out() {
     let bounds = picture.bounds.unwrap();
     assert!(bounds.size().iter().all(|size| size.is_finite() && *size < 1e13), "{bounds:?}");
     assert!(picture.layers.iter().flat_map(|layer| &layer.lines).all(|corner| corner.at.iter().all(|at| at.is_finite())));
+}
+
+/// Not every program writes its layers into the table.
+#[test]
+fn a_block_can_name_a_layer_no_table_has() {
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nA\n10\n0\n20\n0\n0\nLINE\n8\nBolts\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDBLK\n0\nENDSEC\n";
+    let text = blocks.to_string() + &drawing("0=INSERT 8=Walls 2=A 10=5 20=5");
+    assert_eq!(layer(&read(text.as_bytes(), Reading::default()).unwrap(), "Bolts").lines.len(), 2);
 }
 
 #[test]
@@ -175,6 +227,8 @@ fn blocks_that_multiply_stop_at_what_can_be_drawn() {
     text += &drawing("0=INSERT 8=Walls 2=B29 10=0 20=0");
     let picture = read(text.as_bytes(), Reading::default()).unwrap();
     assert!(picture.too_much && picture.lines() <= 3_100_000, "{}", picture.lines());
+    let contents = read_contents(text.as_bytes(), Reading::default()).unwrap();
+    assert!(contents.picture.too_much && contents.parts.len() <= 5_000_000, "{}", contents.parts.len());
 }
 
 #[test]

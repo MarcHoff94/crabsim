@@ -428,26 +428,25 @@ fn graphml(graph: &Graph, what: &str) -> String {
 
 pub struct ExportModel;
 
-/// The format to write.
+// The format to write.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Format {
-    /// One `.cypher` script of statements that create the graph in Neo4j or another database that
-    /// reads Cypher.
+    // One `.cypher` script of statements that create the graph in Neo4j or another database that
+    // reads Cypher.
     Cypher,
-    /// A folder of five CSV files for `neo4j-admin database import`.
+    // A folder of five CSV files for `neo4j-admin database import`.
     Neo4jCsv,
-    /// One `.graphml` file, which graph tools such as Gephi, yEd and NetworkX read.
+    // One `.graphml` file, which graph tools such as Gephi, yEd and NetworkX read.
     Graphml,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportModelInput {
-    /// A model file in the models folder, such as `plant/line.json`, exported as
-    /// `exports/plant/line.cypher` and so on.
+    /// Such as `plant/line.json`, exported as `exports/plant/line.cypher` and so on.
     pub path: Option<String>,
-    /// A run, such as `run-3`: the model it ran, exported as `exports/run-3.cypher` and so on.
+    /// Such as `run-3`, exported as `exports/run-3.cypher` and so on.
     pub run: Option<String>,
     pub format: Format,
 }

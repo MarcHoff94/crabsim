@@ -1,5 +1,6 @@
 //! Layouts (ADR 0046, spec issue 416, PR L2): what models stand in, each a file
-//! `layouts/<name>.json` with its CAD drawings, whose DXF files are in `layouts/drawings/`.
+//! `layouts/<name>.json` with its CAD drawings, whose DXF files are in `layouts/drawings/`, and
+//! its hall, what the objects are checked against (PR L5).
 //!
 //! A layout is a file like a model's to everything that knows a file by its path: claims, the
 //! change history with undo and redo, adopting, copying and deleting take `layouts/hall 3.json`
@@ -11,13 +12,15 @@
 //! stands in a layout, parsing only those that say `"layout"`; `set_layout` reads the layout
 //! alone, so dragging a drawing never waits for the models.
 
-use crate::error::{ErrorKind, ModelProblem, OperationError};
+use crate::error::{ErrorKind, ModelProblem, OperationError, GROUP_NAMES};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::layout::{drawing_file_problem, layout_name_problem, DRAWINGS_FOLDER};
-use crabsim_model::{is_layout, load_layout, load_layout_what_can_be_read, LAYOUTS_FOLDER};
+use crabsim_model::hall::{HallPart, HowFar};
+use crabsim_model::{is_layout, load_layout, load_layout_what_can_be_read, Model, LAYOUTS_FOLDER};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -119,10 +122,25 @@ fn standing(catalogue: &Catalogue) -> Result<Vec<(String, String)>, OperationErr
     Ok(found)
 }
 
+/// The models that stand in the layout at `path`.
+fn standing_in(catalogue: &Catalogue, path: &str) -> Result<Vec<String>, OperationError> {
+    let name = name_at(catalogue, path)?.to_lowercase();
+    Ok(standing(catalogue)?.into_iter().filter(|(_, layout)| layout.to_lowercase() == name).map(|(model, _)| model).collect())
+}
+
+/// Those of them that have a layout rule the user agreed, which keeps the layout from agents.
+pub(crate) fn agreed_standing_in(catalogue: &Catalogue, path: &str) -> Result<Vec<String>, OperationError> {
+    let mut models = standing_in(catalogue, path)?;
+    models.retain(|model| {
+        let text = crate::model_files::read_file(catalogue, model).map(|(_, text)| text).unwrap_or_default();
+        crabsim_model::load_what_can_be_read(&text).0.expectations.iter().any(|line| line.is_layout_rule())
+    });
+    Ok(models)
+}
+
 /// Before the layout at `path` is deleted: refused while a model stands in it.
 pub(crate) fn before_delete(catalogue: &Catalogue, path: &str) -> Result<(), OperationError> {
-    let name = name_at(catalogue, path)?.to_lowercase();
-    let models: Vec<String> = standing(catalogue)?.into_iter().filter(|(_, layout)| layout.to_lowercase() == name).map(|(model, _)| model).collect();
+    let models = standing_in(catalogue, path)?;
     match models.is_empty() {
         true => Ok(()),
         false => Err(OperationError::invalid_input(format!("{} in this layout: have {} stand in another or in none first, with use_layout", stand(&models), if models.len() == 1 { "it" } else { "them" }))),
@@ -145,6 +163,70 @@ pub(crate) fn look_through(catalogue: &Catalogue, text: &str) -> (Vec<ModelProbl
     let (layout, problems) = load_layout_what_can_be_read(text);
     let warnings = if problems.is_empty() { layout.warnings(catalogue.folder().root()) } else { Vec::new() };
     (given(problems), given(warnings))
+}
+
+/// How many objects may not fit with one part of the hall before all but the worst are told
+/// together, and how many of the worst are told by themselves then.
+const FOLDED_FROM: usize = 10;
+const WORST_TOLD: usize = 5;
+
+/// What of a model without problems doesn't fit with its layout, for validate_model. A hall that
+/// is wrong, or stands in the wrong place, puts nearly every object outside it, so for everyone
+/// but the window, which marks each object, those of one part of the hall are folded.
+pub(crate) fn warnings_of(catalogue: &Catalogue, model: &Model) -> Vec<ModelProblem> {
+    let models = catalogue.folder().root();
+    let mut warnings: Vec<ModelProblem> = model.layout_warnings(models).iter().map(ModelProblem::from).collect();
+    if warnings.len() <= FOLDED_FROM || catalogue.source() == crate::Source::Ui {
+        return warnings;
+    }
+    let (Some(stands), Ok(Some(layout))) = (&model.layout, model.layout_in(models)) else { return warnings };
+    // The same misfits the warnings are about, in the same order.
+    let misfits = model.misfits(stands, &layout.hall);
+    if misfits.len() != warnings.len() {
+        return warnings;
+    }
+    let placed = model.instances.iter().filter(|instance| instance.position.is_some()).count();
+    let part = |at: usize| match misfits[at].part {
+        HallPart::Walls => 0,
+        HallPart::Pillar { .. } => 1,
+        HallPart::Area(area) => 2 + area,
+    };
+    let how_far = |at: usize| match misfits[at].by {
+        HowFar::Into(metres) => metres,
+        HowFar::Across(area) => area.sqrt(),
+        HowFar::Near(metres) => -metres,
+    };
+    let mut parts: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for at in 0..misfits.len() {
+        parts.entry(part(at)).or_default().push(at);
+    }
+    let mut folded: HashSet<usize> = HashSet::new();
+    for (part, mut among) in parts.into_iter().filter(|(_, among)| among.len() > FOLDED_FROM) {
+        let all = among.len();
+        among.sort_by(|&a, &b| how_far(b).total_cmp(&how_far(a)));
+        let mut rest = among.split_off(WORST_TOLD);
+        rest.sort_unstable();
+        let what = match part {
+            0 => "the walls".to_string(),
+            1 => "the pillars".to_string(),
+            area => format!("`{}`", layout.hall.keep_clear[area - 2].name),
+        };
+        let why = match all * 3 > placed {
+            true => ". So many are rarely all misplaced: first check the hall with get_layouts and where the layout lies in the model with use_layout, and look with draw_model",
+            false => ". Move the worst, then validate again",
+        };
+        let first = rest[0];
+        warnings[first].message = format!("{} more objects don't fit with {what} of `{}`{why}", rest.len(), stands.name);
+        warnings[first].count = Some(rest.len());
+        warnings[first].names = rest.iter().take(GROUP_NAMES).filter_map(|&at| warnings[at].name.clone()).collect();
+        folded.extend(&rest[1..]);
+    }
+    let mut place = 0;
+    warnings.retain(|_| {
+        place += 1;
+        !folded.contains(&(place - 1))
+    });
+    warnings
 }
 
 /// Refuses `name` for a model to stand in unless there is a layout of that name in the models
@@ -185,6 +267,9 @@ pub struct LayoutView {
     /// Its drawings, the first drawn lowest, each as set_layout takes it, what is at its default
     /// left out.
     pub drawings: Vec<Value>,
+    /// Its hall as set_layout takes it, in metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hall: Option<Value>,
     /// The models that stand in it, which a change to it is a change for too.
     pub used_by: Vec<String>,
     /// Every problem in the file. set_layout works on one without.
@@ -207,7 +292,7 @@ pub struct GetLayoutsOutput {
 
 impl Operation for GetLayouts {
     const NAME: &'static str = "get_layouts";
-    const DESCRIPTION: &'static str = "Reads the layouts: what models stand in, each a file `layouts/<name>.json` with CAD drawings shown under the model, which no run reads. Gives each one's drawings, the models that stand in it, and the DXF files there are to show. claim_model, copy_model, delete_model, undo_model, get_history and adopt_model take a layout's path as they take a model's.";
+    const DESCRIPTION: &'static str = "Reads the layouts: what models stand in, each a file `layouts/<name>.json`, which no run reads, with CAD drawings shown under the model and the hall validate_model checks its objects against. Gives each one with the models that stand in it, and the DXF files there are to show. claim_model, copy_model, delete_model, undo_model, get_history and adopt_model take a layout's path as they take a model's.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetLayoutsInput;
     type Output = GetLayoutsOutput;
@@ -241,8 +326,9 @@ impl Operation for GetLayouts {
             let layout = load_layout_what_can_be_read(&text).0;
             let mut saved: Value = serde_json::from_str(&layout.save()).expect("a saved layout is JSON");
             let drawings = saved["drawings"].as_array_mut().map(std::mem::take).unwrap_or_default();
+            let hall = saved.as_object_mut().and_then(|saved| saved.remove("hall"));
             let used_by = standing.iter().filter(|(_, layout)| layout.to_lowercase() == name.to_lowercase()).map(|(model, _)| model.clone()).collect();
-            layouts.push(LayoutView { file_hash: crate::edit::hash(&text), description: layout.description, drawings, used_by, problems, warnings, changed_outside, name, path });
+            layouts.push(LayoutView { file_hash: crate::edit::hash(&text), description: layout.description, drawings, hall, used_by, problems, warnings, changed_outside, name, path });
         }
         Ok(GetLayoutsOutput { layouts, files: drawing_files(catalogue) })
     }
@@ -289,6 +375,26 @@ pub struct DrawingInput {
     pub layers_off: Option<Vec<String>>,
 }
 
+// What the schema says of `hall`. The input holds it as given, so that the layout's own reader
+// words what is wrong with it, with a pointer.
+#[derive(JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[allow(dead_code)]
+struct HallInput {
+    /// The inside of the walls, corner by corner: `[[0, 0], [72, 0], [72, 48], [0, 48]]`.
+    outline: Option<Vec<Vec<f64>>>,
+    wall_height: Option<f64>,
+    /// `{"size": [0.6, 0.6], "at": [12, 6]}` for one, or a grid,
+    /// `{"size": [0.6, 0.6], "every": [12, 12], "from": [0, 0], "to": [72, 48]}`, with `height` if
+    /// not up to the roof. No size known: ask, or write in `description` what is assumed.
+    pillars: Option<Vec<Map<String, Value>>>,
+    /// `{"name": "Aisle", "area": [[0, 20], [72, 20], [72, 24], [0, 24]]}`, `up_to` a height if not
+    /// all the way.
+    keep_clear: Option<Vec<Map<String, Value>>>,
+    /// How far objects keep from walls and pillars.
+    clearance: Option<f64>,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetLayoutInput {
@@ -301,6 +407,11 @@ pub struct SetLayoutInput {
     /// Files it no longer shows. They stay in `layouts/drawings/`.
     #[serde(default)]
     pub remove_drawings: Vec<String>,
+    /// What objects are checked against, each part optional, in metres and `[x, y]` from the
+    /// layout's zero. A part given replaces that part; `[]` or 0 removes it.
+    #[serde(default)]
+    #[schemars(with = "Option<HallInput>")]
+    pub hall: Option<Map<String, Value>>,
     pub expected_hash: Option<String>,
 }
 
@@ -319,7 +430,7 @@ pub struct SetLayoutOutput {
 
 impl Operation for SetLayout {
     const NAME: &'static str = "set_layout";
-    const DESCRIPTION: &'static str = "Makes a layout, or changes one for every model that stands in it: its description and its drawings, DXF files shown under those models. Needs your claim on its path (claim_model), also for a new one.";
+    const DESCRIPTION: &'static str = "Makes a layout, or changes one for every model that stands in it: its description, its CAD drawings and its hall. Needs your claim on its path (claim_model), also for a new one. Once a model in it has an agreed layout rule, only the user changes it.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = SetLayoutInput;
@@ -358,7 +469,9 @@ impl Operation for SetLayout {
         let edited = changed(catalogue, &text, &input, &coming)?;
         for coming in &coming {
             coming.check()?;
+            coming.keep_agreed(catalogue)?;
         }
+        crate::layout_rules::guard_layout(catalogue, &path, before.as_deref(), Some(&edited))?;
         for coming in &mut coming {
             coming.place()?;
         }
@@ -426,11 +539,26 @@ fn changed(catalogue: &Catalogue, text: &str, input: &SetLayoutInput, coming: &[
         }
     }
     fields.insert("drawings".into(), Value::Array(drawings));
+    if let Some(given) = &input.hall {
+        let hall = fields.entry("hall").or_insert_with(|| json!({})).as_object_mut().expect("a saved hall is an object");
+        for (part, value) in given.iter().filter(|(_, value)| !value.is_null()) {
+            if removes(value) {
+                hall.remove(part);
+            } else {
+                hall.insert(part.clone(), value.clone());
+            }
+        }
+    }
     load_layout(&layout.to_string()).map(|layout| layout.save()).map_err(|problems| {
         let mut error = OperationError::invalid_model("the layout these changes would make", &problems);
         error.message += ". Nothing was changed";
         error
     })
+}
+
+/// Whether a part of the hall given so is to be removed.
+fn removes(value: &Value) -> bool {
+    value.as_array().is_some_and(Vec::is_empty) || value.as_f64() == Some(0.0)
 }
 
 /// What a call of `set_layout` changes, a line for each, as the change history and the chat word
@@ -465,10 +593,35 @@ fn words(input: &SetLayoutInput) -> Vec<String> {
         say("layers_off", drawing.layers_off.as_ref().map(|layers| if layers.is_empty() { "none".to_string() } else { layers.join(", ") }));
         format!("set the drawing {}{said}", drawing.file)
     }));
+    for (part, value) in input.hall.iter().flatten().filter(|(_, value)| !value.is_null()) {
+        let part = if part == "keep_clear" { "areas kept clear".to_string() } else { part.replace('_', " ") };
+        words.push(match removes(value) {
+            true => format!("remove the hall's {part}"),
+            false => format!("set the hall's {part} to {}", said(value)),
+        });
+    }
     if words.is_empty() {
         words.push("make the layout".to_string());
     }
     words
+}
+
+/// A part of the hall in a line: a point as `12,6`, an outline as `0,0 72,0 72,48`, pillars and
+/// areas as their fields.
+fn said(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(items) => {
+            let between = match items.first() {
+                Some(Value::Object(_)) => ", and ",
+                Some(Value::Array(_)) => " ",
+                _ => ",",
+            };
+            items.iter().map(said).collect::<Vec<_>>().join(between)
+        }
+        Value::Object(fields) => fields.iter().map(|(field, value)| format!("{field}={}", said(value))).collect::<Vec<_>>().join(" "),
+        value => value.to_string(),
+    }
 }
 
 /// A DXF file on its way into `layouts/drawings/`: copied beside its place under a name of its
@@ -512,6 +665,24 @@ impl Coming {
             ErrorKind::AlreadyExists,
             format!("there is another `{}` in `{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/`: give `replace: true` to put this one in its place for every layout showing it, or another `file` name. Nothing was changed", self.file),
         ))
+    }
+
+    /// Refused to an agent if it would replace a drawing of a layout that is kept from agents, as
+    /// `layout_rules::guard_layout` says, whichever layout the call is about.
+    fn keep_agreed(&self, catalogue: &Catalogue) -> Result<(), OperationError> {
+        if catalogue.source().is_user() || !self.target.exists() || same_content(&self.copy, &self.target) {
+            return Ok(());
+        }
+        for other in layout_names(catalogue).iter().map(|name| path_of(name)) {
+            let Ok((_, text)) = crate::model_files::read_file(catalogue, &other) else { continue };
+            if load_layout_what_can_be_read(&text).0.drawings.iter().any(|drawing| drawing.file.to_lowercase() == self.file.to_lowercase()) {
+                crate::layout_rules::guard_layout(catalogue, &other, Some(&text), None).map_err(|mut error| {
+                    error.message = format!("this would replace `{}`, which the layout `{other}` shows: {}", self.file, error.message);
+                    error
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn place(&mut self) -> Result<(), OperationError> {

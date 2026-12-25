@@ -343,11 +343,26 @@ fn pieces(text: &str, height: f64) -> Vec<Piece> {
     pieces
 }
 
-/// Draws an `MTEXT`: lines broken at its width, in the place of nine its point says.
-pub(crate) fn paragraph(record: &Record, text_style: TextStyle, style: Style, placing: Placing, letters: &mut Letters, into: &mut Shapes) {
-    let mut text: String = String::new();
+/// What a text says, without the codes in it and with a space for each line break.
+pub(crate) fn says(record: &Record) -> String {
+    if record.kind != "MTEXT" {
+        return plain(&record.text(1).unwrap_or_default()).trim().to_string();
+    }
+    let mut says = String::new();
+    for piece in pieces(&whole(record), 1.0) {
+        match piece {
+            Piece::Word(word, _) => says.push_str(&word),
+            Piece::Space(_) | Piece::NewLine if !says.ends_with(' ') => says.push(' '),
+            Piece::Space(_) | Piece::NewLine => {}
+        }
+    }
+    says.replace('\u{a0}', " ").trim().to_string()
+}
+
+/// The text of an `MTEXT`, in pieces of 250 characters, the last with a code of its own.
+fn whole(record: &Record) -> String {
+    let mut text = String::new();
     for at in 0..record.len() {
-        // In pieces of 250 characters, the last with a code of its own.
         if matches!(record.code(at), 1 | 3) {
             text.push_str(&record.text_at(at));
         }
@@ -355,6 +370,12 @@ pub(crate) fn paragraph(record: &Record, text_style: TextStyle, style: Style, pl
     if let Some((end, _)) = text.char_indices().nth(MOST_CHARACTERS) {
         text.truncate(end);
     }
+    text
+}
+
+/// Draws an `MTEXT`: lines broken at its width, in the place of nine its point says.
+pub(crate) fn paragraph(record: &Record, text_style: TextStyle, style: Style, placing: Placing, letters: &mut Letters, into: &mut Shapes) {
+    let text = whole(record);
     let Some(at) = record.point(10) else { return };
     let height = record.number(40).filter(|height| *height > 0.0).unwrap_or(1.0);
     let turn = match record.point(11) {

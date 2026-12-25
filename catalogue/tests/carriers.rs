@@ -83,7 +83,7 @@ fn list_figures_gives_an_mu_classs_figures_with_the_scopes_it_reads_them_over() 
         .iter()
         .map(|figure| (figure["name"].as_str().unwrap(), figure["scopes"].as_array().unwrap().iter().map(|scope| scope.as_str().unwrap()).collect()))
         .collect();
-    assert_eq!(figures, [("mean_mus", vec!["since start"]), ("max_mus", vec!["since start"]), ("mus", vec!["now", "always"]), ("empty_share", vec!["since start"])]);
+    assert_eq!(figures, [("mean_mus", vec!["since start"]), ("max_mus", vec!["since start"]), ("mus", vec!["now", "always"]), ("empty_share", vec!["since start"]), ("length", vec![]), ("width", vec![])]);
 }
 
 #[test]

@@ -375,7 +375,43 @@ pub struct DescribeModelOutput {
     /// How many enums there are beyond those listed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_enums: usize,
+    /// What it takes up on the floor: left out while it has problems, or when no object has a
+    /// position and it stands in no layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor: Option<FloorSummary>,
     pub problems: Problems,
+}
+
+/// A model's layout in figures, for comparing one arrangement with another. Lengths are along the
+/// model's axes.
+#[derive(Serialize, JsonSchema)]
+pub struct FloorSummary {
+    /// The layout it stands in, as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    /// The area of the rectangle around every object, left out when none has a position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_space_m2: Option<f64>,
+    /// That rectangle along x.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_length_m: Option<f64>,
+    /// And along y.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_width_m: Option<f64>,
+    /// Objects without a position, which these figures leave out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub without_position: usize,
+    pub cross_conveyors: usize,
+    /// The segments of conveyors' paths that bend.
+    pub curves: usize,
+    /// Pairs of objects on the same floor, also where one passes under the other.
+    pub overlaps: usize,
+    /// Those of them that would run into each other.
+    pub collisions: usize,
+    /// Objects that don't fit in the layout's hall, each a warning of validate_model. Left out
+    /// when no hall is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_place: Option<usize>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -517,7 +553,7 @@ pub struct Problems {
 
 impl Operation for DescribeModel {
     const NAME: &'static str = "describe_model";
-    const DESCRIPTION: &'static str = "Sums up a model (`path`), or the one a run ran (`run`), in a size that doesn't grow with the model: start here rather than reading a model file. It gives the model's description and number of instances, how many instances each class has, the Sources and Drains, where the flow branches and merges (the widest first), for each Source the Drains it reaches and the fewest and most objects an MU passes on the way, loops MUs can go round, instances no Source reaches, dead ends (non-Drains with no successor), and its problems, summing it up as far as it can be read. Lists stop at 10 names, with the full count beside them. Then use query_model to look closer, and pass the names it gives to run_results or compare_runs as `objects`.";
+    const DESCRIPTION: &'static str = "Sums up a model (`path`), or the one a run ran (`run`), in a size that doesn't grow with the model: start here rather than reading a model file. It gives the model's description and number of instances, how many instances each class has, the Sources and Drains, where the flow branches and merges (the widest first), for each Source the Drains it reaches and the fewest and most objects an MU passes on the way, loops MUs can go round, instances no Source reaches, dead ends (non-Drains with no successor), the floor space it takes with the objects out of place in its layout, and its problems, summing it up as far as it can be read. Lists stop at 10 names, with the full count beside them. Then use query_model to look closer, and pass the names it gives to run_results or compare_runs as `objects`.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = WhichModel;
     type Output = DescribeModelOutput;
@@ -525,8 +561,34 @@ impl Operation for DescribeModel {
     fn run(catalogue: &Catalogue, input: WhichModel) -> Result<DescribeModelOutput, OperationError> {
         let (_, text, path) = model_text(catalogue, input.path, input.run)?;
         let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
-        Ok(describe(&model, &problems))
+        let floor = if problems.is_empty() { floor(catalogue, &model) } else { None };
+        Ok(DescribeModelOutput { floor, ..describe(&model, &problems) })
     }
+}
+
+/// The layout figures of a model without problems.
+fn floor(catalogue: &Catalogue, model: &Model) -> Option<FloorSummary> {
+    let without_position = model.instances.iter().filter(|instance| instance.position.is_none()).count();
+    let placed = without_position < model.instances.len();
+    if !placed && model.layout.is_none() {
+        return None;
+    }
+    // One that isn't there is a warning of validate_model.
+    let layout = model.layout_in(catalogue.folder().root()).ok().flatten();
+    let figures = model.layout_figures(layout.as_ref());
+    let to_the_centimetre = |value: f64| placed.then(|| (value * 100.0).round() / 100.0);
+    Some(FloorSummary {
+        layout: model.layout.as_ref().map(|layout| layout.name.clone()),
+        floor_space_m2: to_the_centimetre(figures.floor_space_m2),
+        floor_length_m: to_the_centimetre(figures.floor_length_m),
+        floor_width_m: to_the_centimetre(figures.floor_width_m),
+        without_position,
+        cross_conveyors: figures.cross_conveyors,
+        curves: figures.curves,
+        overlaps: figures.overlaps,
+        collisions: figures.collisions,
+        out_of_place: figures.out_of_place,
+    })
 }
 
 fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModelOutput {
@@ -607,6 +669,7 @@ fn describe(model: &Model, problems: &[crabsim_model::Problem]) -> DescribeModel
         code,
         enums: model.enums.iter().take(LISTED_ENUMS).map(|own| EnumSummary { name: own.name.clone(), words: own.words.iter().take(LISTED_ENUMS).cloned().collect(), more_words: own.words.len().saturating_sub(LISTED_ENUMS) }).collect(),
         more_enums: model.enums.len().saturating_sub(LISTED_ENUMS),
+        floor: None,
         problems: Problems { count: problems.len(), first: problems.iter().take(LISTED).map(ModelProblem::from).collect() },
     }
 }

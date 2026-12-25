@@ -12,7 +12,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
 use crabsim_model::expect::{Check, CheckSubject};
-use crabsim_model::{Answer, ChangedValue, Draft, Expectation, Model, Request, RequestState, Said, Scenario, ScenarioDraft};
+use crabsim_model::{Answer, ChangedValue, Draft, Expectation, LayoutRule, Model, Request, RequestState, Said, Scenario, ScenarioDraft};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +27,9 @@ pub(crate) fn entries() -> Vec<Entry> {
 pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: Option<&str>, after: Option<&str>) -> Result<(), OperationError> {
     if catalogue.source().is_user() {
         return Ok(());
+    }
+    if before.or(after).is_some_and(crate::layouts::is_layout_text) {
+        return crate::layout_rules::guard_layout(catalogue, path, before, after);
     }
     let read = |text: Option<&str>| text.map(|text| crabsim_model::load_what_can_be_read(text).0).unwrap_or_default();
     let (new_file, deleted) = (before.is_none(), after.is_none());
@@ -106,7 +109,10 @@ fn proposal(before: &Model, after: &Model) -> Option<String> {
     let drafts: Vec<serde_json::Value> = added
         .iter()
         .map(|line| {
-            let mut draft = serde_json::json!({ "text": line.text, "scenarios": line.scenarios });
+            let mut draft = serde_json::json!({ "text": line.text });
+            if !line.is_layout_rule() {
+                draft["scenarios"] = serde_json::json!(line.scenarios);
+            }
             if let Some(assumptions) = &line.assumptions {
                 draft["assumptions"] = serde_json::json!(assumptions);
             }
@@ -326,6 +332,11 @@ impl Identities {
 /// whatever kind of subject the line has (issue 319: a line on an MU class was once taken for one
 /// on an instance it doesn't have).
 fn same_check(before: &Model, was: &Expectation, after: &Model, now: &Expectation) -> bool {
+    if let (Some(Ok(old)), Some(Ok(new))) = (LayoutRule::parse(&was.text), LayoutRule::parse(&now.text)) {
+        // As below, a rule on an MU class that wasn't there may have it added back.
+        let mended = old.mu_class.as_deref().is_some_and(|class| before.class(class).is_none() && after.class(class).is_some());
+        return if mended { old == new } else { rule_by_identity(old, before, after) == rule_by_identity(new, after, before) };
+    }
     let (Ok(old), Ok(new)) = (Check::parse(&was.text), Check::parse(&now.text)) else {
         return was.text == now.text;
     };
@@ -374,6 +385,12 @@ fn by_identity(mut check: Check, model: &Model, other: &Model, side: &str, mende
         }
     }
     check
+}
+
+/// As `by_identity`, for a layout rule, whose only name is an MU class's.
+fn rule_by_identity(rule: LayoutRule, model: &Model, other: &Model) -> LayoutRule {
+    let gone = model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate();
+    gone.filter_map(|(place, class)| rule.renamed(&class.name, &format!("\0class renamed {place}"))).next().unwrap_or(rule)
 }
 
 // ---------- Notes in a request's thread ----------

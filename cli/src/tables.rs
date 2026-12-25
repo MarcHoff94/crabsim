@@ -804,6 +804,12 @@ pub fn status(status: &Value) -> String {
     }
     // A row for each scenario a line counts in, the line's own cells on the first alone.
     let line = |expectation: &Value, request: String| -> Vec<Vec<String>> {
+        // A layout rule counts in no scenario: one row, judged on the model as it is.
+        let rule = &expectation["layout_rule"];
+        if rule.is_object() {
+            let verdict = expectation["verdict"].as_str().unwrap_or("unchecked").replace('_', " ");
+            return vec![vec![cell(&expectation["id"]), request, cell(&expectation["text"]), "layout rule".to_string(), verdict, cell(&rule["found"]), cell(&rule["why"])]];
+        }
         let judged = expectation["scenarios"].as_array().cloned().unwrap_or_default();
         judged
             .iter()

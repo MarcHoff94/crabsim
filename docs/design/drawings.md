@@ -26,6 +26,10 @@ It reads in one pass, text and binary files from R12 to today's, and keeps only 
 
 `cargo run --release -p crabsim-dxf --example look -- hall.dxf hall.svg` says what a file holds and how long it took, and writes what crabsim draws of it as a picture.
 
+**What the layers hold** is kept only for who asks (`read_contents`, spec issue 416, L10): each line, closed line, circle, hatch boundary, text and block of the file as a `Part`, on the layer it is drawn on, with its points in the drawing's own coordinates. `read_drawing` finds a hall in them. The window reads with `read`, which keeps none: the 100,000 lines of the speed test take 82 ms as before, and 98 ms and twice the 9 MB of memory with the parts (cloud container, 2026-12-25). Parts have a limit of their own, 18,000,000 points or as much room, so that no block is cut short for them that the picture shows whole.
+
+**Blocks within blocks** also stop at 16,000,000 points worked out together: a file of thirty blocks of ten copies each took 6.8 GB of memory before, and takes under 1 GB now.
+
 ## In the window
 
 - **Reading** happens on a thread of each file (`ui/src/drawing_files.rs`), which also cuts the lines and fills into parts of 65,536 corners. The canvas gives the graphics card three parts' worth of corners a frame (`ui/src/drawing_scene.rs`), so that many small layers don't take a frame each, and the window's memory holds none of them after that. A file saved again in CAD is noticed within a second and read again, and the canvas shows it as it was until all of the new one is there.

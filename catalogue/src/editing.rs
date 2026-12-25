@@ -971,7 +971,11 @@ impl Operation for AdoptModel {
             // Nor a connection that can never be right (Marcus, 2026-12-22). The user adopts the
             // file as it is, to mend it in crabsim.
             let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-            crate::edit::refuse_never_right(before.as_deref().map(read).as_ref(), &read(&text), "the file as it is now")?;
+            let (before, now) = (before.as_deref().map(read), read(&text));
+            crate::edit::refuse_never_right(before.as_ref(), &now, "the file as it is now")?;
+            if let Some(before) = &before {
+                crate::layout_rules::guard(catalogue, &input.path, before, &now, |_| None)?;
+            }
         }
         editing.record(&text);
         match &saved {

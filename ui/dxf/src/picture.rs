@@ -1,6 +1,7 @@
 //! What a drawing looks like, ready to draw.
 
 use crate::colours::{on_dark, Rgb, BLACK_OR_WHITE};
+use crate::parts::Parts;
 use crate::shapes::{Colour, LineType, Placing, Point, Shapes, Style, Target};
 use std::collections::BTreeMap;
 
@@ -137,11 +138,12 @@ pub(crate) struct Drawing {
     line_count: usize,
     corner_count: usize,
     full: bool,
+    pub(crate) parts: Parts,
 }
 
 impl Default for Drawing {
     fn default() -> Drawing {
-        Drawing { layers: Vec::new(), drawn: Vec::new(), line_types: Vec::new(), dash_scale: 1.0, shortest_pattern: 0.0, line_count: 0, corner_count: 0, full: false }
+        Drawing { layers: Vec::new(), drawn: Vec::new(), line_types: Vec::new(), dash_scale: 1.0, shortest_pattern: 0.0, line_count: 0, corner_count: 0, full: false, parts: Parts::default() }
     }
 }
 
@@ -265,6 +267,7 @@ fn spread(sample: &[Point], axis: usize) -> (f64, f64) {
 impl Target for Drawing {
     fn take(&mut self, shapes: &Shapes, placing: Placing, insert: Style) {
         self.make_room();
+        self.parts.take(&shapes.parts, placing, insert);
         let mut placed = Vec::new();
         for stroke in &shapes.strokes {
             if self.full {
@@ -306,6 +309,11 @@ impl Target for Drawing {
             drawn.triangles.extend(shapes.indices[fill.first_index..fill.last_index].iter().map(|index| first + index));
             self.corner_count += points.len();
         }
+        self.full |= self.parts.are_full();
+    }
+
+    fn parts(&mut self) -> &mut Parts {
+        &mut self.parts
     }
 
     fn is_full(&self) -> bool {

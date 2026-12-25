@@ -834,6 +834,12 @@ impl Model {
             let id = Some(line.expectation.id.clone()).filter(|id| !id.is_empty());
             let mut problem = |at: String, message: String| problems.push(Problem { pointer: format!("{pointer}{at}"), name: id.clone(), message });
             let named = &line.expectation.scenarios;
+            if line.expectation.is_layout_rule() {
+                if !named.is_empty() {
+                    problem("/scenarios".into(), "a layout rule is about the model itself and counts in no scenario: leave `scenarios` out".into());
+                }
+                continue;
+            }
             if named.is_empty() {
                 let known = if self.scenarios.is_empty() { String::new() } else { format!(": the model has {}", quoted(self.scenarios.iter().map(|scenario| scenario.name.as_str()))) };
                 problem(String::new(), format!("an expectation names in `scenarios` at least one scenario it counts in{known}"));
@@ -953,7 +959,7 @@ impl Model {
         if self.scenario(name).is_none() {
             return Err(self.no_scenario(name));
         }
-        let alone: Vec<&str> = self.expectations.iter().filter(|line| line.scenarios.iter().all(|named| named == name)).map(|line| line.id.as_str()).collect();
+        let alone: Vec<&str> = self.expectations.iter().filter(|line| !line.scenarios.is_empty() && line.scenarios.iter().all(|named| named == name)).map(|line| line.id.as_str()).collect();
         if !alone.is_empty() {
             return Err(counts_alone(&alone, name));
         }

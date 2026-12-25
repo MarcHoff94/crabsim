@@ -208,13 +208,13 @@ enum Command {
     Figures {
         #[arg(long)]
         models: PathBuf,
-        /// Only one built-in class's figures, such as Station, or `model` or `MU`.
+        /// Only one built-in class's figures, such as Station, or `model`, `MU` or `layout`.
         #[arg(long)]
         of: Option<String>,
     },
     /// Gives the form of one kind of line or value crabsim reads, with examples: expectation,
     /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time,
-    /// on_change, scenario or types.
+    /// on_change, scenario, types, hall or layout_rule.
     Syntax {
         #[arg(long)]
         models: PathBuf,
@@ -653,6 +653,11 @@ fn main() -> ExitCode {
             catalogue.wait_for_runs();
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
+            // Checked whole, the model must meet its layout rules too, which no scenario holds.
+            let rules = || status["expectations"].as_array().into_iter().flatten().any(|line| line["layout_rule"].is_object() && line["verdict"] != "met");
+            if scenarios.is_empty() && rules() {
+                return Ok(false);
+            }
             // One without an agreed line has no verdict, and nothing in it is unmet.
             let unmet = |scenario: &&Value| names.contains(&scenario["name"]) && scenario["verdict"].as_str().is_some_and(|verdict| verdict != "met");
             Ok(!status["scenarios"].as_array().into_iter().flatten().any(|scenario| unmet(&scenario)))
@@ -1087,7 +1092,9 @@ fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input:
         Ok(catalogue) => catalogue,
         Err(error) => return fail(error),
     };
-    let outcome = catalogue.call(operation, input);
+    let drawn = input["path"].as_str().unwrap_or_default().to_string();
+    let gives_image = catalogue.operations().any(|known| known.name == operation && known.gives_image);
+    let outcome = catalogue.call(operation, input).and_then(|output| if gives_image { with_image_file(&catalogue, output, &drawn) } else { Ok(output) });
     let code = match outcome {
         Ok(output) => {
             println!("{}", serde_json::to_string_pretty(&warned(output)).expect("JSON"));
@@ -1100,6 +1107,18 @@ fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input:
         catalogue.wait_for_runs();
     }
     code
+}
+
+/// The output of an operation that gives an image, the image in a file and its path in its place:
+/// `.crabsim/images/` in the models folder, one for each model, written over by the next.
+fn with_image_file(catalogue: &Catalogue, mut output: Value, model: &str) -> Result<Value, OperationError> {
+    let Some(image) = crabsim_catalogue::take_image(&mut output) else { return Ok(output) };
+    let name = model.trim_end_matches(".json").replace(['/', '\\'], " - ");
+    let file = catalogue.folder().crabsim_folder().join("images").join(format!("{name}.png"));
+    let written = std::fs::create_dir_all(file.parent().expect("it is in a folder")).and_then(|()| std::fs::write(&file, crabsim_catalogue::image_bytes(&image)));
+    written.map_err(|error| OperationError::run_error(format!("the image can't be written to `{}`: {error}", file.display())))?;
+    output["file"] = json!(file.display().to_string());
+    Ok(output)
 }
 
 /// Starts a run, shows its progress until it finishes, then prints its results. `Ok(false)` if

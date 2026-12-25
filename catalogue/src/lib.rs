@@ -43,6 +43,7 @@ mod folder;
 mod graph;
 mod history;
 mod jobs;
+mod layout_rules;
 mod layouts;
 mod libraries;
 mod mcp_servers;
@@ -58,11 +59,16 @@ mod store;
 mod syntax;
 mod crablib;
 mod draft_classes;
+mod draw;
+mod drawings;
+mod hall_finder;
+mod paint;
 mod switches;
 mod validated;
 mod wrong_types;
 
 pub use crate::edits::{change_operations, recorded_call, word_call};
+pub use crate::draw::{image_bytes, take_image};
 pub use crate::layouts::word_layout_call;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
@@ -160,6 +166,9 @@ pub trait Operation {
     /// Whether agents are given its input's field descriptions. False where its description and
     /// a document say it all, so the schema an agent loads stays small (issue 58).
     const FIELD_PROSE: bool = true;
+    /// Whether its output holds an image, which a front-end takes out with [`take_image`] and
+    /// hands on its own way.
+    const GIVES_IMAGE: bool = false;
     /// Always a JSON object.
     type Input: DeserializeOwned + JsonSchema;
     /// Always a JSON object.
@@ -215,6 +224,8 @@ pub struct OperationInfo {
     /// Who may call it: `user_only` is `Audience::User`, and a front-end for agents offers one
     /// given by a profile only to an agent whose profile names it.
     pub audience: Audience,
+    /// Its output holds an image ([`take_image`]).
+    pub gives_image: bool,
     /// The JSON Schema of its input, always an object.
     pub input_schema: Value,
     /// The same as a front-end for agents gives it (issue 58): without the keywords that tell a
@@ -243,6 +254,7 @@ fn entry<O: Operation>() -> Entry {
             effect: O::EFFECT,
             user_only: O::AUDIENCE == Audience::User,
             audience: O::AUDIENCE,
+            gives_image: O::GIVES_IMAGE,
             input_schema: schema_for::<O::Input>(Nulls::Refuse),
             agent_input_schema: for_agents(schema_for::<O::Input>(Nulls::Refuse), O::FIELD_PROSE),
             output_schema: schema_for::<O::Output>(Nulls::Allow),

@@ -2,17 +2,27 @@
 //! and with a second argument a picture of it as SVG.
 //!
 //! `cargo run --release -p crabsim-dxf --example look -- hall.dxf hall.svg`
+//!
+//! With `--contents` it also keeps what the layers hold, as looking for a hall does.
 
-use crabsim_dxf::{read, Corner, Reading};
+use crabsim_dxf::{read, read_contents, Contents, Corner, Reading};
 use std::fmt::Write;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args().skip(1);
+    let contents = std::env::args().any(|arg| arg == "--contents");
+    let mut args = std::env::args().skip(1).filter(|arg| arg != "--contents");
     let file = args.next().ok_or("give a DXF file, and one to write its picture to")?;
     let started = std::time::Instant::now();
-    let picture = read(std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(&file)?), Reading::default())?;
+    let from = std::io::BufReader::with_capacity(1 << 16, std::fs::File::open(&file)?);
+    let Contents { picture, parts, .. } = match contents {
+        true => read_contents(from, Reading::default())?,
+        false => Contents { picture: read(from, Reading::default())?, ..Contents::default() },
+    };
     println!("{file}: read in {:.0} ms, unit {:?}, {} lines, {} triangles, origin {:?}", started.elapsed().as_secs_f64() * 1000.0, picture.unit, picture.lines(), picture.triangles(), picture.origin);
     println!("  bounds {:?}, far off {}, too much {}, broke off {}, not drawn {:?}", picture.bounds, picture.far_off, picture.too_much, picture.broke_off, picture.not_drawn);
+    if contents {
+        println!("  {} parts", parts.len());
+    }
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         println!("  {}", status.lines().find(|line| line.starts_with("VmHWM")).unwrap_or_default());
     }

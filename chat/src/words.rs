@@ -59,6 +59,14 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             Some(path) => format!("Read {path}"),
             None => "Read the layouts".to_string(),
         }),
+        "read_drawing" => same(match ["walls", "pillars", "keep_clear"].iter().any(|part| input[part].as_array().is_some_and(|layers| !layers.is_empty())) {
+            true => format!("Looked for the hall in the drawing of {path}"),
+            false => format!("Read the drawing of {path}"),
+        }),
+        "draw_model" => same(match input["around"].as_array().filter(|around| !around.is_empty()) {
+            Some(around) => format!("Looked at {path} around {}", around.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+            None => format!("Looked at {path} from above"),
+        }),
         "list_models" => same("Listed the models".to_string()),
         "model_file_format" => same(match input["topic"].as_str() {
             Some(topic) => format!("Read the model file format on {}", topic.replace('_', " ")),
@@ -77,6 +85,7 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
                 "on_change" => "an observer",
                 "scenario" => "a scenario",
                 "types" => "values of each type",
+                "hall" => "a layout's hall",
                 _ => "a line",
             };
             same(format!("Read how to write {what}"))

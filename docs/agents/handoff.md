@@ -531,6 +531,58 @@ Built on 2026-12-24 on L1's files, for ADR 0046. What each operation does is in 
 - **Left out:** renaming a layout, changing the order of drawings, deleting a DXF; and refusing an agent's change to a layout an agreed layout rule uses, which comes with those rules (L9).
 - **Tests:** `catalogue/tests/layouts.rs`, `chat/tests/words.rs`.
 
+### The hall in the operations, and a picture for agents (spec issue 416, PR L5)
+
+Built on 2026-12-25 on L4's hall, for ADR 0046. What each operation does is in `docs/design/layout-file.md`, "Operations".
+- **`crabsim-top-view`** (`ui/top-view/`): what the canvas draws and where, with its colours, moved out of the window's `view.rs` and `workspace.rs` so that the picture agents get is drawn from the same geometry rather than from a copy. No Bevy, so the catalogue may use it.
+- **`draw_model`**, one new operation, and `hall` in `set_layout` and `get_layouts`, `floor` in `describe_model`, the kind `hall` in `syntax` and the topic `layouts` in the format.
+- **Drawn with** `tiny-skia`, `ttf-parser` and `png`, all in the lock file through the window already, rather than by the window's own renderer, which needs a graphics card, or an SVG, which an agent can't look at.
+- **An image in an MCP answer** goes without structured content and its tool without an output schema: Claude Code leaves images out beside structured content (reported in its issues in 2026).
+- **Folding:** more than ten objects out of place with the same part of the hall become the five worst and one warning with the count. The window gets each one.
+- **Budget:** the list stays within 87,050 bytes, at 86.9 KB. The hall and `draw_model` cost about 2,600, paid for by `syntax`'s kinds (a description each made a third of it) and by words said twice in `start_run`, `export_model` and the operations reading results.
+- **Tried:** the first battery trial's model in its 72 by 48 m hall warns of S05B, S08C and the conveyor CV_S07A_S08A. The picture was compared by eye with the window's canvas on the example models.
+- **Tests:** `catalogue/tests/draw.rs`, `catalogue/tests/layouts.rs`, `ui/top-view/tests/top_view.rs`, `mcp/tests/stdio.rs`, `cli/tests/cli.rs`.
+
+### The hall in the window (spec issue 416, PR L6)
+
+Built on 2026-12-25 in the window, on L5's operations, which stayed as they were. What a user does with it is in `docs/design/layout-file.md`, "In the window".
+- **The hall on the canvas** comes from `PlacedHall`, in the colours of agents' picture. It lies in the layout's own coordinates under one entity, so moving the layout moves only that, and each part is drawn again only when it changed.
+- **Dragging** follows the drawings' way: what is dragged shows at once and is saved as one change of the layout when the button is up. A file changed by someone else in the meantime is read after that.
+- **Judging a dragged object** moves the hall the other way for `Model::misfits_of`, so the model needn't change. At most 4 ms a frame go into judging, the rest waiting for the next frames.
+- **In `crabsim-model`:** `Pillars::counts` and `Model::misfit_warning` are public, and pillars far from an object are passed over before anything is worked out: 5,000 objects against 10,000 single pillars take 56 ms, 719 before.
+- **Fixed on the way:** a layout shown alone stayed so, its button doing nothing, when the model had to be adopted before it was put in it.
+- **Tried:** the first battery trial's model by hand in the real window under Xvfb; frame times on the trial network and on 5,000 Stations with 10,000 pillars (`docs/design/performance-trade-offs.md`). Not tried: Windows and a real graphics card.
+- **Tests:** `ui/tests/hall.rs`, the panel's widths in `hall_section.rs`, `model/tests/hall.rs`.
+
+### A hall from a drawing (spec issue 416, PR L10)
+
+Built on 2026-12-25 on L5's operations, for ADR 0046. What it finds and how is in `docs/design/layout-file.md`, "A hall from a drawing".
+- **One operation, `read_drawing`,** which only reads: without layers it tells what each holds, with layers named it gives the hall in them. The user confirms it, then `set_layout` saves it as any other hall, so there is no second way to change a layout.
+- **`crabsim-dxf` keeps parts** beside its picture for who asks (`read_contents`), and `read` costs what it did.
+- **Finding** (`catalogue/src/hall_finder.rs`) starts from what is closed, not from blocks: a pillar's block, its lines, its hatch and its profile come down to the same rectangle, and a whole hall inserted as one block works too.
+- **Budget:** 87,850 (from 87,050): `read_drawing` measures about 800 bytes.
+- **Not tried:** a real DXF. The tests' files are made with ezdxf (`ui/dxf/tests/files/make.py`): the hall of L3, and a plant whose walls, pillars and areas are drawn in every way thought common.
+- **Tests:** `catalogue/tests/drawings.rs`, `ui/dxf/tests/files.rs`.
+
+### Holding agents to layout rules (spec issue 416, PR L8)
+
+Built on 2026-12-25 on L7's judging, for ADR 0046. The rules are in `docs/design/model-file.md`, "Layout rules", and what they keep from agents in `docs/design/layout-file.md`, "Operations".
+- **One guard, `layout_rules::guard`,** stands wherever an agent's change is saved, beside the one for agreed lines: change operations, `run_commands`, `write_model`, class drafts, undo, redo and adopting. `guard_layout` does the same for a layout's file.
+- **Any agreed layout rule keeps the layout,** as the ADR says, not only `model.out_of_place`, and only once the layout has a hall. Proposing another hall is a copy the user has the model stand in, not a new kind of request.
+- **The status judges the rules as it is read,** kept for the last 8 models by the text of the model and its layout. A rule is met or not met yet, never broken, since it has no check to be compared with.
+- **Budget:** 88,150 (from 87,850): the words that a layout rule has no scenarios, what `list_figures` gives of it, and what `get_status` and `set_layout` say of it. There is no new operation.
+- **Not there:** undoing or redoing a step of a library's draft is judged with the draft as it is before the step. The status shows the rule not met afterwards.
+- **Tests:** `catalogue/tests/layout_rules.rs`.
+
+### Finding the hall in the window (spec issue 416, PR L11)
+
+Built on 2026-12-25 on L10's `read_drawing`, which stayed as it was. What a user does with it is in `docs/design/layout-file.md`, "In the window".
+- **A preview is the hall:** while the user looks, the canvas draws what the hall would be (`Layouts::hall_on_canvas`), and nothing is saved before it is used. The red marks on objects out of place follow the saved hall, so they come once it is used.
+- **One question at a time:** each tick asks again from the whole DXF, away from the drawing thread, and only an answer to the ticks as they are now can be used.
+- **The drawing under it can change:** another unit, place or file is read again, layers gone from the file lose their ticks, and finding ends with the drawing or the layout.
+- **Tried:** in the real window under Xvfb, the battery line in the hall of L3 and L10's plant, and the trial network with 100,000 lines and 10,000 pillars (`docs/design/performance-trade-offs.md`). Not tried: a real DXF, Windows and a real graphics card.
+- **Tests:** `ui/tests/finding.rs`, the window's widths and ticks in `finding_window.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

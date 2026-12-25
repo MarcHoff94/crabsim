@@ -4,6 +4,7 @@
 
 use crate::colours::{of_index, of_number, on_dark};
 use crate::curves::{arc, band, bulge_to, ellipse, full_turn, sweep, through, Spline, Tolerance};
+use crate::parts::{self, Before, Contents, LayerName, Parts, What};
 use crate::picture::{Drawing, LayerLook, Picture};
 use crate::shapes::{Colour, LineType, Placing, Point, Shapes, Style, Target};
 use crate::tags::{Encoding, Record, Records, Unread};
@@ -60,6 +61,8 @@ struct Known {
     block_points: usize,
     /// Whether blocks were left out for being too large.
     too_much: bool,
+    /// Whether to keep what the layers hold beside what is drawn.
+    keep: bool,
 }
 
 const INSERTED_AS_IT_IS: Style = Style { layer: 0, colour: Colour::ByBlock, line_type: LineType::ByBlock, dash_scale: 1.0 };
@@ -68,7 +71,7 @@ fn key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-pub(crate) fn read(from: impl BufRead, reading: Reading) -> Result<Picture, String> {
+pub(crate) fn read(from: impl BufRead, reading: Reading, keep: bool) -> Result<Contents, String> {
     let why = |unread| match unread {
         Unread::Io(error) => format!("it can't be read: {error}"),
         Unread::NotDxf(why) => format!("it isn't a DXF crabsim can read: {why}"),
@@ -87,8 +90,10 @@ pub(crate) fn read(from: impl BufRead, reading: Reading) -> Result<Picture, Stri
         depth: 0,
         block_points: 0,
         too_much: false,
+        keep,
     };
     let mut drawing = Drawing::default();
+    drawing.parts.keep = keep;
     let mut record = Record::default();
     let (mut section, mut unit, mut sections) = (String::new(), None, 0);
     let mut block: Option<(String, Block)> = None;
@@ -170,8 +175,11 @@ pub(crate) fn read(from: impl BufRead, reading: Reading) -> Result<Picture, Stri
     if let Some(polyline) = open.take() {
         known.draw_open(polyline, &mut drawing);
     }
+    let parts = std::mem::take(&mut drawing.parts);
     let picture = drawing.finish();
-    Ok(Picture { unit: unit.map(|(name, _)| name), not_drawn: known.not_drawn, broke_off, too_much: picture.too_much || known.too_much, ..picture })
+    let picture = Picture { unit: unit.map(|(name, _)| name), not_drawn: known.not_drawn, broke_off, too_much: picture.too_much || known.too_much, ..picture };
+    let layers = known.looks.into_iter().map(|look| LayerName { name: look.name, off: look.off }).collect();
+    Ok(Contents { picture, layers, parts: parts.list, points: parts.points })
 }
 
 /// What of the header matters: each variable is a pair naming it with its value after it.
@@ -198,7 +206,7 @@ impl Header {
 
 /// The plane an entity lies in, seen from above: CAD programs keep a flat entity's points in its
 /// own plane, whose direction it names. Mirrored blocks and arcs come upside down this way.
-fn plane(record: &Record) -> Placing {
+pub(crate) fn plane(record: &Record) -> Placing {
     let normal: [f64; 3] = [record.number(210).unwrap_or(0.0), record.number(220).unwrap_or(0.0), record.number(230).unwrap_or(1.0)];
     let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
     if length < 1e-9 {
@@ -297,6 +305,11 @@ impl Known {
         Style { layer: layer.unwrap_or(0), colour, line_type, dash_scale }
     }
 
+    /// Nothing drawn yet.
+    fn shapes(&self) -> Shapes {
+        Shapes { parts: Parts { keep: self.keep, ..Parts::default() }, ..Shapes::default() }
+    }
+
     fn cant_draw(&mut self, what: &str) {
         // A file can name its kinds as it likes.
         if self.not_drawn.len() < 100 || self.not_drawn.contains_key(what) {
@@ -315,7 +328,7 @@ impl Known {
     }
 
     fn draw_open(&mut self, polyline: OpenPolyline, drawing: &mut Drawing) {
-        let mut shapes = Shapes::default();
+        let mut shapes = self.shapes();
         self.polyline(&polyline, &mut shapes);
         self.hand_over(drawing);
         drawing.take(&shapes, Placing::AS_IT_IS, INSERTED_AS_IT_IS);
@@ -340,11 +353,17 @@ impl Known {
             "POLYLINE" => *open = Some(OpenPolyline { start: record.clone(), corners: Vec::new() }),
             "INSERT" => {
                 let style = self.style(record);
+                // Worked out first: what is in it can name layers no table has.
+                if let Some(name) = record.text(2)
+                    && matches!(self.blocks.get(&key(&name)), Some(Block::Written { .. }))
+                {
+                    self.block(&name);
+                }
                 self.hand_over(drawing);
                 self.insert(record, style, drawing);
             }
             _ => {
-                let mut shapes = Shapes::default();
+                let mut shapes = self.shapes();
                 self.simple(record, &mut shapes);
                 if !shapes.is_empty() {
                     self.hand_over(drawing);
@@ -374,7 +393,7 @@ impl Known {
         }
         let Some(Block::Written { base, entities }) = self.blocks.insert(name.clone(), Block::UnderWay) else { return None };
         self.depth += 1;
-        let mut shapes = Shapes::default();
+        let mut shapes = self.shapes();
         let mut open: Option<OpenPolyline> = None;
         for record in entities {
             if let Some(polyline) = &mut open {
@@ -412,6 +431,12 @@ impl Known {
 
     fn insert(&mut self, record: &Record, style: Style, target: &mut dyn Target) {
         let Some(shapes) = record.text(2).and_then(|name| self.block(&name)) else { return };
+        // Blocks in one another were all begun before the innermost was worked out, so what they
+        // come to is looked at again here.
+        if self.depth > 0 && self.block_points > 2 * MOST_BLOCK_POINTS {
+            self.too_much = true;
+            return;
+        }
         let Some(at) = record.point(10) else { return };
         let stretch = |code| record.number(code).filter(|scale| *scale != 0.0).unwrap_or(1.0);
         let turn = record.number(50).unwrap_or_default().to_radians();
@@ -421,19 +446,31 @@ impl Known {
         let (columns, rows) = (times(70), times(71));
         let (across, up) = (record.number(44).unwrap_or_default(), record.number(45).unwrap_or_default());
         let plane = plane(record);
+        let name: Option<Rc<str>> = if self.keep { record.text(2).map(|name| name.trim().into()) } else { None };
         for row in 0..rows {
             for column in 0..columns {
                 if target.is_full() {
                     return;
                 }
                 let [x, y] = grid.of([column as f64 * across, row as f64 * up]);
-                target.take(&shapes, plane.after(Placing { e: own.e + x, f: own.f + y, ..own }), style);
+                let placing = plane.after(Placing { e: own.e + x, f: own.f + y, ..own });
+                target.take(&shapes, placing, style);
+                target.parts().add(What::Block, style.layer, [placing.of([0.0; 2])], 0.0, name.clone());
             }
         }
     }
 
-    /// Draws an entity that is one record and no block.
+    /// Draws an entity that is one record and no block, and keeps what it is for who asked.
     fn simple(&mut self, record: &Record, into: &mut Shapes) {
+        let before = Before::of(into);
+        self.draw(record, into);
+        if self.keep {
+            let layer = self.style(record).layer;
+            parts::keep(record, layer, before, self.tolerance, into);
+        }
+    }
+
+    fn draw(&mut self, record: &Record, into: &mut Shapes) {
         let tolerance = self.tolerance;
         match record.kind.as_str() {
             "LINE" => {
@@ -571,6 +608,9 @@ impl Known {
         let flags = start.integer(70).unwrap_or_default();
         let style = self.style(start);
         let of = |corner: &Record| corner.integer(70).unwrap_or_default();
+        if flags & (64 | 16) != 0 {
+            into.parts.add(What::Mesh, style.layer, polyline.corners.iter().filter_map(|corner| corner.point(10)), 0.0, None);
+        }
         if flags & 64 != 0 {
             // Faces by the numbers of their corners, an edge below 0 being hidden.
             let points: Vec<Point> = polyline.corners.iter().filter(|corner| of(corner) & 64 != 0).filter_map(|corner| corner.point(10)).collect();
@@ -650,7 +690,11 @@ fn way(corners: &[Corner], closed: bool, style: Style, plane: Placing, tolerance
         into.fill(style, corners.into_iter().map(|point| plane.of(point)), indices);
     }
     // The middle line of a band too, which keeps it in sight from afar.
-    into.stroke(style, points.into_iter().map(|point| plane.of(point)));
+    points.iter_mut().for_each(|point| *point = plane.of(*point));
+    if into.parts.keep {
+        parts::keep_way(&points, 2.0 * halves.iter().flatten().fold(0.0, |most, half| half.max(most)), style, into);
+    }
+    into.stroke(style, points);
 }
 
 /// What a kind of entity crabsim can't draw is called.

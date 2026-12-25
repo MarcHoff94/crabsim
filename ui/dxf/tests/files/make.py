@@ -1,5 +1,6 @@
 """Makes the drawings the tests read, with ezdxf (pip install ezdxf), a library that has nothing in
-common with crabsim's reader: python3 make.py [folder]. The hall is the one of the layout round's
+common with crabsim's reader: python3 make.py [folder], or python3 make.py <folder> plant for the
+plant alone. The hall is the one of the layout round's
 mockup, 72 x 48 m, with something of every kind crabsim draws."""
 
 import sys
@@ -105,7 +106,79 @@ def hall(version, units=4, at=(0, 0)):
     return doc
 
 
+def plant():
+    """An L-shaped plant in centimetres whose pillars, walls and areas are drawn in every way that
+    is common, for finding a hall in its layers."""
+    doc = ezdxf.new("R2010", setup=True)
+    doc.header["$INSUNITS"] = 5
+    for name in ["A-WALL", "A-WALL-GATES", "A-COLS", "A-COLS-OLD", "A-AREA", "A-SHEET"]:
+        doc.layers.add(name)
+    ms = doc.modelspace()
+    on = lambda layer, **more: {"layer": layer, **more}
+
+    def ring(corners, layer, into=ms):
+        for start, end in zip(corners, corners[1:] + corners[:1]):
+            into.add_line(start, end, dxfattribs=on(layer))
+
+    # Walls of 30 cm by both their sides, line by line, some written from end to start, and a wall
+    # within that starts at a corner and ends at none.
+    inside = [(0, 0), (6000, 0), (6000, 2400), (3600, 2400), (3600, 4800), (0, 4800)]
+    outside = [(-30, -30), (6030, -30), (6030, 2430), (3630, 2430), (3630, 4830), (-30, 4830)]
+    ring(inside, "A-WALL")
+    ring(outside[::-1], "A-WALL")
+    ms.add_line((3600, 2400), (3000, 2400), dxfattribs=on("A-WALL"))
+    # The same with two gates, each piece of wall closed by itself.
+    for x0, y0, x1, y1 in [(-30, -30, 2000, 0), (2500, -30, 6030, 0), (6000, 0, 6030, 2430), (-30, 0, 0, 2000), (-30, 2400, 0, 4830), (0, 4800, 6030, 4830)]:
+        ms.add_lwpolyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], close=True, dxfattribs=on("A-WALL-GATES"))
+
+    # Pillars of 40 cm at every 12 m, the third row 10 m further: steel profiles, a block in a
+    # block, with the plate around them; four lines with a cross; and filled ones.
+    steel = doc.blocks.new("HEB 300")
+    steel.add_lwpolyline([(-15, -15), (15, -15), (15, -13), (1, -13), (1, 13), (15, 13), (15, 15), (-15, 15), (-15, 13), (-1, 13), (-1, -13), (-15, -13)], close=True)
+    plate = doc.blocks.new("COLUMN", base_point=(100, 100))
+    plate.add_blockref("HEB 300", (100, 100))
+    plate.add_lwpolyline([(80, 80), (120, 80), (120, 120), (80, 120)], close=True)
+    for x in [600, 1800, 3000]:
+        ms.add_blockref("COLUMN", (x, 600), dxfattribs=on("A-COLS"))
+        corners = [(x - 20, 1780), (x + 20, 1780), (x + 20, 1820), (x - 20, 1820)]
+        ring(corners, "A-COLS")
+        ms.add_line(corners[0], corners[2], dxfattribs=on("A-COLS"))
+        ms.add_line(corners[1], corners[3], dxfattribs=on("A-COLS"))
+    # One hatch for a whole row, a hair off, as drawings are.
+    fill = ms.add_hatch(dxfattribs=on("A-COLS"))
+    for x in [600.2, 1799.9, 3000]:
+        fill.paths.add_polyline_path([(x - 20, 2780), (x + 20, 2780), (x + 20, 2820), (x - 20, 2820)], is_closed=True, flags=1)
+    # Round ones, one a wide line, and one turned by 45 degrees.
+    for x in [4200, 5400]:
+        ms.add_circle((x, 600), 25, dxfattribs=on("A-COLS"))
+    ms.add_lwpolyline([(4180, 1800), (4220, 1800)], dxfattribs=on("A-COLS", const_width=60))
+    ms.add_blockref("COLUMN", (5400, 1800), dxfattribs=on("A-COLS", rotation=45))
+    # What else is on such a layer: the grid's lines and names, and a sheet's frame.
+    for x in [600, 1800, 3000]:
+        ms.add_line((x, -200), (x, 5000), dxfattribs=on("A-COLS"))
+        ms.add_text(f"X{x // 1200}", height=40, dxfattribs=on("A-COLS")).set_placement((x, 5050))
+    ms.add_lwpolyline([(-500, -500), (7000, -500), (7000, 5500), (-500, 5500)], close=True, dxfattribs=on("A-COLS"))
+    ms.add_circle((600, 4000), 1, dxfattribs=on("A-COLS"))
+
+    # Areas: an aisle by its lines and arcs, one by a hatch alone, a mark, and a line of no area.
+    ring([(0, 2000), (2000, 2000), (2000, 2300), (0, 2300)], "A-AREA")
+    ms.add_text("Main aisle", height=60, dxfattribs=on("A-AREA")).set_placement((700, 2120))
+    ms.add_text("12", height=60, dxfattribs=on("A-AREA")).set_placement((950, 2220))
+    dock = ms.add_hatch(dxfattribs=on("A-AREA"))
+    dock.paths.add_polyline_path([(200, 3200), (800, 3200), (800, 3800), (200, 3800)], is_closed=True, flags=1)
+    ms.add_line((1200, 3000), (2200, 3000), dxfattribs=on("A-AREA"))
+    ms.add_line((2200, 3400), (1200, 3400), dxfattribs=on("A-AREA"))
+    ms.add_arc((2200, 3200), 200, 270, 90, dxfattribs=on("A-AREA"))
+    ms.add_arc((1200, 3200), 200, 90, 270, dxfattribs=on("A-AREA"))
+    ms.add_lwpolyline([(900, 900), (910, 900), (910, 910)], close=True, dxfattribs=on("A-AREA"))
+    ms.add_line((2500, 100), (3500, 100), dxfattribs=on("A-AREA"))
+    return doc
+
+
 if __name__ == "__main__":
+    plant().saveas(HERE / "plant.dxf")
+    if "plant" in sys.argv[2:]:
+        sys.exit()
     hall("R12").saveas(HERE / "hall_r12.dxf")
     hall("R2000").saveas(HERE / "hall_r2000.dxf")
     hall("R2018").saveas(HERE / "hall_r2018.dxf")

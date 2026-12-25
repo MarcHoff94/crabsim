@@ -860,6 +860,17 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     assert_eq!(status["state"], "done", "{status:#}");
 }
 
+/// A picture goes into a file, named in the answer, rather than into the terminal.
+#[test]
+fn call_writes_a_drawn_model_into_a_file_and_says_where() {
+    let models = Models::new("draw");
+    std::fs::write(std::path::Path::new(models.arg()).join("demo.json"), std::fs::read_to_string(demo_file()).unwrap()).unwrap();
+    let drawn = json_out(&crabsim(&["call", "--models", models.arg(), "draw_model", r#"{"path": "demo.json"}"#]));
+    assert!(drawn.get("image").is_none(), "{drawn}");
+    let file = std::fs::read(drawn["file"].as_str().unwrap()).unwrap();
+    assert!(file.starts_with(b"\x89PNG"), "{drawn}");
+}
+
 #[test]
 fn the_user_sees_the_status_answers_and_checks() {
     let models = Models::new("answer");
@@ -889,6 +900,29 @@ fn the_user_sees_the_status_answers_and_checks() {
     let printed = stdout(&checked);
     assert!(printed.starts_with("demo.json: 1 of 1 scenario met"), "{printed}");
     assert!(printed.lines().any(|line| line.starts_with("out  r1") && line.contains("Without breakdowns  met")), "{printed}");
+}
+
+#[test]
+fn the_status_gives_a_layout_rule_a_row_and_a_check_fails_on_one_not_met() {
+    let models = Models::new("layout-rule");
+    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
+    let user = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), operation, input]);
+    let agreed = user("add_expectations", r#"{"path": "demo.json", "expectations": [{"id": "line", "text": "model.curves = 0"}, {"id": "out", "text": "model.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"]}]}"#);
+    assert!(agreed.status.success(), "{agreed:?}");
+    let row = |printed: &str, starts: &str, holds: &str| printed.lines().any(|line| line.starts_with(starts) && line.contains(holds));
+    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    assert!(checked.status.success(), "{checked:?}");
+    let printed = stdout(&checked);
+    assert!(printed.starts_with("demo.json: 1 of 1 scenario met, 1 of 1 layout rule met"), "{printed}");
+    assert!(row(&printed, "line  ", "layout rule         met"), "{printed}");
+    let tight = user("set_expectation", r#"{"path": "demo.json", "id": "line", "text": "model.curves >= 1"}"#);
+    assert!(tight.status.success(), "{tight:?}");
+    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    assert!(!checked.status.success(), "{checked:?}");
+    assert!(row(&stdout(&checked), "line  ", "not met"), "{checked:?}");
+    // Asked for one scenario, only that one is judged.
+    let one = crabsim(&["check", "--models", models.arg(), "demo.json", "--scenario", "Without breakdowns"]);
+    assert!(one.status.success(), "{one:?}");
 }
 
 #[test]

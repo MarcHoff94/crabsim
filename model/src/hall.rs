@@ -96,7 +96,7 @@ pub enum HowFar {
 
 impl Pillars {
     /// How many there are along x and along y.
-    fn counts(&self) -> (usize, usize) {
+    pub fn counts(&self) -> (usize, usize) {
         match self.place {
             PillarPlace::At(_) => (1, 1),
             PillarPlace::Grid { every, from, to } => (count(every.x, from.x, to.x), count(every.y, from.y, to.y)),
@@ -115,6 +115,16 @@ impl Pillars {
     pub fn middles(&self) -> impl Iterator<Item = Point> + '_ {
         let (columns, rows) = self.counts();
         (0..rows).flat_map(move |row| (0..columns).map(move |column| self.middle((column, row)))).take(MOST_PILLARS)
+    }
+
+    /// Whether the rectangle around all of them reaches into the one from `low` to `high`.
+    fn reach_into(&self, low: Point, high: Point) -> bool {
+        let (first, last) = match self.place {
+            PillarPlace::At(at) => (at, at),
+            PillarPlace::Grid { from, to, .. } => (from, to),
+        };
+        let half = Point { x: self.size.x / 2.0, y: self.size.y / 2.0 };
+        first.x - half.x <= high.x && last.x + half.x >= low.x && first.y - half.y <= high.y && last.y + half.y >= low.y
     }
 
     /// Those that reach into the rectangle from `low` to `high`, by how many along x and y they
@@ -272,7 +282,11 @@ impl Hall {
     fn against_pillars(&self, pieces: &[Piece]) -> Option<(HowFar, Point, usize)> {
         // By pillar, how far apart they are, below 0 for how deep the object is in it.
         let mut gaps: BTreeMap<(usize, usize, usize), f64> = BTreeMap::new();
-        for (index, pillars) in self.pillars.iter().enumerate() {
+        // Most are nowhere near the object, which with thousands of single pillars has to be found
+        // out quickly for each.
+        let (low, high) = bounds(&pieces.iter().flat_map(|&piece| corners(piece)).collect::<Vec<_>>());
+        let (low, high) = (Point { x: low.x - self.clearance, y: low.y - self.clearance }, Point { x: high.x + self.clearance, y: high.y + self.clearance });
+        for (index, pillars) in self.pillars.iter().enumerate().filter(|(_, pillars)| pillars.reach_into(low, high)) {
             for piece in pieces.iter().filter_map(|&piece| between(piece, f64::NEG_INFINITY, pillars.height.unwrap_or(f64::INFINITY) - LEAST)) {
                 let piece = corners(piece);
                 let (low, high) = bounds(&piece);
@@ -340,8 +354,9 @@ impl Model {
         (0..self.instances.len()).flat_map(|index| self.misfits_of(index, stands, hall)).collect()
     }
 
-    /// A misfit as a warning, on its object.
-    pub(crate) fn misfit_warning(&self, misfit: &Misfit, stands: &LayoutUse, hall: &Hall) -> Problem {
+    /// A misfit as a warning, on its object, as [`Model::layout_warnings`] gives it: one that
+    /// `misfits` or `misfits_of` found with this model and this hall.
+    pub fn misfit_warning(&self, misfit: &Misfit, stands: &LayoutUse, hall: &Hall) -> Problem {
         let layout = &stands.name;
         let at = place(misfit.at);
         let kept = hall.clearance;

@@ -71,7 +71,7 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
     assert_eq!(model.save().trim_end(), example, "the example is in canonical form");
     assert!(!model.classes.is_empty(), "the example shows a derived class");
     let names: Vec<&str> = format["topics"].as_array().unwrap().iter().map(|topic| topic["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["objects", "classes", "mu_classes", "carriers", "conveyors", "rules", "expectations", "statistics", "code"]);
+    assert_eq!(names, ["objects", "classes", "mu_classes", "carriers", "conveyors", "layouts", "rules", "expectations", "statistics", "code"]);
     for name in &names {
         assert!(overview.contains(&format!("`{name}`")), "the overview lists {name}");
     }
@@ -99,7 +99,7 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
         assert_eq!(std::fs::read_to_string(crabsim.join(format!("format/{name}.md"))).unwrap(), format!("{text}\n"), "{name}'s file is its topic");
         parts.push(text);
     }
-    assert_eq!(parts.len(), 10, "the overview and every topic");
+    assert_eq!(parts.len(), 11, "the overview and every topic");
     let refused = setup.err("model_file_format", json!({ "topic": "belts" }));
     assert!(refused["message"].as_str().unwrap().contains("objects, classes, mu_classes"), "{refused}");
 }
@@ -330,6 +330,8 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("use_layout", json!({ "path": "line.json", "layout": "hall 3" })),
         ("get_layouts", json!({})),
         ("set_layout", json!({ "path": "layouts/hall 3.json" })),
+        ("draw_model", json!({ "path": "line.json" })),
+        ("read_drawing", json!({ "path": "layouts/hall 3.json" })),
         ("add_classes", json!({ "path": "line.json" })),
         ("remove_classes", json!({ "path": "line.json", "names": [] })),
         ("rename_class", json!({ "path": "line.json", "name": "Mill", "to": "Lathe" })),

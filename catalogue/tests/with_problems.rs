@@ -523,6 +523,7 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         // Of a layout's path alone, so a model's is refused as no layout.
         ("get_layouts", json!({ "path": path }), NotForProblems, false),
         ("set_layout", json!({ "path": path }), NotForProblems, false),
+        ("read_drawing", json!({ "path": path }), NotForProblems, false),
         ("add_folder", json!({ "path": path, "folder": "Cells" }), Works, false),
         ("add_classes", json!({ "path": path, "classes": [{ "name": "Cells/Mill", "parent": "Station" }, { "name": "Cells/Lathe", "parent": "Cells/Mill" }] }), Works, false),
         ("set_class_values", json!({ "path": path, "values": [{ "name": "Cells/Mill", "attribute": "process_time", "value": "10" }] }), Works, false),
@@ -574,6 +575,7 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         ),
         ("run_scenarios", json!({ "path": path }), Refuses, false),
         ("debug_start", json!({ "path": path }), Refuses, false),
+        ("draw_model", json!({ "path": path }), Works, false),
         (
             "export_model",
             json!({ "path": path, "format": "graphml" }),

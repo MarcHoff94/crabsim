@@ -80,7 +80,7 @@ fn length(metres: f64) -> f64 {
     (metres * 100.0).round() / 100.0
 }
 
-fn size(width: f64, depth: f64) -> String {
+pub(crate) fn size(width: f64, depth: f64) -> String {
     format!("{} \u{d7} {}", length(width), length(depth))
 }
 

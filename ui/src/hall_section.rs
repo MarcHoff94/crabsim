@@ -56,6 +56,11 @@ pub fn section(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
     let model = (ui.layouts.alone().is_none() && !ui.view.objects().is_empty()).then(|| ui.view.bounds());
     let header = header(ui.layouts.hall()?.0);
     let drawn = header.show(panel, |section| {
+        if let Some(finding) = ui.layouts.finding() {
+            // Nothing else is set meanwhile, or the canvas would show neither the one nor the other.
+            section.weak(format!("It is being looked for in {}: the window on the canvas has what is found.", finding.file));
+            return section.button("Stop looking").on_hover_text("Leaves the hall as it is.").clicked().then_some(Ask::StopFinding);
+        }
         let asked = parts(section, &mut ui.layouts, centre, model);
         if ui.layouts.alone().is_none() {
             out_of_place(section, ui);
@@ -78,10 +83,12 @@ fn header(hall: &Hall) -> egui::CollapsingHeader {
 /// Everything known of the hall, to be set.
 fn parts(section: &mut egui::Ui, layouts: &mut Layouts, centre: Point, model: Option<Rect>) -> Option<Ask> {
     let known = !layouts.hall()?.0.is_empty();
+    let mut asked = None;
     if !known {
         section.weak("What objects are checked against: walls, pillars and areas kept clear. Nothing of it is known yet.");
+        find_in_a_drawing(section, layouts, &mut asked);
     }
-    let mut asked = walls(section, layouts);
+    asked = walls(section, layouts).or(asked);
     asked = entries(section, layouts, centre, model).or(asked.take());
     if known {
         section.horizontal_wrapped(|row| {
@@ -95,6 +102,29 @@ fn parts(section: &mut egui::Ui, layouts: &mut Layouts, centre: Point, model: Op
         });
     }
     asked
+}
+
+/// The button that finds the hall in a drawing of the layout, asking which when it has several.
+fn find_in_a_drawing(section: &mut egui::Ui, layouts: &Layouts, asked: &mut Option<Ask>) {
+    const HINT: &str = "Reads the walls, the pillars and the areas kept clear from the drawing's layers you name.";
+    match layouts.drawings_to_find_in().as_slice() {
+        [] => {}
+        [file] => {
+            if section.button("Find it in the drawing\u{2026}").on_hover_text(HINT).clicked() {
+                *asked = Some(Ask::Find(file.to_string()));
+            }
+        }
+        files => {
+            let menu = section.menu_button("Find it in a drawing\u{2026}", |menu| {
+                for file in files {
+                    if menu.button(*file).clicked() {
+                        *asked = Some(Ask::Find(file.to_string()));
+                    }
+                }
+            });
+            menu.response.on_hover_text(HINT);
+        }
+    }
 }
 
 /// The outline, the walls' height and the distance to keep.
@@ -231,6 +261,10 @@ fn entries(section: &mut egui::Ui, layouts: &mut Layouts, centre: Point, model: 
             });
             want_focus(row.ctx(), "area name");
             asked = change.map(Ask::Change).or(asked.take());
+        }
+        // Without anything known it stands above.
+        if layouts.hall().is_some_and(|(hall, _)| !hall.is_empty()) {
+            find_in_a_drawing(row, layouts, &mut asked);
         }
     });
     asked
@@ -473,14 +507,14 @@ fn out_of_place(section: &mut egui::Ui, ui: &mut Ui) {
     }
 }
 
-fn painted([r, g, b, solid]: look::Colour) -> egui::Color32 {
+pub fn painted([r, g, b, solid]: look::Colour) -> egui::Color32 {
     let [r, g, b, solid] = [r, g, b, solid].map(|channel| (channel * 255.0).round() as u8);
     egui::Color32::from_rgba_unmultiplied(r, g, b, solid)
 }
 
 /// The areas' names in their middles on the canvas, where there is room for them.
 pub fn names(ctx: &egui::Context, layouts: &Layouts, camera: &ViewCamera, canvas: egui::Rect) {
-    let Some((hall, stands)) = layouts.hall() else { return };
+    let Some((hall, stands)) = layouts.hall_on_canvas() else { return };
     if hall.keep_clear.is_empty() {
         return;
     }

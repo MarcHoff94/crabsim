@@ -1264,7 +1264,9 @@ impl Reader {
                     if key == "id" { line.id = text } else { line.text = text }
                 }
         }
-        if let Ok(check) = crate::expect::Check::parse(&line.text) {
+        if let Some(Ok(rule)) = crate::LayoutRule::parse(&line.text) {
+            line.text = rule.text();
+        } else if let Ok(check) = crate::expect::Check::parse(&line.text) {
             line.text = check.text();
         }
         line.scenarios = self.scenarios_named(fields, pointer, id.as_deref());

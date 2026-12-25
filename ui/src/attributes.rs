@@ -6,6 +6,7 @@
 use crate::entry_rows::{nothing_given, EntryRows, Of, OwnField};
 use crate::pick::Entries;
 use crate::rule_rows::{Gives, RuleRows};
+use crate::table_lookup::{LookupForm, Offers};
 use crate::value_types::{self, number, type_label, Part, TypeLabel};
 use crabsim::time::parse_time;
 use crabsim::Side;
@@ -53,6 +54,9 @@ pub fn summary(value: &Value) -> String {
         let first = lines.first().map(text).unwrap_or_default();
         let more = if lines.len() > 1 { format!(" and {} more", lines.len() - 1) } else { String::new() };
         return format!("rules: {first}{more}; else {then}");
+    }
+    if let Some(lookup) = value.get("table").and_then(Value::as_str) {
+        return format!("from {lookup}; else its own {}", value.get("default").map(text).unwrap_or_default());
     }
     if let Some(weighted) = value.get("weighted") {
         let by = weighted["by"].as_str().unwrap_or("?");
@@ -345,6 +349,11 @@ pub struct Form {
     /// For a Station's process time by code (ADR 0044): the function that gives each MU's, the
     /// first part being its own time. `None` for no code, and never beside lines.
     pub time_code: Option<HookForm>,
+    /// For a Station's process time from a table (ADR 0044): the cell that gives it, the first part
+    /// being its own time. Never beside lines or code.
+    pub time_table: Option<LookupForm>,
+    /// What a lookup's fields offer.
+    lookups: Offers,
     /// The function a process time by code starts with: none chosen, those that fit offered.
     new_code: HookForm,
     /// What gave the process time before another way was chosen, for choosing it again.
@@ -366,6 +375,7 @@ struct Texts {
     entries: Vec<Vec<String>>,
     time_rules: Option<RuleRows>,
     time_code: Option<HookForm>,
+    time_table: Option<LookupForm>,
 }
 
 /// What a value was given by before the user chose another way, so that choosing the first again
@@ -374,6 +384,7 @@ struct Texts {
 struct Aside {
     rules: Option<RuleRows>,
     code: Option<HookForm>,
+    table: Option<LookupForm>,
 }
 
 /// How a value is given, as its "given by" menu says it (ADR 0044).
@@ -384,6 +395,8 @@ pub enum GivenBy {
     /// One of crabsim's own strategies.
     Strategy,
     Lines,
+    /// A cell of a table.
+    Table,
     Function,
 }
 
@@ -394,9 +407,9 @@ impl GivenBy {
         let first = if ways.contains(&Way::Strategy) { GivenBy::Strategy } else { GivenBy::Value };
         let more = ways.iter().filter_map(|way| match way {
             Way::Lines => Some(GivenBy::Lines),
+            Way::Table => Some(GivenBy::Table),
             Way::Function => Some(GivenBy::Function),
-            // From a table is shown as the when/then line it is.
-            Way::Strategy | Way::Table => None,
+            Way::Strategy => None,
         });
         std::iter::once(first).chain(more).collect()
     }
@@ -406,6 +419,7 @@ impl GivenBy {
             GivenBy::Value => "a value",
             GivenBy::Strategy => "a strategy",
             GivenBy::Lines => "when/then lines",
+            GivenBy::Table => "a table",
             GivenBy::Function => "a function",
         }
     }
@@ -417,6 +431,7 @@ impl GivenBy {
             (GivenBy::Strategy, _) => "One of crabsim's own: each successor in turn, by destination, or the best by a weight",
             (GivenBy::Lines, "process_time") => "A time for each MU class, or by any when/then line, the first that holds giving it. A work plan step's own time wins",
             (GivenBy::Lines, _) => "Where each MU class goes, or any when/then line, the first that holds deciding",
+            (GivenBy::Table, _) => "A cell of a table, such as the one in this object's column and the row of the MU's class. A work plan step's own time wins",
             (GivenBy::Function, "process_time") => "A function of a code module gives each MU's time as its work begins. A work plan step's own time wins",
             (GivenBy::Function, _) => "A function of a code module decides where each MU goes: a successor, hold it, or what is chosen below",
         }
@@ -453,6 +468,16 @@ pub struct Names {
     pub enums: Arc<Vec<(String, Entries)>>,
     /// The model's object classes, each with its objects.
     pub object_classes: Arc<Vec<(String, Entries)>>,
+    /// The tables a process time can be read from: the model's, then those in attributes of the
+    /// object or class the forms are for.
+    pub tables: Arc<Vec<crate::table_lookup::Readable>>,
+}
+
+impl Names {
+    /// What the fields of a lookup offer.
+    fn lookups(&self) -> Offers {
+        Offers { tables: self.tables.clone(), of_mus: self.known_attributes.clone() }
+    }
 }
 
 /// One step of a work plan: where, and its process time as typed, empty for the Station's own.
@@ -1239,6 +1264,11 @@ impl Form {
                 form.time_rules = Some(RuleRows::from_lines(Gives::Time, lines));
                 vec![Part::new("", Type::Time, value.and_then(|value| value.get("default")))]
             }
+            "process_time" if value.is_some_and(|value| value.get("table").is_some()) => {
+                let lookup = value.map(|value| text_of(value.get("table"))).unwrap_or_default();
+                form.time_table = Some(LookupForm::read(&lookup, names.lookups()));
+                vec![Part::new("", Type::Time, value.and_then(|value| value.get("default")))]
+            }
             "process_time" if value.is_some_and(|value| value.get("code").is_some()) => {
                 let mut code = HookForm::process_time(value);
                 code.declare(&names.functions, &names.instances);
@@ -1249,6 +1279,7 @@ impl Form {
         };
         if attribute == "process_time" {
             form.mu_classes = names.mu_classes.clone();
+            form.lookups = names.lookups();
             form.new_code = HookForm::process_time(None);
             form.new_code.declare(&names.functions, &names.instances);
         }
@@ -1368,6 +1399,7 @@ impl Form {
             entries: self.entries.as_ref().map(EntryRows::texts).unwrap_or_default(),
             time_rules: self.time_rules.clone(),
             time_code: self.time_code.clone(),
+            time_table: self.time_table.clone(),
         }
     }
 
@@ -1394,10 +1426,11 @@ impl Form {
 
     /// How a process time is given.
     pub fn given_by(&self) -> GivenBy {
-        match (&self.time_code, &self.time_rules) {
-            (Some(_), _) => GivenBy::Function,
-            (None, Some(_)) => GivenBy::Lines,
-            (None, None) => GivenBy::Value,
+        match (&self.time_code, &self.time_rules, &self.time_table) {
+            (Some(_), ..) => GivenBy::Function,
+            (None, Some(_), _) => GivenBy::Lines,
+            (None, None, Some(_)) => GivenBy::Table,
+            (None, None, None) => GivenBy::Value,
         }
     }
 
@@ -1413,9 +1446,13 @@ impl Form {
         if let Some(code) = self.time_code.take() {
             self.aside.code = Some(code);
         }
+        if let Some(table) = self.time_table.take() {
+            self.aside.table = Some(table);
+        }
         match way {
             GivenBy::Lines => self.time_rules = Some(self.aside.rules.take().unwrap_or_else(|| new_rules(Gives::Time))),
             GivenBy::Function => self.time_code = Some(self.aside.code.take().unwrap_or_else(|| self.new_code.clone())),
+            GivenBy::Table => self.time_table = Some(self.aside.table.take().unwrap_or_else(|| LookupForm::new(self.lookups.clone()))),
             GivenBy::Value | GivenBy::Strategy => {}
         }
     }
@@ -1436,6 +1473,7 @@ impl Form {
                 let code = self.time_code.as_ref().filter(|code| code.is_set()).ok_or("choose the function that gives each MU's time")?;
                 Ok(json!({ "code": code.call()?, "default": self.field(0)? }))
             }
+            "process_time" if let Some(lookup) = &self.time_table => Ok(json!({ "table": lookup.text()?, "default": self.field(0)? })),
             "turns" => Ok(json!(self.parts.iter().filter(|part| part.text == "true").map(|part| part.label.clone()).collect::<Vec<_>>())),
             "failures" => Form::failures_value(self.profiles.as_deref().unwrap_or_default()),
             "failure" => self.failure_value(),
@@ -1651,7 +1689,7 @@ impl Form {
     pub fn unfinished(&self) -> bool {
         let mut rules = self.time_rules.iter().chain(self.distribution.iter().filter_map(|choice| choice.rules.as_ref()));
         let mut codes = self.time_code.iter().chain(self.distribution.iter().filter_map(|choice| choice.code.as_ref()));
-        codes.any(|code| !code.is_set()) || rules.any(RuleRows::unfinished) || self.entries.as_ref().is_some_and(EntryRows::unfinished)
+        codes.any(|code| !code.is_set()) || self.time_table.as_ref().is_some_and(LookupForm::unfinished) || rules.any(RuleRows::unfinished) || self.entries.as_ref().is_some_and(EntryRows::unfinished)
     }
 
     /// Takes over what was `typed` into this attribute's fields and waits to be applied, its value
@@ -1687,6 +1725,10 @@ impl Form {
             code.offer(&fresh.new_code);
         }
         self.new_code = fresh.new_code;
+        for table in self.time_table.iter_mut().chain(self.aside.table.as_mut()) {
+            table.offer(fresh.lookups.clone());
+        }
+        self.lookups = fresh.lookups;
         for (part, fresh) in self.parts.iter_mut().zip(fresh.parts) {
             (part.offers, part.empty) = (fresh.offers, fresh.empty);
         }
@@ -1732,7 +1774,8 @@ impl Form {
                 });
                 let entries = self.entries.iter().flat_map(EntryRows::texts).flatten();
                 let function = self.time_code.iter().chain(self.distribution.iter().filter_map(|choice| choice.code.as_ref())).map(|code| code.function.clone());
-                let typed: Vec<String> = function.chain(rules).chain(self.parts.iter().map(|part| part.text.clone())).chain(entries).collect();
+                let table = self.time_table.iter().map(LookupForm::written);
+                let typed: Vec<String> = function.chain(rules).chain(table).chain(self.parts.iter().map(|part| part.text.clone())).chain(entries).collect();
                 typed.iter().flat_map(|text| text.lines()).map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", ")
             }
         }

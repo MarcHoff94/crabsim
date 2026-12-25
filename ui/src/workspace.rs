@@ -27,6 +27,7 @@ use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
 use crate::layout_rules::RuleEdit;
 use crate::status::{LineEdit, RunGiven, Status, Syntax};
+use crate::table_lookup::Readable;
 use crate::tables::{Opened, TableChange};
 pub use crabsim_top_view::{exit_lists_of, lay_out, shapes_of};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
@@ -1712,7 +1713,31 @@ impl Workspace {
             known_attributes: Arc::new(known),
             enums: Arc::new(self.model.enums.iter().map(|own| (own.name.clone(), words_of(&own.words))).collect()),
             object_classes: Arc::new(object_classes),
+            tables: Arc::new(self.readable_tables()),
         }
+    }
+
+    /// The model's tables a time can be looked up in.
+    fn readable_tables(&self) -> Vec<Readable> {
+        // Asked of each class once: its chain is walked for every instance otherwise.
+        let mut kinds = std::collections::HashMap::new();
+        let tables = self.model.instances.iter().filter(|instance| *kinds.entry(instance.class.as_str()).or_insert_with(|| self.model.is_table_class(&instance.class)));
+        tables.filter_map(|instance| Readable::of(instance.name.clone(), Opened::read(&self.model, &instance.name).ok()?)).collect()
+    }
+
+    /// `names` with the tables in the attributes `own` of `owner`, which its lookups read as
+    /// `this.<attribute>`, in place of those of its class.
+    fn with_own_tables(&self, names: Names, owner: &str, own: &[OwnResolved]) -> Names {
+        let own: Vec<Readable> = own
+            .iter()
+            .filter(|own| matches!(own.kind, Type::Table | Type::List(_)))
+            .filter_map(|own| Readable::of(format!("this.{}", own.name), Opened::read(&self.model, &format!("{owner}.{}", own.name)).ok()?))
+            .collect();
+        if own.is_empty() {
+            return names;
+        }
+        let of_the_model = names.tables.iter().filter(|table| !table.name.starts_with("this.")).cloned();
+        Names { tables: Arc::new(of_the_model.chain(own).collect()), ..names }
     }
 
     /// The names an instance's fields offer: a rule only what it passes MUs to, and a Source the
@@ -1723,14 +1748,16 @@ impl Workspace {
         // One not connected yet is offered every instance, as its class is.
         let successors = if passes_to.is_empty() { names.successors.clone() } else { Arc::new(passes_to.iter().filter_map(|to| names.instances.iter().find(|entry| entry.name == **to).cloned()).collect()) };
         let resolved = self.model.instances.iter().position(|instance| instance.name == name).and_then(|index| self.model.resolve(index));
+        let names = resolved.iter().fold(names, |names, resolved| self.with_own_tables(names, name, &resolved.own));
         let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| (self.own_fields(&resolved.own, &names), resolved.attributes.mu_class));
         Names { successors, own: Arc::new(own), mu_attributes: makes.map_or(names.mu_attributes, |class| self.mu_fields(&class)), ..names }
     }
 
     /// The names a class's fields offer, an MU class's too: a rule every instance.
     pub fn names_of_class(&self, class: &str) -> Names {
-        let names = self.names();
-        let (own, makes) = self.model.resolve_class(class).map_or((Vec::new(), None), |resolved| {
+        let resolved = self.model.resolve_class(class);
+        let names = resolved.iter().fold(self.names(), |names, resolved| self.with_own_tables(names, class, &resolved.own));
+        let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| {
             let inherited: Vec<OwnResolved> = resolved.own.into_iter().filter(|own| own.declared_by != class).collect();
             (self.own_fields(&inherited, &names), resolved.attributes.mu_class)
         });
@@ -1751,7 +1778,9 @@ impl Workspace {
             },
             _ => Entries::default(),
         };
-        own.iter().map(|own| OwnField { name: own.name.clone(), kind: own.kind.clone(), offers: offers(&own.kind), default: own.value.written(), declared_by: own.declared_by.clone() }).collect()
+        // A table's rows, which may be thousands, are its window's to show.
+        let default = |own: &OwnResolved| if matches!(own.kind, Type::Table | Type::List(_)) { String::new() } else { own.value.written() };
+        own.iter().map(|own| OwnField { name: own.name.clone(), kind: own.kind.clone(), offers: offers(&own.kind), default: default(own), declared_by: own.declared_by.clone() }).collect()
     }
 
     /// The attributes MUs of an MU class have, as fields for their values.

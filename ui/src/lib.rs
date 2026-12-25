@@ -50,6 +50,7 @@ pub mod shared_libraries;
 pub mod status;
 pub mod stored;
 pub mod table_columns;
+pub mod table_lookup;
 pub mod tables;
 pub mod theme;
 pub mod value_types;

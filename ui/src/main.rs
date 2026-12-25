@@ -59,6 +59,7 @@ use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
 use crabsim_ui::at_object::{About, What};
 use crabsim_ui::attributes::{BetweenKind, Form, GivenBy, RepairKind};
+use crabsim_ui::table_lookup::LookupForm;
 use crabsim_ui::entry_rows::{EntryRows, Of};
 use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
 use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
@@ -11840,6 +11841,8 @@ fn time_given_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
     }
     let (commit, own) = if let Some(rules) = form.time_rules.as_mut() {
         (rule_fields(ui, rules, &form.mu_classes, &Entries::default(), key), "else its own time")
+    } else if let Some(lookup) = form.time_table.as_mut() {
+        (lookup_fields(ui, lookup, key), "else, where the table has no such cell, its own time")
     } else if let Some(code) = form.time_code.as_mut() {
         (hook_fields(ui, code, key), "its own time, which the function can read")
     } else {
@@ -11847,6 +11850,49 @@ fn time_given_field(ui: &mut egui::Ui, form: &mut Form, key: &str) -> bool {
     };
     ui.label(egui::RichText::new(own).weak().small());
     commit
+}
+
+/// The cell of a table that gives a value (ADR 0044): the table, then what finds its column and its
+/// row, and the same of each table in the cell. Returns whether to apply them now.
+fn lookup_fields(ui: &mut egui::Ui, lookup: &mut LookupForm, key: &str) -> bool {
+    let mut chosen = false;
+    ui.horizontal(|row| {
+        row.label("table");
+        let hover = "The table the time is read from, one of the model's or one in an attribute of this object. Type to narrow the list";
+        let field = PickField { value: &lookup.table, shown: &lookup.table, hint: "choose a table", hover, width: 200.0, height: 0.0, focus: None };
+        if let Some(table) = pick_field(row, (key, "table"), &field, || lookup.tables_offered()) {
+            lookup.choose(&table);
+            chosen = true;
+        }
+    });
+    for level in 0..lookup.cells.len() {
+        let mut picked = (None, None);
+        ui.horizontal_wrapped(|line| {
+            let pair = &lookup.cells[level];
+            if level > 0 {
+                line.weak("in it");
+            }
+            if !lookup.is_list(level) {
+                line.label("column");
+                let hover = "`this` is the column headed by this object, `mu.class` the one of the MU's class. Type to narrow the list";
+                let field = PickField { value: &pair.column, shown: own_name(&pair.column), hint: "column", hover, width: 120.0, height: 0.0, focus: None };
+                picked.0 = pick_field(line, (key, "column", level), &field, || lookup.columns_offered(level));
+            }
+            line.label("row");
+            let hover = "`mu.class` is the row of the MU's class, or of the nearest class above it that has one. Type to narrow the list";
+            let field = PickField { value: &pair.row, shown: own_name(&pair.row), hint: "row", hover, width: 120.0, height: 0.0, focus: None };
+            picked.1 = pick_field(line, (key, "row", level), &field, || lookup.rows_offered(level));
+        });
+        chosen |= picked.0.is_some() || picked.1.is_some();
+        if let Some(entry) = picked.1 {
+            lookup.cells[level].row = entry;
+        }
+        if let Some(column) = picked.0 {
+            lookup.choose_column(level, &column);
+            break;
+        }
+    }
+    chosen && !lookup.unfinished()
 }
 
 /// A distribution's choices: how it is given (ADR 0044), a function, lines or a strategy, and what

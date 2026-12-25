@@ -860,6 +860,17 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
     assert_eq!(status["state"], "done", "{status:#}");
 }
 
+/// A picture goes into a file, named in the answer, rather than into the terminal.
+#[test]
+fn call_writes_a_drawn_model_into_a_file_and_says_where() {
+    let models = Models::new("draw");
+    std::fs::write(std::path::Path::new(models.arg()).join("demo.json"), std::fs::read_to_string(demo_file()).unwrap()).unwrap();
+    let drawn = json_out(&crabsim(&["call", "--models", models.arg(), "draw_model", r#"{"path": "demo.json"}"#]));
+    assert!(drawn.get("image").is_none(), "{drawn}");
+    let file = std::fs::read(drawn["file"].as_str().unwrap()).unwrap();
+    assert!(file.starts_with(b"\x89PNG"), "{drawn}");
+}
+
 #[test]
 fn the_user_sees_the_status_answers_and_checks() {
     let models = Models::new("answer");

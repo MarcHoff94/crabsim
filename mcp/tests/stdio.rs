@@ -178,7 +178,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 79, "{listed}");
+    assert_eq!(tools.len(), 80, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
@@ -187,7 +187,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     for given_by_a_profile in ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"] {
         assert!(!tools.iter().any(|tool| tool["name"] == given_by_a_profile), "{given_by_a_profile} only where a profile names it");
     }
-    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop"] {
+    for read_only in ["validate_model", "list_models", "read_model", "model_file_format", "get_attributes", "describe_model", "query_model", "get_editors", "compare_runs", "run_status", "run_results", "find_bottleneck", "query_results", "list_figures", "syntax", "wait_for_answer", "get_decisions", "get_code", "get_performance", "experiment_table", "debug_start", "debug_continue", "debug_step", "debug_try", "debug_stop", "draw_model"] {
         assert_eq!(tool(read_only)["annotations"]["readOnlyHint"], true, "{read_only}");
     }
     for destructive in ["write_model", "remove_instances", "set_instance_values", "write_code", "edit_code", "undo_code", "delete_model", "export_model", "forget_run"] {
@@ -252,6 +252,27 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     assert_eq!(invalid["isError"], true);
     let unknown = server.call("no_such_tool", json!({}));
     assert_eq!(unknown["isError"], true);
+}
+
+/// A picture is an image in the answer. It comes with no structured content, beside which Claude
+/// Code leaves images out, and so with no output schema, which would have a client ask for some.
+#[test]
+fn a_drawn_model_is_an_image_in_the_answer() {
+    let models = Models::new("image");
+    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let mut server = Server::start(&models);
+    let listed = server.request("tools/list", json!({}));
+    let tool = listed["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "draw_model").unwrap().clone();
+    assert!(tool.get("outputSchema").is_none(), "{tool}");
+    let drawn = server.call("draw_model", json!({ "path": "small.json" }));
+    assert!(drawn["isError"] == false && drawn.get("structuredContent").is_none(), "{drawn}");
+    let [text, image] = drawn["content"].as_array().unwrap().as_slice() else { panic!("{drawn}") };
+    let said: Value = serde_json::from_str(text["text"].as_str().unwrap()).unwrap();
+    assert!(said["pixels_per_metre"].is_number() && said.get("image").is_none(), "{said}");
+    assert_eq!((&image["type"], &image["mimeType"]), (&json!("image"), &json!("image/png")));
+    assert!(image["data"].as_str().unwrap().starts_with("iVBORw0KGgo"), "a PNG in Base64");
+    let refused = server.call("draw_model", json!({ "path": "small.json", "around": ["Nothing"] }));
+    assert_eq!(refused["isError"], true, "{refused}");
 }
 
 #[test]
@@ -329,7 +350,7 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 82, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 83, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
     let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
@@ -419,7 +440,8 @@ fn the_tool_lists_size() {
 /// descriptions, and so were the enums' `set_enums` and `rename_enum` (spec issue 403, T3),
 /// about 1,200, layouts' three tools (spec issue 416, L2), about 3,600, and what own attributes
 /// and functions (spec issue 403, T7) added to descriptions, under 100, with no operation of
-/// their own. Raise them only on purpose, saying why in the handoff.
+/// their own. The hall in `set_layout` and `draw_model` (spec issue 416, L5) went 2,600 over and
+/// were paid for the same way, a third of it by `syntax`, whose kinds had a description each. Raise them only on purpose, saying why in the handoff.
 const WHOLE_LIST_BUDGET: usize = 87_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 

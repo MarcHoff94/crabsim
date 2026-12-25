@@ -531,6 +531,18 @@ Built on 2026-12-24 on L1's files, for ADR 0046. What each operation does is in 
 - **Left out:** renaming a layout, changing the order of drawings, deleting a DXF; and refusing an agent's change to a layout an agreed layout rule uses, which comes with those rules (L9).
 - **Tests:** `catalogue/tests/layouts.rs`, `chat/tests/words.rs`.
 
+### The hall in the operations, and a picture for agents (spec issue 416, PR L5)
+
+Built on 2026-12-25 on L4's hall, for ADR 0046. What each operation does is in `docs/design/layout-file.md`, "Operations".
+- **`crabsim-top-view`** (`ui/top-view/`): what the canvas draws and where, with its colours, moved out of the window's `view.rs` and `workspace.rs` so that the picture agents get is drawn from the same geometry rather than from a copy. No Bevy, so the catalogue may use it.
+- **`draw_model`**, one new operation, and `hall` in `set_layout` and `get_layouts`, `floor` in `describe_model`, the kind `hall` in `syntax` and the topic `layouts` in the format.
+- **Drawn with** `tiny-skia`, `ttf-parser` and `png`, all in the lock file through the window already, rather than by the window's own renderer, which needs a graphics card, or an SVG, which an agent can't look at.
+- **An image in an MCP answer** goes without structured content and its tool without an output schema: Claude Code leaves images out beside structured content (reported in its issues in 2026).
+- **Folding:** more than ten objects out of place with the same part of the hall become the five worst and one warning with the count. The window gets each one.
+- **Budget:** the list stays within 87,050 bytes, at 86.9 KB. The hall and `draw_model` cost about 2,600, paid for by `syntax`'s kinds (a description each made a third of it) and by words said twice in `start_run`, `export_model` and the operations reading results.
+- **Tried:** the first battery trial's model in its 72 by 48 m hall warns of S05B, S08C and the conveyor CV_S07A_S08A. The picture was compared by eye with the window's canvas on the example models.
+- **Tests:** `catalogue/tests/draw.rs`, `catalogue/tests/layouts.rs`, `ui/top-view/tests/top_view.rs`, `mcp/tests/stdio.rs`, `cli/tests/cli.rs`.
+
 ### Other MCP servers for agents (spec issue 417, PR M1)
 
 Built on 2026-12-24, the part behind the page in Settings, as ADR 0035's amendment settles. The page itself is M2, in the section after this one.

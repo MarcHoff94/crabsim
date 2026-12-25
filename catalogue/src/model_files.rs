@@ -46,6 +46,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::experiments::entries());
     entries.extend(crate::graph::entries());
     entries.extend(crate::export::entries());
+    entries.extend(crate::draw::entries());
     entries.extend(crate::store::entries());
     entries
 }
@@ -89,11 +90,11 @@ fn look_through(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Found 
             if !code.is_empty() {
                 return Found { problems: code, ..Found::default() };
             }
-            let given = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ModelProblem::from).collect();
+            let given = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ModelProblem::from).collect::<Vec<_>>();
             // The layout it stands in comes before the objects in a file.
-            let mut warnings = model.layout_warnings(catalogue.folder().root());
-            warnings.extend(model.warnings());
-            Found { problems: Vec::new(), warnings: given(warnings), scenario_problems: given(model.scenario_problems()) }
+            let mut warnings = crate::layouts::warnings_of(catalogue, &model);
+            warnings.extend(given(model.warnings()));
+            Found { problems: Vec::new(), warnings, scenario_problems: given(model.scenario_problems()) }
         }
         Err(_) if crate::layouts::is_layout_text(text) => {
             let (problems, warnings) = crate::layouts::look_through(catalogue, text);
@@ -745,16 +746,17 @@ pub(crate) fn pinned_commit() -> &'static str {
 
 /// The document's topics: the name `model_file_format` takes, the section's heading, and what it
 /// covers, in the document's order.
-pub const FORMAT_TOPICS: [(&str, &str, &str); 9] = [
+pub const FORMAT_TOPICS: [(&str, &str, &str); 10] = [
     ("objects", "Objects and flow", "how MUs move along connections; Source, Station, Buffer and Drain; failures; random numbers; distribution round robin and weighted; positions, dimensions and state notes"),
     ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where a value comes from; every attribute by class with its default; renaming"),
-    ("mu_classes", "MU classes and work plans", "MU classes, footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
+    ("mu_classes", "MU classes and work plans", "footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
     ("carriers", "Carriers, joining and MU attributes", "an MU class's capacity as a carrier; Assembly and Disassembly stations, their main MU, parts and unload entries; carrier loops and a Source's limit; MU attributes, their types and values"),
-    ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride and are handed over; a cross conveyor's sides, exits, switch and release times"),
+    ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride; a cross conveyor's sides, exits, switch and release times"),
+    ("layouts", "Layouts and the hall", "where models stand: walls, pillars and areas kept clear; what doesn't fit; looking with draw_model"),
     ("rules", "Rules", "distribution by when/then lines, their conditions, figures and actions; a Station's process time by MU"),
-    ("expectations", "Expectations, requests and scenarios", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; scenarios, their changed values"),
-    ("statistics", "Statistics", "what a run measures for each object and the model, states, the bottleneck, and the operations reading results"),
-    ("code", "User code", "hooks on entry and exit, a distribution by code, the model's hooks around Init and Reset, what code can do, and writing and building a module with crabsim-guest"),
+    ("expectations", "Expectations, requests and scenarios", "what a model must achieve as lines crabsim judges; reference figures, verdicts and bounds; requests, drafts and answers; scenarios"),
+    ("statistics", "Statistics", "what a run measures, states, the bottleneck, the operations reading results"),
+    ("code", "User code", "hooks on entry, exit and around Init and Reset, a distribution by code, what code can do, writing and building a module with crabsim-guest"),
 ];
 
 /// The whole document, with its list of topics and its example filled in. Its line ends are
@@ -842,8 +844,8 @@ mod plain_paths {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelFileFormatInput {
-    /// overview, as when left out, objects, classes, mu_classes, carriers, conveyors, rules,
-    /// expectations, statistics or code.
+    /// overview, as when left out, objects, classes, mu_classes, carriers, conveyors, layouts,
+    /// rules, expectations, statistics or code.
     pub topic: Option<String>,
 }
 
@@ -875,7 +877,7 @@ pub struct ModelFileFormatOutput {
 
 impl Operation for ModelFileFormat {
     const NAME: &'static str = "model_file_format";
-    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and nine topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), carriers (carriers, Assembly and Disassembly stations, MU attributes), conveyors (Conveyors and cross conveyors), rules (distribution and process time by when/then lines), expectations (expectations, requests and scenarios), statistics (what is measured) and code (user code and writing a module). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
+    const DESCRIPTION: &'static str = "Gives the format of crabsim's model files, in an overview and ten topics: objects (how MUs move; Source, Station, Buffer and Drain; failures), classes (instances, classes, every attribute with its default), mu_classes (MU classes, work plans, destinations), carriers (carriers, Assembly and Disassembly stations, MU attributes), conveyors (Conveyors and cross conveyors), layouts (layouts and the hall), rules (distribution and process time by when/then lines), expectations (expectations, requests and scenarios), statistics (what is measured) and code (user code and writing a module). Left out, `topic` gives the overview: the file's shape, names, times, a small valid example in canonical form and the topics. `index` is the overview as a file, `.crabsim/format/index.md`, each topic a file beside it named `<topic>.md` with the same text, for an agent with file tools to read only the one it needs, and `schema` the JSON Schema. Read it before writing or judging a model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ModelFileFormatInput;
     type Output = ModelFileFormatOutput;

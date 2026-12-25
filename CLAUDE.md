@@ -27,11 +27,14 @@ cargo run --release --bin crabsim -- status --models my-models line.json
 cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
 cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
 
-# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change, scenario or types
+# The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change, scenario, types or hall
 cargo run --release --bin crabsim -- syntax --models my-models entering_mu
 
 # Why MU 4711 went where it went in run-3: the decision record, read by running its observation again
 cargo run --release --bin crabsim -- call --models my-models get_decisions '{"run": "run-3", "mu": 4711}'
+
+# A picture of a model from above in its layout's hall, as the canvas draws it, written to .crabsim/images/ in the models folder
+cargo run --release --bin crabsim -- call --models my-models draw_model '{"path": "line.json"}'
 
 # As an agent with a shell: list the operations, then call one as JSON, as that agent
 cargo run --release --bin crabsim -- operations
@@ -134,7 +137,7 @@ The design already agreed for this, including what isn't built yet, is in `docs/
 
 ## Architecture
 
-This is a Rust discrete-event material-flow simulator: the engine is a library (`src/`) at the root of a Cargo workspace, with member crates for model files (`model/`, `crabsim-model`), the operation catalogue (`catalogue/`, `crabsim-catalogue`), the headless CLI (`cli/`, `crabsim-cli`, binary `crabsim`), the MCP server (`mcp/`, `crabsim-mcp`), the UI (`ui/`, `crabsim-ui`) with its reader of DXF drawings (`ui/dxf/`, `crabsim-dxf`), the host for user code (`code-host/`, `crabsim-code`, with wasmtime), the bindings user code is written with (`guest/`, `crabsim-guest`) and the chat (`chat/`, `crabsim-chat`). The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio; the chat and the DXF reader are, since they bring neither. The engine depends on none of them (ADR 0009). `code-examples/` and `code-host/tests/modules/` hold code modules, each its own workspace, built for `wasm32-unknown-unknown`, which `rust-toolchain.toml` installs.
+This is a Rust discrete-event material-flow simulator: the engine is a library (`src/`) at the root of a Cargo workspace, with member crates for model files (`model/`, `crabsim-model`), the operation catalogue (`catalogue/`, `crabsim-catalogue`), the headless CLI (`cli/`, `crabsim-cli`, binary `crabsim`), the MCP server (`mcp/`, `crabsim-mcp`), the UI (`ui/`, `crabsim-ui`) with its reader of DXF drawings (`ui/dxf/`, `crabsim-dxf`) and what a view from above draws (`ui/top-view/`, `crabsim-top-view`), both of which the catalogue uses too, the host for user code (`code-host/`, `crabsim-code`, with wasmtime), the bindings user code is written with (`guest/`, `crabsim-guest`) and the chat (`chat/`, `crabsim-chat`). The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio; the chat, the DXF reader and the view from above are, since they bring neither. The engine depends on none of them (ADR 0009). `code-examples/` and `code-host/tests/modules/` hold code modules, each its own workspace, built for `wasm32-unknown-unknown`, which `rust-toolchain.toml` installs.
 
 ### Borders
 

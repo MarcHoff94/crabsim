@@ -325,25 +325,19 @@ pub struct RunResultsInput {
     pub run: String,
     /// Instance names to show instead of the summary.
     pub objects: Option<Vec<String>>,
-    /// Classes whose instances to show instead of the summary: every instance whose chain of
-    /// classes includes one of them, built-in classes such as Drain too.
+    /// Classes whose instances to show instead, those of derived classes too, such as Drain.
     pub classes: Option<Vec<String>>,
-    /// Also each observation's own value of every figure, and each observation's seed, events
-    /// and wall time. Left out, only the mean and interval, so the results stay the same size
-    /// whatever the number of observations.
+    /// Also each observation's own figures, seed, events and wall time.
     #[serde(default)]
     pub values: bool,
     /// Also each figure's minimum and maximum over the observations.
     #[serde(default)]
     pub min_max: bool,
-    /// `all` for the summary of every figure of a small model's every object, or else every
-    /// Drain, the busiest, the most blocked and the most failed. Left out, and with neither
-    /// `objects` nor `classes`, only what decides: each Drain's throughput and mean lead time,
-    /// the verdicts and the likely bottleneck with its neighbours.
+    /// `all` for a summary of every figure. Left out, only what decides.
     pub figures: Option<FiguresWanted>,
 }
 
-/// Which figures run_results gives when no objects or classes are named.
+// Which figures run_results gives when no objects or classes are named.
 #[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FiguresWanted {

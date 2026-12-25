@@ -1,0 +1,16 @@
+[package]
+name = "crabsim-dxf"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Reads a DXF, the CAD drawing a layout shows, into lines and fills ready to draw (ADR 0046, spec
+# issue 416, L3). Its own crate, so CI tests it, which builds no window, and so whatever else needs
+# what a DXF holds can use it without one.
+[dependencies]
+# The code pages of files older than AutoCAD 2007.
+encoding_rs = "0.8"
+# Turns a hatch's area and a letter's outline into triangles, with holes and crossing edges.
+lyon_tessellation = "1.0"
+# The outlines of the window's own font, at the version egui has in the tree already.
+ttf-parser = "0.25"

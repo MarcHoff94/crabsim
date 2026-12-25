@@ -2549,6 +2549,37 @@ impl Workspace {
         Ok(())
     }
 
+    // ---------- Layouts ----------
+
+    /// Makes a change to a layout (ADR 0046), past an agent's claim with `take_over`.
+    pub fn change_layout(&mut self, change: &crate::layouts::LayoutChange, take_over: bool) -> Result<(), Refusal> {
+        self.changing(take_over, |catalogue| catalogue.call(change.operation, change.input.clone()))
+    }
+
+    /// Accepts a layout's file as it is, as `adopt` does the open model's.
+    pub fn adopt_layout(&mut self, name: &str) -> Result<(), String> {
+        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        catalogue.call("adopt_model", json!({ "path": crate::layouts::path_of(name) })).map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    /// Has the open model stand in a layout there, or in none.
+    pub fn use_layout(&mut self, layout: Option<&crabsim_model::LayoutUse>, take_over: bool) -> Result<(), Refusal> {
+        let input = match layout {
+            Some(layout) => json!({
+                "layout": layout.name,
+                "position": { "x": layout.position.x, "y": layout.position.y },
+                "rotation_degrees": layout.rotation_degrees,
+            }),
+            None => json!({ "layout": "" }),
+        };
+        self.change("use_layout", input, take_over)
+    }
+
+    /// The models folder.
+    pub fn root(&self) -> Option<&Path> {
+        self.catalogue.as_ref().map(|catalogue| catalogue.folder().root())
+    }
+
     // ---------- Undo and redo ----------
 
     /// The open model file's change history, newest first: who changed what, and when.

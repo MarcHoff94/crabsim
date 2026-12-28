@@ -35,3 +35,7 @@ A user, or an agent they ask, can attach code to the model: hooks on every objec
 ## Amended on 2026-12-23, in the design round on types (ADR 0044)
 
 A function declares what it gives back, and crabsim offers and accepts it only where that fits. It may also give a value, such as a process time for each MU, wherever when/then lines may.
+
+## Amended on 2026-12-25, in the design round on functions for tables (ADR 0047)
+
+Code may ask crabsim to read a CSV file of the models folder into a table, or to write one from it. The module still reaches no file itself, and a run keeps the content it read until Reset, so results stay reproducible.

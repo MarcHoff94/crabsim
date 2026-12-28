@@ -140,6 +140,39 @@ hook! {
         Ok(())
     }
 
+    /// Reads the orders of a file, writes them into another and into the one the table remembers, and
+    /// logs what is refused.
+    fn files(_call: Call, orders: Object) -> Result<(), TableError> {
+        let table = orders.table().expect("it is one");
+        table.read_csv("orders.csv")?;
+        log!("{:?}", table.read_column::<Int>("Order"));
+        table.append([9i64.into(), Cell::EMPTY, "new".into()])?;
+        let file = format!("left-{}.csv", table.rows());
+        table.write_csv(&*file)?;
+        table.write_csv(None)?;
+        table.clear()?;
+        table.read_csv(None)?;
+        log!("{:?}", table.read_column::<Int>("Order"));
+        for refused in [table.read_csv("none.csv"), table.read_csv("bad.csv"), table.write_csv("../orders.csv")] {
+            match refused {
+                Err(TableError::NoSuchFile(why)) => log!("no file: {why}"),
+                Err(TableError::BadFile(why)) => log!("bad file: {why}"),
+                Err(TableError::NotAllowed(why)) => log!("not allowed: {why}"),
+                other => log!("{other:?}"),
+            }
+        }
+        Ok(())
+    }
+
+    /// A list's rows from a file and back into it.
+    fn list_files(call: Call) -> Result<(), TableError> {
+        let list = call.this().value::<List>("times").expect("it has one");
+        list.read_csv("times.csv")?;
+        log!("{:?}", list.read::<Time>());
+        log!("{}", list.write_csv(None).expect_err("it remembers none"));
+        list.write_csv("left.csv")
+    }
+
     /// Searches a table for what it doesn't hold, `count` times.
     fn in_vain(_call: Call, table: Object, count: Int) -> Result<(), TableError> {
         let table = table.table().expect("it is one");

@@ -8,7 +8,8 @@ mod tables;
 use crabsim::hooks::{Hook, Lifecycle, ObjectHooks};
 use crabsim::random_numbers::Distribution;
 use crabsim::tables::{Column, Contents, Shape, EMPTY};
-use crabsim::{ClassTree, FailureProfile, ModelDescription, MuKind, SimTime, SimulationRun, SourceOrders, TableDescription, TableId, Type};
+use crabsim::attributes::Texts;
+use crabsim::{ClassTree, CodeFiles, CsvForm, CsvWrites, FailureProfile, FileFound, ModelFiles, SetTo, ModelDescription, MuKind, SimTime, SimulationRun, SourceOrders, TableDescription, TableId, Type};
 use crabsim_code::{Code, Library, LogLine, Options};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -78,7 +79,7 @@ impl Shop {
     fn give_code(&mut self, native: bool, functions: &[(&str, serde_json::Value)]) {
         let mut library = Library::new();
         if native {
-            library.add_native(crabsim_guest::native_module!("tables", [tables::reads, tables::orders, tables::restore, tables::own, tables::time, tables::searches, tables::list, tables::in_vain, tables::next_order])).unwrap();
+            library.add_native(crabsim_guest::native_module!("tables", [tables::reads, tables::orders, tables::restore, tables::own, tables::time, tables::searches, tables::list, tables::in_vain, tables::next_order, tables::files, tables::list_files])).unwrap();
         } else {
             library.load_wasm("tables", common::tables()).unwrap();
         }
@@ -260,6 +261,94 @@ fn code_deletes_the_orders_a_source_has_done() {
         let logged = shop.logged();
         assert_eq!((logged.len(), logged[0].as_str(), logged[1].as_str()), (100, "Row(1) Some(Row(0)) None 2", "Row(1) Some(Row(0)) None 2"), "native: {native}");
         assert!(logged[1..].iter().all(|line| *line == logged[1]), "{logged:?}");
+    }
+}
+
+/// A folder of three files, and rows as lines of numbers parted by commas, texts by their values.
+struct Folder;
+
+impl ModelFiles for Folder {
+    fn place(&self, name: &str) -> Result<Arc<str>, String> {
+        if name.starts_with("..") { Err(format!("{name} lies outside the models folder")) } else { Ok(name.into()) }
+    }
+
+    fn read(&self, file: &str) -> Result<Option<FileFound>, String> {
+        let text = match file {
+            "orders.csv" => "7,1,2\n8,2,2\n",
+            "bad.csv" => "7,1,2\n8,two,2\n",
+            "times.csv" => "4000\n5000\n",
+            _ => return Ok(None),
+        };
+        Ok(Some(FileFound { bytes: text.as_bytes().into(), modified: None }))
+    }
+}
+
+impl CsvForm for Folder {
+    fn rows(&self, _: TableId, bytes: &[u8]) -> Result<Vec<SetTo>, String> {
+        let lines = (1..).zip(std::str::from_utf8(bytes).unwrap().lines());
+        let cell = |line: usize, cell: &str| if cell.is_empty() { Ok(EMPTY) } else { cell.parse().map_err(|_| format!(", line {line}: `{cell}` is no number")) };
+        lines.flat_map(|(line, text)| text.split(',').map(move |text| cell(line, text).map(SetTo::Number)).collect::<Vec<_>>()).collect()
+    }
+
+    fn text(&self, _: TableId, rows: &Contents, _: Option<&Texts>) -> Result<String, String> {
+        let row = |row| (0..rows.columns()).map(|column| rows.cell(column, row).map_or(String::new(), |cell| cell.to_string())).collect::<Vec<_>>().join(",") + "\n";
+        Ok((0..rows.rows()).map(row).collect())
+    }
+}
+
+#[test]
+fn code_reads_and_writes_csv_files() {
+    for native in [false, true] {
+        for writes in [CsvWrites::PerRun, CsvWrites::Never] {
+            let mut shop = shop();
+            let columns = ["Order", "Pieces", "Kind"].map(|name| Column::named(name, if name == "Kind" { Type::String } else { Type::Int })).to_vec();
+            let mut orders = shop.table("Orders", columns, &[]);
+            orders.csv.file = Some("done.csv".into());
+            orders.csv.writes = writes;
+            let (object, _) = shop.model.add_table(orders);
+            shop.model.set_name(object, "Orders");
+            shop.model.set_files(CodeFiles::new(Arc::new(Folder)));
+            shop.model.set_csv_form(Arc::new(Folder));
+            shop.give_code(native, &[("tables.files", json!({"orders": "Orders"}))]);
+            shop.on_entry();
+            let mut run = shop.model.build(0);
+            run.init().unwrap();
+            run.advance_to(secs(11)).unwrap();
+            let logged = [
+                "[Some(7), Some(8)]",
+                "left-3.csv isn't written: table \"Orders\" never writes files",
+                "[Some(7), Some(8), Some(9)]",
+                "no file: there is no file none.csv",
+                "bad file: bad.csv, line 2: `two` is no number",
+                "not allowed: ../orders.csv lies outside the models folder",
+            ];
+            let expected: Vec<&str> = logged.into_iter().filter(|line| writes == CsvWrites::Never || !line.starts_with("left")).collect();
+            assert_eq!(shop.logged(), expected);
+            let written = run.take_written_files();
+            let written: Vec<(&str, &str)> = written.iter().map(|written| (&*written.file, &*written.text)).collect();
+            let text = "7,1,2\n8,2,2\n9,,3\n";
+            let expected: &[(&str, &str)] = if writes == CsvWrites::Never { &[] } else { &[("left-3.csv", text), ("done.csv", text)] };
+            assert_eq!(written, expected);
+        }
+    }
+}
+
+#[test]
+fn a_list_reads_and_writes_csv_files() {
+    for native in [false, true] {
+        let mut shop = shop();
+        let shape = Shape::new(vec![Column::named("", Type::Time)], None, shop.classes.clone()).unwrap();
+        let times = shop.model.add_inner_table(TableDescription::new("Fork.times", Contents::none(shape)));
+        shop.model.set_object_attributes(shop.station, vec![(0, f64::from(times))]);
+        shop.model.set_files(CodeFiles::new(Arc::new(Folder)));
+        shop.model.set_csv_form(Arc::new(Folder));
+        shop.give_code(native, &[("tables.list_files", json!({}))]);
+        shop.on_entry();
+        let mut run = shop.model.build(0);
+        run.init().unwrap();
+        run.advance_to(secs(15)).unwrap();
+        assert_eq!(shop.logged(), ["[Some(Time(4000)), Some(Time(5000))]", "table \"Fork.times\" remembers no CSV file: name one, such as \"orders.csv\""]);
+        assert_eq!(run.take_written_files().iter().map(|written| &*written.text).collect::<Vec<_>>(), ["4000\n5000\n"]);
     }
 }
 

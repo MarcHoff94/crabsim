@@ -47,6 +47,15 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Fuel:** a search costs a call one instruction for eight cells, about what it takes, so code that searches 100,000 rows over and over ends after about 800 searches in one call. The functions there were before cost what they did.
 - **Decided by** Marcus, who asked for the search to be optimised and for lookups by index to stay as fast (round of 2026-12-25); how, by Claude.
 
+### CSV files read and written by code (2026-12-28, ADR 0047, spec issue 447 F2)
+- **Chosen:** a file is read inside the event whose code asks for it first, and kept as its bytes until Reset, once for all the runs that share it. Every `read_csv` works out the rows from those bytes again. A write works out the file's text in the call, since only that says whether a CSV file can hold the rows, and the disk is written later by whoever advances the run.
+- **Measured** in the cloud container, in a throwaway program, 100,000 rows of 4 columns, one of them text (about 3 MB): the engine's own part of a read is 2.3 ms, checking each cell and indexing the rows, and of a write 0.3 ms. The rest is the form's: 13 ms and 22 ms for the simplest that would do, 65 ms and 170 ms with the model's `rows_of_csv` and `csv_of_rows` as they are, which make a value of each cell and read a written file again to check it.
+- **Cost, for the models without files:** none. Six reference scenarios run the same instructions as on `master`, within 0.001% (callgrind).
+- **Memory:** a checkpoint shares every file with the run until it writes one anew, and counts them whole, so a run writing long files often keeps fewer checkpoints. A live session computes no further ahead once 64 MB of files wait for shown time.
+- **Fuel:** one instruction for eight bytes, far less than it takes, so that a hook may read a long file: 80 MB in one call.
+- **Could be faster, not done:** keeping the cells of a file beside its bytes, for 20 observations reading one long file, or code reading the same one at every shift.
+- **Decided by** Marcus, that a run keeps what it read and writes at shown time (round of 2026-12-25); the rest by Claude.
+
 ### A scenario's table in the window (2026-12-28, ADR 0044, spec issue 403 T17)
 - **Chosen:** what a scenario changes, line by line, is worked out from the file's rows beside the window, once per change of the model, and only the lines in view are drawn. Likely mistakes are read apart and come later, since `Model::warnings` is the slow part. A cell typed is checked and written as rows beside the window too, showing at once.
 - **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test smooth -- --nocapture scenarios_table`, a model of 3,000 Stations and a scenario of 200 rows:

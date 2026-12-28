@@ -1126,7 +1126,7 @@ pub(crate) fn no_rows(name: &str) -> crabsim::TableDescription {
 }
 
 fn description_of(name: &str, rows: Arc<crabsim::tables::Contents>) -> crabsim::TableDescription {
-    crabsim::TableDescription { name: name.to_string(), rows, class_rows: None, reset_to_default: true, row_limit: crabsim::tables::ROW_LIMIT }
+    crabsim::TableDescription { name: name.to_string(), rows, class_rows: None, reset_to_default: true, row_limit: crabsim::tables::ROW_LIMIT, csv: Default::default() }
 }
 
 impl Model {

@@ -5,6 +5,7 @@ pub mod demo;
 pub mod distribution;
 pub mod error;
 pub mod event;
+pub mod files;
 pub mod figures;
 pub mod findings;
 pub mod hooks;
@@ -54,5 +55,6 @@ pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, His
 pub use crate::time::SimTime;
 pub use crate::types::Type;
 pub use crate::orders::{OrderProgress, OrderWait, SourceOrders};
+pub use crate::files::{CodeFiles, CsvForm, CsvWrites, FileContent, FileFound, ModelFiles, TableCsv, WrittenFile};
 pub use crate::tables::{ClassId, ClassTree, Lookup, LookupId, TableChange, TableDescription, TableEdit, TableError, TableErrorKind, TableId, TableRows};
 pub use crate::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Read, Readout, RecordedDecision, Refused};

@@ -260,6 +260,29 @@ impl Table {
         done(sys::restore_table(self.n()))
     }
 
+    /// Replaces its rows with those of a `.csv` file in the models folder, whose first line has the
+    /// columns' headings, or with `None` of the file the table remembers. crabsim reads the file once:
+    /// until Reset every read of it, by any table and after going back, gives what it held then. A
+    /// file this run wrote gives the rows it wrote.
+    ///
+    /// ```ignore
+    /// match orders.read_csv("orders.csv") {
+    ///     Err(TableError::NoSuchFile(_)) => log!("no orders yet"),
+    ///     done => done?,
+    /// }
+    /// ```
+    pub fn read_csv<'f>(self, file: impl Into<Option<&'f str>>) -> Result<(), TableError> {
+        done(sys::read_csv(self.n(), file.into()))
+    }
+
+    /// Writes all its rows into a `.csv` file in the models folder, or with `None` into the file the
+    /// table remembers. The table's `csv_writes` decides where the file goes in an experiment, or
+    /// that none is written, and code can't tell: a write that fails later, such as of a file Excel
+    /// has open, shows in the Log. Works in the hook before Reset too.
+    pub fn write_csv<'f>(self, file: impl Into<Option<&'f str>>) -> Result<(), TableError> {
+        done(sys::write_csv(self.n(), file.into()))
+    }
+
     /// Reads the first row and deletes it: `None` if the table has none.
     pub fn take_first(self) -> Result<Option<TakenRow>, TableError> {
         self.take(false)
@@ -394,6 +417,12 @@ pub enum TableError {
     WrongType(String),
     /// An entry that another row has in the row index.
     TakenEntry(String),
+    /// There is no such file. The run goes on finding none until Reset.
+    NoSuchFile(String),
+    /// A file whose rows the table can't take, with the line that is wrong.
+    BadFile(String),
+    /// A file code may not use: only `.csv` files in the models folder.
+    NotAllowed(String),
     /// Anything else, such as a cell code can't write or a change in the hook before Reset.
     Refused(String),
 }
@@ -407,13 +436,23 @@ impl TableError {
             3 => TableError::NoSuchRow(why),
             4 => TableError::WrongType(why),
             5 => TableError::TakenEntry(why),
+            6 => TableError::NoSuchFile(why),
+            7 => TableError::BadFile(why),
+            8 => TableError::NotAllowed(why),
             _ => TableError::Refused(why),
         }
     }
 
     fn why(&self) -> &str {
         match self {
-            TableError::NoSuchColumn(why) | TableError::NoSuchRow(why) | TableError::WrongType(why) | TableError::TakenEntry(why) | TableError::Refused(why) => why,
+            TableError::NoSuchColumn(why)
+            | TableError::NoSuchRow(why)
+            | TableError::WrongType(why)
+            | TableError::TakenEntry(why)
+            | TableError::NoSuchFile(why)
+            | TableError::BadFile(why)
+            | TableError::NotAllowed(why)
+            | TableError::Refused(why) => why,
         }
     }
 }
@@ -863,6 +902,15 @@ impl List {
 
     pub fn restore(self) -> Result<(), TableError> {
         self.0.restore()
+    }
+
+    /// As [`Table::read_csv`], a file of one value a line, without a heading.
+    pub fn read_csv<'f>(self, file: impl Into<Option<&'f str>>) -> Result<(), TableError> {
+        self.0.read_csv(file)
+    }
+
+    pub fn write_csv<'f>(self, file: impl Into<Option<&'f str>>) -> Result<(), TableError> {
+        self.0.write_csv(file)
     }
 
     /// The first value, deleted: `None` where there is none, or where it was empty.

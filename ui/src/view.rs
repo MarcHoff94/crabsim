@@ -1113,7 +1113,7 @@ impl ViewState {
             // The picture keeps them by MU.
             SessionOutput::Decisions(_) => {}
             // The code log takes them.
-            SessionOutput::LogLines(_) | SessionOutput::FutureDropped(_) => {}
+            SessionOutput::LogLines(_) | SessionOutput::FutureDropped(_) | SessionOutput::Files(_) => {}
             SessionOutput::Performance(performance) => self.performance.observe(performance, wall),
             SessionOutput::Breakpoint(hit) => self.break_hit = Some(hit.clone()),
             SessionOutput::ShownTime(_) => {}

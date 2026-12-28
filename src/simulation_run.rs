@@ -1,4 +1,4 @@
-use crate::attributes::AttributeId;
+use crate::attributes::{AttributeId, SetTo};
 use crate::error::{AdvanceFailure, RunError};
 use crate::event::{EventContext, EventType, ScheduledEvent, NO_OBJECT};
 use crate::flows::{EventInterface, MaterialFlow, Offer};
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::report::{Occurrence, OccurrenceKind, Recording, RunState};
 use crate::statistics::{ObjectStatistics, Periods};
 use crate::search::{ColumnBy, ColumnFigure, SortBy, Term};
-use crate::tables::{TableChange, TableError, TableId, Unwritten};
+use crate::tables::{TableChange, TableError, TableErrorKind, TableId, Unwritten};
 use crate::time::SimTime;
 use std::collections::BinaryHeap;
 use std::mem::size_of;
@@ -36,6 +36,8 @@ struct RunExtras {
     texts: Option<crate::attributes::Texts>,
     /// The tables as Reset puts them back (ADR 0044).
     tables: Option<crate::tables::Tables>,
+    /// The files code may use as Reset leaves them (ADR 0047), none read yet.
+    files: Option<Box<crate::files::RunFiles>>,
     /// The MU classes counted (ADR 0036), counting nothing yet.
     classes: Option<crate::mu_classes::ClassCounts>,
 }
@@ -199,6 +201,7 @@ impl SimulationRun {
                 && extras.objects.is_none()
                 && extras.texts.is_none()
                 && extras.tables.is_none()
+                && extras.files.is_none()
                 && extras.classes.is_none()
         }) {
             self.expectations = None;
@@ -280,13 +283,15 @@ impl SimulationRun {
                 self.expectations.as_ref().and_then(|extras| extras.texts.clone()),
             )
             .with_tables(self.expectations.as_ref().and_then(|extras| extras.tables.clone()))
+            .with_files(self.expectations.as_ref().and_then(|extras| extras.files.clone()))
             .with_classes(self.expectations.as_ref().and_then(|extras| extras.classes.as_ref()))
     }
 
     /// A context for the run's start that keeps objects' own attributes and tables as they were set
-    /// before it (ADR 0044), as a process time set before Init is kept.
+    /// before it (ADR 0044), as a process time set before Init is kept, and the files code used in the
+    /// hook after Reset.
     fn starting_context(&self) -> EventContext {
-        self.default_context().with_object_values(self.context.object_values().cloned(), self.context.texts().cloned()).with_tables(self.context.tables().cloned())
+        self.default_context().with_object_values(self.context.object_values().cloned(), self.context.texts().cloned()).with_tables(self.context.tables().cloned()).with_files(self.context.files().cloned().map(Box::new))
     }
 
     /// Counts the MUs of these MU classes in the run (ADR 0036), each class given as its kinds and
@@ -333,6 +338,49 @@ impl SimulationRun {
         extras.tables = Some(tables);
         extras.texts.get_or_insert_with(|| crate::attributes::Texts::new(texts));
         self.set_context(self.default_context());
+    }
+
+    /// Gives the run the CSV files its code may use (ADR 0047), and the form they have.
+    pub(crate) fn attach_files(&mut self, files: crate::files::RunFiles) {
+        self.expectations.get_or_insert_with(Box::default).files = Some(Box::new(files));
+        self.set_context(self.default_context());
+    }
+
+    /// Every write of a file that code made and nobody took yet, oldest first, to be written now by
+    /// whoever advances the run: only the newest of each file, unless every one is asked for
+    /// (`give_every_write`). Nothing else writes them, and they are kept until taken.
+    pub fn take_written_files(&mut self) -> Vec<crate::files::WrittenFile> {
+        self.context.files_mut().map(crate::files::RunFiles::take_written).unwrap_or_default()
+    }
+
+    /// Whether `take_written_files` gives every write, as for writing each at its own time, rather
+    /// than the newest of each file. Off by default, so a run nobody takes them from stays small.
+    /// Reset keeps it.
+    pub fn give_every_write(&mut self, on: bool) {
+        if let Some(files) = self.context.files_mut() {
+            files.give_every_write(on);
+        }
+        if let Some(files) = self.expectations.as_mut().and_then(|extras| extras.files.as_mut()) {
+            files.give_every_write(on);
+        }
+    }
+
+    /// How many writes code has made since the run was built, but for those of tables that never
+    /// write: the number of the next one.
+    pub(crate) fn writes_made(&self) -> u64 {
+        self.context.files().map_or(0, crate::files::RunFiles::made)
+    }
+
+    /// The files this run's code read, by name, each as it was then: what its result rests on beside
+    /// the model and the seed.
+    pub fn files_read(&self) -> &[Arc<crate::files::FileContent>] {
+        self.context.files().map_or(&[], crate::files::RunFiles::read)
+    }
+
+    /// Whether code may write a file in the hook before Reset, whose rows are then those at the time
+    /// the run stands at.
+    pub(crate) fn may_write_at_reset(&self) -> bool {
+        self.context.files().is_some() && self.hook_table.as_ref().is_some_and(|table| table.lifecycle(Lifecycle::BeforeReset).is_some())
     }
 
     /// Gives every object routing by destination its table of which exits reach each
@@ -1110,7 +1158,7 @@ impl SimulationRun {
         let in_buffers: usize = self.objects.iter().map(|object| if let ModelObject::Buffer(buffer) = object { buffer.content_bytes() } else { 0 }).sum();
         let objects = self.objects.len() * (size_of::<ModelObject>() + PER_OBJECT_ON_THE_HEAP) + in_buffers;
         let periods = self.periods.as_ref().map_or(0, Periods::bytes);
-        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes) + self.context.object_values().map_or(0, crate::attributes::ObjectValues::bytes) + self.context.tables().map_or(0, crate::tables::Tables::bytes);
+        let loads = self.context.loads().map_or(0, crate::loads::Loads::bytes) + self.context.values().map_or(0, crate::attributes::MuValues::bytes) + self.context.object_values().map_or(0, crate::attributes::ObjectValues::bytes) + self.context.tables().map_or(0, crate::tables::Tables::bytes) + self.context.files().map_or(0, crate::files::RunFiles::bytes);
         let observing = self.observing.as_ref().map_or(0, |observing| observing.bytes());
         (size_of::<SimulationRun>()
             + objects
@@ -1162,6 +1210,9 @@ impl SimulationRun {
         self.period_end = SimTime::MAX;
         self.clear_stretches();
         self.reset_tables();
+        if let (Some(files), Some(extras)) = (self.context.files(), self.expectations.as_deref_mut()) {
+            extras.files = Some(Box::new(files.at_reset()));
+        }
         self.set_context(self.default_context());
         self.rank_successors();
         if let Some(hooks) = &mut self.hooks {
@@ -1405,6 +1456,10 @@ enum Access {
     Running,
 }
 
+fn no_files() -> TableError {
+    Refusal::new("this run was given no folder for code's files").into()
+}
+
 fn no_tables() -> TableError {
     Refusal::new("the model has no tables").into()
 }
@@ -1515,7 +1570,7 @@ impl HookRun<'_> {
 
     /// What the code did through the run, each with why it was refused, while a debugger watches
     /// the call (spec issue 156, PR 3c).
-    fn note_action<E: std::fmt::Display>(&mut self, action: crate::hooks::Action, done: &Result<(), E>) {
+    fn note_action<T, E: std::fmt::Display>(&mut self, action: crate::hooks::Action, done: &Result<T, E>) {
         if let Some(actions) = &mut self.actions {
             actions.push(crate::hooks::ActionTaken { action, refused: done.as_ref().err().map(E::to_string) });
         }
@@ -1706,6 +1761,69 @@ impl HookRun<'_> {
         done
     }
 
+    /// Replaces a table's rows with those of a CSV file (ADR 0047), or of the one the table remembers.
+    /// The run reads a file once until Reset, and what it wrote itself it reads back.
+    pub fn read_csv(&mut self, table: TableId, file: Option<&str>) -> Result<(), TableError> {
+        let done = self.read_csv_unnoted(table, file);
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::ReadCsv(file.map(Arc::from)) }, &done);
+        done
+    }
+
+    fn read_csv_unnoted(&mut self, table: TableId, file: Option<&str>) -> Result<(), TableError> {
+        self.allow(false)?;
+        let (file, _) = self.csv_of(table, file)?;
+        let files = self.run.context.files_mut().ok_or_else(no_files)?;
+        let (form, content) = (files.form()?, files.content(&file)?);
+        self.looked += content.bytes().len() as u64;
+        let cells = form.rows(table, content.bytes()).map_err(|why| TableError::new(TableErrorKind::BadFile, format!("{file}{why}")))?;
+        let (_, mut texts) = self.run.context.tables_mut().ok_or_else(no_tables)?;
+        let values = cells.iter().map(|cell| match cell {
+            SetTo::Number(value) => Ok(*value),
+            SetTo::Text(text) => texts.as_deref_mut().and_then(|texts| texts.value(text)).ok_or_else(|| TableError::new(TableErrorKind::BadFile, format!("{file}: the run has no room for the text \"{text}\""))),
+        });
+        let values = values.collect::<Result<Vec<f64>, TableError>>()?;
+        self.add_to_table(table, |tables, texts| tables.read_rows(table, &values, texts)).map_err(|error| match error.kind {
+            // What is wrong with a row is wrong with the file it came from.
+            TableErrorKind::Other => error,
+            _ => TableError::new(TableErrorKind::BadFile, format!("{file}: {}", error.reason)),
+        })
+    }
+
+    /// Writes a table's rows into a CSV file (ADR 0047), or into the one the table remembers: at once
+    /// for the run, which reads them back from now on, and on the disk once whoever advances the run
+    /// has taken them (`SimulationRun::take_written_files`). It changes nothing in the model, so the
+    /// hook before Reset may do it too. Gives what the Log is to say, if anything.
+    pub fn write_csv(&mut self, table: TableId, file: Option<&str>) -> Result<Option<String>, TableError> {
+        let done = self.write_csv_unnoted(table, file);
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::WriteCsv(file.map(Arc::from)) }, &done);
+        done
+    }
+
+    fn write_csv_unnoted(&mut self, table: TableId, file: Option<&str>) -> Result<Option<String>, TableError> {
+        let (file, writes) = self.csv_of(table, file)?;
+        let context = &self.run.context;
+        let (tables, files) = (context.tables().ok_or_else(no_tables)?, context.files().ok_or_else(no_files)?);
+        let name = tables.name(table).unwrap_or_default();
+        let rows = tables.rows_of(table)?;
+        let text = files.form()?.text(table, rows, context.texts()).map_err(|why| Refusal::new(format!("table \"{name}\" isn't written into {file}: {why}")))?;
+        let told = format!("{file} isn't written: table \"{name}\" never writes files");
+        self.looked += text.len() as u64;
+        let time = self.run.time;
+        let tell = self.run.context.files_mut().ok_or_else(no_files)?.write(time, table, file, text, writes)?;
+        Ok(tell.then_some(told))
+    }
+
+    /// The file a table reads or writes, and where a write of it goes.
+    fn csv_of(&self, table: TableId, file: Option<&str>) -> Result<(Arc<str>, crate::files::CsvWrites), TableError> {
+        let context = &self.run.context;
+        let tables = context.tables().ok_or_else(no_tables)?;
+        let csv = tables.csv(table)?;
+        let Some(name) = file.or(csv.file.as_deref()) else {
+            return Err(Refusal::new(format!("table \"{}\" remembers no CSV file: name one, such as \"orders.csv\"", tables.name(table).unwrap_or_default())).into());
+        };
+        Ok((context.files().ok_or_else(no_files)?.place(name)?, csv.writes))
+    }
+
     /// The first row of a table that matches, from this one on (ADR 0047). What a search looks at
     /// isn't noted for the decision record, which a long table would fill.
     pub fn find_row(&mut self, table: TableId, from: u32, condition: &[Term<'_>]) -> Result<Option<u32>, TableError> {
@@ -1741,8 +1859,8 @@ impl HookRun<'_> {
         self.tables()?.current_order(source)
     }
 
-    /// How many cells the functions that go through a table's rows have looked at or moved since this
-    /// was last asked, for the code's host to charge the code for.
+    /// How many cells the functions that go through a table's rows have looked at or moved, and how
+    /// many bytes of a CSV file they have read or written, since this was last asked, for the code's host to charge the code for.
     pub fn take_looked(&mut self) -> u64 {
         std::mem::take(&mut self.looked)
     }

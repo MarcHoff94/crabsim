@@ -88,6 +88,8 @@ mod imports {
         pub fn take_row(table: i32, last: i32, ptr: i32, cap: i32) -> i32;
         pub fn current_order(o: i32) -> i32;
         pub fn refusal_kind() -> i32;
+        pub fn read_csv(table: i32, ptr: i32, len: i32) -> i32;
+        pub fn write_csv(table: i32, ptr: i32, len: i32) -> i32;
     }
 }
 
@@ -320,6 +322,19 @@ pub fn attribute_text(value: i32) -> Option<String> {
     text(|ptr, cap| unsafe { imports::text(value, ptr, cap) })
 }
 
+/// Reads a CSV file into a table, `None` being the one it remembers.
+#[cfg(target_arch = "wasm32")]
+pub fn read_csv(table: i32, file: Option<&str>) -> i32 {
+    let (ptr, len) = file.map_or((0, -1), |file| (file.as_ptr() as i32, file.len() as i32));
+    unsafe { imports::read_csv(table, ptr, len) }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_csv(table: i32, file: Option<&str>) -> i32 {
+    let (ptr, len) = file.map_or((0, -1), |file| (file.as_ptr() as i32, file.len() as i32));
+    unsafe { imports::write_csv(table, ptr, len) }
+}
+
 /// The value that stands for a text, or below 0, refused.
 #[cfg(target_arch = "wasm32")]
 pub fn text_value(text: &str) -> i32 {
@@ -389,7 +404,7 @@ pub fn fail(message: &str) {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     append_row, attribute_text, change_text, class_name, column_named, count_rows, delete_rows, find_attribute, find_class, find_object, find_row, find_rows, insert_rows, log, mu_class_name,
-    object_name, param_text, read_column, read_row, refusal, row_named, sort_table, take_row, text_value,
+    object_name, param_text, read_column, read_csv, read_row, refusal, row_named, sort_table, take_row, text_value, write_csv,
 };
 
 /// Native mode: the same functions on the host of the call in progress.
@@ -627,6 +642,12 @@ mod native {
     }
     pub fn clear_table(table: i32) -> i32 {
         with_host(|host| host.clear_table(id(table)) as i32)
+    }
+    pub fn read_csv(table: i32, file: Option<&str>) -> i32 {
+        with_host(|host| host.read_csv(id(table), file) as i32)
+    }
+    pub fn write_csv(table: i32, file: Option<&str>) -> i32 {
+        with_host(|host| host.write_csv(id(table), file) as i32)
     }
     pub fn current_order(o: i32) -> i32 {
         with_host(|host| found(host.current_order(id(o))))

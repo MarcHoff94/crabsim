@@ -70,7 +70,7 @@ impl Model {
         let successors: Vec<Vec<usize>> =
             self.instances.iter().map(|instance| self.successors(&instance.name).into_iter().filter_map(|name| index_of.get(name).copied()).collect()).collect();
         // The Source's plan, for the MUs it makes.
-        let plan: Option<Vec<WorkStep>> = self.work_plan_of(from).filter(|_| self.source_mu_class(from).as_deref() == Some(mu_class));
+        let plan: Option<Vec<WorkStep>> = self.makes(from).into_iter().find(|made| made.class == mu_class).map(|made| made.plan);
         let members: Vec<Vec<usize>> = plan.iter().flatten().map(|step| self.destination_members(&step.at).unwrap_or_default()).collect();
         // Every exit, as without a class, for what the MUs never reach.
         let mut exits: Vec<Option<BTreeMap<usize, Vec<String>>>> = vec![None; count];

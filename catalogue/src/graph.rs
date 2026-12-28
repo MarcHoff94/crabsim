@@ -13,7 +13,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::parse_time;
 use crabsim::SimTime;
-use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
+use crabsim_model::{built_in_parent, Attribute, Model, BUILT_IN_CLASSES};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1229,8 +1229,9 @@ impl Operation for QueryModel {
                 if start == end {
                     return Err(OperationError::invalid_input("`from` and `to` are the same instance: give two different ones"));
                 }
-                // A Source's own MU class is followed only in a valid model.
-                let mu_class = mu_class.or_else(|| model_problems.is_none().then(|| model.source_mu_class(start)).flatten());
+                // The one class a Source makes is followed, only in a valid model.
+                let one = |made: Vec<crabsim_model::Made>| <[_; 1]>::try_from(made).ok().map(|[made]| made.class);
+                let mu_class = mu_class.or_else(|| model_problems.is_none().then(|| one(model.makes(start))).flatten());
                 let mut run_steps: HashMap<(usize, usize), Vec<String>> = HashMap::new();
                 let graph = match &mu_class {
                     Some(class) => {
@@ -2075,11 +2076,16 @@ fn sets(attributes: &crabsim_model::Attributes) -> Value {
 
 fn class_tree(model: &Model, what: &str, class: Option<String>, with_instances: bool) -> Result<QueryModelOutput, OperationError> {
     let roots: Vec<&str> = match &class {
-        None => BUILT_IN_CLASSES.to_vec(),
+        None => BUILT_IN_CLASSES.into_iter().filter(|class| built_in_parent(class).is_none()).collect(),
         Some(name) if model.chain(name).is_some() => vec![name.as_str()],
         Some(name) => return Err(OperationError::not_found(format!("{what} has no class called `{name}`"))),
     };
     let mut derived: HashMap<&str, Vec<&str>> = HashMap::new();
+    for class in BUILT_IN_CLASSES {
+        if let Some(parent) = built_in_parent(class) {
+            derived.entry(parent).or_default().push(class);
+        }
+    }
     for class in model.classes.iter().filter(|class| !class.refines_built_in()) {
         derived.entry(class.parent.as_str()).or_default().push(&class.name);
     }
@@ -2109,7 +2115,7 @@ fn class_tree(model: &Model, what: &str, class: Option<String>, with_instances: 
         });
         classes.push(ClassNode {
             name: name.to_string(),
-            parent: model.class(name).filter(|class| !class.refines_built_in()).map(|class| class.parent.clone()),
+            parent: built_in_parent(name).map(str::to_string).or_else(|| model.class(name).filter(|class| !class.refines_built_in()).map(|class| class.parent.clone())),
             depth,
             sets: model.class(name).map_or_else(|| Value::Object(Map::new()), |class| sets(&class.attributes)),
             derived: below.iter().map(|child| child.to_string()).collect(),

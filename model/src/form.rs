@@ -48,7 +48,7 @@ pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
 pub(crate) const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 pub(crate) const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-pub(crate) const ATTRIBUTES: [&str; 55] = [
+pub(crate) const ATTRIBUTES: [&str; 57] = [
     "interval",
     "process_time",
     "failures",
@@ -56,6 +56,8 @@ pub(crate) const ATTRIBUTES: [&str; 55] = [
     "capacity",
     "start",
     "limit",
+    "orders",
+    "repeat_orders",
     "own_attributes",
     "main",
     "parts",

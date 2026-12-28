@@ -449,8 +449,9 @@ impl<'m> Checker<'m> {
         let Some((chain, _)) = model.chain(&model.instances[index].class) else { return false };
         self.unreadable(Owner::Instance(index), attribute)
             || chain.iter().any(|class| {
-                let class_index = model.classes.iter().position(|c| std::ptr::eq(c, *class)).expect("in the model");
-                self.unreadable(Owner::Class(class_index), attribute)
+                // One not in the model is crabsim's own, of an `Order list`.
+                let class_index = model.classes.iter().position(|c| std::ptr::eq(c, *class));
+                class_index.is_some_and(|index| self.unreadable(Owner::Class(index), attribute))
             })
     }
 
@@ -485,6 +486,9 @@ impl<'m> Checker<'m> {
             && let Some(class) = &attributes.mu_class
         {
             self.mu_class(owner, class);
+        }
+        if built_in == "Source" {
+            self.orders(owner, attributes);
         }
         if let Some(path) = &attributes.path {
             self.path(owner, path);
@@ -728,6 +732,14 @@ impl<'m> Checker<'m> {
                 kinds.push((kind, plan));
             }
         }
+        // Every class an order can be of has one of its own.
+        for class in model.order_products() {
+            let Some(values) = model.resolve_class(class).map(|resolved| resolved.attributes) else { continue };
+            let (kind, plan) = (crate::mu_kind(&values), values.work_plan.unwrap_or_default());
+            if !kinds.iter().any(|(known, known_plan)| *known == kind && *known_plan == plan) {
+                kinds.push((kind, plan));
+            }
+        }
         let steps: usize = kinds.iter().map(|(_, plan)| plan.len()).sum();
         if steps > usize::from(crabsim::flows::NO_STEP) {
             self.problems.push(Problem {
@@ -751,6 +763,33 @@ impl<'m> Checker<'m> {
             format!("no MU class is called `{class}`{guess}")
         };
         self.problem(owner, "/attributes/mu_class", message);
+    }
+
+    /// A Source's `orders` name an order list, and take the place of its `mu_class` and `limit`.
+    fn orders(&mut self, owner: Owner, attributes: &Attributes) {
+        let model = self.model;
+        if let Some(orders) = &attributes.orders {
+            let kind = crate::Type::Object(Some(crate::ORDER_LIST.to_string()));
+            if let Some(message) = model.unfit_value(&crate::OwnValue::Text(orders.clone()), &kind) {
+                self.problem(owner, "/attributes/orders", message);
+            } else if orders.is_empty() {
+                self.problem(owner, "/attributes/orders", "`orders` names an order list: leave it out for a Source that makes MUs of its `mu_class`");
+            }
+            for (given, key, does) in [(attributes.mu_class.is_some(), "mu_class", "which MU classes it makes"), (attributes.limit.is_some(), "limit", "how many MUs it makes")] {
+                if given {
+                    self.problem(owner, &format!("/attributes/{key}"), format!("its `orders` say {does}: leave out `{key}`, or `orders`"));
+                }
+            }
+        } else if attributes.limit.is_some() && attributes.mu_class.is_none() {
+            let resolved = match owner {
+                Owner::Class(index) => model.resolve_class(&model.classes[index].name),
+                Owner::Instance(index) => model.resolve(index),
+                Owner::Connection(_) => None,
+            };
+            if let Some(orders) = resolved.and_then(|resolved| resolved.attributes.orders) {
+                self.problem(owner, "/attributes/limit", format!("it works off the order list `{orders}`, which its class gives it and says how many MUs it makes: leave out `limit`, or give it a `mu_class` to make instead"));
+            }
+        }
     }
 
     fn dimensions(&mut self, owner: Owner, dimensions: Dimensions) {
@@ -901,7 +940,9 @@ impl<'m> Checker<'m> {
                 continue;
             }
             let Some(resolved) = model.resolve(index) else { continue };
-            if resolved.attributes.interval != Some(SimTime::ZERO) || resolved.attributes.limit.is_some() || self.unreadable_in_chain(index, Attribute::Interval) {
+            // Orders end, unless they are repeated.
+            let ends = resolved.attributes.limit.is_some() || resolved.attributes.orders.is_some() && resolved.attributes.repeat_orders != Some(true);
+            if resolved.attributes.interval != Some(SimTime::ZERO) || ends || self.unreadable_in_chain(index, Attribute::Interval) {
                 continue;
             }
             if let Some(path) = self.zero_time_path_to_a_drain(index) {

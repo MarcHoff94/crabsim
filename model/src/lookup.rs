@@ -583,10 +583,10 @@ impl<'m> Facts<'m> {
                 })
                 .collect();
             for source in 0..model.instances.len() {
-                let Some(class) = model.source_mu_class(source) else { continue };
-                let planned = model.work_plan_of(source).is_some_and(|plan| !plan.is_empty());
+                let makes = model.makes(source);
+                let ways = makes.iter().flat_map(|made| [true, false].map(|surely| (&made.class, !made.plan.is_empty(), surely)));
                 // The way MUs surely go first, so that what it reaches is known to be reached so.
-                for surely in [true, false] {
+                for (class, planned, surely) in ways {
                     let mut seen = vec![false; model.instances.len()];
                     let mut open = vec![source];
                     while let Some(at) = open.pop() {
@@ -596,7 +596,7 @@ impl<'m> Facts<'m> {
                         for &to in &next[at] {
                             if !std::mem::replace(&mut seen[to], true) {
                                 open.push(to);
-                                match arriving[to].iter_mut().find(|known| known.class == class) {
+                                match arriving[to].iter_mut().find(|known| known.class == *class) {
                                     Some(known) => known.surely |= surely && !planned,
                                     None => arriving[to].push(Arriving { class: class.clone(), surely: surely && !planned }),
                                 }

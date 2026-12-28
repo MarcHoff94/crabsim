@@ -1408,6 +1408,13 @@ pub fn complete(line: &str, model: &Model, macros: &[String]) -> Vec<String> {
             let kept = &partial[..partial.len() - typed.len()];
             return line_completions(typed, model, &names).into_iter().map(|completed| format!("{lead}{before}{kept}{completed}")).collect();
         }
+        // The order lists a Source may work off.
+        if attribute == "orders" {
+            let kept = &partial[..partial.len() - typed.len()];
+            let lower = typed.trim_start().to_lowercase();
+            let lists = names.instances.iter().filter(|placed| model.is_order_list(&placed.class)).map(|placed| &placed.name);
+            return lists.filter(|name| name.to_lowercase().starts_with(&lower) && **name != typed.trim_start()).map(|name| format!("{lead}{before}{kept}{name}")).collect();
+        }
         // A work plan step's or a detour's name, completed whole after the last comma.
         if matches!(attribute, "work_plan" | "detour") {
             let piece_at = if attribute == "work_plan" { typed.rfind(',').map_or(0, |at| at + 1) } else { 0 };

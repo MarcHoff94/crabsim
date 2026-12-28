@@ -41,7 +41,7 @@ pub fn kind_of(built_in: &str) -> Option<ObjectKind> {
         "Drain" => Some(ObjectKind::Drain),
         "Conveyor" => Some(ObjectKind::Conveyor),
         "CrossConveyor" => Some(ObjectKind::CrossConveyor),
-        "Table" | "List" => Some(ObjectKind::Table),
+        "Table" | "List" | "Order list" => Some(ObjectKind::Table),
         _ => None,
     }
 }
@@ -61,6 +61,7 @@ pub fn about(built_in: &str) -> &'static str {
         "DisassemblyStation" => "A Disassembly station takes MUs off a carrier and sends each to an exit by its number. The parts leave first and the carrier last.",
         "Table" => "A Table holds rows of typed columns, such as each product's time on each Station. Rules, process times and code read a cell by its column and its row, and MUs never enter it.",
         "List" => "A List holds values of one type, one after another. Rules, process times and code read one by its place, and MUs never enter it.",
+        "Order list" => "An Order list holds orders: how many MUs of which class, and from when. A Source given one makes them, order after order.",
         _ => "A Station works on MUs for a process time. It is one machine, even when its capacity lets it work on several MUs at once.",
     }
 }

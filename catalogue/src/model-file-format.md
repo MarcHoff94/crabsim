@@ -144,7 +144,7 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 { "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
 ```
 
-- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor`, `IndexingTable`, `AssemblyStation` and `DisassemblyStation` (topic `carriers`), `Table` and `List`, which hold data no MU goes through, and `MU` for MU classes (topic `mu_classes`), which are never placed.
+- The built-in classes are `Source`, `Station`, `Buffer`, `Drain`, `Conveyor`, `CrossConveyor`, `IndexingTable`, `AssemblyStation` and `DisassemblyStation` (topic `carriers`), `Table`, `List` and `Order list`, which hold data no MU goes through, and `MU` for MU classes (topic `mu_classes`), which are never placed.
 - A class named like a built-in class, with no `parent`, is this model's own values for it, such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`: every class and instance built on that built-in class inherits them. At most one for each built-in class; one that names a `parent` is a problem. `set_class_values` makes it when a value is set on the built-in class's name.
 - Classes can appear in any order. A cycle is a problem. A class writes only the attributes it changes, which must suit the built-in class at the root of its chain, as an instance's must.
 
@@ -162,6 +162,7 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 | `mu_class` | Source | `"MU"` | mu_classes |
 | `mu_values` | Source | none | mu_classes, carriers |
 | `limit` | Source | none | objects, carriers |
+| `orders`, `repeat_orders` | Source | none, false | classes |
 | `process_time` | Station, AssemblyStation, DisassemblyStation | 0 | objects, rules, classes |
 | `capacity` | Station, Buffer, MU class | 1 for a Station, `"unlimited"` for a Buffer, none for an MU class | objects, carriers |
 | `start` | Station, AssemblyStation | `"individual"`, `"all_parts"` | objects, carriers |
@@ -212,7 +213,8 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 { "name": "Cycle times", "class": "Table", "attributes": {
   "columns": [{ "name": "Part", "type": "Class<MU>" }, { "object": "Mill 1", "type": "Time" }, { "object": "Mill 2", "type": "Time" }],
   "rows": [["Frame", "45s", "50s"], ["Door", "30s", null]] } },
-{ "name": "Pauses", "class": "List", "attributes": { "value_type": "Time", "rows": ["30s", "45s"] } }
+{ "name": "Pauses", "class": "List", "attributes": { "value_type": "Time", "rows": ["30s", "45s"] } },
+{ "name": "Orders", "class": "Order list", "attributes": { "rows": [["Frame", 20, null], ["Door", 5, "8h"]] } }
 ```
 
 - A column is headed by a `name`, an `object` (an instance) or a `class`, and has a `type`: one an attribute of your own can have, `Class`, `Class<class>`, `List<type>`, or `Table` with `columns` of its own for the table in each cell. A row has a cell for every column in their order, `null` for an empty one.
@@ -222,6 +224,7 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 - An attribute of your own can be one: `"times": {"type": "Table", "columns": […], "default": [rows]}` or `{"type": "List<Time>", "default": ["30s"]}`, read as `this.times[…]`, a derived class or instance giving other rows by its name. Not on MU classes.
 - `get_rows` reads a table's rows a page at a time, and `set_cells`, `add_rows` and `remove_rows` change them, each row found by its entry or `"#2"`. The rows are always in the model: `add_rows` with `file` and `replace` reads a CSV file into them, its first line the headings, and `write_rows` writes one, only when called. `csv_file` notes which file was read last. `set Cycle times[Mill 1, Frame] 45s` is the command.
 - Columns and rows are each inherited as a whole. New `columns` keep the cells under their headings. Code changes cells and rows for the run; Reset takes that back unless `reset_to_default` is false. `row_limit` ends a run whose code adds more rows.
+- **An `Order list`** is a Table with the columns `Product` (`Class<MU>`), `Count` (`Int`) and `Start` (`Time`, may be empty) and no row index. A Source whose `orders` names one, `"orders": "Orders"`, in place of `mu_class` and `limit`, makes each row's `Count` MUs of the class `Product`, an MU an `interval`, row after row, none before its `Start`. Then it stops, or begins again with `repeat_orders`; an order added during the run goes on with it. In `columns` of its own, one headed like an attribute the MU classes have (`own_attributes`), and of its type, gives each MU of the order that value.
 
 ## MU classes and work plans
 

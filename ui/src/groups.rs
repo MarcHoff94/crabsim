@@ -48,7 +48,7 @@ impl Group {
                 "Buffer" => "Holding",
                 "Conveyor" | "CrossConveyor" => "Moving",
                 crabsim_model::BUILT_IN_MU_CLASS => "Carrying",
-                "Table" | "List" => "Rows",
+                "Table" | "List" | "Order list" => "Rows",
                 _ => "Process",
             },
             Group::Parts => "Parts",
@@ -89,7 +89,7 @@ pub fn group_of(attribute: &str, built_in: &str) -> Group {
         "start" if built_in == "AssemblyStation" => Group::Parts,
         "unload" => Group::TakingOff,
         "places" | "load_place" | "unload_place" | "index_time" => Group::Places,
-        "process_time" | "capacity" | "start" | "load_time" | "unload_time" | "starting_mus" | "interval" | "limit" | "mu_class" | "mu_values" | "dwelling_time"
+        "process_time" | "capacity" | "start" | "load_time" | "unload_time" | "starting_mus" | "interval" | "limit" | "orders" | "repeat_orders" | "mu_class" | "mu_values" | "dwelling_time"
         | "exit_strategy" | "stop_freezes_dwelling" | "speed" | "gap" | "accumulating" | "direction" | "switch_time" | "release_time" | "turns" | "turn_time"
         | "columns" | "value_type" | "row_index" | "rows" | "csv_file" | "reset_to_default" | "row_limit" => Group::Work,
         "distribution" | "detour" | "exits" | "work_plan" => Group::Routing,

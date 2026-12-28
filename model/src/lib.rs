@@ -58,6 +58,8 @@ pub mod rules;
 pub mod scenario;
 pub use scenario::{ChangedValue, Changeable, Except, InScenario, NewValue, Scenario, ScenarioDraft};
 pub mod schema;
+pub mod orders;
+pub use orders::{Made, OrderColumns};
 mod overlap;
 mod suggest;
 mod csv;
@@ -120,16 +122,27 @@ pub fn start_from_name(name: &str) -> Option<StartMode> {
 
 /// The built-in classes every chain of classes ends in: the material-flow objects, the tables
 /// (ADR 0044) and the built-in MU class (ADR 0021).
-pub const BUILT_IN_CLASSES: [&str; 12] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", "Table", "List", BUILT_IN_MU_CLASS];
+pub const BUILT_IN_CLASSES: [&str; 13] =
+    ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", "Table", "List", ORDER_LIST, BUILT_IN_MU_CLASS];
 
 /// The built-in classes of material-flow objects, which instances are made from.
 pub const BUILT_IN_OBJECT_CLASSES: [&str; 9] = ["Source", "Station", "Buffer", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation"];
 
 /// The built-in classes of tables (ADR 0044): objects of the model that hold data, with no
 /// connections, MUs, states or figures.
-pub const BUILT_IN_TABLE_CLASSES: [&str; 2] = ["Table", "List"];
+pub const BUILT_IN_TABLE_CLASSES: [&str; 3] = ["Table", "List", ORDER_LIST];
 
-/// Whether a built-in class is a table's, a `Table` or a `List`: whatever is about material flow, such
+/// The built-in class of the tables a Source works off (ADR 0044), the one built-in class that
+/// derives from another: a `Table` with columns of its own (`orders.rs`). A chain of classes goes
+/// through it, so its tables are of the built-in class `Table` wherever that is asked.
+pub const ORDER_LIST: &str = "Order list";
+
+/// The built-in class that a built-in class derives from: `Table` for `Order list`, none for the rest.
+pub fn built_in_parent(class: &str) -> Option<&'static str> {
+    (class == ORDER_LIST).then_some("Table")
+}
+
+/// Whether a built-in class is a table's, a `Table`, a `List` or an `Order list`: whatever is about material flow, such
 /// as connections, figures and states, leaves its objects out.
 pub fn is_table(built_in: &str) -> bool {
     BUILT_IN_TABLE_CLASSES.contains(&built_in)
@@ -437,6 +450,12 @@ pub struct Attributes {
     /// A Source's own values for the MUs it makes, changing its MU class's. None by default.
     /// Inherited as a whole.
     pub mu_values: Option<MuValues>,
+    /// The order list a Source works off (ADR 0044): the name of an instance of `Order list`, whose
+    /// rows say which MU classes it makes, how many and from when, in place of its `mu_class` and
+    /// `limit`. None by default. The nearer of it and `mu_class` counts, along the classes.
+    pub orders: Option<String>,
+    /// Whether a Source begins its order list again after the last order. False by default.
+    pub repeat_orders: Option<bool>,
     /// An MU class's footprint length along the way it travels, in metres. 0.6 by default.
     pub length: Option<f64>,
     /// An MU class's footprint width across the way it travels, in metres. 0.4 by default.
@@ -945,6 +964,8 @@ impl Attributes {
             Attribute::Capacity => self.capacity.is_some() || self.carrier.is_some(),
             Attribute::Start => self.start.is_some() || self.join_start.is_some(),
             Attribute::Limit => self.limit.is_some(),
+            Attribute::Orders => self.orders.is_some(),
+            Attribute::RepeatOrders => self.repeat_orders.is_some(),
             Attribute::OwnAttributes => self.own_attributes.is_some(),
             Attribute::Main => self.main.is_some(),
             Attribute::Parts => self.parts.is_some(),
@@ -1016,6 +1037,8 @@ impl Attributes {
                 self.join_start = from.join_start;
             }
             Attribute::Limit => self.limit = from.limit,
+            Attribute::Orders => self.orders = from.orders.clone(),
+            Attribute::RepeatOrders => self.repeat_orders = from.repeat_orders,
             Attribute::OwnAttributes => self.own_attributes = from.own_attributes.clone(),
             Attribute::Main => self.main = from.main.clone(),
             Attribute::Parts => self.parts = from.parts.clone(),
@@ -1078,6 +1101,8 @@ pub enum Attribute {
     Capacity,
     Start,
     Limit,
+    Orders,
+    RepeatOrders,
     OwnAttributes,
     Main,
     Parts,
@@ -1129,7 +1154,7 @@ pub enum Attribute {
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 55] = [
+    pub const ALL: [Attribute; 57] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
@@ -1137,6 +1162,8 @@ impl Attribute {
         Attribute::Capacity,
         Attribute::Start,
         Attribute::Limit,
+        Attribute::Orders,
+        Attribute::RepeatOrders,
         Attribute::OwnAttributes,
         Attribute::Main,
         Attribute::Parts,
@@ -1197,6 +1224,8 @@ impl Attribute {
             Attribute::Capacity => "capacity",
             Attribute::Start => "start",
             Attribute::Limit => "limit",
+            Attribute::Orders => "orders",
+            Attribute::RepeatOrders => "repeat_orders",
             Attribute::OwnAttributes => "own_attributes",
             Attribute::Main => "main",
             Attribute::Parts => "parts",
@@ -1250,6 +1279,7 @@ impl Attribute {
 
     /// Whether instances of this built-in class have it.
     pub fn applies_to(self, built_in: &str) -> bool {
+        let built_in = if built_in == ORDER_LIST { "Table" } else { built_in };
         matches!(
             (built_in, self),
             (
@@ -1287,7 +1317,7 @@ impl Attribute {
                         | Attribute::MaxIncline
                         | Attribute::Distribution
                 )
-                | ("Source", Attribute::Interval | Attribute::Distribution | Attribute::MuClass | Attribute::MuValues | Attribute::Limit)
+                | ("Source", Attribute::Interval | Attribute::Distribution | Attribute::MuClass | Attribute::MuValues | Attribute::Limit | Attribute::Orders | Attribute::RepeatOrders)
                 | (
                     "Station",
                     Attribute::ProcessTime
@@ -1792,14 +1822,15 @@ impl Model {
     }
 
     /// The model's MU classes by name, the built-in MU first and then the rest in file order:
-    /// what a Source can make.
+    /// what a Source can make, by its `mu_class` or its order list.
     pub fn mu_classes(&self) -> Vec<&str> {
         let own = self.classes.iter().filter(|class| !class.refines_built_in() && self.is_mu_class(&class.name)).map(|class| class.name.as_str());
         std::iter::once(BUILT_IN_MU_CLASS).chain(own).collect()
     }
 
     /// What the MUs of the Source at `index` are made like: its MU class's values with its own
-    /// changes. `None` if it isn't a Source, or its MU class isn't one.
+    /// changes. `None` if it isn't a Source, its MU class isn't one, or it works off an order list,
+    /// whose MUs are of several kinds (`makes`).
     pub fn mu_kind_of(&self, index: usize) -> Option<crabsim::MuKind> {
         let resolved = self.resolve(index).filter(|resolved| resolved.built_in == "Source")?;
         let class = resolved.attributes.mu_class.as_deref().filter(|class| self.is_mu_class(class))?;
@@ -1812,16 +1843,16 @@ impl Model {
         Some(mu_kind(&values))
     }
 
-    /// The MU class the Source at `index` makes. `None` if it isn't a Source, or its MU class
-    /// isn't one.
+    /// The MU class the Source at `index` makes. `None` if it isn't a Source, its MU class isn't one,
+    /// or it works off an order list (`makes`).
     pub fn source_mu_class(&self, index: usize) -> Option<String> {
         let resolved = self.resolve(index).filter(|resolved| resolved.built_in == "Source")?;
         resolved.attributes.mu_class.filter(|class| self.is_mu_class(class))
     }
 
     /// The work plan the MUs of the Source at `index` follow: its own, if it gives its MUs one,
-    /// otherwise its MU class's (ADR 0026). Empty for none. `None` if it isn't a Source, or its MU
-    /// class isn't one.
+    /// otherwise its MU class's (ADR 0026). Empty for none. `None` if it isn't a Source, its MU class
+    /// isn't one, or it works off an order list (`makes`).
     pub fn work_plan_of(&self, index: usize) -> Option<Vec<WorkStep>> {
         let resolved = self.resolve(index).filter(|resolved| resolved.built_in == "Source")?;
         let class = resolved.attributes.mu_class.as_deref().filter(|class| self.is_mu_class(class))?;
@@ -1924,18 +1955,25 @@ impl Model {
 
     /// The derived classes from `class` up to its built-in class, nearest first, and that built-in
     /// class. The model's refinement of the built-in class, if it has one, is the last class in the
-    /// chain. `None` if the chain reaches an unknown class or goes round in a circle.
+    /// chain. An `Order list`'s goes on to `Table`, through what it adds to one, which is no class of the
+    /// model's. `None` if the chain reaches an unknown class or goes round in a circle.
     pub fn chain(&self, class: &str) -> Option<(Vec<&Class>, &'static str)> {
         let mut chain = Vec::new();
         let mut seen = HashSet::new();
         let mut at = class;
         loop {
-            if let Some(built_in) = BUILT_IN_CLASSES.iter().find(|&&built_in| built_in == at) {
+            if let Some(built_in) = BUILT_IN_CLASSES.iter().find(|&&built_in| built_in == at && at != ORDER_LIST) {
                 chain.extend(self.class(built_in));
                 return Some((chain, built_in));
             }
             if !seen.insert(at) {
                 return None;
+            }
+            if at == ORDER_LIST {
+                chain.extend(self.class(ORDER_LIST));
+                chain.push(&*orders::CLASS);
+                at = "Table";
+                continue;
             }
             let class = self.class(at)?;
             chain.push(class);
@@ -1996,14 +2034,15 @@ impl Model {
             };
             origins.push((attribute, origin));
         }
+        let distance = |of: Attribute, origins: &[(Attribute, Origin)]| match &origins.iter().find(|(attribute, _)| *attribute == of).expect("every attribute has an origin").1 {
+            Origin::Instance => 0,
+            Origin::Class(name) => 1 + chain.iter().position(|class| class.name == *name).unwrap_or(chain.len()),
+            Origin::BuiltIn => usize::MAX,
+        };
+        orders::settle(&mut attributes, &mut origins, distance);
         // A class's CSV file goes with that class's rows, not with rows given nearer.
         if attributes.csv_file.is_some() {
-            let distance = |of: Attribute| match &origins.iter().find(|(attribute, _)| *attribute == of).expect("every attribute has an origin").1 {
-                Origin::Instance => 0,
-                Origin::Class(name) => 1 + chain.iter().position(|class| class.name == *name).unwrap_or(chain.len()),
-                Origin::BuiltIn => usize::MAX,
-            };
-            if distance(Attribute::CsvFile) > distance(Attribute::Rows) {
+            if distance(Attribute::CsvFile, &origins) > distance(Attribute::Rows, &origins) {
                 attributes.csv_file = None;
                 origins.iter_mut().filter(|(attribute, _)| *attribute == Attribute::CsvFile).for_each(|(_, origin)| *origin = Origin::BuiltIn);
             }
@@ -2056,7 +2095,7 @@ impl Model {
         if built_in == "List" {
             attributes.value_type.get_or_insert(Type::Float);
         }
-        if built_in == "Source" {
+        if built_in == "Source" && attributes.orders.is_none() {
             attributes.mu_class.get_or_insert_with(|| BUILT_IN_MU_CLASS.to_string());
         }
         if built_in == BUILT_IN_MU_CLASS {

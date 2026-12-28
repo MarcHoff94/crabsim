@@ -79,7 +79,7 @@ A file holds the model only: classes, instances, their attributes, names, positi
 { "name": "CNC mill", "parent": "Station", "attributes": { "process_time": "0:45", "description": "5-axis" } }
 ```
 
-- The built-in classes are Source, Station, Buffer, Drain, Conveyor (spec issue 133) and CrossConveyor (spec issue 148), and MU for MU classes. A derived class names its `parent`, a built-in or another derived class, so chains are allowed.
+- The built-in classes are Source, Station, Buffer, Drain, Conveyor (spec issue 133) and CrossConveyor (spec issue 148), a table's `Table`, `List` and `Order list` (see "Tables and lists"), and MU for MU classes. A derived class names its `parent`, a built-in or another derived class, so chains are allowed.
 - A class named like a built-in class, with no `parent`, is this model's own values for that built-in class (ADR 0015), such as `{ "name": "Station", "attributes": { "process_time": "0:10" } }`. Every class and instance built on the built-in class inherits them, between its own chain and the built-in's defaults, so a model can change what a Station is without a class of its own. A model has at most one for each built-in class, and one that names a `parent` is a validation error. `set_class_values` makes it when a value is set on the built-in class's name and removes it when the last is restored with `null`, and the window's class library shows it as the built-in class. A new model made in the window starts with one for Station at 10 s, and so does a model when the first Station is placed or a class is first derived from Station.
 - **MU classes** (ADR 0021, spec issue 133) derive from the built-in class `MU`, or from each other, and say what a Source's MUs are: `{ "name": "Tote", "parent": "MU", "attributes": { "length": 0.6, "width": 0.4 } }`. They are never placed as instances, which is a validation error, and have only an MU's attributes. A class named `MU` with no parent is the model's own values for the built-in MU, which a Source makes unless set to another. `rename_class` renames an MU class wherever a `mu_class` names it, and `remove_classes` refuses while a Source or a class of them makes its MUs, unless asked to remove dependents (`delete_dependents`), when they make the MUs they inherit again (`also_removed.mu_classes_from`).
 - Classes can appear in any order. A cycle in the class tree is a validation error.
@@ -161,6 +161,9 @@ Which attributes an instance has depends on its built-in class at the root of it
 | `on_entry` | any | none | User code run as an MU comes in, see "User code" below. Inherited as a whole |
 | `on_exit` | any but Drain | none | User code run as an MU leaves, after it has moved on. Inherited as a whole |
 | `mu_class` | Source | `"MU"` | An MU class: the MUs it makes are of it (ADR 0021) |
+| `limit` | Source | none | A whole number from 1: how many MUs it makes in a run before it stops |
+| `orders` | Source | none | An `Order list` by its name, in place of `mu_class` and `limit`, see "Order lists" (ADR 0044) |
+| `repeat_orders` | Source | `false` | Whether it begins its orders again after the last |
 | `mu_values` | Source | none | Any of `length`, `width`, `booking_point` and `work_plan`, changing its MU class's values for its MUs alone. Inherited as a whole |
 | `work_plan` | MU class | none | Steps its MUs follow, each `{"at": name}` with an optional `"process_time"`, see below (ADR 0026). Inherited as a whole |
 | `detour` | Station | none | A destination every MU it works on goes to first, before carrying on with its plan, such as `"Rework"` (ADR 0026) |
@@ -278,7 +281,7 @@ A class of any kind declares attributes of the user's own in `own_attributes`, e
 
 ## Tables and lists
 
-`Table` and `List` are built-in classes (ADR 0044, spec issue 403, PR T10): an instance holds data that lines and code read. It has a name, a position, `dimensions` for its icon and a `description`, no connections, MUs, failures, hooks or figures, and its classes derive as any other. `BUILT_IN_OBJECT_CLASSES` are the classes MUs go through, `BUILT_IN_TABLE_CLASSES` these two, `BUILT_IN_CLASSES` all with `MU`.
+`Table` and `List` are built-in classes (ADR 0044, spec issue 403, PR T10): an instance holds data that lines and code read. It has a name, a position, `dimensions` for its icon and a `description`, no connections, MUs, failures, hooks or figures, and its classes derive as any other. `BUILT_IN_OBJECT_CLASSES` are the classes MUs go through, `BUILT_IN_TABLE_CLASSES` these two and `Order list`, `BUILT_IN_CLASSES` all with `MU`.
 
 ```json
 { "name": "Cycle times", "class": "Table", "attributes": {
@@ -515,6 +518,27 @@ An MU class alike another in every value still gets an MU kind of its own once a
 - Instance names and class names are each unique, compared exactly (case-sensitive).
 - A name can't be empty or have spaces at either end, and may otherwise contain anything but two reserved characters (ADR 0040): `/`, which joins a class's folders and own name in its path, and `@`, kept for naming a library's kept version (`conveyors@3/Pallet`, spec issue 339, question 1). An instance's name holding either is a problem at its place, offering a name with `-` instead (`Weld/1` → `Weld-1`); a class's or folder's path holds `/` only between its parts, and never `@`. Library names were already lowercase letters, digits and underscores.
 - Instances and classes are separate namespaces. A class takes a built-in's name only as the model's own values for it, with no parent.
+
+### Order lists
+
+`Order list` is a built-in class derived from `Table` (ADR 0044, spec issue 403, PR T14), the one built-in class that derives from another. A Source's `orders` names an instance of it, or of a class derived from it, and the Source works its rows off:
+
+```json
+{ "name": "In", "class": "Source", "attributes": { "interval": "00:01:00", "orders": "Orders", "repeat_orders": true } },
+{ "name": "Orders", "class": "Order list", "attributes": { "rows": [
+  ["Frame", 20, null],
+  ["Door", 5, "08:00:00"]
+] } }
+```
+
+- **Its columns** are `Product` (`Class<MU>`), `Count` (`Int`) and `Start` (`Time`), and its `row_index` is `none`, since two orders may be of one product. These are its class's, so an order list writes only its rows. One that needs more columns gives all of them. They are found by their headings, in any order, `Start` may be left out, and a `Product` of type `Class<Frame>` takes frames and the classes derived from Frame alone.
+- **A column headed like an attribute of the MU classes** (`own_attributes`) has that attribute's type and gives each MU of the order its value. Where the cell is empty, the MU has the Source's own value for it (`mu_values`) or its class's. Any other column is for whoever reads the list. A warning says so of one headed like an MU's built-in attribute, such as `length`, or nearly like one of the classes' own.
+- **How it is worked off:** in the order of the rows, each from its `Start`, a time from the run's begin, or as soon as the one before is done if that is later or empty, its MUs at the Source's `interval`. After the last the Source stops, or begins again with the first with `repeat_orders`. Rows changed or added during a run, by code or by hand, hold from the next MU on, and a Source waiting at the end goes on. An empty list is fine: the Source waits for an order.
+- **`orders` takes the place of `mu_class` and `limit`.** Given together at one class or instance they are a problem. Along the classes the nearer one counts: an instance with `orders` leaves its class's `mu_class` and `limit` aside, and one with a `mu_class` its class's `orders`. A `limit` alone, nearer than inherited `orders`, is a problem. A scenario's row on `limit` passes such a Source over, and is wrong when it names it.
+- **An order's MUs are of their class,** with its size and work plan. So `mu_values` can't give a Source with `orders` a `length`, `width`, `booking_point` or `work_plan`, but can give values for attributes of the user's own that some class its orders can be of has.
+- **Problems:** `orders` naming no order list; a list without `Product` or `Count` or with one of the wrong type; a row without its product or count, which a Source would wait at for good, or with a count below 0. A count of 0 makes nothing. A `Start` before the order's turn is no problem.
+- **What is said before a run** takes every product with an order into account: which classes come to a Station (`lookup.rs`), their way through rules on class (`routes.rs`), the bounds, the warnings and the mix of a needed line, each product's share by the orders' counts. The mix isn't settled for a list that is empty or whose orders have starts. Of a class only code may order, nothing is known before the run.
+- **In the engine** every class the `Product` column can hold has an MU kind of its own, whether a row names it now or not, since orders can be added during a run (`Model::order_products`).
 
 ## Validation
 

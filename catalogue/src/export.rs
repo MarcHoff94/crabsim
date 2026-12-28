@@ -8,7 +8,7 @@ use crate::error::OperationError;
 use crate::folder::EXPORTS_FOLDER;
 use crate::graph::model_text;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
-use crabsim_model::{Attribute, Attributes, Model, TimeDistribution, BUILT_IN_CLASSES};
+use crabsim_model::{built_in_parent, Attribute, Attributes, Model, TimeDistribution, BUILT_IN_CLASSES};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -150,6 +150,9 @@ fn attribute_properties(attributes: &Attributes, has: impl Fn(Attribute) -> bool
     if let Some(class) = attributes.mu_class.as_ref().filter(|_| has(Attribute::MuClass)) {
         properties.push(("mu_class", Value::Text(class.clone())));
     }
+    if let Some(orders) = attributes.orders.as_ref().filter(|_| has(Attribute::Orders)) {
+        properties.push(("orders", Value::Text(orders.clone())));
+    }
     if let Some(values) = attributes.mu_values.as_ref().filter(|_| has(Attribute::MuValues)) {
         for (key, value) in [("mu_length", values.length), ("mu_width", values.width), ("mu_booking_point", values.booking_point)] {
             if let Some(value) = value {
@@ -190,7 +193,9 @@ impl Graph {
             .classes
             .iter()
             .filter(|class| !class.refines_built_in())
-            .map(|class| (class_at(&class.name), class_at(&class.parent)))
+            .map(|class| (class.name.as_str(), class.parent.as_str()))
+            .chain(BUILT_IN_CLASSES.into_iter().filter_map(|class| Some((class, built_in_parent(class)?))))
+            .map(|(class, parent)| (class_at(class), class_at(parent)))
             .collect();
 
         let mut instances = Vec::new();

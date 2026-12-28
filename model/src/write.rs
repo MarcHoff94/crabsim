@@ -500,6 +500,12 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(limit) = attributes.limit {
         fields.insert("limit".into(), json!(limit));
     }
+    if let Some(orders) = &attributes.orders {
+        fields.insert("orders".into(), json!(orders));
+    }
+    if let Some(repeat) = attributes.repeat_orders {
+        fields.insert("repeat_orders".into(), json!(repeat));
+    }
     if let Some(declared) = &attributes.own_attributes {
         fields.insert("own_attributes".into(), own_attributes(declared));
     }

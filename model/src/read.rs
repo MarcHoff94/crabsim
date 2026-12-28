@@ -1568,6 +1568,8 @@ impl Reader {
                 }
                 "start" => self.start(value, &at, name).map(|start| attributes.start = Some(start)),
                 "limit" => self.count(value, &at, name).map(|limit| attributes.limit = Some(limit)),
+                "orders" => self.text(value, &at, name).map(|orders| attributes.orders = Some(orders)),
+                "repeat_orders" => self.yes_or_no(value, &at, name).map(|repeat| attributes.repeat_orders = Some(repeat)),
                 "own_attributes" => self.own_attributes(value, &at, name).map(|declared| attributes.own_attributes = Some(declared)),
                 "main" => self.choose(value, &at, name, "an Assembly station's `main`").map(|main| attributes.main = Some(main)),
                 "parts" => self.parts(value, &at, name).map(|parts| attributes.parts = Some(parts)),

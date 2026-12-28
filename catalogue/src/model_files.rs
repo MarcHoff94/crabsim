@@ -450,8 +450,8 @@ impl Operation for WriteModel {
         };
         let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
             Ok(model) => {
-                let had = before.as_deref().map(|text| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0);
-                crate::wrong_types::refuse_in_scenarios(had.as_ref(), &model, "this text")?;
+                let had = || before.as_deref().map(|text| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0);
+                crate::wrong_types::refuse_in_scenarios(had, &model, "this text")?;
                 (model.save(), Saved::Canonical, Vec::new())
             }
             Err(problems) => {
@@ -463,7 +463,7 @@ impl Operation for WriteModel {
                 let wrong = |text: &str, read: &crabsim_model::Model| serde_json::from_str(text).map(|json| crate::wrong_types::wrong_values(&json, read)).unwrap_or_default();
                 let had = before.as_deref().zip(read_before.as_ref()).map(|(text, read)| wrong(text, read)).unwrap_or_default();
                 crate::wrong_types::refuse(&had, wrong(&text, &now), "this text")?;
-                crate::wrong_types::refuse_in_scenarios(read_before.as_ref(), &now, "this text")?;
+                crate::wrong_types::refuse_in_scenarios(|| read_before, &now, "this text")?;
                 (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect())
             }
         };

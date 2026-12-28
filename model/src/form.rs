@@ -6,7 +6,7 @@
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-pub(crate) const TOP_LEVEL: [&str; 15] = ["$schema", "format_version", "description", "layout", "enums", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "requests", "expectations"];
+pub(crate) const TOP_LEVEL: [&str; 16] = ["$schema", "format_version", "description", "layout", "enums", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "texts_replaced", "requests", "expectations"];
 /// A library file's fields (ADR 0040, spec issue 339, PR M2).
 pub(crate) const LIBRARY_TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "enums", "folders", "classes", "code", "moves"];
 /// A layout file's fields (ADR 0046).

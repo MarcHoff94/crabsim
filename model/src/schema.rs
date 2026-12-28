@@ -87,6 +87,10 @@ pub struct ModelFile {
     /// The conditions the model is checked under (ADR 0043), in the order people see them. Each
     /// expectation names the scenarios it counts in.
     pub scenarios: Option<Vec<ScenarioFile>>,
+    /// Written by crabsim in the model a run in a scenario keeps, and not needed in any other: the
+    /// texts the scenario took from attributes of the user's own, by the attribute's name, so that
+    /// lines comparing with one still read.
+    pub texts_replaced: Option<std::collections::BTreeMap<String, Vec<String>>>,
     /// What the user or an agent wants from the model, each with its draft lines and the user's
     /// answers (ADR 0030): the only way an agent proposes a line.
     pub requests: Option<Vec<RequestFile>>,

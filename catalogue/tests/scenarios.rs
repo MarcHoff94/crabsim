@@ -426,6 +426,28 @@ fn an_agent_is_refused_every_way_to_a_changed_scenario_and_shown_the_request() {
     }
 }
 
+/// The run keeps the scenario's model, in which nothing has the text the line compares with.
+#[test]
+fn a_check_reads_back_a_line_on_a_text_its_scenario_took_away() {
+    let folder = Folder::new("scenarios-text", json!([]));
+    let mut file: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
+    file["classes"][0]["attributes"] = json!({ "own_attributes": { "finish": { "type": "String", "default": "red" } } });
+    file["scenarios"] = json!([{ "name": "Blue", "length": "1:00:00", "observations": 1, "changes": [{ "classes": ["Press"], "attribute": "finish", "value": "blue" }] }]);
+    file["expectations"] = json!([
+        { "id": "red", "text": "Press A.finish now = red", "scenarios": ["Blue"] },
+        { "id": "blue", "text": "Press A.finish now = blue", "scenarios": ["Blue"] }
+    ]);
+    folder.user("write_model", json!({ "text": file.to_string(), "overwrite": true }));
+    let checked = folder.check(&["Blue"]);
+    let status = &checked["status"];
+    assert_eq!(scenario(status, "Blue")["current"], true, "{checked:#}");
+    assert_eq!((verdict_in(status, "red", "Blue"), verdict_in(status, "blue", "Blue")), (json!("not_met"), json!("met")), "{checked:#}");
+    let run = checked["runs"][0]["run"].as_str().unwrap();
+    folder.user.call("get_decisions", json!({ "run": run, "object": "Press A" })).unwrap();
+    // The model file itself has none of it, and what a run doesn't read leaves the check current.
+    assert!(!folder.folder.read("line.json").contains("texts_replaced"));
+}
+
 #[test]
 fn a_scenario_gives_a_source_another_mu_class_and_an_attribute_of_the_users_own_another_value() {
     let folder = Folder::new("scenarios-own", json!([{ "id": "all", "text": "Out.mus_in since start >= 100", "scenarios": [WITHOUT, WITH] }]));

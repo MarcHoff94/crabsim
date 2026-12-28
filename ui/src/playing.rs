@@ -3,7 +3,7 @@
 //! expectations name, in the run so far beside the scenario's last check. The workspace holds the
 //! one chosen. Plain Rust with no egui types, so it is tested without a window.
 
-use crate::scenarios::{own_values, typed_time, What};
+use crate::scenarios::{own_values, typed_time, with_own_values, What};
 use crate::status::{duration_words, ExpectationLine, ScenarioBlock, Status, Tone};
 use crate::view::Results;
 use crabsim::figures::Scope;
@@ -54,7 +54,7 @@ impl Run {
                 whats.push(what);
             }
         }
-        let read = |model: &Model, what: &What| model.resolve(index).map(|resolved| own_values(what, &resolved.attributes)).unwrap_or_default();
+        let read = |model: &Model, what: &What| model.resolve(index).map(|resolved| own_values(what, &with_own_values(resolved))).unwrap_or_default();
         whats
             .into_iter()
             .map(|what| {

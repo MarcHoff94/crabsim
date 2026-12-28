@@ -265,10 +265,10 @@ pub struct Model {
     /// Where two versions of a library meet with nothing in `version_choices` saying which to
     /// use, as loaded with its libraries, each with its choices. Never saved.
     pub meetings: Vec<crate::using::VersionsMeeting>,
-    /// In the model of a scenario ([`InScenario`]), each text its rows took from an attribute of the
+    /// In the model of a scenario ([`InScenario`]), the texts its rows took from attributes of the
     /// user's own, by the attribute's name: a line comparing with one stays right, though nothing has it
-    /// there. Empty in any other model, and never saved.
-    pub texts_replaced: Vec<(String, String)>,
+    /// there. Empty in any other model. Saved, since a run keeps the scenario's model as its file.
+    pub texts_replaced: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
 }
 
 /// The way from one instance to another along which MUs pass, with its place in the order its

@@ -2442,13 +2442,19 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         error
     };
     let applied = apply_labelled(&start, labels.iter().cloned().zip(changes).collect(), user, agent.clone(), (&places, path.to_string())).map_err(blamed)?;
+    let in_scenarios = |after: &crabsim_model::Model| {
+        crate::wrong_types::refuse_in_scenarios(|| Some(start.read.clone()), after, "these changes").map_err(|mut error| {
+            replay(count).blame(&mut error.problems, |text| crate::wrong_types::told_in_scenarios(&crabsim_model::load_with_libraries_what_can_be_read(text, &places).0).into_iter().collect());
+            error
+        })
+    };
     // A connection that can never be right is never saved, whatever made it: a class changed to
     // a Drain's as much as a connection added (Marcus, 2026-12-22).
     if applied.model.is_err() {
         let json = applied.json.as_ref().expect("changes that leave problems give the file's JSON");
         let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places);
         refuse_never_right(Some(&start.read), &after, "these changes")?;
-        crate::wrong_types::refuse_in_scenarios(Some(&start.read), &after, "these changes")?;
+        in_scenarios(&after)?;
         // Nor is a value of the wrong type (ADR 0044). The window's rule below refuses it with
         // every other new problem.
         if rule == Rule::SaveAny {
@@ -2464,7 +2470,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         }
     }
     if let Ok(after) = &applied.model {
-        crate::wrong_types::refuse_in_scenarios(Some(&start.read), after, "these changes")?;
+        in_scenarios(after)?;
     }
     if rule == Rule::NoNewProblems
         && let Err(after) = &applied.model

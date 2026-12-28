@@ -91,10 +91,10 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
             use crate::wrong_types::{refuse, wrong_values};
             refuse(&wrong_values(&start.json(), &start.read), wrong_values(&model_json, &read), "these changes").map_err(put_back)?;
         }
-        crate::wrong_types::refuse_in_scenarios(Some(&start.read), &read, "these changes").map_err(put_back)?;
+        crate::wrong_types::refuse_in_scenarios(|| Some(start.read.clone()), &read, "these changes").map_err(put_back)?;
     }
     if let Ok(model) = &loaded {
-        crate::wrong_types::refuse_in_scenarios(Some(&start.read), model, "these changes").map_err(put_back)?;
+        crate::wrong_types::refuse_in_scenarios(|| Some(start.read.clone()), model, "these changes").map_err(put_back)?;
     }
     if rule == Rule::NoNewProblems
         && let Err(problems) = &loaded

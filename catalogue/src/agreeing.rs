@@ -242,10 +242,10 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
 
 /// Whether `before` and `after` are the same model but for their requests.
 fn same_but_for_requests(before: &Model, after: &Model) -> bool {
-    let Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, scenarios, linked: _, version_choices, meetings: _, texts_replaced: _ } = before;
+    let Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, scenarios, linked: _, version_choices, meetings: _, texts_replaced } = before;
     (schema, description, layout) == (&after.schema, &after.description, &after.layout)
-        && (enums, classes, folders, instances, connections, hooks, libraries, version_choices, expectations, scenarios)
-            == (&after.enums, &after.classes, &after.folders, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.version_choices, &after.expectations, &after.scenarios)
+        && (enums, classes, folders, instances, connections, hooks, libraries, version_choices, expectations, scenarios, texts_replaced)
+            == (&after.enums, &after.classes, &after.folders, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.version_choices, &after.expectations, &after.scenarios, &after.texts_replaced)
 }
 
 /// Whether two requests' drafts are the same but for names a rename changed in their lines.
@@ -342,8 +342,9 @@ impl Identities {
             {
                 *name = known.clone();
             }
-            // What is written, whatever type the attribute has: one given another type leaves the
-            // row as it was, at most a problem of the scenario.
+            // What is written, so that giving the attribute another type leaves the row as it was,
+            // at most a problem of the scenario. Where the new type writes the value another way, as
+            // a number that becomes a time, the row did change, and only the user does that.
             if let Changeable::Own(_) = row.attribute {
                 row.value = NewValue::Own(OwnValue::Text(row.value.to_json().to_string()));
             }

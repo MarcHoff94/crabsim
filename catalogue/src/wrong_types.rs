@@ -145,11 +145,21 @@ fn own_in_scenarios(model: &Model, declaring: &Model) -> Vec<WrongValue> {
 }
 
 /// Refuses `what` for each value of the wrong type `after`'s scenarios give an attribute of the
-/// user's own that `before`'s didn't. An attribute given another type leaves the values scenarios
-/// have for it as problems of theirs, as it does with expectations: an agent couldn't change them.
-pub(crate) fn refuse_in_scenarios(before: Option<&Model>, after: &Model, what: &str) -> Result<(), OperationError> {
-    let had = before.map(|before| own_in_scenarios(before, after)).unwrap_or_default();
-    refuse(&had, own_in_scenarios(after, after), what)
+/// user's own that `before` gives as wrongly, by `after`'s types. So an attribute given another type
+/// leaves the values scenarios have for it as problems of theirs, as it does with expectations: an
+/// agent couldn't change them. Free where no scenario changes an attribute of the user's own.
+pub(crate) fn refuse_in_scenarios(before: impl FnOnce() -> Option<Model>, after: &Model, what: &str) -> Result<(), OperationError> {
+    let wrong = own_in_scenarios(after, after);
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    refuse(&before().map(|before| own_in_scenarios(&before, after)).unwrap_or_default(), wrong, what)
+}
+
+/// As `refuse_in_scenarios` tells them, each by its scenario and message, to find the change that
+/// made one.
+pub(crate) fn told_in_scenarios(model: &Model) -> Vec<(Option<String>, String)> {
+    own_in_scenarios(model, model).into_iter().map(|wrong| (wrong.name, wrong.message)).collect()
 }
 
 fn key(attribute: &str, pointer: &str, value: Option<&Value>) -> (String, String, String) {

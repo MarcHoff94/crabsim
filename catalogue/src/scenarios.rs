@@ -125,6 +125,8 @@ impl Checked {
         part.requests.clear();
         part.expectations.clear();
         part.scenarios.clear();
+        // What the scenario took away, which only reading a line asks for.
+        part.texts_replaced.clear();
         // Where it stands, which no run reads (ADR 0046).
         part.layout = None;
         // The CSV file a table came from, which no run reads either.

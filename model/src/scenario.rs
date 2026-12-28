@@ -976,7 +976,9 @@ impl Model {
             }
         }
         if let Changeable::Own(name) = attribute {
-            self.texts_replaced.extend(texts.into_iter().map(|text| (name.clone(), text)));
+            if !texts.is_empty() {
+                self.texts_replaced.entry(name.clone()).or_default().extend(texts);
+            }
         }
         // With no breakdowns to turn off, they are off, and an empty model may say so too.
         let fine = change.only_turns_off_breakdowns() && (change.all || !named.is_empty());

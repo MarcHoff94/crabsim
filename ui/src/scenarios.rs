@@ -7,7 +7,7 @@ use crate::pick::{Entries, Entry};
 use crate::scenario_table::{Named, Nesting, Said, Worked};
 use crabsim::SimTime;
 use crabsim_model::scenario::{ChangedValue, Changeable, NewValue, Scenario};
-use crabsim_model::{Attribute, Attributes, Capacity, Model, OwnValue};
+use crabsim_model::{Attribute, Attributes, Capacity, Model, OwnValue, Resolved};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -259,7 +259,7 @@ impl Facts {
     pub fn new(model: &Model, of: Option<&str>) -> Facts {
         let objects: Vec<String> = model.instances.iter().map(|instance| instance.name.clone()).collect();
         let places = objects.iter().enumerate().rev().map(|(place, name)| (name.clone(), place)).collect();
-        let values: Vec<Option<(&'static str, Attributes)>> = (0..objects.len()).map(|index| model.resolve(index).map(|resolved| (resolved.built_in, resolved.attributes))).collect();
+        let values: Vec<Option<(&'static str, Attributes)>> = (0..objects.len()).map(|index| model.resolve(index).map(|resolved| (resolved.built_in, with_own_values(resolved)))).collect();
         let mut classes: Vec<String> = Vec::new();
         let mut members = HashMap::new();
         let own = model.classes.iter().map(|class| class.name.as_str());
@@ -383,6 +383,16 @@ impl Facts {
     }
 }
 
+/// What an object has, each attribute of the user's own with its value as its default, also where that
+/// is only its type's, such as 0%.
+pub(crate) fn with_own_values(resolved: Resolved) -> Attributes {
+    let Resolved { mut attributes, own, .. } = resolved;
+    for declared in attributes.own_attributes.iter_mut().flatten().filter(|declared| declared.default.is_none()) {
+        declared.default = own.iter().find(|own| own.name == declared.name).map(|own| own.value.clone());
+    }
+    attributes
+}
+
 /// An object's own values of what a row changes, in words, one for each failure profile meant:
 /// `None` for one with no single value, such as a process time by rules, and none for breakdowns.
 pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<String>> {
@@ -390,10 +400,11 @@ pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<Str
     let share = |share: f64| format!("{}%", (share * 1e4).round() / 1e2);
     let attribute = match &what.attribute {
         Changeable::Of(attribute) => *attribute,
-        // Resolved, an object's attributes hold its values of the user's own as their defaults.
+        // As `with_own_values` gives them.
         Changeable::Own(name) => {
             let value = attributes.own_attributes.iter().flatten().find(|own| own.name == *name).and_then(|own| own.default.clone());
-            return vec![value.map(|value| typed_value(&NewValue::Own(value)))];
+            let text = value.map(|value| typed_value(&NewValue::Own(value))).filter(|text| !text.is_empty());
+            return vec![Some(text.unwrap_or_else(|| "none".to_string()))];
         }
         about => {
             let meant = attributes.failures.iter().flatten().filter(|failures| what.profile.as_ref().is_none_or(|profile| failures.name == *profile));

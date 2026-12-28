@@ -173,7 +173,7 @@ impl Model {
             OwnValue::Text(text) => Some(text.clone()),
             _ => None,
         }));
-        texts.extend(self.texts_replaced.iter().filter(|(given, _)| given == name).map(|(_, text)| text.clone()));
+        texts.extend(self.texts_replaced.get(name).into_iter().flatten().cloned());
         texts.sort();
         texts.dedup();
         texts

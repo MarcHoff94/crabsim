@@ -226,6 +226,9 @@ fn what_is_typed_in_a_cell_becomes_rows_of_the_file() {
 fn one_value_is_typed_for_every_line_chosen() {
     let mut seen = Seen::of(model());
     seen.table.add_lines([object("M04"), object("Oven"), object("Belt")]);
+    seen.follow();
+    seen.table.go_to_a_value(&seen.facts);
+    assert_eq!(seen.table.at.as_ref().and_then(|at| at.what.clone()), Some(what("availability")), "the first it has");
     seen.table.add_column(what("process_time"));
     seen.follow();
     assert_eq!(seen.table.chosen().len(), 3);

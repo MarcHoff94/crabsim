@@ -143,3 +143,68 @@ fn a_change_on_a_large_model_costs_the_drawing_thread_a_frame_or_two() {
     }
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// A scenario's table on 3,000 Stations of 30 classes, 200 rows changing them, every object shown:
+/// the drawing thread works out the lines and the cells in view, never what the scenario changes.
+#[test]
+fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
+    use crabsim_ui::scenario_table::{Change, Named, Table, To};
+    use crabsim_ui::scenarios::Facts;
+    let name = |station: usize| format!("Station {}", station + 1);
+    let classes: Vec<_> = (0..30).map(|of| serde_json::json!({ "name": format!("Cell {of}"), "parent": "Station", "attributes": { "process_time": "45s", "failures": [{ "name": "Fault", "availability": 0.97, "repair_time": { "erlang": { "mean": "300", "k": 2 } } }] } })).collect();
+    let instances: Vec<_> = (0..3000).map(|at| serde_json::json!({ "name": name(at), "class": format!("Cell {}", at % 30), "position": { "x": (at % 60) * 3, "y": (at / 60) * 3 } })).collect();
+    let of_classes = (0..30).map(|of| serde_json::json!({ "classes": [format!("Cell {of}")], "attribute": "availability", "value": format!("{}%", 60 + of) }));
+    let of_objects = (0..170).map(|at| serde_json::json!({ "objects": [name(at * 7)], "attribute": "process_time", "value": format!("{}s", 40 + at) }));
+    let rows: Vec<_> = of_classes.chain(of_objects).collect();
+    let text = serde_json::json!({ "format_version": 5, "classes": classes, "instances": instances, "connections": [], "scenarios": [{ "name": "A bad month", "length": "1d", "changes": rows }] }).to_string();
+    let read = least(|| drop(crabsim_model::load(&text).unwrap()));
+    let model = crabsim_model::load(&text).unwrap();
+    let scenario = &model.scenarios[0];
+
+    // Beside the drawing thread.
+    let behind = least(|| drop(Facts::worked_out(&model, Some("a hash"))));
+    let mistakes = least(|| drop(crabsim_ui::scenario_table::likely_mistakes(&model)));
+    let facts = Facts::worked_out(&model, Some("a hash"));
+    let what = |label: &str| facts.whats(&[Named::All]).into_iter().find(|what| what.label() == label).unwrap();
+    let change = Change::Set { lines: vec![Named::Object(name(1))], what: what("process_time"), to: To::Value(what("process_time").read("50s").unwrap()) };
+    let made = least(|| drop(change.on(&model, "A bad month").unwrap()));
+
+    // On it.
+    let mut table = Table::default();
+    let opens = least(|| {
+        table = Table::default();
+        assert!(table.follow(scenario, &facts));
+        for of in 0..30 {
+            table.show_all(&Named::Class(format!("Cell {of}")), true);
+        }
+        assert!(table.follow(scenario, &facts));
+    });
+    assert!(table.lines().len() > 3000);
+    let still = least(|| assert!(table.follow(scenario, &facts)));
+    // The lines a window shows, none drawn before.
+    let mut first = 0;
+    let cells = least(|| {
+        first += 60;
+        for line in first..first + 60 {
+            for column in 0..table.columns().len() {
+                table.cell("A bad month", &facts, line, column);
+            }
+        }
+    });
+    // Every line chosen, and one value typed for all.
+    let typed = least(|| {
+        table = Table::default();
+        assert!(table.follow(scenario, &facts));
+        table.show_all(&Named::Class("Cell 0".to_string()), true);
+        table.add_lines((0..3000).map(|at| Named::Object(name(at))));
+        table.add_column(what("process_time"));
+        assert!(table.follow(scenario, &facts));
+        table.begin("A bad month", &facts, true);
+        table.typing.as_mut().unwrap().text = "51s".to_string();
+        assert!(table.enter("A bad month", &facts, None).is_some());
+    });
+    println!("reading the file {read:.0} ms; beside the drawing thread what the scenario changes {behind:.0} ms, its likely mistakes {mistakes:.0} ms and a cell's rows {made:.0} ms; on it the lines {opens:.1} ms once, a frame {still:.3} ms, 60 new lines' cells {cells:.2} ms, a value for 3,000 objects {typed:.1} ms");
+    if !cfg!(debug_assertions) {
+        assert!(cells < read / 5.0 && still < read / 50.0 && opens < read, "the drawing thread does work that belongs beside it");
+    }
+}

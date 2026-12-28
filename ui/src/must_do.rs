@@ -487,10 +487,9 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
         if let Some(scenario) = scenario {
             rows_shown = !scenario.changes.is_empty() || state.tables.get(name).is_some_and(|table| table.is_shown(scenario));
             if rows_shown {
-                if let Some(action) = scenario_grid::table(inside, scenario, state) {
+                if let Some(action) = scenario_grid::table(inside, scenario, open.selected, state) {
                     acted = Some(action);
                 }
-                inside.horizontal_wrapped(|row| scenario_grid::buttons(row, scenario, open.selected, state));
                 inside.add_space(6.0);
             }
         }

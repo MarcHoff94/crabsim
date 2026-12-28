@@ -1205,6 +1205,8 @@ pub enum StatusAction {
     RemoveScenario(String),
     /// Changes what is different from the model in a scenario.
     ChangeTable { scenario: String, change: Change },
+    /// Undoes the last change of the model, or makes it again, from the keys in a scenario's table.
+    Step { redo: bool },
     /// Takes a scenario, or the removal of one, out of a waiting request.
     RemoveScenarioDraft { request: String, name: String },
     ChangeDraft { request: String, id: String, was: String, text: String },

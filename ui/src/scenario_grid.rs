@@ -34,6 +34,12 @@ const FIELD: f32 = 150.0;
 #[derive(Debug, Clone, Default)]
 struct Widths(HashMap<String, f32>);
 
+/// What is done in a table.
+enum Did {
+    Change(Change),
+    Step { redo: bool },
+}
+
 /// The grid that had the keyboard last.
 fn keyboard_id() -> egui::Id {
     egui::Id::new("scenario grid with the keyboard")
@@ -54,6 +60,11 @@ fn column_field(scenario: &str) -> String {
     format!("scenario column {scenario}")
 }
 
+/// The objects selected on the canvas that a scenario can change something of.
+fn to_take(selected: &[String], state: &StatusTab) -> Vec<Named> {
+    selected.iter().filter(|object| state.facts.can_change(object)).cloned().map(Named::Object).collect()
+}
+
 /// The buttons that begin a table, or take the objects selected on the canvas into it.
 pub fn buttons(row: &mut egui::Ui, scenario: &Scenario, selected: &[String], state: &mut StatusTab) {
     let name = &scenario.name;
@@ -62,28 +73,26 @@ pub fn buttons(row: &mut egui::Ui, scenario: &Scenario, selected: &[String], sta
         state.tables.entry(name.clone()).or_default().open = true;
         want_focus(row.ctx(), &line_field(name));
     }
-    let named: Vec<Named> = selected.iter().filter(|object| state.facts.can_change(object)).cloned().map(Named::Object).collect();
+    let named = to_take(selected, state);
     let words = if named.len() == 1 { "Use the selected object".to_string() } else { format!("Use the {} selected objects", named.len()) };
     if !named.is_empty() && row.button(words).on_hover_text("Adds a line for each object selected on the canvas. What you type next is for all of them").clicked() {
         let table = state.tables.entry(name.clone()).or_default();
-        add_lines(row.ctx(), name, table, named);
+        add_lines(table, &state.facts, named);
     }
 }
 
 /// Adds lines. The keyboard goes to the cell of the first of them, or to what is to change where the
-/// table has no column yet.
-fn add_lines(ctx: &egui::Context, scenario: &str, table: &mut Table, named: Vec<Named>) {
-    let no_column = table.columns().is_empty();
+/// table has no column yet that they have.
+fn add_lines(table: &mut Table, facts: &Facts, named: Vec<Named>) {
+    let no_column = !facts.whats(&named).iter().any(|what| table.columns().contains(what));
     table.add_lines(named);
-    if no_column {
-        want_focus(ctx, &column_field(scenario));
-    } else {
-        table.wants_keyboard = true;
-    }
+    table.wants_column = no_column;
+    table.wants_keyboard = !no_column;
 }
 
-/// The table of `scenario`, with what the model says about it.
-pub fn table(ui: &mut egui::Ui, scenario: &Scenario, state: &mut StatusTab) -> Option<StatusAction> {
+/// The table of `scenario`, with what the model says about it and what takes the objects `selected`
+/// on the canvas into it.
+pub fn table(ui: &mut egui::Ui, scenario: &Scenario, selected: &[String], state: &mut StatusTab) -> Option<StatusAction> {
     let facts = std::mem::take(&mut state.facts);
     let mut table = state.tables.remove(&scenario.name).unwrap_or_default();
     ui.horizontal_wrapped(|row| {
@@ -91,17 +100,26 @@ pub fn table(ui: &mut egui::Ui, scenario: &Scenario, state: &mut StatusTab) -> O
         row.colored_label(c32(pal().note), "changed here");
         row.weak("holds anyway");
     });
-    let mut change = None;
+    let mut did = None;
     if table.follow(scenario, &facts) {
+        if std::mem::take(&mut table.wants_column) {
+            want_focus(ui.ctx(), &column_field(&scenario.name));
+        }
         table.begin_added(&scenario.name, &facts);
-        change = grid(ui, &scenario.name, &mut table, &facts);
+        did = grid(ui, &scenario.name, &mut table, &facts);
         under(ui, &scenario.name, &table, &facts);
     } else {
         ui.weak("Working out what it changes");
     }
     state.tables.insert(scenario.name.clone(), table);
     state.facts = facts;
-    change.map(|change| StatusAction::ChangeTable { scenario: scenario.name.clone(), change })
+    if !to_take(selected, state).is_empty() {
+        ui.horizontal_wrapped(|row| buttons(row, scenario, selected, state));
+    }
+    did.map(|did| match did {
+        Did::Change(change) => StatusAction::ChangeTable { scenario: scenario.name.clone(), change },
+        Did::Step { redo } => StatusAction::Step { redo },
+    })
 }
 
 /// What stands under a table: why the last change wasn't made, and what the model says.
@@ -124,8 +142,8 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x
 }
 
-/// The lines and columns with the cell being typed in. Gives the change made, if any.
-fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> Option<Change> {
+/// The lines and columns with the cell being typed in. Gives what was done, if anything.
+fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> Option<Did> {
     let id = ui.make_persistent_id(("scenario table", scenario));
     let mut widths: Widths = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
     let columns: Vec<What> = table.columns().to_vec();
@@ -144,6 +162,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
     let bar = if across + ADD > ui.available_width() { 12.0 } else { 0.0 };
     let height = HEAD + (count + 1) as f32 * ROW;
     let mut change = None;
+    let mut step = None;
     egui::ScrollArea::horizontal().id_salt((id, "sideways")).auto_shrink([false, true]).show(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(across + ADD, height + bar), egui::Sense::hover());
         let rect = egui::Rect::from_min_size(rect.min, egui::vec2(across + ADD, height));
@@ -156,9 +175,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
         if table.wants_keyboard && !ui.input(|input| input.pointer.any_down() || input.pointer.any_released()) {
             table.wants_keyboard = false;
             response.request_focus();
-            if table.at.as_ref().is_none_or(|at| at.what.is_none()) {
-                table.go(Go::Right, false);
-            }
+            table.go_to_a_value(facts);
             table.follows = true;
         }
         let cell_rect = |line: usize, column: Option<usize>| {
@@ -177,7 +194,10 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
         if focused {
             ui.data_mut(|data| data.insert_temp(keyboard_id(), id));
             if table.typing.is_none() {
-                change = keys(ui, table, scenario, facts, id);
+                match keys(ui, table, scenario, facts, id) {
+                    Some(Did::Change(made)) => change = Some(made),
+                    other => step = other,
+                }
             }
         }
 
@@ -241,7 +261,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
         let field = PickField { value: "", shown: "", hint: "+ object or class", hover: "What the scenario changes. Type to narrow the list", width: names - 8.0, height: ROW - 2.0, focus: Some(&line_field(scenario)) };
         let picked = placed(ui, add, |ui| pick_in_a_row(ui, (id, "add a line"), &field, || facts.offered()));
         if let Some(entry) = picked.value {
-            add_lines(ui.ctx(), scenario, table, vec![Facts::named(&entry)]);
+            add_lines(table, facts, vec![Facts::named(&entry)]);
         }
 
         // ---- The headings, over the lines ----
@@ -276,7 +296,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
             }
             ui.ctx().request_repaint();
         }
-        let frame = egui::Rect::from_min_max(egui::pos2(rect.left(), head), rect.max);
+        let frame = egui::Rect::from_min_max(egui::pos2(rect.left(), head), egui::pos2(rect.left() + across, rect.bottom()));
         grid_painter.rect_stroke(frame, 0.0, egui::Stroke::new(1.0, c32(pal().line)), egui::StrokeKind::Inside);
 
         // ---- The keyboard's cell, and the field in it ----
@@ -295,7 +315,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
         }
     });
     ui.data_mut(|data| data.insert_temp(id, widths));
-    change
+    change.map(Did::Change).or(step)
 }
 
 /// The keyboard's cell, by its line and column.
@@ -403,7 +423,7 @@ fn pointer(ui: &egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, colu
 }
 
 /// What the keyboard does in a table that has it. Tab goes on to the next control.
-fn keys(ui: &egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, id: egui::Id) -> Option<Change> {
+fn keys(ui: &egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, id: egui::Id) -> Option<Did> {
     let filter = egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false };
     ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
     for event in ui.input(|input| input.events.clone()) {
@@ -436,7 +456,9 @@ fn keys(ui: &egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, id: egu
                         table.follows = true;
                         return None;
                     }
-                    (egui::Key::Delete | egui::Key::Backspace, _) => return table.clear(scenario, facts),
+                    (egui::Key::Delete | egui::Key::Backspace, _) => return table.clear(scenario, facts).map(Did::Change),
+                    (egui::Key::Z, _) if modifiers.command => return Some(Did::Step { redo: modifiers.shift }),
+                    (egui::Key::Y | egui::Key::R, _) if modifiers.command => return Some(Did::Step { redo: true }),
                     _ => {}
                 }
             }
@@ -468,14 +490,15 @@ fn cell_field(ui: &mut egui::Ui, table: &mut Table, scenario: &str, facts: &Fact
     let mut open: Option<OpenList> = ui.data_mut(|data| data.remove_temp(open_id));
     if first {
         ui.memory_mut(|memory| memory.request_focus(id));
-        open = (!typing.offered.is_empty()).then(|| OpenList::new(Picking::narrowed_to(typing.offered.clone(), "")));
+        open = (!typing.offered.is_empty() && typing.wrong.is_none()).then(|| OpenList::new(Picking::narrowed_to(typing.offered.clone(), "")));
     }
     if let Some(list) = &mut open {
         pick_field::step(ui, id, list);
     }
     let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
     let go = way_out(ui);
-    let hint = if several > 1 { format!("such as {hint}, for {several} lines") } else { format!("such as {hint}") };
+    let hint = if typing.picked { "choose".to_string() } else { format!("such as {hint}") };
+    let hint = if several > 1 { format!("{hint}, for {several} lines") } else { hint };
     let rect = egui::Rect::from_min_size(cell.min, egui::vec2(cell.width().max(FIELD), ROW));
     let edit = egui::TextEdit::singleline(&mut typing.text).id(id).margin(egui::Margin::symmetric(7, 2)).hint_text(hint).desired_width(rect.width()).min_size(rect.size()).vertical_align(egui::Align::Center).lock_focus(true);
     let mut shown = ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| edit.show(ui)).inner;

@@ -368,6 +368,43 @@ pub struct Said {
     pub problem: bool,
 }
 
+/// What of `found` is about a row of the scenario at `index`, by the lines it is about.
+fn said(model: &Model, index: usize, nesting: &Nesting, found: &[Problem], problem: bool) -> Vec<Said> {
+    let of_rows = format!("/scenarios/{index}/changes/");
+    let about = |found: &Problem| {
+        let mut at = found.pointer.strip_prefix(&of_rows)?.split('/');
+        let row = model.scenarios[index].changes.get(at.next()?.parse::<usize>().ok()?)?;
+        // One about a name of the row is about that name's line alone.
+        let mut list = at.next();
+        let (mut objects, mut classes) = (&row.objects, &row.classes);
+        if list == Some("except") {
+            list = at.next();
+            (objects, classes) = (&row.except.objects, &row.except.classes);
+        }
+        let place = at.next().and_then(|place| place.parse::<usize>().ok());
+        let one = match list {
+            Some("objects") => place.and_then(|place| objects.get(place)).cloned().map(Named::Object),
+            Some("classes") => place.and_then(|place| classes.get(place)).cloned().map(Named::Class),
+            _ => None,
+        };
+        let lines = one.map_or_else(|| parts(row, nesting).into_iter().map(|(named, _)| named).collect(), |one| vec![one]);
+        Some(Said { lines, what: what_of(row), words: crate::status::capitalised(&found.message), problem })
+    };
+    found.iter().filter_map(about).collect()
+}
+
+/// The likely mistakes in each scenario's rows, by the scenario's name. Apart from the rest, since
+/// the model looks for all of its warnings at once, which on a very large one takes longest.
+pub fn likely_mistakes(model: &Model) -> Vec<(String, Vec<Said>)> {
+    if model.scenarios.iter().all(|scenario| scenario.changes.is_empty()) {
+        return Vec::new();
+    }
+    let bare = crate::scenarios::without_expectations(model);
+    let warnings = if bare.check().is_empty() { bare.warnings() } else { Vec::new() };
+    let nesting = Nesting::of(&bare);
+    bare.scenarios.iter().enumerate().map(|(index, scenario)| (scenario.name.clone(), said(&bare, index, &nesting, &warnings, false))).collect()
+}
+
 /// What a scenario's rows say of each name, worked out once for each version of the model.
 #[derive(Debug, Clone, Default)]
 pub struct Worked {
@@ -395,37 +432,13 @@ impl Worked {
         Worked { inside: Some(HashMap::new()), ..Worked::default() }
     }
 
-    /// What the scenario at `index` changes in `model`, with the model's `warnings`.
-    pub fn new(model: &Model, index: usize, warnings: &[Problem], facts: &Facts) -> Worked {
+    /// What the scenario at `index` changes in `model`.
+    pub fn new(model: &Model, index: usize, facts: &Facts) -> Worked {
         let scenario = &model.scenarios[index];
         let nesting = &facts.nesting;
         let run = model.in_scenario(&scenario.name);
-        let mut said = Vec::new();
-        let mut say = |pointer: &str, words: &str, problem: bool| {
-            let Some(at) = pointer.strip_prefix(&format!("/scenarios/{index}/changes/")) else { return };
-            let mut at = at.split('/');
-            let Some(row) = at.next().and_then(|row| scenario.changes.get(row.parse::<usize>().ok()?)) else { return };
-            // One about a name of the row is about that name's line alone.
-            let mut list = at.next();
-            let (mut objects, mut classes) = (&row.objects, &row.classes);
-            if list == Some("except") {
-                list = at.next();
-                (objects, classes) = (&row.except.objects, &row.except.classes);
-            }
-            let place = at.next().and_then(|place| place.parse::<usize>().ok());
-            let one = match list {
-                Some("objects") => place.and_then(|place| objects.get(place)).cloned().map(Named::Object),
-                Some("classes") => place.and_then(|place| classes.get(place)).cloned().map(Named::Class),
-                _ => None,
-            };
-            let lines = one.map_or_else(|| parts(row, nesting).into_iter().map(|(named, _)| named).collect(), |one| vec![one]);
-            said.push(Said { lines, what: what_of(row), words: crate::status::capitalised(words), problem });
-        };
-        if let Some(Err(problems)) = &run {
-            problems.iter().for_each(|problem| say(&problem.pointer, &problem.message, true));
-        }
-        warnings.iter().for_each(|warning| say(&warning.pointer, &warning.message, false));
-
+        let problems = run.as_ref().and_then(|run| run.as_ref().err()).map(Vec::as_slice).unwrap_or_default();
+        let said = said(model, index, nesting, problems, true);
         let ordered = model.classes_first(&scenario.changes);
         let out_of_order = ordered.is_none() && matches!(run, Some(Ok(_)));
         let rows = ordered.unwrap_or_else(|| scenario.changes.clone());
@@ -683,9 +696,10 @@ pub struct Table {
     pending: Vec<Pending>,
     /// Why the last change wasn't made, with whom and what it was for.
     pub refused: Option<String>,
-    /// The table is to take the keyboard, its cell to come into view, and the cell of a column just
-    /// added to be typed in, each once.
+    /// The table is to take the keyboard, or its field for another column, its cell to come into view,
+    /// and the cell of a column just added to be typed in, each once.
     pub wants_keyboard: bool,
+    pub wants_column: bool,
     pub follows: bool,
     pub begins: Option<What>,
     shown: Option<Shown>,
@@ -695,6 +709,7 @@ pub struct Table {
 #[derive(Debug, Clone, Default)]
 struct Shown {
     of: Option<String>,
+    warned: bool,
     columns: Vec<What>,
     lines: Vec<Line>,
     /// Each name's line.
@@ -726,7 +741,7 @@ impl Table {
                 self.shown = None;
             }
         }
-        if self.shown.as_ref().is_some_and(|shown| shown.of.as_deref() == facts.version()) {
+        if self.shown.as_ref().is_some_and(|shown| (shown.of.as_deref(), shown.warned) == (facts.version(), facts.warned)) {
             return true;
         }
         self.lines.retain(|named| facts.knows(named));
@@ -737,7 +752,7 @@ impl Table {
         columns.dedup();
         let lines = self.lines_of(worked, facts);
         let places = lines.iter().enumerate().filter_map(|(place, line)| Some((line.named()?.clone(), place))).collect();
-        self.shown = Some(Shown { of: facts.version().map(str::to_string), columns, places, lines, cells: HashMap::new() });
+        self.shown = Some(Shown { of: facts.version().map(str::to_string), warned: facts.warned, columns, places, lines, cells: HashMap::new() });
         // What is typed or chosen in a line that is gone goes with it.
         if self.at.as_ref().is_some_and(|at| self.place(&at.line).is_none() || at.what.as_ref().is_some_and(|what| !self.columns().contains(what))) {
             self.at = None;
@@ -971,6 +986,16 @@ impl Table {
         self.typing = None;
     }
 
+    /// Goes from the names' column to the first attribute the line has, every line chosen staying so.
+    pub fn go_to_a_value(&mut self, facts: &Facts) {
+        let Some(At { line, what: None }) = &self.at else { return };
+        let its = facts.whats(std::slice::from_ref(line));
+        let first = self.columns().iter().find(|what| its.contains(what)).or(self.columns().first()).cloned();
+        if let Some(at) = &mut self.at {
+            at.what = first;
+        }
+    }
+
     /// Moves the keyboard's cell, `to` taking in the lines it passes.
     pub fn go(&mut self, go: Go, to: bool) {
         let named: Vec<usize> = (0..self.lines().len()).filter(|&line| self.lines()[line].named().is_some()).collect();
@@ -1038,7 +1063,8 @@ impl Table {
         let out = self.chosen.iter().any(|line| worked.is_out(line, &what));
         if above.iter().any(Option::is_some) && (own || out) {
             let wider = above.iter().flatten().next().filter(|first| above.iter().all(|above| above.as_ref() == Some(first)));
-            offered.push(Entry::shown(AS_ABOVE, wider.map_or("as their classes".to_string(), |wider| format!("as {}", wider.text())), "nothing of its own"));
+            let says = wider.map(|wider| worked.own(wider, &what).map(typed_value).collect::<Vec<_>>().join(", then ")).unwrap_or_default();
+            offered.push(Entry::shown(AS_ABOVE, wider.map_or("as their classes".to_string(), |wider| format!("as {}", wider.text())), says));
         }
         if own || above.iter().any(Option::is_some) {
             offered.push(Entry::shown(AS_MODEL, "as in the model", if self.chosen.len() == 1 { shows.in_model.as_str() } else { "each what it has" }));
@@ -1094,7 +1120,9 @@ impl Table {
             AS_MODEL => To::Model,
             AS_ABOVE | "" => To::Nothing,
             _ if typing.picked && entry.is_none() => {
-                typing.wrong = Some("Choose one from the list".to_string());
+                let names: Vec<&str> = typing.offered.iter().take(4).map(|entry| entry.name.as_str()).collect();
+                let more = if typing.offered.len() > names.len() { " and more" } else { "" };
+                typing.wrong = Some(format!("Choose one from the list: {}{more}", names.join(", ")));
                 return None;
             }
             typed => match what.read(typed) {
@@ -1220,11 +1248,13 @@ impl Table {
         (said, worked.out_of_order)
     }
 
-    /// What the lines the keyboard is at, or without any the whole table, can have a column for.
+    /// What the table can have a column for, by its lines: first what those chosen have.
     pub fn columns_to_add(&self, facts: &Facts) -> Entries {
         let every: Vec<Named> = self.lines().iter().filter(|line| line.depth == 0).filter_map(Line::named).cloned().collect();
+        let first = if self.chosen.is_empty() { Vec::new() } else { facts.whats(&self.chosen) };
         let there = self.columns();
-        Arc::new(facts.whats(&every).iter().filter(|what| !there.contains(what)).map(|what| Entry::new(what.label(), "")).collect())
+        let (first, others): (Vec<What>, Vec<What>) = facts.whats(&every).into_iter().filter(|what| !there.contains(what)).partition(|what| first.contains(what));
+        Arc::new(first.iter().chain(&others).map(|what| Entry::new(what.label(), "")).collect())
     }
 
     /// Takes one of those by its label.

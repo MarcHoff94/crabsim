@@ -989,6 +989,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
     };
     match &action {
         StatusAction::Run(names) => return run_scenarios(ui, names),
+        StatusAction::Step { redo } => return step_history(ui, *redo, 1, false),
         StatusAction::ShowProblems => {
             validate(ui);
             ui.main_wanted = true;
@@ -1074,7 +1075,7 @@ fn status_change(workspace: &mut Workspace, action: &StatusAction, agrees: bool,
         StatusAction::ChangeRule { id, edit } => workspace.change_rule(id, edit, take_over).map(|()| format!("Changed the layout rule `{id}`")),
         StatusAction::RemoveLine(id) => workspace.remove_line(id, take_over).map(|()| format!("Removed your expectation `{id}`")),
         StatusAction::RemoveRequests(ids) => workspace.remove_requests(ids, take_over).map(|()| format!("Removed {} from the record", ids.join(", "))),
-        StatusAction::Run(_) | StatusAction::ShowProblems | StatusAction::OpenRun(_) | StatusAction::Select(_) | StatusAction::SelectAll(_) | StatusAction::Syntax | StatusAction::CheckMix { .. } => unreachable!("changes nothing in the model"),
+        StatusAction::Run(_) | StatusAction::Step { .. } | StatusAction::ShowProblems | StatusAction::OpenRun(_) | StatusAction::Select(_) | StatusAction::SelectAll(_) | StatusAction::Syntax | StatusAction::CheckMix { .. } => unreachable!("changes nothing in the model"),
     };
     done.map_err(DraftRefusal::Refused)
 }
@@ -1225,9 +1226,19 @@ fn work_out_facts(ui: &mut Ui) {
     let read = of.clone();
     let work = move |workspace: &Workspace| crabsim_ui::scenarios::Facts::worked_out(workspace.latest(), Some(&read));
     read_behind(ui, work, move |ui, facts| {
-        if ui.status_tab.facts_asked.take_if(|asked| *asked == of).is_some() {
-            ui.status_tab.facts = facts;
+        if ui.status_tab.facts_asked.take_if(|asked| *asked == of).is_none() {
+            return;
         }
+        ui.status_tab.facts = facts;
+        // The likely mistakes follow, which take longest on a large model.
+        let work = move |workspace: &Workspace| (workspace.file_hash() == Some(&of)).then(|| (of, crabsim_ui::scenario_table::likely_mistakes(workspace.latest())));
+        read_behind(ui, work, |ui, found| {
+            if let Some((of, mistakes)) = found
+                && ui.status_tab.facts.is_of(Some(&of))
+            {
+                ui.status_tab.facts.warn(mistakes);
+            }
+        });
     });
 }
 
@@ -16839,6 +16850,8 @@ pub(crate) mod tests {
         assert!(frame(vec![press(egui::Key::Enter)], &mut state).1.is_none());
         frame(Vec::new(), &mut state);
         assert_eq!(changed(frame(vec![press(egui::Key::Delete)], &mut state).1).3, To::Nothing);
+        let undo = egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        assert_eq!(frame(vec![undo], &mut state).1, Some(StatusAsk::Act(Box::new(StatusAction::Step { redo: false }))));
         frame(Vec::new(), &mut state);
 
         // Another object: chosen from the list, it gets a line and the keyboard.

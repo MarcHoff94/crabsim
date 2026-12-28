@@ -4,7 +4,7 @@
 //! no egui types.
 
 use crate::pick::{Entries, Entry};
-use crate::scenario_table::{Named, Nesting, Worked};
+use crate::scenario_table::{Named, Nesting, Said, Worked};
 use crabsim::SimTime;
 use crabsim_model::scenario::{ChangedValue, Changeable, NewValue, Scenario};
 use crabsim_model::{Attribute, Attributes, Capacity, Model};
@@ -200,6 +200,8 @@ pub struct Facts {
     subjects: Entries,
     /// What each scenario changes, by its name.
     tables: HashMap<String, Worked>,
+    /// The likely mistakes in them are known too.
+    pub(crate) warned: bool,
     /// The model has changed since, and these are of the version before until its own are worked
     /// out: they still say what they said.
     pub outdated: bool,
@@ -216,24 +218,38 @@ fn is_changeable(built_in: &str) -> bool {
     Changeable::ALL.iter().any(|attribute| attribute.applies_to(built_in))
 }
 
+/// The model without its expectations: whether those can be met takes seconds on a very large
+/// one, and is `get_status`'s to say.
+pub(crate) fn without_expectations(model: &Model) -> Model {
+    let mut bare = model.clone();
+    bare.expectations.clear();
+    bare.requests.clear();
+    bare
+}
+
 impl Facts {
     /// As `new`, with what every scenario changes: a few hundred milliseconds on a very large
     /// model, so the window works it out away from its drawing thread (`Workspace::read_behind`).
     pub fn worked_out(model: &Model, of: Option<&str>) -> Facts {
         let mut facts = Facts::new(model, of);
         if model.scenarios.iter().any(|scenario| !scenario.changes.is_empty()) {
-            // Without its expectations: whether those can be met takes seconds on a very large
-            // model, and is `get_status`'s to say.
-            let mut bare = model.clone();
-            bare.expectations.clear();
-            bare.requests.clear();
-            let warnings = if bare.check().is_empty() { bare.warnings() } else { Vec::new() };
+            let bare = without_expectations(model);
             for (index, scenario) in bare.scenarios.iter().enumerate().filter(|(_, scenario)| !scenario.changes.is_empty()) {
-                let worked = Worked::new(&bare, index, &warnings, &facts);
+                let worked = Worked::new(&bare, index, &facts);
                 facts.tables.insert(scenario.name.clone(), worked);
             }
         }
         facts
+    }
+
+    /// Takes in what `likely_mistakes` found in the version of the model these are of.
+    pub fn warn(&mut self, mistakes: Vec<(String, Vec<Said>)>) {
+        self.warned = true;
+        for (scenario, said) in mistakes {
+            if let Some(worked) = self.tables.get_mut(&scenario) {
+                worked.said.extend(said);
+            }
+        }
     }
 
     /// Of `model`, whose file's hash is `of`.
@@ -263,7 +279,7 @@ impl Facts {
         let offered = std::iter::once(Entry::shown(format!("{CLASS}{ALL_OBJECTS}"), ALL_OBJECTS, "")).chain(of_classes).chain(of_objects).collect();
         let is_order_list = |place: &usize| values[*place].as_ref().is_some_and(|_| model.chain(&model.instances[*place].class).is_some_and(|(chain, _)| chain.iter().any(|link| link.name == crabsim_model::ORDER_LIST)));
         let order_lists = (0..objects.len()).filter(is_order_list).map(|place| Entry::new(objects[place].clone(), "")).collect();
-        Facts { of: of.map(str::to_string), nesting: Nesting::of(model), places, members, offered: Arc::new(offered), order_lists: Arc::new(order_lists), detours: Arc::new(detours), subjects, values, objects, tables: HashMap::new(), outdated: false }
+        Facts { of: of.map(str::to_string), nesting: Nesting::of(model), places, members, offered: Arc::new(offered), order_lists: Arc::new(order_lists), detours: Arc::new(detours), subjects, values, objects, tables: HashMap::new(), warned: false, outdated: false }
     }
 
     /// Whether it is of the model file with this hash.

@@ -138,10 +138,7 @@ impl InScenarios {
     }
 
     pub fn of(model: &Model) -> InScenarios {
-        // Without its expectations, as `Facts::worked_out`.
-        let mut bare = model.clone();
-        bare.expectations.clear();
-        bare.requests.clear();
+        let bare = crate::scenarios::without_expectations(model);
         let sources = |scenario: &Scenario| Some((scenario.name.clone(), worked_off_by(&bare.in_scenario(&scenario.name)?.ok()?.model)));
         InScenarios { scenarios: model.scenarios.iter().filter(|scenario| changes_orders(scenario)).filter_map(sources).collect(), in_model: worked_off_by(model) }
     }

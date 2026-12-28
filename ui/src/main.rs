@@ -16865,19 +16865,16 @@ pub(crate) mod tests {
         }
         let table = &state.tables["With breakdowns"];
         assert!(table.place(&Named::Class("Source".to_string())).is_some(), "{:?}", table.lines());
-        assert!(scenario_grid::has_keyboard(&ctx), "its cell is next");
-        // And another attribute, whose cell opens at once for the line that has it.
-        let at = drawn_at(&frame(Vec::new(), &mut state).0, "+ value").expect("the last column");
-        click(at, &mut state);
-        frame(vec![egui::Event::Text("capac".into())], &mut state);
+        // It has none of the attributes changed, so what to change of it is next, whose cell opens then.
+        frame(vec![egui::Event::Text("inter".into())], &mut state);
         frame(Vec::new(), &mut state);
         frame(vec![press(egui::Key::Enter)], &mut state);
         for _ in 0..3 {
             frame(Vec::new(), &mut state);
         }
         let table = &state.tables["With breakdowns"];
-        assert!(table.columns().iter().any(|what| what.label() == "capacity"), "{:?}", table.columns());
-        assert!(table.typing.is_some(), "its cell opens, of a line that has one: {:?} {:?}", table.at, table.refused);
+        assert!(table.columns().iter().any(|what| what.label() == "interval"), "{:?}", table.columns());
+        assert!(table.typing.is_some(), "its cell opens: {:?} {:?}", table.at, table.refused);
     }
 
     /// The pencil turns a row into its fields, which write its line; Edit as text shows the line

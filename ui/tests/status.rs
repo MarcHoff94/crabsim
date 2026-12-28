@@ -519,7 +519,7 @@ fn what_is_typed_in_a_block_follows_its_scenario() {
     let line = tab.new_line.clone().unwrap();
     assert_eq!((line.within.as_str(), line.scenarios), ("c", vec!["a".to_string(), "c".to_string()]));
     tab.done(&StatusAction::RemoveScenario("c".to_string()));
-    assert!(tab.rows.is_empty() && tab.new_line.is_none());
+    assert!(tab.tables.is_empty() && tab.new_line.is_none());
     // A badge's click opens its line in its scenario, unfolded, and scrolls to it once.
     tab.folded.insert("a".to_string());
     tab.open_at_line("e1", Some("a"));

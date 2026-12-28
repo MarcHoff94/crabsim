@@ -47,8 +47,11 @@ fn follow(desk: &mut Desk, state: &mut StatusTab) -> bool {
     desk.workspace.read_behind(move |workspace| Box::new(workspace.judge_rules(question)));
     desk.workspace.wait_for_runs();
     for came in desk.workspace.came() {
-        if let Came::Read(answer) = came {
-            state.rules.came(*answer.downcast::<Answer>().unwrap());
+        // One about the layouts asked for before can come only now.
+        if let Came::Read(answer) = came
+            && let Ok(answer) = answer.downcast::<Answer>()
+        {
+            state.rules.came(*answer);
         }
     }
     true

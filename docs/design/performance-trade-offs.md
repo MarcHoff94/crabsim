@@ -16,6 +16,37 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Searching a table (2026-12-28, ADR 0047, spec issue 447 F1)
+- **Chosen:** a search goes through the column's cells, 64 rows at a time without a branch among them, rather than keeping an index on further columns, which would find in a few ns but make every change dearer. It is written in safe Rust that the compiler turns into instructions on two cells at once, the processor's oldest, rather than by hand for newer ones.
+- **Two conditions** are compared in one pass over both columns that keeps nothing, after the first alone has shown that a block could match, and an equality goes first. Which rows of a block match is worked out only for blocks that have one. The first version kept a mask of matching rows for every block and was slower than a plain loop: 107 µs instead of 83 for 100,000 rows. Two columns had to be written four rows side by side: folded over one row at a time, the compiler leaves them one by one, four times as slow.
+- **Measured** in the cloud container with `cargo bench --bench tables -- searches`, ns a search for what only the last row has, best of 5, beside a plain loop over the same cells:
+
+  | Rows | 10 | 1,000 | 100,000 |
+  |---|---|---|---|
+  | a loop over the cells | 7 | 613 | 60,800 |
+  | the first that is | 43 | 166 | 12,500 |
+  | a loop, two columns | 11 | 935 | 94,000 |
+  | the first of two, the first holding for every row | 89 | 496 | 49,400 |
+  | the first of two, one rare | 85 | 238 | 12,400 |
+  | an entry of the row index | 39 | 38 | 38 |
+  | how many are | 42 | 203 | 18,000 |
+
+  From WebAssembly a call adds 0.15 µs, or 0.4 for two conditions: 0.3 µs for 1,000 rows and 12.7 for 100,000 (`cargo bench -p crabsim-code --bench tables`). Reading the whole column into the module, the only way before, took 7 and 765 µs.
+- **Changes of several rows,** µs, a table of three columns whose entries are far apart, so hashed:
+
+  | Rows | 1,000 | 100,000 |
+  |---|---|---|
+  | the first row taken | 0.1 | 1 |
+  | a row deleted in the middle | 3 | 1,000 |
+  | 1,000 rows appended at once, room made for them | 72 | 4,800 |
+  | 1,000 rows inserted in the middle at once | 43 | 960 |
+  | every second row deleted at once | 13 | 2,100 |
+  | sorted by one column | 51 | 4,700 |
+
+- **Cost:** none where no code searches. A lookup by index is as fast as on `master`: 3.0 ns by place or class, 6.0 by an attribute and 9.4 to 9.8 of 100,000 rows, and 23 to 25 ns by a number from WebAssembly, on both builds. Models without tables run the same instructions as on `master`, six reference scenarios within 0.002% (callgrind).
+- **Fuel:** a search costs a call one instruction for eight cells, about what it takes, so code that searches 100,000 rows over and over ends after about 800 searches in one call. The functions there were before cost what they did.
+- **Decided by** Marcus, who asked for the search to be optimised and for lookups by index to stay as fast (round of 2026-12-25); how, by Claude.
+
 ### A scenario's table in the window (2026-12-28, ADR 0044, spec issue 403 T17)
 - **Chosen:** what a scenario changes, line by line, is worked out from the file's rows beside the window, once per change of the model, and only the lines in view are drawn. Likely mistakes are read apart and come later, since `Model::warnings` is the slow part. A cell typed is checked and written as rows beside the window too, showing at once.
 - **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test smooth -- --nocapture scenarios_table`, a model of 3,000 Stations and a scenario of 200 rows:
@@ -477,6 +508,8 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Ideas
 
+- **Searching tables with newer instructions** (2026-12-28, spec issue 447 F1): the same loop written by hand for AVX2, four cells at once, took 8.8 µs instead of 12.5 for 100,000 rows and 82 ns instead of 140 for 1,000, in a throwaway program. It needs `unsafe` code and a check of the processor as it runs. Worth it once a model's run is mostly searches.
+- **The least and most of each block of rows** kept beside a table's cells would let a search for a number or a time pass over blocks that can't hold it, 64 times fewer cells to look at where a column is nearly in order, as due times often are. Every change of a cell would have to renew them.
 - **An index on further columns of a table** (ADR 0047, spec issue 447, 2026-12-25): a value in any marked column would be found in about 4 ns, as in the row index, rather than by a search of 0.15 µs for 1,000 rows and about 10 µs for 100,000. The cost: every change of a row keeps each index up to date, and deleting a row moves the places of those after it in every index. Entries may repeat there, so it can't be the row index's array as it is. Left at the owner's agreement until a real model searches long tables for each MU.
 
 - **Bounds of a line in one pass:** where nothing upstream of an object splits its MUs between successors, the maximum flow into it is the least of the paces on the way, plus what is held, which one pass in flow order gives for every object at once. It would take `every` over a long line from about 1.1 s for 3,000 Stations to a few milliseconds (spec issue 162, PR 4). Worth it if a real model is that large and the status or validation feels slow.

@@ -27,7 +27,9 @@
 mod sys;
 mod tables;
 
-pub use tables::{Cell, Class, Column, ColumnKey, Row, RowKey, Table};
+pub use tables::{
+    ascending, column, descending, value, Cell, Class, Column, ColumnKey, ColumnName, ColumnTest, Condition, List, Row, RowKey, Rows, SortKey, Sorting, Table, TableError, TakenRow, Value,
+};
 
 use std::any::Any;
 
@@ -38,8 +40,8 @@ pub const INTERFACE_VERSION: u32 = 1;
 /// the version as `1.<addition>`: 1, observers' calls (ADR 0038); 2, observers' rows, each call
 /// giving its attribute's old and new value as a `Change<T>` (ADR 0038 as amended); 3, functions
 /// declaring what they give back, a process time by code, the measures and objects' own attributes;
-/// 4, tables and classes (ADR 0044).
-pub const INTERFACE_ADDITION: u32 = 4;
+/// 4, tables and classes (ADR 0044); 5, searching, sorting and changing a table's rows (ADR 0047).
+pub const INTERFACE_ADDITION: u32 = 5;
 
 /// A whole-number parameter.
 pub type Int = i64;
@@ -430,6 +432,15 @@ impl Object {
         some_id(sys::table_of(self.n())).map(Table)
     }
 
+    /// For a Source working off an order list, the row of the order it is at: every row before it is
+    /// done, so `orders.delete_rows(..at)?` keeps a list code adds to from growing past its row
+    /// limit. Past the last order it is the place after the last row, and a last order that is done
+    /// stays the one it is at until another follows. `None` for an object without an order list. Of
+    /// several Sources with one list the one that is least far decides: take the smallest.
+    pub fn current_order(self) -> Option<Row> {
+        some_id(sys::current_order(self.n())).map(Row)
+    }
+
     /// Its successors, in the order of its exits.
     pub fn successors(self) -> Vec<Object> {
         (0..sys::successor_count(self.n())).filter_map(|i| self.successor(i as usize)).collect()
@@ -729,6 +740,7 @@ attribute_values! {
     Object, |number| Object(number as u32), |value| f64::from(value.0);
     Class, |number| Class(number as u32), |value| f64::from(value.0);
     Table, |number| Table(number as u32), |value| f64::from(value.0);
+    List, |number| List(Table(number as u32)), |value| f64::from(value.0.0);
     Length, |number| Length(number), |value| value.0;
     Speed, |number| Speed(number), |value| value.0;
     Share, |number| Share(number), |value| value.0;
@@ -943,10 +955,10 @@ macro_rules! hook {
 
             #[cfg(target_arch = "wasm32")]
             const _: () = {
-                const LENGTH: usize = "1.4|".len() + $name::SIGNATURE.len() + 1;
+                const LENGTH: usize = "1.5|".len() + $name::SIGNATURE.len() + 1;
                 #[unsafe(link_section = "crabsim-functions")]
                 #[used]
-                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.4|", $name::SIGNATURE, "\n");
+                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.5|", $name::SIGNATURE, "\n");
             };
 
             $(#[$meta])*

@@ -24,6 +24,7 @@ pub mod random_numbers;
 pub mod simulation_run;
 pub mod statistics;
 pub mod orders;
+pub mod search;
 pub mod tables;
 pub mod time;
 pub mod types;
@@ -53,5 +54,5 @@ pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, His
 pub use crate::time::SimTime;
 pub use crate::types::Type;
 pub use crate::orders::{OrderProgress, OrderWait, SourceOrders};
-pub use crate::tables::{ClassId, ClassTree, Lookup, LookupId, TableDescription, TableEdit, TableId, TableRows};
+pub use crate::tables::{ClassId, ClassTree, Lookup, LookupId, TableChange, TableDescription, TableEdit, TableError, TableErrorKind, TableId, TableRows};
 pub use crate::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Read, Readout, RecordedDecision, Refused};

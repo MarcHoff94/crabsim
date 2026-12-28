@@ -1,11 +1,15 @@
 //! What reading a table by index costs (ADR 0044), by each kind of entry, on tables of 10, 1,000
-//! and 100,000 rows: `cargo bench --bench tables`, under a minute.
+//! and 100,000 rows, and what searching and changing one costs (ADR 0047): `cargo bench --bench
+//! tables`, about a minute, or `-- searches` for the second alone.
 //!
 //! First the lookups alone, visiting rows all over the table, so the larger tables' figures hold
 //! the memory's own slowness too. Then a run whose Stations take each MU's process time from the
 //! table, against the same run with the time written in the line: every cell holds that time, so
 //! both runs are the same, event for event, and the difference is the lookup. Last a run whose
 //! Sources work off an order list of so many rows, against the same run with Sources of one MU kind.
+//!
+//! Searches look for what only the last row has, the most a search can cost, against a loop over
+//! the cells. Changes are made as code makes them, in a hook.
 //!
 //! `cargo test --all-targets` runs this without `--bench`: then it only checks that they are the
 //! same.
@@ -14,10 +18,11 @@ use crabsim::attributes::SourceValue;
 use crabsim::flows::FailureProfile;
 use crabsim::random_numbers::Distribution;
 use crabsim::rules::{LineTime, TimeLine, TimeRules};
+use crabsim::search::{Against, ColumnBy, ColumnFigure, Comparison, Search, SortBy, Term, ValueKind};
 use crabsim::tables::{Column, ColumnAt, Contents, RowAt, Shape, TableAt, Value};
-use crabsim::{ClassTree, Lookup, ModelDescription, MuKind, SimTime, SourceOrders, TableDescription, Type};
+use crabsim::{ClassTree, Decision, HookCall, HookError, HookRun, Hooks, Lifecycle, Lookup, ModelDescription, MuKind, SimTime, SourceOrders, TableDescription, TableId, Type};
 use std::hint::black_box;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SIZES: [u32; 3] = [10, 1_000, 100_000];
@@ -183,6 +188,125 @@ fn measure(model: &ModelDescription, length: SimTime) -> (u64, u64, f64) {
     (mus, run.events_processed(), wall)
 }
 
+/// A table to search: an entry of the row index, and a value of which every row has its own, in no
+/// order but for the last, the highest.
+fn searched(rows: u32) -> Contents {
+    let shape = Shape::new(vec![Column::named("Entry", Type::Int), Column::named("Value", Type::Float), Column::named("Place", Type::Int)], Some(0), classes(By::Sparse, LINES)).expect("the columns fit");
+    let value = |row: u32| if row + 1 == rows { rows } else { (u64::from(row) * 7919 % u64::from(rows - 1)) as u32 };
+    let cells: Vec<f64> = (0..rows).flat_map(|row| [entry(By::Sparse, row), f64::from(value(row)), f64::from(row)]).collect();
+    Contents::new(shape, &cells).expect("the rows fit")
+}
+
+fn test(column: u32, comparison: Comparison, number: f64) -> Term<'static> {
+    let kind = if column == 1 { ValueKind::Float } else { ValueKind::Int };
+    Term::Test { column: ColumnBy::Place(column), comparison, against: Against::Number(kind, number) }
+}
+
+/// Nanoseconds of `what`, at best of five times `count`.
+fn nanos<R: PartialEq + std::fmt::Debug>(count: u32, expected: R, mut what: impl FnMut() -> R) -> f64 {
+    (0..5).fold(f64::INFINITY, |best, _| {
+        let start = Instant::now();
+        for _ in 0..count {
+            let found = what();
+            assert_eq!(found, expected);
+        }
+        best.min(start.elapsed().as_secs_f64() * 1e9 / f64::from(count))
+    })
+}
+
+/// What each kind of search costs on so many rows, in ns.
+fn searches(rows: u32, count: u32) -> Vec<(&'static str, f64)> {
+    let contents = searched(rows);
+    let contents = black_box(&contents);
+    let (last, highest) = (rows - 1, f64::from(rows));
+    let first = |condition: &[Term<'_>]| Search::new(contents, condition, None).expect("it can be looked for").first(0);
+    let highest = black_box(highest);
+    let loops = |both: bool| {
+        let (values, places) = (contents.column(1), contents.column(2));
+        (0..values.len()).find(|&row| (!both || places[row] >= 0.0) && values[row] == highest).map(|row| row as u32)
+    };
+    let one = [test(1, Comparison::Is, highest)];
+    let entry = [test(0, Comparison::Is, entry(By::Sparse, last))];
+    // The first holds for every row, so neither spares the other.
+    let two = [test(2, Comparison::AtLeast, 0.0), test(1, Comparison::AtLeast, highest), Term::And];
+    // Here only the last block has a row for the one that leaves out most, whichever is named first.
+    let rare = [test(2, Comparison::AtLeast, 0.0), test(1, Comparison::Is, highest), Term::And];
+    vec![
+        ("a loop over the cells", nanos(count, Some(last), || loops(false))),
+        ("the first that is", nanos(count, Some(last), || first(&one))),
+        ("a loop, two columns", nanos(count, Some(last), || loops(true))),
+        ("the first of two", nanos(count, Some(last), || first(&two))),
+        ("the first of two, one rare", nanos(count, Some(last), || first(&rare))),
+        ("an entry of the index", nanos(count.max(1_000), Some(last), || first(&entry))),
+        ("how many are", nanos(count, 1, || Search::new(contents, &one, None).expect("it can be looked for").count())),
+    ]
+}
+
+/// What a script does as the run begins.
+type Script = dyn Fn(&mut HookRun<'_>) + Send + Sync;
+
+#[derive(Clone)]
+struct Code(Arc<Script>);
+
+impl Hooks for Code {
+    fn call(&mut self, _call: &HookCall, run: &mut HookRun<'_>) -> Result<Option<Decision>, HookError> {
+        (self.0)(run);
+        Ok(None)
+    }
+    fn clear(&mut self) {}
+    fn clone_hooks(&self) -> Box<dyn Hooks> {
+        Box::new(self.clone())
+    }
+}
+
+/// Microseconds each kind of change by code takes on a table of so many rows, best of five runs.
+fn changes(rows: u32) -> Vec<(&'static str, f64)> {
+    let found: Arc<Mutex<Vec<(&'static str, f64)>>> = Arc::default();
+    let sink = found.clone();
+    let mut model = ModelDescription::new();
+    let contents = searched(rows);
+    model.set_classes(contents.shape().classes().clone());
+    let (_, table) = model.add_table(TableDescription { row_limit: 2 * rows + 1_000, ..TableDescription::new("Values", contents) });
+    let new: Vec<f64> = (0..1_000).flat_map(|n| [entry(By::Sparse, rows + n), 1.0, 1.0]).collect();
+    model.set_hooks(Box::new(Code(Arc::new(move |run| {
+        let mut timed = |what: &'static str, change: &dyn Fn(&mut HookRun<'_>, TableId)| {
+            let start = Instant::now();
+            change(run, table);
+            let wall = start.elapsed().as_secs_f64() * 1e6;
+            let mut found = sink.lock().expect("nothing panicked");
+            match found.iter_mut().find(|(name, _)| *name == what) {
+                Some((_, best)) => *best = best.min(wall),
+                None => found.push((what, wall)),
+            }
+        };
+        // The first change copies the rows from the model's, which isn't the table's to change.
+        timed("the first change of a run", &|run, table| run.set_cell(table, 1, 0, 2.0).unwrap());
+        timed("the first row taken", &|run, table| assert!(run.take_row(table, false).unwrap().is_some()));
+        timed("a row deleted in the middle", &|run, table| run.delete_row(table, rows / 2).unwrap());
+        timed("1,000 rows appended at once", &|run, table| run.insert_rows(table, None, 3, &new).unwrap());
+        timed("the same, one by one deleted", &|run, table| (0..1_000).for_each(|_| run.delete_row(table, run.table(table).unwrap().rows() - 1).unwrap()));
+        timed("1,000 inserted in the middle", &|run, table| run.insert_rows(table, Some(rows / 2), 3, &new).unwrap());
+        timed("every second deleted", &|run, table| run.delete_rows(table, (0..rows).step_by(2).collect()).unwrap());
+        timed("sorted", &|run, table| run.sort_table(table, &[SortBy { column: ColumnBy::Place(1), descending: false }], &|_| None).unwrap());
+        timed("a column added up", &|run, table| assert!(run.column_figure(table, ColumnBy::Place(1), ColumnFigure::Sum).unwrap().is_some()));
+    }))));
+    model.set_lifecycle_hook(Lifecycle::BeforeInit, Some(0));
+    for _ in 0..5 {
+        model.build(0).init().unwrap();
+    }
+    let found = std::mem::take(&mut *found.lock().expect("nothing panicked"));
+    found
+}
+
+/// Prints what each does on tables of each size, a line for each.
+fn print(sizes: &[u32], figures: &[Vec<(&str, f64)>]) {
+    println!("{:<32}{}", "rows", sizes.iter().map(|rows| format!("{rows:>12}")).collect::<String>());
+    for (line, (name, _)) in figures[0].iter().enumerate() {
+        println!("{name:<32}{}", figures.iter().map(|figures| format!("{:>12.1}", figures[line].1)).collect::<String>());
+    }
+    println!();
+}
+
 fn main() {
     let without = model(None);
     if !std::env::args().any(|arg| arg == "--bench") {
@@ -196,9 +320,19 @@ fn main() {
         let (mus, events, _) = measure(&ordered(None), hour);
         let found = measure(&ordered(Some(10)), hour);
         assert_eq!((found.0, found.1), (mus, events), "by orders, the run is the same");
+        assert_eq!(searches(1_000, 1).len(), 7);
+        assert_eq!(changes(1_000).len(), 9);
         println!("tables: a time read from a table by any entry, and orders, give the run its line and its Source would");
         return;
     }
+    println!("A search on a table's rows, ns, best of 5");
+    print(&SIZES, &SIZES.map(|rows| searches(rows, (10_000_000 / rows).min(100_000))));
+    println!("A change by code, µs, best of 5");
+    print(&SIZES[1..], &[changes(SIZES[1]), changes(SIZES[2])]);
+    if std::env::args().any(|arg| arg == "searches") {
+        return;
+    }
+
     let best = |mut one: Box<dyn FnMut() -> f64>| (0..5).map(|_| one()).fold(f64::INFINITY, f64::min);
 
     println!("A lookup alone, ns, over a million rows visited all over the table, best of 5");

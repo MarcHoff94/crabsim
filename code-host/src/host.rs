@@ -5,7 +5,8 @@
 use crate::{Binding, KeptLog, LogLine, Shared, Value};
 use crabsim::hooks::{CallKind, HookCall};
 use crabsim::statistics::MachineState;
-use crabsim::{HookRun, ObjectKind, Readout, SimTime, TriggerPoint, Type};
+use crabsim::search::{ColumnBy, ColumnFigure, SortBy, Term};
+use crabsim::{TableError, TableErrorKind, HookRun, ObjectKind, Readout, SimTime, TriggerPoint, Type};
 use crabsim::figures::Figure;
 use crabsim::rules::{RuleScope, StateName};
 
@@ -21,6 +22,10 @@ pub struct Host<'h, 'r> {
     kept: &'h mut KeptLog,
     /// Why the last action was refused, for the code to read.
     refusal: String,
+    /// What it was about (`refusal_kind`).
+    refusal_kind: i32,
+    /// The rows the last search for all of them found, for the code to read.
+    found: Vec<u32>,
     /// The value the function gave back, if it gave one (addition 3).
     given: Option<Given>,
 }
@@ -80,6 +85,28 @@ pub mod statistic {
     pub const MUS_PER_HOUR: i32 = 8;
 }
 
+/// What the last action refused was about, by number (`Host::refusal_kind`, addition 5).
+pub mod refusal_kind {
+    pub const NONE: i32 = 0;
+    pub const OTHER: i32 = 1;
+    pub const NO_COLUMN: i32 = 2;
+    pub const NO_ROW: i32 = 3;
+    pub const WRONG_TYPE: i32 = 4;
+    pub const TAKEN_ENTRY: i32 = 5;
+}
+
+/// The figures of a column, by number (`Host::column_figure`).
+pub mod column_figure {
+    pub const SUM: i32 = 0;
+    pub const MIN: i32 = 1;
+    pub const MAX: i32 = 2;
+    pub const MEAN: i32 = 3;
+}
+
+/// What a function that gives a row or a number says where there is none, and where it was refused.
+pub const NONE_FOUND: i32 = -1;
+pub const REFUSED: i32 = -2;
+
 /// What an entry is that code finds a row by, by number (`Host::row_of`).
 pub mod entry {
     pub const VALUE: i32 = 0;
@@ -96,7 +123,7 @@ impl<'h, 'r> Host<'h, 'r> {
         random: &'h mut Vec<Option<u64>>,
         kept: &'h mut KeptLog,
     ) -> Host<'h, 'r> {
-        Host { run, shared, binding, call, random, kept, refusal: String::new(), given: None }
+        Host { run, shared, binding, call, random, kept, refusal: String::new(), refusal_kind: refusal_kind::NONE, found: Vec::new(), given: None }
     }
 
     /// Every object's name, by its id.
@@ -371,24 +398,121 @@ impl<'h, 'r> Host<'h, 'r> {
     /// Sets a cell, NaN emptying it.
     pub fn set_cell(&mut self, table: u32, column: u32, row: u32, value: f64) -> bool {
         let outcome = self.run.set_cell(table, column, row, value);
-        self.acted(outcome)
+        self.asked(outcome).is_some()
     }
 
     /// Appends a row, a value for each column.
     pub fn append_row(&mut self, table: u32, values: &[f64]) -> bool {
         let outcome = self.run.append_row(table, values);
-        self.acted(outcome)
+        self.asked(outcome).is_some()
     }
 
     pub fn delete_row(&mut self, table: u32, row: u32) -> bool {
         let outcome = self.run.delete_row(table, row);
-        self.acted(outcome)
+        self.asked(outcome).is_some()
     }
 
     /// Gives a table its class's rows again.
     pub fn restore_table(&mut self, table: u32) -> bool {
         let outcome = self.run.restore_table(table);
-        self.acted(outcome)
+        self.asked(outcome).is_some()
+    }
+
+    // Searching and changing rows (addition 5, ADR 0047).
+
+    /// The first row that matches from this one on, `NONE_FOUND` or `REFUSED`.
+    pub fn find_row(&mut self, table: u32, from: u32, condition: &[Term<'_>]) -> i32 {
+        let outcome = self.run.find_row(table, from, condition);
+        self.asked(outcome).map_or(REFUSED, |row| row.map_or(NONE_FOUND, |row| row as i32))
+    }
+
+    /// How many rows match, or `REFUSED`.
+    pub fn count_rows(&mut self, table: u32, condition: &[Term<'_>]) -> i32 {
+        let outcome = self.run.count_rows(table, condition);
+        self.asked(outcome).map_or(REFUSED, |count| count as i32)
+    }
+
+    /// Finds every row that matches, for `found_rows` to give, and says how many, or `REFUSED`.
+    pub fn find_rows(&mut self, table: u32, condition: &[Term<'_>]) -> i32 {
+        let outcome = self.run.find_rows(table, condition);
+        self.found = self.asked(outcome).unwrap_or_default();
+        if self.refusal_kind == refusal_kind::NONE { self.found.len() as i32 } else { REFUSED }
+    }
+
+    /// The rows the last `find_rows` found.
+    pub fn found_rows(&self) -> &[u32] {
+        &self.found
+    }
+
+    /// A figure of a column's cells (`column_figure`), NaN where all are empty or it was refused,
+    /// which `refusal_kind` tells apart.
+    pub fn column_figure(&mut self, table: u32, column: u32, which: i32) -> f64 {
+        let outcome = match which {
+            column_figure::SUM => Ok(ColumnFigure::Sum),
+            column_figure::MIN => Ok(ColumnFigure::Min),
+            column_figure::MAX => Ok(ColumnFigure::Max),
+            column_figure::MEAN => Ok(ColumnFigure::Mean),
+            _ => Err(crabsim::Refusal(format!("a column has no figure {which}: 0 sum, 1 least, 2 most, 3 mean")).into()),
+        };
+        let outcome = outcome.and_then(|figure| self.run.column_figure(table, ColumnBy::Place(column), figure));
+        self.asked(outcome).flatten().unwrap_or(f64::NAN)
+    }
+
+    /// Inserts rows of `width` values before a row, or below 0 after the last.
+    pub fn insert_rows(&mut self, table: u32, before: i32, width: u32, values: &[f64]) -> bool {
+        let outcome = self.run.insert_rows(table, u32::try_from(before).ok(), width, values);
+        self.asked(outcome).is_some()
+    }
+
+    /// Appends the rows of another table.
+    pub fn copy_rows(&mut self, table: u32, from: u32) -> bool {
+        let outcome = self.run.copy_rows(table, from);
+        self.asked(outcome).is_some()
+    }
+
+    pub fn delete_rows(&mut self, table: u32, rows: Vec<u32>) -> bool {
+        let outcome = self.run.delete_rows(table, rows);
+        self.asked(outcome).is_some()
+    }
+
+    /// Deletes the rows from one up to another, that one left out, or below 0 to the last.
+    pub fn delete_range(&mut self, table: u32, from: u32, to: i32) -> bool {
+        let rows = self.run.table(table).map_or(0, |contents| contents.rows());
+        let to = u32::try_from(to).unwrap_or(rows);
+        // A row there isn't is enough to have all refused, without a list of so many.
+        let which = if from.max(to) > rows { vec![from.max(to) - 1] } else { (from..to).collect() };
+        self.delete_rows(table, which)
+    }
+
+    pub fn clear_table(&mut self, table: u32) -> bool {
+        let outcome = self.run.clear_table(table);
+        self.asked(outcome).is_some()
+    }
+
+    /// Sorts the rows, objects by their names.
+    pub fn sort_table(&mut self, table: u32, by: &[SortBy<'_>]) -> bool {
+        let names = &self.shared.names;
+        let outcome = self.run.sort_table(table, by, &|object| names.get(object as usize).map(String::as_str));
+        self.asked(outcome).is_some()
+    }
+
+    /// Deletes the first or last row and gives its cells: `None` where there is no row or it was
+    /// refused, which `refusal_kind` tells apart.
+    pub fn take_row(&mut self, table: u32, last: bool) -> Option<Vec<f64>> {
+        let outcome = self.run.take_row(table, last);
+        self.asked(outcome).flatten()
+    }
+
+    /// The row of the order a Source is at in its order list, one past the last once it is past them
+    /// all.
+    pub fn current_order(&self, object: u32) -> Option<u32> {
+        self.run.current_order(object)
+    }
+
+    /// What going through tables' rows since this was last asked costs in fuel: about what as many
+    /// instructions take, an eighth of one a cell.
+    pub(crate) fn take_fuel(&mut self) -> u64 {
+        self.run.take_looked().div_ceil(8)
     }
 
     /// A class's id by its name, its name by its id, and an MU's or an object's class.
@@ -518,13 +642,33 @@ impl<'h, 'r> Host<'h, 'r> {
     // Acting.
 
     fn acted(&mut self, outcome: Result<(), crabsim::Refusal>) -> bool {
+        self.asked(outcome.map_err(TableError::from)).is_some()
+    }
+
+    /// What was asked for, or none with why it was refused kept for the code.
+    fn asked<T>(&mut self, outcome: Result<T, TableError>) -> Option<T> {
         match outcome {
-            Ok(()) => true,
-            Err(crabsim::Refusal(reason)) => {
+            Ok(done) => {
+                self.refusal_kind = refusal_kind::NONE;
+                Some(done)
+            }
+            Err(TableError { kind, reason }) => {
                 self.refusal = reason;
-                false
+                self.refusal_kind = match kind {
+                    TableErrorKind::NoColumn => refusal_kind::NO_COLUMN,
+                    TableErrorKind::NoRow => refusal_kind::NO_ROW,
+                    TableErrorKind::WrongType => refusal_kind::WRONG_TYPE,
+                    TableErrorKind::TakenEntry => refusal_kind::TAKEN_ENTRY,
+                    TableErrorKind::Other => refusal_kind::OTHER,
+                };
+                None
             }
         }
+    }
+
+    /// What the last action was refused for (`refusal_kind`), `NONE` if it wasn't.
+    pub fn refusal_kind(&self) -> i32 {
+        self.refusal_kind
     }
 
     /// Why the last action was refused.

@@ -4,6 +4,8 @@
 use crate::debug::Debugging;
 use crate::host::Host;
 use crate::lines::LineInfo;
+use crate::host::{refusal_kind, NONE_FOUND, REFUSED};
+use crate::terms::{CodeTerm, TERM_SIZE};
 use crate::{Options, Signature, INTERFACE_ADDITION, INTERFACE_VERSION};
 use std::sync::Arc;
 use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, Extern, InstancePre, Linker, Memory, ModulePC, Mutability, Store, StoreContextMut, Trap, TypedFunc};
@@ -11,7 +13,7 @@ use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, E
 /// The import module's name.
 const IMPORTS: &str = "crabsim";
 /// Every function crabsim offers a module.
-const IMPORT_NAMES: [&str; 69] = [
+const IMPORT_NAMES: [&str; 83] = [
     "now", "object_count", "object_kind", "object_name", "find_object", "successor_count", "successor", "predecessor_count", "predecessor", "process_time",
     "object_state", "mus_held", "content", "statistic", "mu_kind", "mu_class_name", "mu_location", "mu_left_source", "param_int", "param_float", "param_text", "change_int", "change_float", "change_text",
     "random", "move_mu", "place_mu", "set_process_time", "set_work_time", "pause", "stop", "call_at", "refusal", "log", "fail",
@@ -19,9 +21,11 @@ const IMPORT_NAMES: [&str; 69] = [
     "object_value", "set_object_value", "text", "text_value", "give_int", "give_float",
     "table_of", "table_rows", "table_columns", "column_named", "column_of_object", "column_of_class", "column_of_mu", "row_of", "row_named", "row_of_mu", "cell", "read_column", "read_row",
     "set_cell", "append_row", "delete_row", "restore_table", "find_class", "class_name", "class_of_mu", "class_of_object",
+    "find_row", "count_rows", "find_rows", "found_rows", "column_figure", "insert_rows", "copy_rows", "delete_rows", "delete_range", "clear_table", "sort_table", "take_row",
+    "current_order", "refusal_kind",
 ];
 /// The custom section holding the functions a module declares, a line each, every line beginning
-/// with the interface version it was built against: `1.4|every_nth(n:Int,left:Object)->Answer`.
+/// with the interface version it was built against: `1.5|every_nth(n:Int,left:Object)->Answer`.
 const FUNCTIONS_SECTION: &str = "crabsim-functions";
 /// What a hook function's export is called: this, then the function's name.
 pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
@@ -153,6 +157,30 @@ fn read_numbers(caller: &mut Caller<'_, StoreData>, ptr: i32, count: i32) -> was
     let (start, count) = (ptr as u32 as usize, count as u32 as usize);
     let bytes = memory.data(&caller).get(start..start + count * 8).ok_or_else(|| wasmtime::Error::msg("numbers outside the module's memory"))?;
     Ok(bytes.as_chunks().0.iter().map(|&bytes| f64::from_le_bytes(bytes)).collect())
+}
+
+fn read_ints(caller: &mut Caller<'_, StoreData>, ptr: i32, count: i32) -> wasmtime::Result<Vec<u32>> {
+    let memory = memory(caller)?;
+    let (start, count) = (ptr as u32 as usize, count as u32 as usize);
+    let bytes = memory.data(&caller).get(start..start + count * 4).ok_or_else(|| wasmtime::Error::msg("numbers outside the module's memory"))?;
+    Ok(bytes.as_chunks().0.iter().map(|&bytes| u32::from_le_bytes(bytes)).collect())
+}
+
+/// Reads the terms at `ptr` (`terms`), their texts left where they lie in the module's memory, each
+/// turned into what it is for by `of`.
+fn read_terms<'m, T>(data: &'m [u8], ptr: i32, count: i32, of: impl Fn(CodeTerm<'m>) -> Option<T>) -> wasmtime::Result<Vec<T>> {
+    let bytes = |ptr: i32, len: usize| data.get(ptr as u32 as usize..ptr as u32 as usize + len).ok_or_else(|| wasmtime::Error::msg("a term outside the module's memory"));
+    let text = |ptr: i32, len: i32| std::str::from_utf8(bytes(ptr, len as u32 as usize)?).map_err(|_| wasmtime::Error::msg("a text that isn't UTF-8"));
+    let terms = bytes(ptr, count as u32 as usize * TERM_SIZE)?.as_chunks::<TERM_SIZE>().0;
+    terms.iter().map(|term| of(CodeTerm::read(term, text)?).ok_or_else(|| wasmtime::Error::msg("a term crabsim doesn't know"))).collect()
+}
+
+/// Takes the fuel that what crabsim just did with a table's rows costs, so that a loop of searches
+/// ends as any other does.
+fn charge(caller: &mut Caller<'_, StoreData>, host: &mut Host<'_, '_>) -> wasmtime::Result<()> {
+    let (cost, left) = (host.take_fuel(), caller.get_fuel()?);
+    caller.set_fuel(left.saturating_sub(cost))?;
+    if cost > left { Err(Trap::OutOfFuel.into()) } else { Ok(()) }
 }
 
 impl Runtime {
@@ -592,6 +620,80 @@ fn define_imports(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
     });
     import!("delete_row", |caller, t: i32, row: i32| -> i32 { Ok(unsafe { host(&caller) }.delete_row(t as u32, row as u32) as i32) });
     import!("restore_table", |caller, t: i32| -> i32 { Ok(unsafe { host(&caller) }.restore_table(t as u32) as i32) });
+    macro_rules! searching {
+        ($name:literal, |$host:ident, $terms:ident, $table:ident $(, $arg:ident)*| $found:expr) => {
+            import!($name, |caller, $table: i32 $(, $arg: i32)*, ptr: i32, count: i32| -> i32 {
+                let memory = memory(&mut caller)?;
+                let $host = unsafe { host(&caller) };
+                let $terms = read_terms(memory.data(&caller), ptr, count, CodeTerm::condition)?;
+                let found = $found;
+                drop($terms);
+                charge(&mut caller, $host)?;
+                Ok(found)
+            });
+        };
+    }
+    searching!("find_row", |host, terms, t, from| host.find_row(t as u32, from as u32, &terms));
+    searching!("count_rows", |host, terms, t| host.count_rows(t as u32, &terms));
+    searching!("find_rows", |host, terms, t| host.find_rows(t as u32, &terms));
+    import!("found_rows", |caller, ptr: i32, cap: i32| -> i32 {
+        let memory = memory(&mut caller)?;
+        let found = unsafe { host(&caller) }.found_rows();
+        let (start, n) = (ptr as u32 as usize, found.len().min(cap as u32 as usize));
+        let target = memory.data_mut(&mut caller).get_mut(start..start + n * 4).ok_or_else(|| wasmtime::Error::msg("room outside the module's memory"))?;
+        target.as_chunks_mut().0.iter_mut().zip(found).for_each(|(bytes, row)| *bytes = row.to_le_bytes());
+        Ok(found.len() as i32)
+    });
+    import!("column_figure", |caller, t: i32, column: i32, which: i32| -> f64 {
+        let host = unsafe { host(&caller) };
+        let figure = host.column_figure(t as u32, column as u32, which);
+        charge(&mut caller, host)?;
+        Ok(figure)
+    });
+    import!("insert_rows", |caller, t: i32, before: i32, width: i32, ptr: i32, count: i32| -> i32 {
+        let values = read_numbers(&mut caller, ptr, count)?;
+        let host = unsafe { host(&caller) };
+        let done = host.insert_rows(t as u32, before, width as u32, &values);
+        charge(&mut caller, host)?;
+        Ok(done as i32)
+    });
+    import!("copy_rows", |caller, t: i32, from: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        let done = host.copy_rows(t as u32, from as u32);
+        charge(&mut caller, host)?;
+        Ok(done as i32)
+    });
+    import!("delete_rows", |caller, t: i32, ptr: i32, count: i32| -> i32 {
+        let rows = read_ints(&mut caller, ptr, count)?;
+        let host = unsafe { host(&caller) };
+        let done = host.delete_rows(t as u32, rows);
+        charge(&mut caller, host)?;
+        Ok(done as i32)
+    });
+    import!("delete_range", |caller, t: i32, from: i32, to: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        let done = host.delete_range(t as u32, from as u32, to);
+        charge(&mut caller, host)?;
+        Ok(done as i32)
+    });
+    import!("clear_table", |caller, t: i32| -> i32 { Ok(unsafe { host(&caller) }.clear_table(t as u32) as i32) });
+    import!("sort_table", |caller, t: i32, ptr: i32, count: i32| -> i32 {
+        let memory = memory(&mut caller)?;
+        let host = unsafe { host(&caller) };
+        let done = host.sort_table(t as u32, &read_terms(memory.data(&caller), ptr, count, CodeTerm::sort)?);
+        charge(&mut caller, host)?;
+        Ok(done as i32)
+    });
+    import!("take_row", |caller, t: i32, last: i32, ptr: i32, cap: i32| -> i32 {
+        let host = unsafe { host(&caller) };
+        match host.take_row(t as u32, last != 0) {
+            Some(cells) => write_numbers(&mut caller, ptr, cap, cells.into_iter()),
+            None if host.refusal_kind() == refusal_kind::NONE => Ok(NONE_FOUND),
+            None => Ok(REFUSED),
+        }
+    });
+    import!("current_order", |caller, o: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.current_order(o as u32))) });
+    import!("refusal_kind", |caller| -> i32 { Ok(unsafe { host(&caller) }.refusal_kind()) });
     import!("find_class", |caller, ptr: i32, len: i32| -> i32 {
         let name = read_text(&mut caller, ptr, len)?;
         Ok(or_none(unsafe { host(&caller) }.find_class(&name)))

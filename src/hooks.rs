@@ -329,6 +329,8 @@ pub enum Action {
     SetCell { table: crate::tables::TableId, column: u32, row: u32, value: f64 },
     AppendRow { table: crate::tables::TableId, values: Vec<f64> },
     DeleteRow { table: crate::tables::TableId, row: u32 },
+    /// Changes several rows of a table at once (ADR 0047).
+    ChangeTable { table: crate::tables::TableId, change: crate::tables::TableChange },
     /// Gives a table its class's rows again.
     RestoreTable { table: crate::tables::TableId },
     /// Loads an MU onto a carrier, at a place or its first free one.
@@ -420,6 +422,12 @@ pub struct LoggedLine {
 /// Why the run refused an action, which the code is told and may act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 impl Refusal {
     pub(crate) fn new(reason: impl Into<String>) -> Refusal {

@@ -227,6 +227,18 @@ impl Model {
         ordered.iter().filter_map(|(class, count)| made(class, None, count / all)).collect()
     }
 
+    /// The instances and classes, in file order, whose own rows hold an order of one of `classes`.
+    pub fn ordering(&self, classes: &[String]) -> Vec<String> {
+        let orders = |resolved: Option<Resolved>, class: &str, own: &Option<_>| {
+            let Some(resolved) = resolved.filter(|_| own.is_some() && self.is_order_list(class)) else { return false };
+            let Ok(columns) = self.order_columns(&resolved.attributes.table_columns(resolved.built_in), &AttributeTable::default()) else { return false };
+            resolved.attributes.rows.iter().flat_map(|rows| rows.iter()).any(|row| matches!(cell(row, columns.product), Some(OwnValue::Text(product)) if classes.contains(product)))
+        };
+        let instances = self.instances.iter().enumerate().filter(|(index, instance)| orders(self.resolve(*index), &instance.class, &instance.attributes.rows)).map(|(_, instance)| instance.name.clone());
+        let of_classes = self.classes.iter().filter(|class| orders(self.resolve_class(&class.name), &class.name, &class.attributes.rows)).map(|class| class.name.clone());
+        instances.chain(of_classes).collect()
+    }
+
     /// Whether an order of a Source with these resolved attributes may wait for its start, so that only
     /// a run knows how many MUs an hour it makes.
     pub(crate) fn waits_for_starts(&self, source: &Resolved) -> bool {

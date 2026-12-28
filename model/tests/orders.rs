@@ -138,7 +138,7 @@ fn columns_headed_like_attributes_give_them_to_the_mus() {
     run.init().unwrap();
     run.advance_to(SimTime::from_secs(100)).unwrap();
     assert_eq!(run.state().objects[1].statistics.time_busy, SimTime::from_secs(8));
-    assert_eq!(warnings(&file), [String::new(); 0]);
+    assert!(warnings(&file).is_empty(), "{:?}", warnings(&file));
 }
 
 #[test]
@@ -300,7 +300,7 @@ fn renaming_reaches_orders_and_their_products() {
     assert!(crabsim_model::rename_in_file(&mut file, Renamed::Instance, "Orders", "Week 1").is_empty());
     assert_eq!(file["instances"][ORDERS]["attributes"]["rows"], json!([["Gate", 2, null], ["Door", 1, null]]));
     assert_eq!(file["instances"][IN]["attributes"]["orders"], "Week 1");
-    assert_eq!(problems(&file), [String::new(); 0]);
+    assert!(problems(&file).is_empty(), "{:?}", problems(&file));
 }
 
 #[test]
@@ -328,8 +328,11 @@ fn the_mix_reaching_a_station_is_the_orders() {
     assert!(reaching.settled);
     assert_eq!(reaching.mix.iter().map(|(class, rate)| (class.as_str(), rate.round())).collect::<Vec<_>>(), [("Frame", 144.0), ("Door", 216.0)]);
     // A start leaves the rate to the run, and a list without orders everything.
-    assert!(!model(&with(file.clone(), ORDERS, json!({ "rows": [["Frame", 1, "1h"]] }))).mix_reaching("Press").settled);
-    assert!(!model(&with(file, ORDERS, json!({ "rows": [] }))).mix_reaching("Press").settled);
+    assert!(reaching.open_orders.is_empty());
+    for rows in [json!([["Frame", 1, "1h"]]), json!([])] {
+        let open = model(&with(file.clone(), ORDERS, json!({ "rows": rows }))).mix_reaching("Press");
+        assert_eq!((open.settled, open.open_orders), (false, vec!["In".to_string()]), "{rows}");
+    }
 }
 
 #[test]

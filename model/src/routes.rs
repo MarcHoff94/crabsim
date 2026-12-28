@@ -59,28 +59,59 @@ impl Truth {
 /// The MU's step at an object: known, with its place in the plan (past its end, no step), or not.
 type Step = Option<usize>;
 
+/// What every class's exits are worked out from, looked up in the model once for all of them.
+pub(crate) struct Ways<'m> {
+    index_of: BTreeMap<&'m str, usize>,
+    /// Each instance's successors, in exit order.
+    successors: Vec<Vec<usize>>,
+    distributions: Vec<Option<DistributionStrategy>>,
+}
+
 impl Model {
     /// Each instance's exits MUs of `mu_class` can take, starting at the instance `from`: by index,
     /// in exit order, those ruled out left out. A Source's work plan gives the MU's step, followed
     /// as it reaches each step's objects; from anywhere else the step is unknown, and lines about
     /// it rule nothing out. Instances the MUs can't reach from `from` keep every exit.
     pub fn exits_for_class(&self, mu_class: &str, from: usize) -> Vec<Vec<ClassExit>> {
-        let count = self.instances.len();
-        let index_of: BTreeMap<&str, usize> = self.instances.iter().enumerate().map(|(index, instance)| (instance.name.as_str(), index)).collect();
-        let successors: Vec<Vec<usize>> =
-            self.instances.iter().map(|instance| self.successors(&instance.name).into_iter().filter_map(|name| index_of.get(name).copied()).collect()).collect();
         // The Source's plan, for the MUs it makes.
-        let plan: Option<Vec<WorkStep>> = self.makes(from).into_iter().find(|made| made.class == mu_class).map(|made| made.plan);
-        let members: Vec<Vec<usize>> = plan.iter().flatten().map(|step| self.destination_members(&step.at).unwrap_or_default()).collect();
+        let plan = self.makes(from).into_iter().find(|made| made.class == mu_class).map(|made| made.plan);
+        self.exits_along(&self.ways(), mu_class, from, plan.as_deref())
+    }
+
+    /// The model's ways, for `exits_along`.
+    pub(crate) fn ways(&self) -> Ways<'_> {
+        let index_of: BTreeMap<&str, usize> = self.instances.iter().enumerate().map(|(index, instance)| (instance.name.as_str(), index)).collect();
+        let mut out: Vec<Vec<&crate::Connection>> = vec![Vec::new(); self.instances.len()];
+        for connection in &self.connections {
+            if let Some(&from) = index_of.get(connection.from.as_str()) {
+                out[from].push(connection);
+            }
+        }
+        let successors = out
+            .into_iter()
+            .map(|mut out| {
+                out.sort_by_key(|connection| connection.exit);
+                out.into_iter().filter_map(|connection| index_of.get(connection.to.as_str()).copied()).collect()
+            })
+            .collect();
+        let distributions = (0..self.instances.len()).map(|at| self.resolve(at).and_then(|resolved| resolved.attributes.distribution)).collect();
+        Ways { index_of, successors, distributions }
+    }
+
+    /// `exits_for_class` for MUs with this work plan, `None` for one that isn't known.
+    pub(crate) fn exits_along(&self, ways: &Ways<'_>, mu_class: &str, from: usize, plan: Option<&[WorkStep]>) -> Vec<Vec<ClassExit>> {
+        let count = self.instances.len();
+        let successors = &ways.successors;
+        let members: Vec<Vec<usize>> = plan.iter().copied().flatten().map(|step| self.destination_members(&step.at).unwrap_or_default()).collect();
         // Every exit, as without a class, for what the MUs never reach.
         let mut exits: Vec<Option<BTreeMap<usize, Vec<String>>>> = vec![None; count];
-        let start: Step = plan.as_ref().map(|_| 0);
+        let start: Step = plan.map(|_| 0);
         let mut seen = std::collections::HashSet::new();
         let mut queue = VecDeque::from([(from, start)]);
         seen.insert((from, start));
         while let Some((at, step)) = queue.pop_front() {
-            let step_name = |step: Step| -> Option<Option<&str>> { step.map(|k| plan.as_ref().and_then(|plan| plan.get(k)).map(|step| step.at.as_str())) };
-            let found = self.exits_at(at, mu_class, step_name(step), &successors[at], &index_of);
+            let step_name = |step: Step| -> Option<Option<&str>> { step.map(|k| plan.and_then(|plan| plan.get(k)).map(|step| step.at.as_str())) };
+            let found = self.exits_at(ways, at, mu_class, step_name(step));
             let into = exits[at].get_or_insert_with(BTreeMap::new);
             for (to, lines) in found {
                 match into.get_mut(&to) {
@@ -121,10 +152,10 @@ impl Model {
 
     /// The exits of the instance at `at` an MU of `class` can take, its step `None` when unknown
     /// and `Some(None)` past its plan's end, each with the lines it depends on the run through.
-    fn exits_at(&self, at: usize, class: &str, step: Option<Option<&str>>, successors: &[usize], index_of: &BTreeMap<&str, usize>) -> Vec<(usize, Vec<String>)> {
+    fn exits_at(&self, ways: &Ways<'_>, at: usize, class: &str, step: Option<Option<&str>>) -> Vec<(usize, Vec<String>)> {
+        let successors = &ways.successors[at];
         let all = || successors.iter().map(|&to| (to, Vec::new())).collect::<Vec<_>>();
-        let distribution = self.resolve(at).and_then(|resolved| resolved.attributes.distribution);
-        let rules = match distribution {
+        let rules = match &ways.distributions[at] {
             Some(DistributionStrategy::Rules(rules)) => rules,
             Some(DistributionStrategy::Code(_)) => return successors.iter().map(|&to| (to, vec!["code".to_string()])).collect(),
             _ => return all(),
@@ -133,7 +164,7 @@ impl Model {
             if names.is_empty() {
                 return successors.to_vec();
             }
-            names.iter().filter_map(|name| index_of.get(name.as_str()).copied()).filter(|to| successors.contains(to)).collect()
+            names.iter().filter_map(|name| ways.index_of.get(name.as_str()).copied()).filter(|to| successors.contains(to)).collect()
         };
         // What each line on the run leads to when it is the first that holds, and last what the
         // lines settled by the model lead to when none of those holds.

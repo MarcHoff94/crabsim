@@ -1474,8 +1474,14 @@ impl Draft {
             .map(|instance| instance["name"].as_str().unwrap_or_default().to_string())
             .collect();
         let making = self.making_mus_of(&family);
+        let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+        // Orders are what the user wants made, so they never go with a class.
+        let ordering = self.read().ordering(&family);
+        if !ordering.is_empty() {
+            let have = if ordering.len() == 1 { "has" } else { "have" };
+            return Err(format!("{} {have} orders of `{name}` or of a class derived from it: remove or change those rows first (remove_rows, set_cells)", list(&ordering)));
+        }
         if !delete_dependents && !(derived.is_empty() && instances.is_empty() && making.is_empty()) {
-            let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
             let mut what = Vec::new();
             if !derived.is_empty() {
                 what.push(format!("the classes {} derive from it", list(&derived)));
@@ -3236,6 +3242,8 @@ impl Operation for GetAttributes {
         if let Target::Class(name) = &input.target {
             chain.retain(|class| class != name);
         }
+        // The model's own values for `Order list` come before what crabsim gives one, under one name.
+        chain.dedup();
         // The model's own values for the built-in class, if any, are last in the chain already.
         if chain.last().map(String::as_str) != Some(built_in) {
             chain.push(built_in.to_string());

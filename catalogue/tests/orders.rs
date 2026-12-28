@@ -83,6 +83,34 @@ fn a_change_that_breaks_the_orders_is_refused_or_found_by_validating() {
 }
 
 #[test]
+fn an_mu_class_that_is_ordered_is_never_removed_with_its_orders() {
+    let setup = ordered("orders-class");
+    setup.ok("edit_model", json!({ "path": "line.json", "changes": [
+        { "change": "add_class", "name": "Oak door", "parent": "Door" },
+        { "change": "add_class", "name": "Standing orders", "parent": "Order list", "attributes": { "rows": [["Oak door", 1, null]] } }
+    ] }));
+    for commands in ["class remove Door", "class remove Oak door"] {
+        let refused = setup.err("run_commands", json!({ "path": "line.json", "commands": commands }));
+        assert!(refused["message"].as_str().unwrap().contains("`Standing orders`"), "{refused}");
+    }
+    for delete_dependents in [false, true] {
+        let refused = setup.err("remove_classes", json!({ "path": "line.json", "names": ["Door"], "delete_dependents": delete_dependents }));
+        assert!(refused["message"].as_str().unwrap().contains("`Orders`, `Standing orders` have orders of `Door`"), "{refused}");
+    }
+    setup.ok("remove_classes", json!({ "path": "line.json", "names": ["Standing orders"] }));
+    setup.ok("remove_rows", json!({ "path": "line.json", "table": "Orders", "rows": ["#2"] }));
+    setup.ok("remove_classes", json!({ "path": "line.json", "names": ["Door"], "delete_dependents": true }));
+}
+
+#[test]
+fn the_models_own_values_for_order_lists_are_in_the_chain_once() {
+    let setup = ordered("orders-chain");
+    commands(&setup, "set Order list.description Planned");
+    let got = setup.ok("get_attributes", json!({ "path": "line.json", "target": { "instance": "Orders" } }));
+    assert_eq!(got["chain"], json!(["Order list", "Table"]));
+}
+
+#[test]
 fn an_order_list_stands_below_the_tables() {
     let setup = ordered("orders-classes");
     let tree = setup.ok("query_model", json!({ "path": "line.json", "query": { "kind": "class_tree" } }));
@@ -102,6 +130,10 @@ fn the_way_and_mix_of_what_is_ordered_are_answered() {
     let mix = setup.ok("query_model", json!({ "path": "line.json", "query": { "kind": "mix", "to": "Mill" } }));
     let sources: Vec<(&str, &str)> = mix["sources"].as_array().unwrap().iter().map(|source| (source["source"].as_str().unwrap(), source["mu_class"].as_str().unwrap())).collect();
     assert_eq!(sources, [("In", "Frame"), ("In", "Door")], "{mix}");
+    assert_eq!((&mix["settled"], mix.get("open_orders")), (&json!(true), None));
+    commands(&setup, "set Orders[Start, #2] 1h");
+    let waiting = setup.ok("query_model", json!({ "path": "line.json", "query": { "kind": "mix", "to": "Mill" } }));
+    assert_eq!((&waiting["settled"], &waiting["open_orders"]), (&json!(false), &json!(["In"])));
     let paths = |setup: &Setup| setup.ok("query_model", json!({ "path": "line.json", "query": { "kind": "paths", "from": "In", "to": "Out" } }));
     assert_eq!(paths(&setup).get("mu_class").unwrap_or(&Value::Null), &Value::Null);
     setup.ok("remove_rows", json!({ "path": "line.json", "table": "Orders", "rows": ["#1"] }));

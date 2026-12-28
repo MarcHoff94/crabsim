@@ -16,6 +16,23 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Order lists in model files: every product followed on its own (2026-12-28, ADR 0044, spec issue 403 T14)
+- **Chosen:** what a check, a warning or a bound says about a Source with an order list, it works out for every MU class that has an order, by reading the list's rows each time it is asked, rather than keeping a summary of them that every change would have to renew. Every class the list may name gets an MU kind in the run, ordered or not, since code and users add orders during a run.
+- **Measured** in the cloud container, release, best of 7, with 100,000 orders of 50 classes in a plain table and as an order list that 20 Sources work off, before 3,000 Stations:
+
+  | | Plain table | Order list |
+  |---|---|---|
+  | load | 100 ms | 89 ms |
+  | check | 33 ms | 35 ms |
+  | warnings | 47 ms | 94 ms |
+  | build the run's description | 65 ms | 68 ms |
+  | the mix reaching the Stations (`mix_reaching`) | 6 ms | 134 ms |
+
+  With one Source and 100 Stations the warnings take 10 ms rather than 7 and the mix 3 ms.
+- **The mix, for every model:** it took 12.7 s in the case above, and 208 ms without order lists, since each class looked up every object's successors and values again. They are looked up once for all classes now (`Ways` in `routes.rs`). A needed line asks for the mix whenever the model's status is read.
+- **Cost, for the models without order lists:** none beyond looking whether a Source has `orders`.
+- **Decided by** Claude, building #403's T14.
+
 ### Order lists behind the check for a Source's limit (2026-12-25, ADR 0044, spec issue 403 T13)
 - **Chosen:** a Source working off an order list has a limit of 0, so it leaves the path every Source takes at the check for its limit, which each makes anyway, and makes its MUs on a cold path of its own. How far it has come lies beside the run's tables rather than in the Source. Its rows are read again for each MU, rather than an order copied as it begins, so that a change by code or by hand holds from the next MU on.
 - **Cost, for the models without order lists:** instructions against `master` (callgrind, 15 days, 3 for the crowded buffer, 2 hours for the 6,006 objects): demo +0.10%, demo with occurrences +0.07%, buffered line +0.04%, conveyor line +0.01%, cross line +0.01%, crowded buffer +0.11%, 6,006 objects +0.08%. Every scenario's final state, with two seeds, and every occurrence of the demo is the same as `master`'s.

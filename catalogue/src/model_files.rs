@@ -758,7 +758,7 @@ pub(crate) fn pinned_commit() -> &'static str {
 /// covers, in the document's order.
 pub const FORMAT_TOPICS: [(&str, &str, &str); 10] = [
     ("objects", "Objects and flow", "how MUs move along connections; Source, Station, Buffer and Drain; failures; random numbers; distribution round robin and weighted; positions, dimensions and state notes"),
-    ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where a value comes from; every attribute by class with its default; renaming"),
+    ("classes", "Classes and instances", "instances, classes and the model's own values for a built-in class; where values come from; every attribute and default by class; renaming; tables and orders"),
     ("mu_classes", "MU classes and work plans", "footprint and booking point; a Source's mu_class and mu_values; work plans, destinations and detours; routing by destination"),
     ("carriers", "Carriers, joining and MU attributes", "an MU class's capacity as a carrier; Assembly and Disassembly stations, their main MU, parts and unload entries; carrier loops and a Source's limit; MU attributes, their types and values"),
     ("conveyors", "Conveyors and cross conveyors", "a Conveyor's path, speed, gap and accumulating, how MUs ride; a cross conveyor's sides, exits, switch and release times"),

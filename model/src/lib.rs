@@ -2041,11 +2041,9 @@ impl Model {
         };
         orders::settle(&mut attributes, &mut origins, distance);
         // A class's CSV file goes with that class's rows, not with rows given nearer.
-        if attributes.csv_file.is_some() {
-            if distance(Attribute::CsvFile, &origins) > distance(Attribute::Rows, &origins) {
-                attributes.csv_file = None;
-                origins.iter_mut().filter(|(attribute, _)| *attribute == Attribute::CsvFile).for_each(|(_, origin)| *origin = Origin::BuiltIn);
-            }
+        if attributes.csv_file.is_some() && distance(Attribute::CsvFile, &origins) > distance(Attribute::Rows, &origins) {
+            attributes.csv_file = None;
+            origins.iter_mut().filter(|(attribute, _)| *attribute == Attribute::CsvFile).for_each(|(_, origin)| *origin = Origin::BuiltIn);
         }
         // An observer's rows add up along the chain (ADR 0038 amended): only those that call.
         attributes.on_change = observe::resolved_rows(&chain, own);

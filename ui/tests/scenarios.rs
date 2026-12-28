@@ -568,13 +568,12 @@ fn a_source_given_an_mu_class_in_place_of_its_orders_has_a_limit_to_change() {
     file["format_version"] = json!(5);
     file["classes"].as_array_mut().unwrap().push(json!({ "name": "Door", "parent": "MU" }));
     file["instances"][0]["attributes"] = json!({ "interval": "60", "orders": "Work" });
-    file["instances"].as_array_mut().unwrap().push(json!({ "name": "Work", "class": "Order list", "position": { "x": 0, "y": 3 }, "attributes": { "rows": [["Door", 5]] } }));
+    file["instances"].as_array_mut().unwrap().push(json!({ "name": "Work", "class": "Order list", "position": { "x": 0, "y": 3 }, "attributes": { "rows": [["Door", 5, null]] } }));
     let limit = json!({ "classes": ["Source"], "attribute": "limit", "value": 20 });
     file["scenarios"][0]["changes"] = json!([{ "objects": ["In"], "attribute": "mu_class", "value": "Door" }, limit]);
     let load = |file: &serde_json::Value| crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}"));
     let mut seen = Seen::of(load(&file));
     for line in [class("Source"), object("In")] {
-        let Some(_) = seen.table.place(&line) else { continue };
         let shows = seen.cell(&line, "limit");
         assert_eq!((shows.shut.as_deref(), shows.in_model.as_str()), (None, "by its orders"), "{line:?}");
     }

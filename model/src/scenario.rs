@@ -975,10 +975,10 @@ impl Model {
                 _ => change_attribute(class, &has.attributes, change, Holder::Class(index), held),
             }
         }
-        if let Changeable::Own(name) = attribute {
-            if !texts.is_empty() {
-                self.texts_replaced.entry(name.clone()).or_default().extend(texts);
-            }
+        if let Changeable::Own(name) = attribute
+            && !texts.is_empty()
+        {
+            self.texts_replaced.entry(name.clone()).or_default().extend(texts);
         }
         // With no breakdowns to turn off, they are off, and an empty model may say so too.
         let fine = change.only_turns_off_breakdowns() && (change.all || !named.is_empty());

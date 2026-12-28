@@ -448,13 +448,10 @@ impl Inspectors {
         self.windows.iter_mut().filter_map(|window| std::mem::take(&mut window.outdated).then_some(window.stream)).collect()
     }
 
-    /// Every window reads its values afresh, letting go of what was typed, as when another model
-    /// opens, whose objects can have the same streams.
-    pub fn forget_everything_typed(&mut self) {
-        for window in &mut self.windows {
-            window.forget_values();
-            window.unapplied = Unapplied::default();
-        }
+    /// Closes every window as another model opens: its objects can have the same streams, so
+    /// `follow` would keep the windows, on objects nobody opened.
+    pub fn another_model(&mut self) {
+        self.close_all();
     }
 }
 

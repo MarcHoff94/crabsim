@@ -58,7 +58,7 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - A change to the model rebuilds every field of every open window from the file, so what waits for Apply is lost unless it is held across it (`Unapplied` in `inspector.rs`, issue 390, 2026-12-23): a new kind of field in a `Form` that names what it offers needs its line in `Form::keep_typed`.
 - What a click brings up can be below a window's edge, where it seems that nothing happened: scroll to it once (`Refused::shown`, issue 394, 2026-12-23).
 - A key press lasts the whole frame: an Enter that raises a question was read by the question too, unseen. `answers` takes no press from the frame it came up in, and `question_shown` keeps the canvas's keys off any open dialog, not only listed ones (issue 395, 2026-12-23).
-- Repeat what scripted clicks found with a picture after each click before calling it a bug (2026-12-23).
+- What scripted clicks found is a bug only once repeated with a picture after each click (2026-12-23).
 - Reading where a model stands takes seconds on a very large model after a change, so it and running scenarios are asked through `behind.rs`, never by a call in a frame (spec #386 S3, 2026-12-23). Anything new that asks the catalogue something slow joins it: an `Answer` variant, taken in `Workspace::came`.
 - A model's warnings include whether its expectations can be met, the slow part on a large model: what only needs a row's or an attribute's warnings asks a copy without expectations (`Facts::new`, 2026-12-23).
 - CI doesn't build the window, lint it or run its tests: after merging another border's branch, run them all on the joined result, with clippy. A cloud session needs `apt-get update`, then `libasound2-dev libudev-dev`.
@@ -101,6 +101,6 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - `get_attributes` in `all` gives long values as a `count` without `value`: take rows from the model the window holds (`Opened::read`). What changes the model and the run alike is noted with `given_to_run`, or the bar says that the run lacks it (#403 T12, 2026-12-25).
 - Attributes that exclude each other (`orders` with `mu_class` and `limit`) go through one function that says what comes off, asked by every way to set them (`orders::given_up`: fields, several objects, classes, Restore), as one undo step. A field another one decides says so in place, greyed (`Form::decided`, #403 T15, 2026-12-28).
 - `RunState::orders` counts the MU a Source is making as made, so the window says "begun", or it disagrees with `mus_out` (#403 T15, 2026-12-28). On the canvas y points up.
-- A scenario can change which object another names (its orders, its detour), so words about who uses what come from the run or the scenario's model, not the file's (#403 T17, 2026-12-28).
+- A scenario can change which object another names (its orders, its detour), so words about who uses what come from the run or the scenario's model, not the file's (2026-12-28).
 - A table's lines and columns are empty in the frame its shape changes: decide from what was read before, or carry a flag to the next frame (`Table::begins`, #403 T17, 2026-12-28).
 - Rows that mean something together are tested by random changes against what the engine gets: it found exceptions lost and doubled that no example had (#403 T17, 2026-12-28).

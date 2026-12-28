@@ -584,8 +584,9 @@ fn what(class: bool) -> What<'static> {
 }
 
 /// Renames the instance `from`, or with `class` the class or MU class `from`, in conditions,
-/// saying whether any named it.
-fn rename_conditions(when: &mut [Vec<Cond>], from: &str, to: &str, class: bool, shapes: &Shapes) -> bool {
+/// saying whether any named it. Without `places` it isn't what a destination or a step names, as
+/// for a class where an instance has the name.
+fn rename_conditions(when: &mut [Vec<Cond>], from: &str, to: &str, class: bool, places: bool, shapes: &Shapes) -> bool {
     let mut changed = rename_in_cells(when, from, to, what(class), shapes);
     let mut rename = |name: &mut String| {
         if name == from {
@@ -603,8 +604,8 @@ fn rename_conditions(when: &mut [Vec<Cond>], from: &str, to: &str, class: bool, 
             Cond::Class { names, .. } if class => names.iter_mut().for_each(&mut rename),
             Cond::Load { class: Some(name), .. } if class => rename(name),
             // A destination or a step names an instance or a class.
-            Cond::Destination { name, .. } => rename(name),
-            Cond::Step { names, .. } => names.iter_mut().for_each(&mut rename),
+            Cond::Destination { name, .. } if places => rename(name),
+            Cond::Step { names, .. } if places => names.iter_mut().for_each(&mut rename),
             Cond::Compare { left, right, .. } if !class => {
                 rename(&mut left.name);
                 match right {
@@ -646,13 +647,15 @@ impl Line {
     /// The same line naming `to` where it named the instance `from`, or with `class` the class or
     /// MU class `from`, for a rename. `None` if it doesn't name it.
     pub fn renamed(&self, from: &str, to: &str, class: bool) -> Option<Line> {
-        self.renamed_with(from, to, class, &Shapes::default())
+        self.renamed_with(from, to, class, true, &Shapes::default())
     }
 
     /// The same in a model whose tables have these columns, which say what a lookup's entries name.
-    pub(crate) fn renamed_with(&self, from: &str, to: &str, class: bool, shapes: &Shapes) -> Option<Line> {
+    /// Without `places` a destination or a step isn't renamed, as for a class where an instance has
+    /// the name.
+    pub(crate) fn renamed_with(&self, from: &str, to: &str, class: bool, places: bool, shapes: &Shapes) -> Option<Line> {
         let mut line = self.clone();
-        let mut changed = rename_conditions(&mut line.when, from, to, class, shapes);
+        let mut changed = rename_conditions(&mut line.when, from, to, class, places, shapes);
         let mut rename = |name: &mut String| {
             if name == from {
                 *name = to.to_string();
@@ -723,13 +726,13 @@ impl TimeLine {
 
     /// The same line naming `to` where it named `from`, as `Line::renamed` does.
     pub fn renamed(&self, from: &str, to: &str, class: bool) -> Option<TimeLine> {
-        self.renamed_with(from, to, class, &Shapes::default())
+        self.renamed_with(from, to, class, true, &Shapes::default())
     }
 
     /// As [`Line::renamed_with`].
-    pub(crate) fn renamed_with(&self, from: &str, to: &str, class: bool, shapes: &Shapes) -> Option<TimeLine> {
+    pub(crate) fn renamed_with(&self, from: &str, to: &str, class: bool, places: bool, shapes: &Shapes) -> Option<TimeLine> {
         let mut line = self.clone();
-        let mut changed = rename_conditions(&mut line.when, from, to, class, shapes);
+        let mut changed = rename_conditions(&mut line.when, from, to, class, places, shapes);
         changed |= line.rename_cell(from, to, what(class), shapes);
         changed.then_some(line)
     }

@@ -1,10 +1,11 @@
 //! What reading a table costs user code (ADR 0044), by each kind of entry, on tables of 10, 1,000
 //! and 100,000 rows, as WebAssembly and natively: `cargo bench -p crabsim-code --bench tables`,
-//! about half a minute.
+//! under a minute.
 //!
 //! One call looks a cell up many times over (`look` in `tests/modules/tables`), each time finding
 //! its row by an entry and reading the cell, so a lookup is two calls of crabsim, and one where
-//! the row's place is known. `column` reads a whole column in one call.
+//! the row's place is known. `column` reads a whole column in one call. A search (ADR 0047) is one
+//! call too, here for what only the last row has, and one that reads the cell found.
 //!
 //! `cargo test --all-targets` runs this without `--bench`: then it only checks that both ways read
 //! the same.
@@ -32,6 +33,16 @@ const WAYS: [(&str, &str); 6] = [
     ("mu", "the MU, by its class"),
     ("number", "a number"),
     ("name", "a name"),
+];
+
+/// What is asked of a whole table, as `look` names it.
+const SEARCHES: [(&str, &str); 6] = [
+    ("find", "the first that is"),
+    ("find both", "the first of two"),
+    ("find entry", "an entry of the index"),
+    ("count", "how many are"),
+    ("sum", "a column added up"),
+    ("column", "a whole column read"),
 ];
 
 /// A Source and a Station whose code on entry looks the table up by `how`, `count` times.
@@ -94,7 +105,7 @@ fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/modules/tables");
     let wasm = std::fs::read(crabsim_code::testing::build(&dir, "tables")).unwrap();
     if !std::env::args().any(|arg| arg == "--bench") {
-        for how in WAYS.map(|(how, _)| how).into_iter().chain(["column"]) {
+        for (how, _) in WAYS.into_iter().chain(SEARCHES) {
             let (code, native) = (measure(Some(&wasm), how, 1_000, 10).1, measure(None, how, 1_000, 10).1);
             assert!(code.len() >= 5 && code == native, "{how}: {code:?} {native:?}");
         }
@@ -109,10 +120,14 @@ fn main() {
             let figures = SIZES.map(|rows| (measure(wasm, how, rows, count).0 - measure(wasm, "nothing", rows, count).0) * 1e9 / count as f64);
             println!("{words:<24}{:>10.1}{:>10.1}{:>10.1}", figures[0], figures[1], figures[2]);
         }
-        let figures = SIZES.map(|rows| {
-            let count = u64::from(10_000_000 / rows).min(100_000);
-            measure(wasm, "column", rows, count).0 * 1e9 / count as f64 / f64::from(rows)
-        });
-        println!("{:<24}{:>10.1}{:>10.1}{:>10.1}\n", "a whole column, a cell", figures[0], figures[1], figures[2]);
+        println!("\nA whole table asked, {name}, ns a call, best of 5");
+        for (how, words) in SEARCHES {
+            let figures = SIZES.map(|rows| {
+                let count = u64::from(10_000_000 / rows).min(20_000);
+                measure(wasm, how, rows, count).0 * 1e9 / count as f64
+            });
+            println!("{words:<24}{:>10.0}{:>10.0}{:>10.0}", figures[0], figures[1], figures[2]);
+        }
+        println!();
     }
 }

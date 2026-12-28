@@ -153,12 +153,22 @@ impl Working {
         }
     }
 
-    /// Its order's row was deleted, or one before or after it.
-    fn deleted(&mut self, row: u32) {
-        match row.cmp(&self.row) {
-            std::cmp::Ordering::Less => self.row -= 1,
-            std::cmp::Ordering::Equal => self.made = 0,
-            std::cmp::Ordering::Greater => {}
+    /// These rows were deleted, given in order: its order moves up by those before it, and if it was
+    /// one of them, the next that is left is its order now.
+    fn deleted(&mut self, rows: &[u32]) {
+        let before = rows.partition_point(|&row| row < self.row);
+        if rows.get(before) == Some(&self.row) {
+            self.made = 0;
+        }
+        self.row -= before as u32;
+    }
+
+    /// So many rows were inserted before this one, or after the last, of the table that had `had`.
+    /// It stays at its order, so what came in before that isn't made. Past the last order, one
+    /// appended is its next.
+    fn inserted(&mut self, at: u32, rows: u32, had: u32) {
+        if at < self.row || (at == self.row && self.row < had) {
+            self.row += rows;
         }
     }
 
@@ -269,11 +279,33 @@ impl Orders {
         None
     }
 
-    /// A row of the table was deleted.
-    pub(crate) fn deleted(&mut self, table: TableId, row: u32) {
+    /// These rows of the table were deleted, given in order.
+    pub(crate) fn deleted(&mut self, table: TableId, rows: &[u32]) {
         for own in self.working.iter_mut().filter(|own| own.orders.table == table) {
-            own.deleted(row);
+            own.deleted(rows);
         }
+    }
+
+    /// So many rows were inserted before the row at `at` of the table, which had `had` rows.
+    pub(crate) fn inserted(&mut self, table: TableId, at: u32, rows: u32, had: u32) {
+        for own in self.working.iter_mut().filter(|own| own.orders.table == table) {
+            own.inserted(at, rows, had);
+        }
+    }
+
+    /// The table's rows were put in this order: each Source stays at its order, wherever that is now.
+    pub(crate) fn reordered(&mut self, table: TableId, order: &[u32]) {
+        for own in self.working.iter_mut().filter(|own| own.orders.table == table) {
+            if let Some(at) = order.iter().position(|&row| row == own.row) {
+                own.row = at as u32;
+            }
+        }
+    }
+
+    /// The row of the order a Source is at, one past the last if it is past them all.
+    pub(crate) fn row_of(&self, source: u32) -> Option<u32> {
+        let at = self.working.binary_search_by_key(&source, |own| own.source).ok()?;
+        Some(self.working[at].row)
     }
 
     /// The table has this many rows now, all of them given anew: each Source goes on at the row of

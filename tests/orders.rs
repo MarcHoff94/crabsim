@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use crabsim::attributes::{AttributeId, SourceValue};
 use crabsim::flows::MuKindId;
+use crabsim::search::{ColumnBy, SortBy};
 use crabsim::tables::{Column, Contents, Shape, EMPTY};
 use crabsim::{
     CallKind, ClassTree, Decision, EventType, Hook, HookCall, HookError, HookRun, Hooks, Lifecycle, LiveSession, ModelDescription, MuKind, ObjectHooks, ObjectKind, OccurrenceKind, OrderWait, ProcessState,
-    Recording, RunState, SessionOutput, SessionSettings, SetTo, SimTime, SimulationRun, SourceOrders, TableDescription, TableEdit, TableId, Type,
+    Recording, RunState, SessionOutput, SessionSettings, SetTo, SimTime, SimulationRun, SourceOrders, TableDescription, TableEdit, TableError, TableId, Type,
 };
 
 fn secs(secs: u64) -> SimTime {
@@ -231,6 +232,134 @@ fn a_list_used_as_a_queue_stays_short_and_no_order_is_skipped() {
     assert_eq!(run.state().tables[0].rows.rows(), 2);
 }
 
+/// Calls `script` once, as the MU made at 20 s comes into the Drain, and says when the Source made
+/// which MU from that one on.
+fn made_after(rows: &[Row], script: impl Fn(&mut HookRun<'_>, TableId, u32) + Send + Sync + 'static) -> Vec<(u64, f64)> {
+    let mut shop = shop(rows, false);
+    let (table, source) = (shop.table, shop.source);
+    shop.at_the_drain(move |run| {
+        if run.time() == secs(20) {
+            script(run, table, source);
+        }
+    });
+    let mut run = shop.run();
+    shop.made_by(&mut run, 1_000).split_off(2)
+}
+
+/// Two of the second order's three are made as code changes the rows.
+const MIDWAY: [Row; 3] = [(LID, 1.0, None, EMPTY), (BODY, 3.0, None, EMPTY), (LID, 1.0, None, EMPTY)];
+
+#[test]
+fn a_source_keeps_its_order_wherever_it_moves_to() {
+    let rest = [(20, BODY), (30, BODY), (40, LID)];
+    let lids = |count| (0..count).flat_map(|_| row((LID, 1.0, None, EMPTY))).collect::<Vec<f64>>();
+    // Before it, even at its place, nothing of them is made; after it they are.
+    for before in [0, 1] {
+        let made = made_after(&MIDWAY, move |run, table, source| {
+            assert_eq!(run.current_order(source), Some(1));
+            run.insert_rows(table, Some(before), 4, &lids(5)).unwrap();
+            assert_eq!(run.current_order(source), Some(6));
+        });
+        assert_eq!(made, rest, "before row {before}");
+    }
+    let made = made_after(&MIDWAY, move |run, table, source| {
+        run.insert_rows(table, Some(2), 4, &lids(1)).unwrap();
+        run.insert_rows(table, None, 4, &lids(1)).unwrap();
+        assert_eq!(run.current_order(source), Some(1));
+    });
+    assert_eq!(made, [(20, BODY), (30, BODY), (40, LID), (50, LID), (60, LID)]);
+    // Sorted by count, falling, its order comes first and both others after it.
+    let made = made_after(&MIDWAY, |run, table, source| {
+        run.sort_table(table, &[SortBy { column: ColumnBy::Name("Count"), descending: true }], &|_| None).unwrap();
+        assert_eq!(run.current_order(source), Some(0));
+    });
+    assert_eq!(made, [(20, BODY), (30, BODY), (40, LID), (50, LID)]);
+    // Sorted the other way it is the last.
+    let made = made_after(&MIDWAY, |run, table, source| {
+        run.sort_table(table, &[SortBy { column: ColumnBy::Place(COUNT), descending: false }], &|_| None).unwrap();
+        assert_eq!(run.current_order(source), Some(2));
+    });
+    assert_eq!(made, [(20, BODY), (30, BODY)]);
+}
+
+#[test]
+fn deleting_many_orders_at_once_leaves_a_source_at_its_own_or_at_the_next() {
+    let cases: [(&[u32], Option<u32>, &[(u64, f64)]); 5] = [
+        (&[0], Some(0), &[(20, BODY), (30, BODY), (40, LID)]),
+        (&[0, 2], Some(0), &[(20, BODY), (30, BODY)]),
+        // Its last MU isn't made.
+        (&[0, 1], Some(0), &[(20, BODY), (30, LID)]),
+        // Past them all it is at the row the next one appended gets.
+        (&[1, 2], Some(1), &[(20, BODY)]),
+        (&[0, 1, 2], Some(0), &[(20, BODY)]),
+    ];
+    for (rows, at, then) in cases {
+        let made = made_after(&MIDWAY, move |run, table, source| {
+            run.delete_rows(table, rows.to_vec()).unwrap();
+            assert_eq!(run.current_order(source), at, "{rows:?}");
+        });
+        assert_eq!(made, then, "{rows:?}");
+    }
+    let made = made_after(&MIDWAY, |run, table, source| {
+        assert_eq!(run.take_row(table, false).unwrap().map(|taken| taken[..2].to_vec()), Some(vec![LID, 1.0]));
+        assert_eq!(run.current_order(source), Some(0));
+        run.take_row(table, true).unwrap();
+        run.take_row(table, true).unwrap();
+        assert_eq!((run.current_order(source), run.take_row(table, true)), (Some(0), Ok(None)));
+        run.insert_rows(table, Some(0), 4, &row((LID, 2.0, None, EMPTY))).unwrap();
+        assert_eq!(run.current_order(source), Some(0));
+    });
+    assert_eq!(made, [(20, BODY), (30, LID), (40, LID)]);
+}
+
+#[test]
+fn code_that_deletes_the_orders_done_runs_past_the_row_limit() {
+    // Ten orders more whenever fewer than five are left, in a list of at most 20 rows.
+    let mut shop = shop(&[(BODY, 1.0, None, EMPTY)], false);
+    let (table, source) = (shop.table, shop.source);
+    let mut contents = Arc::unwrap_or_clone(shop.model.tables()[table as usize].rows.clone());
+    contents = Contents::new(contents.shape().clone(), &row((BODY, 1.0, None, EMPTY))).unwrap();
+    shop.model.set_table(table, TableDescription { row_limit: 20, ..TableDescription::new("Orders", contents) });
+    shop.at_the_drain(move |run| {
+        let rows = run.table(table).unwrap().rows();
+        let at = run.current_order(source).unwrap();
+        if rows - at < 5 {
+            run.delete_rows(table, (0..at).collect()).unwrap();
+            let more: Vec<f64> = (0..10).flat_map(|at| row((if at % 2 == 0 { LID } else { BODY }, 1.0, None, EMPTY))).collect();
+            run.insert_rows(table, None, 4, &more).unwrap();
+        }
+    });
+    let mut run = shop.run();
+    let made = shop.made_by(&mut run, 10_000);
+    assert_eq!(made.len(), 1_001);
+    assert!(made.iter().enumerate().skip(1).all(|(at, &made)| made == (at as u64 * 10, if at % 2 == 1 { LID } else { BODY })));
+}
+
+#[test]
+fn sources_with_one_order_list_keep_an_order_each_and_others_have_none() {
+    // The second Source works through the list at half the pace of the first.
+    let mut shop = shop(&[(BODY, 1.0, None, EMPTY), (LID, 1.0, None, EMPTY), (BODY, 1.0, None, EMPTY), (LID, 1.0, None, EMPTY), (BODY, 1.0, None, EMPTY)], false);
+    let (table, source, drain) = (shop.table, shop.source, shop.drain);
+    let slow = shop.model.add_source(secs(20));
+    let end = shop.model.add_drain();
+    shop.model.connect(slow, end);
+    shop.model.set_source_orders(slow, Some(SourceOrders { table, product: PRODUCT, count: COUNT, start: None, values: Vec::new(), repeat: false }));
+    shop.at_the_drain(move |run| {
+        let at = |run: &HookRun<'_>| [source, slow, drain].map(|object| run.current_order(object));
+        if run.time() == secs(30) {
+            assert_eq!(at(run), [Some(3), Some(1), None]);
+            run.delete_rows(table, vec![0]).unwrap();
+            assert_eq!(at(run), [Some(2), Some(0), None]);
+            run.clear_table(table).unwrap();
+            assert_eq!(at(run), [Some(0), Some(0), None]);
+        }
+    });
+    let mut run = shop.run();
+    run.init().unwrap();
+    run.advance_to(secs(100)).unwrap();
+    assert_eq!(run.state().objects[drain as usize].statistics.mus_in, 4);
+}
+
 #[test]
 fn deleting_the_order_it_is_at_ends_it_and_one_before_or_after_doesnt() {
     let rows = [(LID, 0.0, None, EMPTY), (BODY, 5.0, None, EMPTY), (LID, 1.0, None, EMPTY), (BODY, 1.0, None, EMPTY)];
@@ -297,7 +426,7 @@ fn an_order_no_source_could_work_off_is_refused() {
     let mut shop = shop(&[(BODY, 1.0, None, EMPTY)], false);
     let table = shop.table;
     shop.at_the_drain(move |run| {
-        let refused = |done: Result<(), crabsim::Refusal>| done.unwrap_err().0;
+        let refused = |done: Result<(), TableError>| done.unwrap_err().reason;
         assert_eq!(refused(run.append_row(table, &row((EMPTY, 1.0, None, EMPTY)))), "table \"Orders\": an order needs its product");
         assert_eq!(refused(run.append_row(table, &row((LID, EMPTY, None, EMPTY)))), "table \"Orders\": an order needs its count");
         assert_eq!(refused(run.set_cell(table, COUNT, 0, EMPTY)), "table \"Orders\": an order needs its count");

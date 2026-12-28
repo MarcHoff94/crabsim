@@ -1,5 +1,5 @@
 //! Tables in user code (ADR 0044): the module `tests/modules/tables` as WebAssembly and natively,
-//! reading cells by what heads them, changing rows, and Reset and checkpoints with its changes.
+//! reading cells by what heads them, finding, sorting and changing rows, and Reset and checkpoints with its changes.
 
 mod common;
 #[path = "modules/tables/src/lib.rs"]
@@ -8,7 +8,7 @@ mod tables;
 use crabsim::hooks::{Hook, Lifecycle, ObjectHooks};
 use crabsim::random_numbers::Distribution;
 use crabsim::tables::{Column, Contents, Shape, EMPTY};
-use crabsim::{ClassTree, FailureProfile, ModelDescription, MuKind, SimTime, SimulationRun, TableDescription, TableId, Type};
+use crabsim::{ClassTree, FailureProfile, ModelDescription, MuKind, SimTime, SimulationRun, SourceOrders, TableDescription, TableId, Type};
 use crabsim_code::{Code, Library, LogLine, Options};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -78,7 +78,7 @@ impl Shop {
     fn give_code(&mut self, native: bool, functions: &[(&str, serde_json::Value)]) {
         let mut library = Library::new();
         if native {
-            library.add_native(crabsim_guest::native_module!("tables", [tables::reads, tables::orders, tables::restore, tables::own, tables::time])).unwrap();
+            library.add_native(crabsim_guest::native_module!("tables", [tables::reads, tables::orders, tables::restore, tables::own, tables::time, tables::searches, tables::list, tables::in_vain, tables::next_order])).unwrap();
         } else {
             library.load_wasm("tables", common::tables()).unwrap();
         }
@@ -166,6 +166,124 @@ fn code_changes_rows_and_reset_puts_them_back_unless_they_are_to_stay() {
             assert_eq!(first_column(&copy, orders), [2.0, 3.0, 4.0], "a checkpoint keeps its own");
             run.reset();
             assert_eq!(first_column(&run, orders), if reset_to_default { [1.0, 2.0, 3.0] } else { [3.0, 4.0, 5.0] });
+        }
+    }
+}
+
+#[test]
+fn code_finds_sorts_and_changes_several_rows() {
+    for native in [false, true] {
+        let mut shop = shop();
+        let orders = shop.add_orders(true);
+        shop.give_code(native, &[("tables.searches", json!({"orders": "Orders"}))]);
+        shop.on_entry();
+        let mut run = shop.model.build(0);
+        run.init().unwrap();
+        run.advance_to(secs(15)).unwrap();
+        assert_eq!(
+            shop.logged(),
+            [
+                "[Some(6), Some(1), Some(2), Some(3), Some(4), Some(5)]",
+                "Some(4) Some(5)",
+                "Some(5) None",
+                "[Row(0), Row(3), Row(4)]",
+                "3 4 1",
+                "Some(125) Some(25.0)",
+                "Some(5) Some(60) None",
+                "None None",
+                "[Some(3), Some(2), Some(1), Some(4), Some(5), Some(6)]",
+                "[Some(5), Some(10), Some(20), Some(30), Some(60), None]",
+                "[Some(4), Some(2), Some(3)] Some(Row(2))",
+                "Some(4) Some(\"red\") Some(3) None",
+                "no column: table \"Orders\": there is no column \"Due\"",
+                "type: table \"Orders\": column \"Pieces\" holds Int, and 10000 is of type Time",
+                "no row: the table has no such row",
+                "type: table \"Orders\": column \"Pieces\" holds Int, and only a String contains a text",
+                "taken: table \"Orders\": two of the new rows have 7 in the row index, and two rows can't have the same",
+                "other: row 2 of the new ones has 0 values, and those before it 1",
+                "no row: table \"Orders\" has 1 rows, no row #2",
+                "no row: table \"Orders\" has 1 rows, no row #2",
+                "no column: table \"Orders\": there is no column \"Due\"",
+                "type: table \"Orders\": column \"Kind\" holds String, which can't be added up or compared",
+                "other: the model has no table 99",
+                "0 None None None",
+            ],
+            "native: {native}"
+        );
+        assert_eq!(first_column(&run, orders), Vec::<f64>::new());
+    }
+}
+
+#[test]
+fn code_has_the_same_functions_for_a_list() {
+    for native in [false, true] {
+        let mut shop = shop();
+        let times = TableDescription::new("Fork.times", Contents::new(Shape::new(vec![Column::named("", Type::Time)], None, shop.classes.clone()).unwrap(), &[EMPTY]).unwrap());
+        let times = shop.model.add_inner_table(times);
+        shop.model.set_object_attributes(shop.station, vec![(0, f64::from(times))]);
+        shop.give_code(native, &[("tables.list", json!({}))]);
+        shop.on_entry();
+        let mut run = shop.model.build(0);
+        run.init().unwrap();
+        run.advance_to(secs(15)).unwrap();
+        assert_eq!(
+            shop.logged(),
+            [
+                "[Some(Time(6000)), None, Some(Time(9000)), Some(Time(5000)), Some(Time(7000))] 5 false",
+                "Some(Row(2)) [Row(0), Row(3)]",
+                "1 Some(Time(27000)) Some(Time(6750))",
+                "[Some(Time(7000)), Some(Time(6000)), Some(Time(1000)), None] Some(Time(1000)) Some(Time(7000))",
+                "Some(Time(1000)) None Some(Time(6000))",
+                "None 0",
+                "table \"Fork.times\": -1000 is no Time, which column \"\" holds",
+            ],
+            "native: {native}"
+        );
+    }
+}
+
+#[test]
+fn code_deletes_the_orders_a_source_has_done() {
+    for native in [false, true] {
+        let mut shop = shop();
+        let shape = Shape::new(vec![Column::named("Product", Type::Class(None)), Column::named("Count", Type::Int)], None, shop.classes.clone()).unwrap();
+        // Two orders of a sedan each, in a table with room for three.
+        let orders = TableDescription { row_limit: 3, ..TableDescription::new("Orders", Contents::new(shape, &[3.0, 1.0, 3.0, 1.0]).unwrap()) };
+        let (object, table) = shop.model.add_table(orders);
+        shop.model.set_name(object, "Orders");
+        shop.model.set_source_orders(0, Some(SourceOrders { table, product: 0, count: 1, start: None, values: Vec::new(), repeat: false }));
+        shop.give_code(native, &[("tables.next_order", json!({"source": "Source", "orders": "Orders"}))]);
+        shop.on_entry();
+        let mut run = shop.model.build(0);
+        run.init().unwrap();
+        run.advance_to(secs(1_005)).unwrap();
+        let logged = shop.logged();
+        assert_eq!((logged.len(), logged[0].as_str(), logged[1].as_str()), (100, "Row(1) Some(Row(0)) None 2", "Row(1) Some(Row(0)) None 2"), "native: {native}");
+        assert!(logged[1..].iter().all(|line| *line == logged[1]), "{logged:?}");
+    }
+}
+
+#[test]
+fn searches_over_and_over_run_out_of_fuel() {
+    // 100,000 cells cost 12,500 instructions a search, so a call with ten million makes about 800.
+    for (count, ends) in [(500, false), (100_000, true)] {
+        let mut shop = shop();
+        let columns = vec![Column::named("Order", Type::Int), Column::named("Pieces", Type::Int)];
+        let cells: Vec<f64> = (0..100_000).flat_map(|order| [f64::from(order), 1.0]).collect();
+        let orders = shop.table("Orders", columns, &cells);
+        let (object, _) = shop.model.add_table(orders);
+        shop.model.set_name(object, "Orders");
+        shop.give_code(false, &[("tables.in_vain", json!({"table": "Orders", "count": count}))]);
+        shop.on_entry();
+        let mut run = shop.model.build(0);
+        run.init().unwrap();
+        let done = run.advance_to(secs(15)).map_err(|error| error.to_string());
+        if ends {
+            let message = done.unwrap_err();
+            assert!(message.contains("tables.in_vain: ran out of fuel"), "{message}");
+        } else {
+            assert!(done.is_ok());
+            assert_eq!(shop.logged(), ["0"]);
         }
     }
 }

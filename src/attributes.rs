@@ -259,6 +259,11 @@ impl Texts {
         self.texts.0.is_empty()
     }
 
+    /// How many there are, the model's and those added.
+    pub fn len(&self) -> usize {
+        self.texts.0.len()
+    }
+
     /// The text a value is the place of.
     pub fn text(&self, value: f64) -> Option<&str> {
         if value < 0.0 { None } else { self.texts.0.get(value as usize).map(|text| &**text) }

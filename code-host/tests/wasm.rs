@@ -418,14 +418,14 @@ fn a_function_declares_what_it_gives_back() {
 #[test]
 fn a_module_built_before_an_addition_loads_and_says_so() {
     let module = |version: &str| format!(r#"(module (@custom "crabsim-functions" "{version}|f()\n") (memory (export "memory") 1) (func (export "crabsim:f") (param i32 i32 i32 i32) (result i32) i32.const -1))"#);
-    for (version, addition) in [("1", 0), ("1.1", 1), ("1.2", 2)] {
+    for (version, addition) in [("1", 0), ("1.1", 1), ("1.2", 2), ("1.4", 4)] {
         let library = library_with("old", &wat::parse_str(module(version)).unwrap());
         let old = library.module("old").unwrap();
-        assert_eq!((old.addition(), old.addition() < crabsim_code::GIVES_ADDITION), (addition, true));
+        assert_eq!((old.addition(), old.addition() < crabsim_code::GIVES_ADDITION), (addition, addition < 3));
         assert_eq!(old.function("f").unwrap().gives, Gives::Unknown);
     }
     let message = Library::new().load_wasm("new", &wat::parse_str(module("1.9")).unwrap()).unwrap_err();
-    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.4"), "{message}");
+    assert!(message.contains("interface version 1.9, and this crabsim offers version 1.5"), "{message}");
 }
 
 #[test]

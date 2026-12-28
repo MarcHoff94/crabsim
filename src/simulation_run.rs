@@ -10,7 +10,8 @@ use crate::routing::Routing;
 use std::sync::Arc;
 use crate::report::{Occurrence, OccurrenceKind, Recording, RunState};
 use crate::statistics::{ObjectStatistics, Periods};
-use crate::tables::{TableId, Unwritten};
+use crate::search::{ColumnBy, ColumnFigure, SortBy, Term};
+use crate::tables::{TableChange, TableError, TableId, Unwritten};
 use crate::time::SimTime;
 use std::collections::BinaryHeap;
 use std::mem::size_of;
@@ -598,7 +599,7 @@ impl SimulationRun {
     /// Reset, unlike code's. Before Init too. It schedules nothing. Refused, it changes nothing.
     pub fn edit_table(&mut self, table: crate::tables::TableId, edit: &crate::tables::TableEdit) -> Result<(), RunError> {
         let (tables, texts) = self.context.tables_mut().ok_or_else(|| RunError::TableEdit("the model has no tables".to_string()))?;
-        tables.edit(table, edit, texts).map_err(RunError::TableEdit)?;
+        tables.edit(table, edit, texts).map_err(|error| RunError::TableEdit(error.reason))?;
         self.wake_sources();
         Ok(())
     }
@@ -810,7 +811,7 @@ impl SimulationRun {
             // the run keeps them.
             let decides = matches!(call.kind, CallKind::Distribution { .. } | CallKind::ProcessTime { .. });
             let noted = (decides && self.context.records_decisions()).then(Vec::new);
-            let mut hook_run = HookRun { run: self, access, noted, actions: None };
+            let mut hook_run = HookRun { run: self, access, noted, actions: None, looked: 0 };
             let answer = hooks.call(&call, &mut hook_run);
             let noted = hook_run.noted.take();
             self.hooks = Some(hooks);
@@ -902,7 +903,7 @@ impl SimulationRun {
         let Some(mut hooks) = self.hooks.take() else {
             return Ok(Some(crate::hooks::CallReport::default()));
         };
-        let mut hook_run = HookRun { run: self, access: Access::Running, noted: Some(Vec::new()), actions: Some(Vec::new()) };
+        let mut hook_run = HookRun { run: self, access: Access::Running, noted: Some(Vec::new()), actions: Some(Vec::new()), looked: 0 };
         let answer = hooks.call(&call, &mut hook_run);
         let read = hook_run.noted.take().unwrap_or_default();
         let actions = hook_run.actions.take().unwrap_or_default();
@@ -1404,6 +1405,10 @@ enum Access {
     Running,
 }
 
+fn no_tables() -> TableError {
+    Refusal::new("the model has no tables").into()
+}
+
 /// The run, as user code sees it during a call (ADR 0029): it reads any object, and changes the
 /// run only through these actions, each carried out by the engine's own code, or refused with a
 /// reason the code is given.
@@ -1415,6 +1420,8 @@ pub struct HookRun<'a> {
     noted: Option<Vec<crate::decisions::Read>>,
     /// What the code did, while a debugger watches the call.
     actions: Option<Vec<crate::hooks::ActionTaken>>,
+    /// How many cells the functions that go through a table's rows looked at or moved (`take_looked`).
+    looked: u64,
 }
 
 impl HookRun<'_> {
@@ -1508,9 +1515,9 @@ impl HookRun<'_> {
 
     /// What the code did through the run, each with why it was refused, while a debugger watches
     /// the call (spec issue 156, PR 3c).
-    fn note_action(&mut self, action: crate::hooks::Action, done: &Result<(), Refusal>) {
+    fn note_action<E: std::fmt::Display>(&mut self, action: crate::hooks::Action, done: &Result<(), E>) {
         if let Some(actions) = &mut self.actions {
-            actions.push(crate::hooks::ActionTaken { action, refused: done.as_ref().err().map(|refusal| refusal.0.clone()) });
+            actions.push(crate::hooks::ActionTaken { action, refused: done.as_ref().err().map(E::to_string) });
         }
     }
 
@@ -1613,7 +1620,7 @@ impl HookRun<'_> {
     /// Sets a cell of a table (ADR 0044), before Init and after Reset too, `tables::EMPTY` emptying
     /// it. Refused where its value doesn't fit its column's type, or another row has it as its entry
     /// in the row index.
-    pub fn set_cell(&mut self, table: TableId, column: u32, row: u32, value: f64) -> Result<(), Refusal> {
+    pub fn set_cell(&mut self, table: TableId, column: u32, row: u32, value: f64) -> Result<(), TableError> {
         let done = self.change_table(|tables, texts| tables.set_cell(table, column, row, value, texts));
         self.note_action(crate::hooks::Action::SetCell { table, column, row, value }, &done);
         done
@@ -1621,10 +1628,135 @@ impl HookRun<'_> {
 
     /// Appends a row to a table, one value for each column, refused as `set_cell` is. One more than
     /// the table may have ends the run once this call returns.
-    pub fn append_row(&mut self, table: TableId, values: &[f64]) -> Result<(), Refusal> {
+    pub fn append_row(&mut self, table: TableId, values: &[f64]) -> Result<(), TableError> {
+        let done = self.add_to_table(table, |tables, texts| tables.insert(table, None, values.len() as u32, values, texts));
+        if self.actions.is_some() {
+            self.note_action(crate::hooks::Action::AppendRow { table, values: values.to_vec() }, &done);
+        }
+        done
+    }
+
+    /// Inserts rows before a row of a table, or after its last with none (ADR 0047), `values` holding
+    /// one row of `width` after another, a value for each column. All are inserted or, as `append_row`
+    /// is refused, none.
+    pub fn insert_rows(&mut self, table: TableId, before: Option<u32>, width: u32, values: &[f64]) -> Result<(), TableError> {
+        self.looked += values.len() as u64;
+        let done = self.add_to_table(table, |tables, texts| tables.insert(table, before, width, values, texts));
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::Insert { rows: (values.len() as u32).checked_div(width).unwrap_or(0), before } }, &done);
+        done
+    }
+
+    /// Appends the rows of the table `from`, whose columns have the same types in the same order.
+    pub fn copy_rows(&mut self, table: TableId, from: TableId) -> Result<(), TableError> {
+        self.looked += self.table(from).map_or(0, |rows| u64::from(rows.rows()) * u64::from(rows.columns()));
+        let done = self.add_to_table(table, |tables, texts| tables.copy_rows(from, table, texts));
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::CopyRows(from) }, &done);
+        done
+    }
+
+    /// Deletes a row of a table, those after it moving up by one.
+    pub fn delete_row(&mut self, table: TableId, row: u32) -> Result<(), TableError> {
+        let done = self.change_table(|tables, _| tables.delete(table, row));
+        self.note_action(crate::hooks::Action::DeleteRow { table, row }, &done);
+        done
+    }
+
+    /// Deletes these rows of a table, in any order, one named twice once: all of them, or none if the
+    /// table lacks one.
+    pub fn delete_rows(&mut self, table: TableId, rows: Vec<u32>) -> Result<(), TableError> {
+        let count = rows.len() as u32;
+        self.look_at_all(table, 1);
+        let done = self.change_table(|tables, _| tables.delete_all(table, rows));
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::Delete(count) }, &done);
+        done
+    }
+
+    /// Deletes every row of a table.
+    pub fn clear_table(&mut self, table: TableId) -> Result<(), TableError> {
+        let done = self.change_table(|tables, _| tables.clear(table));
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::Clear }, &done);
+        done
+    }
+
+    /// Sorts a table's rows by these columns, the first deciding before the second (`search::order`).
+    /// `object_name` names an object, by which a column of them is sorted.
+    pub fn sort_table<'n>(&mut self, table: TableId, by: &[SortBy<'_>], object_name: &dyn Fn(u32) -> Option<&'n str>) -> Result<(), TableError> {
+        // About as many comparisons as a sort makes of each row.
+        self.look_at_all(table, 16);
+        let done = self.change_table(|tables, texts| tables.sort(table, by, texts, object_name));
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: TableChange::Sort(by.len() as u32) }, &done);
+        done
+    }
+
+    /// Deletes a table's first row, or its last, and gives its cells, `None` where it has no row.
+    pub fn take_row(&mut self, table: TableId, last: bool) -> Result<Option<Vec<f64>>, TableError> {
+        let mut taken = None;
+        let done = self.change_table(|tables, _| {
+            taken = tables.take(table, last)?;
+            Ok(())
+        });
+        self.note_action(crate::hooks::Action::ChangeTable { table, change: if last { TableChange::TakeLast } else { TableChange::TakeFirst } }, &done);
+        done.map(|()| taken)
+    }
+
+    /// Gives a table its class's rows again, or none if its class has none.
+    pub fn restore_table(&mut self, table: TableId) -> Result<(), TableError> {
+        let done = self.change_table(|tables, _| tables.restore(table));
+        self.note_action(crate::hooks::Action::RestoreTable { table }, &done);
+        done
+    }
+
+    /// The first row of a table that matches, from this one on (ADR 0047). What a search looks at
+    /// isn't noted for the decision record, which a long table would fill.
+    pub fn find_row(&mut self, table: TableId, from: u32, condition: &[Term<'_>]) -> Result<Option<u32>, TableError> {
+        self.search(table, condition, |search| search.first(from))
+    }
+
+    /// Every row that matches, in order.
+    pub fn find_rows(&mut self, table: TableId, condition: &[Term<'_>]) -> Result<Vec<u32>, TableError> {
+        self.search(table, condition, |search| search.all())
+    }
+
+    pub fn count_rows(&mut self, table: TableId, condition: &[Term<'_>]) -> Result<u32, TableError> {
+        self.search(table, condition, |search| search.count())
+    }
+
+    fn search<R>(&mut self, table: TableId, condition: &[Term<'_>], find: impl FnOnce(&mut crate::search::Search<'_>) -> R) -> Result<R, TableError> {
+        let context = &self.run.context;
+        let mut search = context.tables().ok_or_else(no_tables)?.search(table, condition, context.texts())?;
+        let found = find(&mut search);
+        self.looked += search.looked();
+        Ok(found)
+    }
+
+    /// A figure of a table's column, empty cells left out, `None` where all are.
+    pub fn column_figure(&mut self, table: TableId, column: ColumnBy<'_>, figure: ColumnFigure) -> Result<Option<f64>, TableError> {
+        self.look_at_all(table, 1);
+        self.tables().ok_or_else(no_tables)?.figure(table, column, figure)
+    }
+
+    /// The row of the order a Source is at in its order list, one past the last once it is past them
+    /// all: every row before it is done. `None` if it works off no order list.
+    pub fn current_order(&self, source: u32) -> Option<u32> {
+        self.tables()?.current_order(source)
+    }
+
+    /// How many cells the functions that go through a table's rows have looked at or moved since this
+    /// was last asked, for the code's host to charge the code for.
+    pub fn take_looked(&mut self) -> u64 {
+        std::mem::take(&mut self.looked)
+    }
+
+    fn look_at_all(&mut self, table: TableId, times: u64) {
+        self.looked += self.table(table).map_or(0, |rows| u64::from(rows.rows())) * times;
+    }
+
+    /// A change that may give a table more rows than it may have, which ends the run once this call
+    /// returns.
+    fn add_to_table(&mut self, table: TableId, add: impl FnOnce(&mut crate::tables::Tables, Option<&crate::attributes::Texts>) -> Result<(), Unwritten>) -> Result<(), TableError> {
         let mut full = false;
-        let mut done = self.change_table(|tables, texts| {
-            tables.append(table, values, texts).or_else(|why| match why {
+        let done = self.change_table(|tables, texts| {
+            add(tables, texts).or_else(|why| match why {
                 Unwritten::Refused(why) => Err(why),
                 Unwritten::Full => {
                     full = true;
@@ -1632,35 +1764,19 @@ impl HookRun<'_> {
                 }
             })
         });
-        if full {
-            let error = self.run.context.tables().expect("it has the table").full(table, self.run.time);
-            done = Err(Refusal::new(error.to_string()));
-            self.run.context.fail(error);
+        if !full {
+            return done;
         }
-        if self.actions.is_some() {
-            self.note_action(crate::hooks::Action::AppendRow { table, values: values.to_vec() }, &done);
-        }
-        done
+        let error = self.run.context.tables().expect("it has the table").full(table, self.run.time);
+        let refused = Refusal::new(error.to_string()).into();
+        self.run.context.fail(error);
+        Err(refused)
     }
 
-    /// Deletes a row of a table, those after it moving up by one.
-    pub fn delete_row(&mut self, table: TableId, row: u32) -> Result<(), Refusal> {
-        let done = self.change_table(|tables, _| tables.delete(table, row));
-        self.note_action(crate::hooks::Action::DeleteRow { table, row }, &done);
-        done
-    }
-
-    /// Gives a table its class's rows again, or none if its class has none.
-    pub fn restore_table(&mut self, table: TableId) -> Result<(), Refusal> {
-        let done = self.change_table(|tables, _| tables.restore(table));
-        self.note_action(crate::hooks::Action::RestoreTable { table }, &done);
-        done
-    }
-
-    fn change_table(&mut self, change: impl FnOnce(&mut crate::tables::Tables, Option<&crate::attributes::Texts>) -> Result<(), String>) -> Result<(), Refusal> {
+    fn change_table(&mut self, change: impl FnOnce(&mut crate::tables::Tables, Option<&crate::attributes::Texts>) -> Result<(), TableError>) -> Result<(), TableError> {
         self.allow(false)?;
-        let (tables, texts) = self.run.context.tables_mut().ok_or_else(|| Refusal::new("the model has no tables"))?;
-        change(tables, texts.map(|texts| &*texts)).map_err(Refusal::new)?;
+        let (tables, texts) = self.run.context.tables_mut().ok_or_else(no_tables)?;
+        change(tables, texts.map(|texts| &*texts))?;
         self.run.wake_sources();
         Ok(())
     }

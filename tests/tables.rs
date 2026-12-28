@@ -7,10 +7,11 @@ use std::sync::Arc;
 use crabsim::attributes::{AttributeId, SourceValue};
 use crabsim::random_numbers::Distribution;
 use crabsim::rules::{Action, Compare, Condition, LineTime, Operand, RuleLine, Rules, TimeLine, TimeRules};
+use crabsim::search::{Against, ColumnBy, ColumnFigure, Comparison, SortBy, Term, ValueKind};
 use crabsim::tables::{Column, ColumnAt, Contents, HeadedBy, RowAt, Shape, Sought, TableAt, Value, EMPTY};
 use crabsim::{
     CallKind, ClassTree, Decision, FailureProfile, Hook, HookCall, HookError, HookRun, Hooks, Lifecycle, LiveSession, Lookup, ModelDescription, MuKind, ObjectHooks, ObjectKind,
-    OccurrenceKind, OccurrenceType, Readout, Recording, RunError, RunState, SessionError, SessionOutput, SessionSettings, SetTo, SimTime, SimulationRun, TableDescription, TableEdit, TableId, Type,
+    OccurrenceKind, OccurrenceType, Readout, Recording, RunError, RunState, SessionError, SessionOutput, SessionSettings, SetTo, SimTime, SimulationRun, TableDescription, TableEdit, TableError, TableErrorKind, TableId, Type,
 };
 
 fn secs(secs: u64) -> SimTime {
@@ -396,7 +397,7 @@ fn what_doesnt_fit_a_table_is_refused_with_why_and_changes_nothing() {
     let typed = shop.table(columns, None, &[1.0, ms(1), RED, RED, 0.0, f64::from(SEDAN), f64::from(table)]);
     let (_, typed) = shop.model.add_table(TableDescription::new("Typed", typed));
     shop.with_code(&[Lifecycle::BeforeInit, Lifecycle::BeforeReset], None, move |call, run| {
-        let refused = |done: Result<(), crabsim::Refusal>| done.unwrap_err().0;
+        let refused = |done: Result<(), TableError>| done.unwrap_err().reason;
         if matches!(call.kind, CallKind::Lifecycle(Lifecycle::BeforeReset)) {
             assert!(refused(run.set_cell(table, 1, 0, 1.0)).contains("may only read"));
             return Ok(None);
@@ -446,6 +447,82 @@ fn a_row_too_many_ends_the_run_naming_the_table() {
     run.reset();
     run.init().unwrap();
     assert!(run.advance_to(secs(25)).is_ok());
+}
+
+#[test]
+fn rows_added_together_that_dont_all_fit_change_nothing() {
+    let mut shop = shop();
+    let contents = orders(&shop);
+    let (_, table) = shop.model.add_table(TableDescription::new("Orders", contents));
+    let other = shop.table(vec![Column::named("Order", Type::Int), Column::named("Pieces", Type::Float)], None, &[7.0, 1.0]);
+    let (_, other) = shop.model.add_table(TableDescription::new("Weights", other));
+    let new = shop.table(vec![Column::named("No", Type::Int), Column::named("Of them", Type::Int)], None, &[8.0, 1.0, 9.0, 2.0]);
+    let (_, new) = shop.model.add_table(TableDescription::new("New", new));
+    shop.with_code(&[Lifecycle::BeforeInit, Lifecycle::BeforeReset], None, move |call, run| {
+        let refused = |done: Result<(), TableError>| done.map_err(|error| (error.kind, error.reason)).unwrap_err();
+        if matches!(call.kind, CallKind::Lifecycle(Lifecycle::BeforeReset)) {
+            let done = [run.insert_rows(table, None, 2, &[7.0, 1.0]), run.copy_rows(table, new), run.delete_rows(table, vec![0]), run.clear_table(table), run.sort_table(table, &[], &|_| None), run.take_row(table, true).map(|_| ())];
+            for done in done {
+                assert!(refused(done).1.contains("may only read"));
+            }
+            let order = Term::Test { column: ColumnBy::Name("Order"), comparison: Comparison::Is, against: Against::Number(ValueKind::Int, 9.0) };
+            assert_eq!(run.find_row(table, 0, &[order]), Ok(Some(0)), "a search changes nothing");
+            return Ok(None);
+        }
+        let before = run.table(table).unwrap().clone();
+        let mut insert = |rows: &[f64], width| refused(run.insert_rows(table, Some(1), width, rows));
+        assert_eq!(insert(&[7.0, 1.0, 8.0, 1.5], 2).0, TableErrorKind::WrongType);
+        assert_eq!(insert(&[7.0, 1.0, 3.0, 1.0], 2).0, TableErrorKind::TakenEntry);
+        assert_eq!(insert(&[7.0, 1.0, 8.0, 1.0, 7.0, 2.0], 2).0, TableErrorKind::TakenEntry, "twice among the new ones");
+        assert_eq!(insert(&[7.0, 8.0, 9.0], 1).0, TableErrorKind::Other);
+        assert_eq!(refused(run.insert_rows(table, Some(4), 2, &[7.0, 1.0])).0, TableErrorKind::NoRow);
+        assert_eq!(refused(run.delete_rows(table, vec![0, 3])).0, TableErrorKind::NoRow);
+        assert_eq!(refused(run.copy_rows(table, other)).0, TableErrorKind::WrongType);
+        assert_eq!(refused(run.copy_rows(table, table)).0, TableErrorKind::TakenEntry);
+        assert_eq!(refused(run.sort_table(table, &[SortBy { column: ColumnBy::Name("Due"), descending: false }], &|_| None)).0, TableErrorKind::NoColumn);
+        assert_eq!(run.table(table).unwrap(), &before);
+        // What fits goes in as a whole.
+        run.insert_rows(table, Some(4 - 1), 2, &[]).unwrap();
+        run.insert_rows(table, Some(1), 2, &[7.0, 70.0, 6.0, EMPTY]).unwrap();
+        run.copy_rows(table, new).unwrap();
+        run.copy_rows(new, new).unwrap();
+        assert_eq!(run.table(new).unwrap().column(0), [8.0, 9.0, 8.0, 9.0]);
+        assert_eq!(run.table(table).unwrap().column(0), [1.0, 7.0, 6.0, 2.0, 3.0, 8.0, 9.0]);
+        run.delete_rows(table, vec![5, 0, 5]).unwrap();
+        run.sort_table(table, &[SortBy { column: ColumnBy::Name("Order"), descending: true }], &|_| None).unwrap();
+        assert_eq!([0, 1, 2, 3, 4].map(|row| run.cell(table, 1, row)), [Some(2.0), Some(70.0), None, Some(30.0), Some(20.0)]);
+        let rows = run.table(table).unwrap();
+        assert_eq!([9.0, 7.0, 6.0, 3.0, 2.0, 1.0].map(|order| rows.row_of(order)), [Some(0), Some(1), Some(2), Some(3), Some(4), None]);
+        assert_eq!(run.column_figure(table, ColumnBy::Name("Pieces"), ColumnFigure::Sum), Ok(Some(122.0)));
+        run.delete_rows(table, vec![2, 3, 4]).unwrap();
+        Ok(None)
+    });
+    let mut run = shop.run();
+    run.init().unwrap();
+    assert_eq!(cells(&run, table, 0), [9.0, 7.0]);
+    run.reset();
+    assert_eq!(cells(&run, table, 0), [1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn rows_too_many_at_once_end_the_run_and_none_is_added() {
+    for copied in [false, true] {
+        let mut shop = shop();
+        let contents = orders(&shop);
+        let (object, table) = shop.model.add_table(TableDescription { row_limit: 5, ..TableDescription::new("Orders", contents) });
+        let new = shop.table(vec![Column::named("Order", Type::Int), Column::named("Pieces", Type::Int)], None, &[7.0, 1.0, 8.0, 1.0, 9.0, 1.0]);
+        let (_, new) = shop.model.add_table(TableDescription::new("New", new));
+        shop.with_code(&[], Some(shop.weld), move |_, run| {
+            let _ = if copied { run.copy_rows(table, new) } else { run.insert_rows(table, Some(0), 2, &[7.0, 1.0, 8.0, 1.0, 9.0, 1.0]) };
+            Ok(None)
+        });
+        let mut run = shop.run();
+        run.init().unwrap();
+        let RunError::TableFull(full) = run.advance_to(secs(1_000)).unwrap_err().error else { panic!("it goes on") };
+        assert_eq!((full.object, full.limit), (Some(object), 5));
+        assert_eq!(full.to_string(), "at 00:00:10 code added more rows to table \"Orders\" than fit: it has 3, and its row limit is 5");
+        assert_eq!(cells(&run, table, 0), [1.0, 2.0, 3.0]);
+    }
 }
 
 #[test]

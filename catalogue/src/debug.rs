@@ -1143,6 +1143,7 @@ fn action_words(taken: &crabsim::ActionTaken, names: &DecisionNames) -> String {
         Action::SetCell { table, column, row, value } => format!("set table #{}[#{}, #{}] to {value}", table + 1, column + 1, row + 1),
         Action::AppendRow { table, values } => format!("append a row of {} values to table #{}", values.len(), table + 1),
         Action::DeleteRow { table, row } => format!("delete row #{} of table #{}", row + 1, table + 1),
+        Action::ChangeTable { table, change } => format!("{change} table #{}", table + 1),
         Action::RestoreTable { table } => format!("give table #{} its class's rows again", table + 1),
         Action::LoadOnto { mu, carrier, place: Some(place) } => format!("load MU {mu} onto MU {carrier} at place {place}"),
         Action::LoadOnto { mu, carrier, place: None } => format!("load MU {mu} onto MU {carrier}"),

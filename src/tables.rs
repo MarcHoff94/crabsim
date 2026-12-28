@@ -24,8 +24,10 @@
 use crate::attributes::{AttributeId, SetTo, Texts};
 use crate::error::RunError;
 use crate::flows::{MoveableUnit, MuKindId};
+use crate::hooks::Refusal;
 use crate::orders::{OrderProgress, Orders, SourceOrders};
 use crate::rules::MuFacts;
+use crate::search::{self, ColumnBy, ColumnFigure, Search, SortBy, Term};
 use crate::time::SimTime;
 use crate::types::Type;
 use std::collections::{HashMap, HashSet};
@@ -402,6 +404,56 @@ impl Shape {
     }
 }
 
+/// Why something asked of a table isn't done: nothing has changed then (ADR 0047).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableError {
+    pub kind: TableErrorKind,
+    pub reason: String,
+}
+
+/// What a `TableError` is about, for code to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableErrorKind {
+    NoColumn,
+    NoRow,
+    /// A value that its column's type doesn't have, or that can't be compared with it.
+    WrongType,
+    /// An entry that another row has in the row index.
+    TakenEntry,
+    /// Anything else, as only `reason` says.
+    Other,
+}
+
+impl TableError {
+    fn new(kind: TableErrorKind, reason: impl Into<String>) -> TableError {
+        TableError { kind, reason: reason.into() }
+    }
+
+    fn other(reason: impl Into<String>) -> TableError {
+        TableError::new(TableErrorKind::Other, reason)
+    }
+}
+
+impl std::fmt::Display for TableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for TableError {}
+
+impl From<TableError> for Refusal {
+    fn from(error: TableError) -> Refusal {
+        Refusal(error.reason)
+    }
+}
+
+impl From<Refusal> for TableError {
+    fn from(refusal: Refusal) -> TableError {
+        TableError::other(refusal.0)
+    }
+}
+
 /// Why columns or rows make no table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableProblem {
@@ -580,17 +632,17 @@ impl Contents {
         }
     }
 
-    /// Gives each column room for one more row: by moving the rows to its start where half of it is
-    /// free there, and otherwise by doubling it. So a row appended costs the same on average, whatever
-    /// the number of rows.
-    fn make_room(&mut self) {
-        let (old, from, rows) = (self.room as usize, self.first as usize, self.rows as usize);
-        if from > rows {
+    /// Gives each column room for this many more rows: by moving the rows to its start where half of
+    /// it is free there, and otherwise by doubling it. So a row appended costs the same on average,
+    /// whatever the number of rows.
+    fn make_room(&mut self, more: u32) {
+        let (old, from, rows, more) = (self.room as usize, self.first as usize, self.rows as usize, more as usize);
+        if from > rows && rows + more <= old {
             for column in 0..self.shape.columns.len() {
                 self.cells.copy_within(column * old + from..column * old + from + rows, column * old);
             }
         } else {
-            let room = (rows * 2).max(8);
+            let room = (rows * 2).max(rows + more).max(8);
             let mut cells = vec![EMPTY; room * self.shape.columns.len()];
             for column in 0..self.shape.columns.len() {
                 cells[column * room..column * room + rows].copy_from_slice(&self.cells[column * old + from..column * old + from + rows]);
@@ -629,19 +681,59 @@ impl Contents {
         }
     }
 
-    /// Appends a row, its values fitting and its entry in the row index no other row's.
+    /// Appends rows, their values one row after another, fitting, and their entries in the row index
+    /// no other row's.
     fn append(&mut self, values: &[f64]) {
-        if self.first + self.rows >= self.room {
-            self.make_room();
+        self.insert(self.rows, values);
+    }
+
+    /// The same before a row there is, or after the last. The rows after it move down, or those
+    /// before it up where they are fewer and there is room.
+    fn insert(&mut self, at: u32, values: &[f64]) {
+        let columns = self.shape.columns.len();
+        let more = values.len().checked_div(columns).unwrap_or(0) as u32;
+        if more == 0 {
+            return;
         }
-        let place = self.first + self.rows;
-        self.rows += 1;
-        for (column, &value) in (0u32..).zip(values) {
-            self.put(column, place, value);
+        let up = at < self.rows - at && self.first >= more;
+        if !up && self.first + self.rows + more > self.room {
+            self.make_room(more);
+        }
+        let (moved, to) = if up { (self.first..self.first + at, self.first - more) } else { (self.first + at..self.first + self.rows, self.first + at + more) };
+        self.move_cells(moved.clone(), to);
+        if up {
+            self.first -= more;
+        }
+        self.rows += more;
+        let place = self.first + at;
+        for (place, row) in (place..).zip(values.chunks_exact(columns)) {
+            for (column, &value) in (0u32..).zip(row) {
+                self.put(column, place, value);
+            }
         }
         if let Some(index) = self.shape.row_index {
-            self.key(values[index as usize], place);
+            self.key_moved(index, to..to + moved.len() as u32);
+            for place in place..place + more {
+                self.key(self.cells[index as usize * self.room as usize + place as usize], place);
+            }
             self.find_classes();
+        }
+    }
+
+    /// Moves these places of every column to others.
+    fn move_cells(&mut self, moved: std::ops::Range<u32>, to: u32) {
+        for column in 0..self.shape.columns.len() {
+            let from = column * self.room as usize;
+            self.cells.copy_within(from + moved.start as usize..from + moved.end as usize, from + to as usize);
+        }
+    }
+
+    /// Notes where the entries at these places stand now, which stood elsewhere before.
+    fn key_moved(&mut self, index: u32, places: std::ops::Range<u32>) {
+        for place in places {
+            if let Some(entry) = self.at(index, place) {
+                self.keys.set(entry, place);
+            }
         }
     }
 
@@ -656,22 +748,70 @@ impl Contents {
         let end = self.first + self.rows;
         let before = row < self.rows / 2;
         let (moved, to) = if before { (self.first..place, self.first + 1) } else { (place + 1..end, place) };
-        for column in 0..self.shape.columns.len() {
-            let from = column * self.room as usize;
-            self.cells.copy_within(from + moved.start as usize..from + moved.end as usize, from + to as usize);
-        }
+        self.move_cells(moved.clone(), to);
         self.rows -= 1;
         if before || self.rows == 0 {
             self.first += 1;
         }
         if let Some(index) = index {
-            for place in to..to + moved.len() as u32 {
-                if let Some(entry) = self.at(index, place) {
-                    self.keys.set(entry, place);
+            self.key_moved(index, to..to + moved.len() as u32);
+            self.find_classes();
+        }
+    }
+
+    /// Deletes these rows there are, in order and each once, in one pass: the rows between them close
+    /// up towards the end that fewer rows have to move from.
+    fn delete_all(&mut self, rows: &[u32]) {
+        let (Some(&least), Some(&most)) = (rows.first(), rows.last()) else { return };
+        let gone = rows.len() as u32;
+        if let Some(index) = self.shape.row_index {
+            for &row in rows {
+                if let Some(entry) = self.at(index, self.first + row) {
+                    self.keys.remove(entry);
                 }
+            }
+        }
+        // The rows that stay between two deleted, each run of them moved by as many as go before it,
+        // or after it.
+        let first = self.first;
+        let before = most + 1 < self.rows - least;
+        let mut moved: Vec<(std::ops::Range<u32>, u32)> = Vec::new();
+        if before {
+            for (after, &row) in (1..).zip(rows.iter().rev()) {
+                let start = rows.len().checked_sub(after as usize + 1).map_or(0, |at| rows[at] + 1);
+                moved.push((first + start..first + row, first + start + after));
+            }
+        } else {
+            for (before, &row) in (1..).zip(rows) {
+                let end = rows.get(before as usize).copied().unwrap_or(self.rows);
+                moved.push((first + row + 1..first + end, first + row + 1 - before));
+            }
+        }
+        for (places, to) in moved.iter().filter(|(places, _)| !places.is_empty()) {
+            self.move_cells(places.clone(), *to);
+        }
+        self.rows -= gone;
+        if before {
+            self.first += gone;
+        }
+        if let Some(index) = self.shape.row_index {
+            for (places, to) in moved {
+                self.key_moved(index, to..to + places.len() as u32);
             }
             self.find_classes();
         }
+    }
+
+    /// Puts the rows in this order, each place once.
+    fn reorder(&mut self, order: &[u32]) {
+        let mut cells = vec![EMPTY; self.cells.len()];
+        for (at, own) in (0u32..).zip(cells.chunks_exact_mut((self.room as usize).max(1))) {
+            let column = self.column(at);
+            own.iter_mut().zip(order).for_each(|(cell, &row)| *cell = column[row as usize]);
+        }
+        self.cells = cells;
+        self.first = 0;
+        self.find_keys(true);
     }
 
     /// The row other than `row` that has this entry, if this column is the row index.
@@ -815,14 +955,21 @@ impl std::fmt::Display for MissingCell {
 pub struct TableFull {
     pub table: String,
     pub object: Option<u32>,
+    /// How many it has. Rows that don't all fit aren't added.
+    pub rows: u32,
     pub limit: u32,
     pub time: SimTime,
 }
 
 impl std::fmt::Display for TableFull {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let TableFull { table, limit, time, .. } = self;
-        write!(f, "at {} code appended a row to table \"{table}\", which has {limit} already, its row limit", crate::time::format_time_exact(*time))
+        let TableFull { table, rows, limit, time, .. } = self;
+        let time = crate::time::format_time_exact(*time);
+        if rows == limit {
+            write!(f, "at {time} code appended a row to table \"{table}\", which has {limit} already, its row limit")
+        } else {
+            write!(f, "at {time} code added more rows to table \"{table}\" than fit: it has {rows}, and its row limit is {limit}")
+        }
     }
 }
 
@@ -986,9 +1133,48 @@ pub struct TableRows {
 /// Why code's change of a table wasn't made.
 #[derive(Debug)]
 pub(crate) enum Unwritten {
-    Refused(String),
+    Refused(TableError),
     /// Too many rows, which ends the run.
     Full,
+}
+
+impl From<TableError> for Unwritten {
+    fn from(error: TableError) -> Unwritten {
+        Unwritten::Refused(error)
+    }
+}
+
+/// A change of several of a table's rows, or of all, as a debugger is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TableChange {
+    /// So many rows after the last, or before this one.
+    Insert { rows: u32, before: Option<u32> },
+    /// So many rows.
+    Delete(u32),
+    Clear,
+    /// By so many columns.
+    Sort(u32),
+    TakeFirst,
+    TakeLast,
+    /// The rows of this table appended.
+    CopyRows(TableId),
+}
+
+/// What is done, before the table's name: `insert 2 rows before row #3 of`.
+impl std::fmt::Display for TableChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = |count: u32| if count == 1 { "" } else { "s" };
+        match self {
+            TableChange::Insert { rows, before: None } => write!(f, "append {rows} row{} to", s(*rows)),
+            TableChange::Insert { rows, before: Some(row) } => write!(f, "insert {rows} row{} before row #{} of", s(*rows), u64::from(*row) + 1),
+            TableChange::Delete(rows) => write!(f, "delete {rows} row{} of", s(*rows)),
+            TableChange::Clear => write!(f, "delete every row of"),
+            TableChange::Sort(columns) => write!(f, "sort by {columns} column{}", s(*columns)),
+            TableChange::TakeFirst => write!(f, "take the first row of"),
+            TableChange::TakeLast => write!(f, "take the last row of"),
+            TableChange::CopyRows(from) => write!(f, "append the rows of table #{} to", u64::from(*from) + 1),
+        }
+    }
 }
 
 /// A change to a table by hand, from outside a run: a change to the model, so it stays over Reset.
@@ -1170,43 +1356,43 @@ impl Tables {
     }
 
     pub(crate) fn full(&self, table: TableId, time: SimTime) -> RunError {
-        let Table { row_limit, .. } = self.tables[table as usize];
-        RunError::TableFull(Box::new(TableFull { table: self.model.tables[table as usize].name.clone(), object: self.object_of(table), limit: row_limit, time }))
+        let Table { row_limit, ref now, .. } = self.tables[table as usize];
+        RunError::TableFull(Box::new(TableFull { table: self.model.tables[table as usize].name.clone(), object: self.object_of(table), rows: now.rows(), limit: row_limit, time }))
     }
 
     // ---- Changes by code ----
 
-    fn table(&self, table: TableId) -> Result<&Table, String> {
-        self.tables.get(table as usize).ok_or_else(|| format!("the model has no table {table}"))
+    fn table(&self, table: TableId) -> Result<&Table, TableError> {
+        self.tables.get(table as usize).ok_or_else(|| TableError::other(format!("the model has no table {table}")))
     }
 
     fn named(&self, table: TableId) -> String {
         format!("table \"{}\"", self.name(table).unwrap_or_default())
     }
 
-    fn check_place(&self, table: TableId, contents: &Contents, column: Option<u32>, row: Option<u32>) -> Result<(), String> {
+    fn check_place(&self, table: TableId, contents: &Contents, column: Option<u32>, row: Option<u32>) -> Result<(), TableError> {
         if let Some(column) = column.filter(|&column| column >= contents.columns()) {
-            return Err(format!("{} has {} columns, no column #{}", self.named(table), contents.columns(), u64::from(column) + 1));
+            return Err(TableError::new(TableErrorKind::NoColumn, format!("{} has {} columns, no column #{}", self.named(table), contents.columns(), u64::from(column) + 1)));
         }
         match row.filter(|&row| row >= contents.rows()) {
-            Some(row) => Err(format!("{} has {} rows, no row #{}", self.named(table), contents.rows(), u64::from(row) + 1)),
+            Some(row) => Err(TableError::new(TableErrorKind::NoRow, format!("{} has {} rows, no row #{}", self.named(table), contents.rows(), u64::from(row) + 1))),
             None => Ok(()),
         }
     }
 
     /// Whether this value may stand in this column, of the row at `row` or a new one, and if not, why.
     #[allow(clippy::too_many_arguments)]
-    fn check_value(&self, table: TableId, contents: &Contents, column: u32, row: Option<u32>, value: f64, by_code: bool, texts: Option<&Texts>) -> Result<(), String> {
+    fn check_value(&self, table: TableId, contents: &Contents, column: u32, row: Option<u32>, value: f64, by_code: bool, texts: Option<&Texts>) -> Result<(), TableError> {
         let shape = &contents.shape;
         let Column { ty, label, .. } = &shape.columns[column as usize];
-        let refused = |why: String| Err(format!("{}: {why}", self.named(table)));
+        let refused = |kind: TableErrorKind, why: String| Err(TableError::new(kind, format!("{}: {why}", self.named(table))));
         if !value.is_nan() {
             if by_code && matches!(ty, Type::Table | Type::List(_) | Type::Function) {
-                return refused(format!("column \"{label}\" holds {ty}s, which code can't set"));
+                return refused(TableErrorKind::Other, format!("column \"{label}\" holds {ty}s, which code can't set"));
             }
             if matches!(ty, Type::Table | Type::List(_)) {
                 if value < 0.0 || value.fract() != 0.0 || value >= self.tables.len() as f64 {
-                    return refused(format!("column \"{label}\" can't hold table {value}, which the model doesn't have"));
+                    return refused(TableErrorKind::Other, format!("column \"{label}\" can't hold table {value}, which the model doesn't have"));
                 }
                 // By hand alone, so what this costs never falls to an event.
                 let rows = |table: TableId| {
@@ -1214,25 +1400,25 @@ impl Tables {
                     [at.now.clone(), at.configured.clone(), self.class_rows(table)].into_iter()
                 };
                 if holds(std::iter::once(value), table, rows) {
-                    return refused(format!("column \"{label}\" can't hold table {value}: the table would lie within itself"));
+                    return refused(TableErrorKind::Other, format!("column \"{label}\" can't hold table {value}: the table would lie within itself"));
                 }
             }
         }
         if let Some(why) = shape.unfit(column, value, texts, self.objects) {
-            return refused(why);
+            return refused(TableErrorKind::WrongType, why);
         }
         if !self.orders.is_empty() {
             if let Some(why) = self.orders.refuses(table, column, value, by_code, &shape.classes) {
-                return refused(why);
+                return refused(TableErrorKind::Other, why);
             }
         }
         match contents.taken(column, row, value) {
-            Some(with) => refused(format!("row #{} has {} in its row index already, and two rows can't have the same", with + 1, shape.sought(column, value, texts))),
+            Some(with) => refused(TableErrorKind::TakenEntry, format!("row #{} has {} in its row index already, and two rows can't have the same", with + 1, shape.sought(column, value, texts))),
             None => Ok(()),
         }
     }
 
-    pub(crate) fn set_cell(&mut self, table: TableId, column: u32, row: u32, value: f64, texts: Option<&Texts>) -> Result<(), String> {
+    pub(crate) fn set_cell(&mut self, table: TableId, column: u32, row: u32, value: f64, texts: Option<&Texts>) -> Result<(), TableError> {
         let contents = &self.table(table)?.now;
         self.check_place(table, contents, Some(column), Some(row))?;
         self.check_value(table, contents, column, Some(row), value, true, texts)?;
@@ -1240,33 +1426,167 @@ impl Tables {
         Ok(())
     }
 
-    /// Appends a row of one value for each column.
-    pub(crate) fn append(&mut self, table: TableId, values: &[f64], texts: Option<&Texts>) -> Result<(), Unwritten> {
-        let Table { now, row_limit, .. } = self.table(table).map_err(Unwritten::Refused)?;
-        self.check_row(table, now, values, true, texts).map_err(Unwritten::Refused)?;
-        if now.rows() >= *row_limit {
+    /// Inserts rows before a row, or after the last with none, their values one row of `width` after
+    /// another, one for each column. All of them are checked before any is.
+    pub(crate) fn insert(&mut self, table: TableId, before: Option<u32>, width: u32, values: &[f64], texts: Option<&Texts>) -> Result<(), Unwritten> {
+        let Table { now, row_limit, .. } = self.table(table)?;
+        let at = before.unwrap_or(now.rows());
+        if at != now.rows() {
+            self.check_place(table, now, None, Some(at))?;
+        }
+        if values.is_empty() && width == 0 {
+            return Ok(());
+        }
+        let columns = now.columns();
+        if width != columns {
+            return Err(TableError::other(format!("{} has {columns} columns, and the row has {width} values", self.named(table))).into());
+        }
+        if !values.len().is_multiple_of(columns as usize) {
+            return Err(TableError::other(format!("{} has {columns} columns, which {} values don't fill whole rows of", self.named(table), values.len())).into());
+        }
+        for row in values.chunks_exact(columns as usize) {
+            for (column, &value) in (0u32..).zip(row) {
+                self.check_value(table, now, column, None, value, true, texts)?;
+            }
+        }
+        let rows = values.len() / columns as usize;
+        self.check_entries(table, now, values, texts)?;
+        if now.rows() as usize + rows > *row_limit as usize {
             return Err(Unwritten::Full);
         }
-        self.change(table).append(values);
+        if rows > 0 {
+            let had = now.rows();
+            self.change(table).insert(at, values);
+            self.orders.inserted(table, at, rows as u32, had);
+        }
         Ok(())
     }
 
-    fn check_row(&self, table: TableId, contents: &Contents, values: &[f64], by_code: bool, texts: Option<&Texts>) -> Result<(), String> {
+    /// That no two of these new rows have the same entry for the row index.
+    fn check_entries(&self, table: TableId, contents: &Contents, values: &[f64], texts: Option<&Texts>) -> Result<(), TableError> {
+        let columns = contents.columns() as usize;
+        let Some(index) = contents.shape.row_index.filter(|_| values.len() > columns) else { return Ok(()) };
+        let mut seen: HashSet<u64, BuildHasherDefault<KeyHasher>> = HashSet::with_capacity_and_hasher(values.len() / columns, BuildHasherDefault::default());
+        let entries = values.iter().skip(index as usize).step_by(columns).filter(|entry| !entry.is_nan());
+        match entries.into_iter().find(|&&entry| !seen.insert(bits(entry))) {
+            Some(&twice) => {
+                Err(TableError::new(TableErrorKind::TakenEntry, format!("{}: two of the new rows have {} in the row index, and two rows can't have the same", self.named(table), contents.shape.sought(index, twice, texts))))
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn check_row(&self, table: TableId, contents: &Contents, values: &[f64], by_code: bool, texts: Option<&Texts>) -> Result<(), TableError> {
         if values.len() != contents.columns() as usize {
-            return Err(format!("{} has {} columns, and the row has {} values", self.named(table), contents.columns(), values.len()));
+            return Err(TableError::other(format!("{} has {} columns, and the row has {} values", self.named(table), contents.columns(), values.len())));
         }
         (0u32..).zip(values).try_for_each(|(column, &value)| self.check_value(table, contents, column, None, value, by_code, texts))
     }
 
-    pub(crate) fn delete(&mut self, table: TableId, row: u32) -> Result<(), String> {
+    /// Appends the rows of another table, or of the table itself, to a table with columns of the
+    /// same types in the same order.
+    pub(crate) fn copy_rows(&mut self, from: TableId, to: TableId, texts: Option<&Texts>) -> Result<(), Unwritten> {
+        let (rows, own) = (self.table(from)?.now.clone(), &self.table(to)?.now);
+        let (columns, own) = (rows.shape.columns(), own.shape.columns());
+        if columns.len() != own.len() {
+            return Err(TableError::other(format!("{} has {} columns and {} {}, so its rows can't be copied there", self.named(from), columns.len(), self.named(to), own.len())).into());
+        }
+        // A narrower object or class is judged by its values, below.
+        let alike = |from: &Type, to: &Type| match (from, to) {
+            (Type::Int, Type::Float) => true,
+            (Type::Enum(from), Type::Enum(to)) => from == to,
+            (from, to) => std::mem::discriminant(from) == std::mem::discriminant(to),
+        };
+        if let Some((from_column, to_column)) = columns.iter().zip(own).find(|(from, to)| !alike(&from.ty, &to.ty)) {
+            let reason = format!("column \"{}\" of {} holds {}, and column \"{}\" of {} {}", from_column.label, self.named(from), from_column.ty, to_column.label, self.named(to), to_column.ty);
+            return Err(TableError::new(TableErrorKind::WrongType, reason).into());
+        }
+        let values: Vec<f64> = (0..rows.rows()).flat_map(|row| (0..rows.columns()).map(move |column| (column, row))).map(|(column, row)| rows.cell(column, row).unwrap_or(EMPTY)).collect();
+        self.insert(to, None, rows.columns(), &values, texts)
+    }
+
+    pub(crate) fn delete(&mut self, table: TableId, row: u32) -> Result<(), TableError> {
         self.check_place(table, &self.table(table)?.now, None, Some(row))?;
         self.change(table).delete(row);
-        self.orders.deleted(table, row);
+        self.orders.deleted(table, &[row]);
         Ok(())
     }
 
+    /// Deletes several rows, given in any order: one named twice goes once.
+    pub(crate) fn delete_all(&mut self, table: TableId, mut rows: Vec<u32>) -> Result<(), TableError> {
+        let now = &self.table(table)?.now;
+        if !rows.is_sorted() {
+            rows.sort_unstable();
+        }
+        rows.dedup();
+        self.check_place(table, now, None, rows.last().copied())?;
+        if !rows.is_empty() {
+            self.change(table).delete_all(&rows);
+            self.orders.deleted(table, &rows);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear(&mut self, table: TableId) -> Result<(), TableError> {
+        let now = &self.table(table)?.now;
+        if now.rows() > 0 {
+            let none = Arc::new(Contents::none(now.shape.clone()));
+            self.orders.changed(table);
+            let own = &mut self.tables[table as usize];
+            own.now = none;
+            own.changed = true;
+            self.orders.replaced(table, 0);
+        }
+        Ok(())
+    }
+
+    /// Reorders the rows by these columns, those alike staying in their order (`search::order`).
+    pub(crate) fn sort<'n>(&mut self, table: TableId, by: &[SortBy<'_>], texts: Option<&Texts>, object_name: &dyn Fn(u32) -> Option<&'n str>) -> Result<(), TableError> {
+        let order = search::order(&self.table(table)?.now, by, texts, object_name).map_err(|error| self.of(table, error))?;
+        if !order.is_sorted() {
+            self.change(table).reorder(&order);
+            self.orders.reordered(table, &order);
+        }
+        Ok(())
+    }
+
+    /// Deletes the first or the last row and gives its cells, `None` where there is no row.
+    pub(crate) fn take(&mut self, table: TableId, last: bool) -> Result<Option<Vec<f64>>, TableError> {
+        let now = &self.table(table)?.now;
+        let Some(end) = now.rows().checked_sub(1) else { return Ok(None) };
+        let row = if last { end } else { 0 };
+        let cells = now.row(row).collect();
+        self.change(table).delete(row);
+        self.orders.deleted(table, &[row]);
+        Ok(Some(cells))
+    }
+
+    // ---- Searching ----
+
+    /// A condition worked out for the table's rows now.
+    pub fn search<'a>(&'a self, table: TableId, condition: &[Term<'a>], texts: Option<&'a Texts>) -> Result<Search<'a>, TableError> {
+        Search::new(&self.table(table)?.now, condition, texts).map_err(|error| self.of(table, error))
+    }
+
+    /// A figure of a column's cells, `None` where all are empty.
+    pub fn figure(&self, table: TableId, column: ColumnBy<'_>, figure: ColumnFigure) -> Result<Option<f64>, TableError> {
+        search::figure(&self.table(table)?.now, column, figure).map_err(|error| self.of(table, error))
+    }
+
+    /// The error with the table's name before it.
+    #[cold]
+    fn of(&self, table: TableId, error: TableError) -> TableError {
+        TableError { reason: format!("{}: {}", self.named(table), error.reason), ..error }
+    }
+
+    /// The row of the order this Source is at, one past the last once it is past them all, or `None`
+    /// if it works off no order list.
+    pub fn current_order(&self, source: u32) -> Option<u32> {
+        self.orders.row_of(source)
+    }
+
     /// Gives the table its class's rows again, and so each table in their cells.
-    pub(crate) fn restore(&mut self, table: TableId) -> Result<(), String> {
+    pub(crate) fn restore(&mut self, table: TableId) -> Result<(), TableError> {
         self.table(table)?;
         for table in self.with_inner(table) {
             let rows = self.class_rows(table);
@@ -1312,12 +1632,12 @@ impl Tables {
     /// Makes a change by hand: to the rows now, and to those Reset puts back. Where code has made
     /// them differ, the row is the one with the same entry in the row index, or without one, of the
     /// same number.
-    pub(crate) fn edit(&mut self, table: TableId, edit: &TableEdit, mut texts: Option<&mut Texts>) -> Result<(), String> {
+    pub(crate) fn edit(&mut self, table: TableId, edit: &TableEdit, mut texts: Option<&mut Texts>) -> Result<(), TableError> {
         let Table { now, configured, .. } = self.table(table)?;
         let (now, configured) = (now.clone(), configured.clone());
         let mut number = |to: &SetTo| match to {
             SetTo::Number(value) => Ok(*value),
-            SetTo::Text(text) => texts.as_deref_mut().and_then(|texts| texts.value(text)).ok_or_else(|| format!("the run has no room for the text \"{text}\"")),
+            SetTo::Text(text) => texts.as_deref_mut().and_then(|texts| texts.value(text)).ok_or_else(|| TableError::other(format!("the run has no room for the text \"{text}\""))),
         };
         // Both rows at once while they are the same, which they are until code changes them.
         let together = Arc::ptr_eq(&now, &configured);
@@ -1339,10 +1659,10 @@ impl Tables {
                 }
             }
             TableEdit::Append(values) => {
-                let values = values.iter().map(number).collect::<Result<Vec<f64>, String>>()?;
+                let values = values.iter().map(number).collect::<Result<Vec<f64>, TableError>>()?;
                 self.check_row(table, &now, &values, false, texts.as_deref())?;
                 if now.rows() >= self.tables[table as usize].row_limit {
-                    return Err(format!("{} has {} rows already, its row limit", self.named(table), now.rows()));
+                    return Err(TableError::other(format!("{} has {} rows already, its row limit", self.named(table), now.rows())));
                 }
                 Arc::make_mut(&mut rows).append(&values);
                 if !together {
@@ -1360,14 +1680,14 @@ impl Tables {
                 if let Some(row) = there(*row).filter(|_| !together) {
                     Arc::make_mut(&mut defaults).delete(row);
                 }
-                self.orders.deleted(table, *row);
+                self.orders.deleted(table, &[*row]);
             }
             TableEdit::Rows(values) => {
-                let values = values.iter().map(number).collect::<Result<Vec<f64>, String>>()?;
+                let values = values.iter().map(number).collect::<Result<Vec<f64>, TableError>>()?;
                 let columns = now.columns() as usize;
-                let anew = Contents::new(now.shape.clone(), &values).map_err(|problems| format!("{}: {}", self.named(table), problems[0]))?;
+                let anew = Contents::new(now.shape.clone(), &values).map_err(|problems| TableError::other(format!("{}: {}", self.named(table), problems[0])))?;
                 if anew.rows() > self.tables[table as usize].row_limit {
-                    return Err(format!("{} can't have {} rows: its row limit is {}", self.named(table), anew.rows(), self.tables[table as usize].row_limit));
+                    return Err(TableError::other(format!("{} can't have {} rows: its row limit is {}", self.named(table), anew.rows(), self.tables[table as usize].row_limit)));
                 }
                 let empty = Contents::none(now.shape.clone());
                 for (at, &value) in values.iter().enumerate() {
@@ -1392,7 +1712,7 @@ impl Tables {
     }
 
     /// Gives the table these rows, now and at Reset, which are the model's.
-    fn replace(&mut self, table: TableId, rows: Arc<Contents>) -> Result<(), String> {
+    fn replace(&mut self, table: TableId, rows: Arc<Contents>) -> Result<(), TableError> {
         let own = &mut self.tables[table as usize];
         own.now = rows.clone();
         own.configured = rows;
@@ -1448,7 +1768,7 @@ impl Tables {
             own.row_limit = given.row_limit;
             if !own.changed && !Arc::ptr_eq(&own.now, &own.configured) {
                 own.now = own.configured.clone();
-                deleted.iter().filter(|(table, _)| *table == id).for_each(|&(table, row)| self.orders.deleted(table, row));
+                deleted.iter().filter(|(table, _)| *table == id).for_each(|&(table, row)| self.orders.deleted(table, &[row]));
                 self.orders.replaced(id, own.now.rows());
                 self.orders.changed(id);
             }
@@ -1599,6 +1919,58 @@ mod tests {
         }
     }
 
+    /// Several rows inserted, deleted and reordered at any place, the entries found after each.
+    #[test]
+    fn several_rows_changed_at_once_leave_what_a_plain_list_would() {
+        for (seed, spread, index) in [(1, 1.0, Some(0)), (2, 1_000_003.0, Some(0)), (3, 0.25, Some(0)), (4, 1.0, None)] {
+            let mut random = StdRng::seed_from_u64(seed);
+            let mut both = Both { list: Vec::new(), table: Contents::none(numbers(index)) };
+            let mut next = 0.0;
+            for step in 0..4_000 {
+                let rows = both.list.len();
+                let long = if step % 700 < 400 { 3 } else { 1 };
+                match random.random_range(0..5) {
+                    0 | 1 => {
+                        let at = [0, rows, random.random_range(0..=rows)][random.random_range(0..3)];
+                        let new: Vec<[f64; 2]> = (0..random.random_range(0..6 * long))
+                            .map(|_| {
+                                next += 1.0;
+                                [next * spread, f64::from(step)]
+                            })
+                            .collect();
+                        both.table.insert(at as u32, new.as_flattened());
+                        both.list.splice(at..at, new);
+                    }
+                    2 | 3 => {
+                        // Here and there, or a range, all over the table or near an end.
+                        let from = [0, rows / 2, rows.saturating_sub(9)][random.random_range(0..3)];
+                        let to = [rows, (from + 9).min(rows)][random.random_range(0..2)];
+                        let often = [1, 1, 3, 40][random.random_range(0..4)];
+                        let gone: Vec<u32> = (from as u32..to as u32).filter(|_| random.random_range(0..often) == 0).take(12).collect();
+                        both.table.delete_all(&gone);
+                        for &row in gone.iter().rev() {
+                            let gone = both.list.remove(row as usize);
+                            assert_eq!(both.table.row_of(gone[0]), None);
+                        }
+                    }
+                    _ => {
+                        let mut order: Vec<u32> = (0..rows as u32).collect();
+                        for at in 1..rows {
+                            order.swap(at, random.random_range(0..=at));
+                        }
+                        both.table.reorder(&order);
+                        both.list = order.iter().map(|&row| both.list[row as usize]).collect();
+                    }
+                }
+                let cells: Vec<f64> = both.list.as_flattened().to_vec();
+                assert_eq!(both.table, Contents::new(both.table.shape.clone(), &cells).unwrap());
+                if index.is_some() {
+                    both.check();
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_table_used_as_a_queue_stays_as_small_as_its_rows() {
         let mut table = Contents::none(numbers(Some(0)));
@@ -1610,6 +1982,13 @@ mod tests {
             }
         }
         assert_eq!((table.rows(), table.row_of(199_999.0), table.row_of(0.0)), (100, Some(99), None));
+        assert!(table.bytes() < 20_000, "{} bytes", table.bytes());
+        for batch in 0..2_000 {
+            let rows: Vec<f64> = (0..50).flat_map(|row| [f64::from(200_000 + batch * 50 + row), 1.0]).collect();
+            table.insert(table.rows(), &rows);
+            table.delete_all(&(0..50).collect::<Vec<u32>>());
+        }
+        assert_eq!((table.rows(), table.row_of(299_999.0)), (100, Some(99)));
         assert!(table.bytes() < 20_000, "{} bytes", table.bytes());
         assert!(matches!(table.keys, Keys::Array { .. }), "order numbers close together are read from an array");
     }

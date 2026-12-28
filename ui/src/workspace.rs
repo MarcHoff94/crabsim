@@ -285,6 +285,16 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// What became of the open model's libraries through a change that names no class itself.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibrariesChanged {
+    /// Classes a published draft has elsewhere than the draft had them, each by its path in the
+    /// model before and after (issue 380).
+    pub moved: Vec<(String, String)>,
+    /// The libraries whose draft was thrown away.
+    pub discarded: Vec<String>,
+}
+
 /// What a step of undo or redo did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stepped {
@@ -370,6 +380,9 @@ pub struct Workspace {
     code_read: Option<(u64, std::time::Instant)>,
     /// The lines the last rename couldn't be carried into, until the window says so.
     not_renamed: Vec<String>,
+    /// What answered requests and drafts thrown away did to its libraries, until the window
+    /// follows it.
+    libraries_changed: LibrariesChanged,
     /// Rows changed by hand during a run, which has them too: by object and attribute, as the model
     /// was given them.
     given_to_run: HashMap<(String, String), crate::tables::Rows>,
@@ -536,6 +549,7 @@ impl Workspace {
             flaws: None,
             code_read: None,
             not_renamed: Vec::new(),
+            libraries_changed: LibrariesChanged::default(),
             given_to_run: HashMap::new(),
             decision_names: std::sync::OnceLock::new(),
             attribute_table: std::sync::OnceLock::new(),
@@ -581,6 +595,8 @@ impl Workspace {
         self.unread = desk.unread;
         self.pending = desk.pending.or(self.pending.take());
         self.not_renamed.extend(desk.not_renamed);
+        self.libraries_changed.moved.extend(desk.libraries_changed.moved);
+        self.libraries_changed.discarded.extend(desk.libraries_changed.discarded);
     }
 
     pub(crate) fn waker(&self) -> Option<Waker> {
@@ -778,6 +794,23 @@ impl Workspace {
         std::mem::take(&mut self.not_renamed)
     }
 
+    /// What became of the open model's libraries since this was last asked, for what the window
+    /// shows of them to follow.
+    pub fn take_libraries_changed(&mut self) -> LibrariesChanged {
+        std::mem::take(&mut self.libraries_changed)
+    }
+
+    /// Keeps what an answer to a request of the open model did to its libraries, as
+    /// `answer_request` gives it.
+    fn note_libraries(&mut self, answered: &Value) {
+        let published = &answered["published"];
+        if let Some(library) = published["library"].as_str() {
+            let in_model = |path: &Value| path.as_str().map(|path| format!("{library}{}{path}", crabsim_model::PATH_SEPARATOR));
+            self.libraries_changed.moved.extend(published["moved"].as_array().into_iter().flatten().filter_map(|moved| Some((in_model(&moved["from"])?, in_model(&moved["to"])?))));
+        }
+        self.libraries_changed.discarded.extend(answered["draft_discarded"].as_str().map(str::to_string));
+    }
+
     // ---------- Scenarios and agreeing (ADR 0030, ADR 0043) ----------
 
     /// Where the open model stands: its scenarios, requests, expectations and next step.
@@ -918,7 +951,8 @@ impl Workspace {
         if let Some(clashes) = &with.clashes {
             input["clashes"] = json!(clashes);
         }
-        catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.to_string().replace(" → ", " to ")))?;
+        let answered = catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.to_string().replace(" → ", " to ")))?;
+        self.note_libraries(&answered);
         self.tell_the_chat();
         Ok(())
     }
@@ -2571,7 +2605,9 @@ impl Workspace {
     }
 
     /// The version its draft of `library` begins from and the newest installed, where that is a
-    /// later one: publishing the draft leaves out what the newer one changed.
+    /// later one: publishing the draft has the classes the newer one moved where it has them, and
+    /// leaves out what else it changed (issue 380). It lists the installed libraries, so not once
+    /// a frame.
     pub fn overtaken(&self, library: &str) -> Option<(u32, u32)> {
         let from = self.model.library_version(library)?;
         let newest = self.next_version(library) - 1;
@@ -2598,7 +2634,19 @@ impl Workspace {
             // It isn't left waiting for an answer nobody means to give.
             let _ = self.change("withdraw_request", json!({ "id": request }), take_over);
         }
-        accepted
+        accepted.map_err(|refusal| match refusal {
+            Refusal::Invalid(why) => Refusal::Invalid(why.replace(". The request stays waiting", "")),
+            other => other,
+        })
+    }
+
+    /// Throws away the model's draft of `library`, which then uses the version the draft was begun
+    /// from again. One step of undo, which brings the draft back. Refused, naming what is in the
+    /// way, while the model uses what only the draft has.
+    pub fn discard_draft(&mut self, library: &str, take_over: bool) -> Result<(), Refusal> {
+        self.change("discard_library_draft", json!({ "library": library }), take_over)?;
+        self.libraries_changed.discarded.push(library.to_string());
+        Ok(())
     }
 
     /// The library the model uses that a class or folder at `path` is in, or that `path` names.
@@ -3521,13 +3569,17 @@ impl Workspace {
     }
 
     /// Answers the request in its model file.
-    pub fn save_card_answer(&self, answered: &CardAnswer) -> Result<(), String> {
+    pub fn save_card_answer(&mut self, answered: &CardAnswer) -> Result<(), String> {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
         let mut input = json!({ "path": answered.path, "request": answered.request, "answer": answered.answer.name() });
         if let Some(comment) = &answered.comment {
             input["comment"] = json!(comment);
         }
-        catalogue.call("answer_request", input).map(drop).map_err(|error| error.message)
+        let done = catalogue.call("answer_request", input).map_err(|error| error.message)?;
+        if self.opened.as_ref() == Some(&answered.path) {
+            self.note_libraries(&done);
+        }
+        Ok(())
     }
 
     /// Has the card show its answer, or why crabsim refused it.

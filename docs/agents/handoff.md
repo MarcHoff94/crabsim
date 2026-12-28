@@ -660,14 +660,14 @@ Built on 2026-12-22, stacked on E5, as ADR 0040 settles, with #339's recommendat
 
 ### Throwing a library draft away, and publishing one that was overtaken (issue 380)
 
-Built on 2026-12-28 in the catalogue, the model crate and the chat's words. The window's button follows, and #380 stays open until then.
+Built on 2026-12-28 in the catalogue, the model crate and the chat's words, then in the window.
 - **Who:** the user calls `discard_library_draft`; an agent asks with `add_request`'s entry of the same name (`crabsim_model::DiscardLibraryDraft`), checked at once and again when accepted (`library_drafts.rs`).
 - **What the model becomes:** it names classes as the version the draft started from does, the draft's own renames taken back (`without_draft`). Refused, naming what is in the way, while the model uses a class or a code function only the draft has, or would have a new problem without it. A draft that can't be read can be thrown away too.
 - **One step:** the draft's folder moves to `.crabsim/discarded-drafts/`, and the model's history keeps the model file with the draft's `library.json` and `moves.json`, so undo brings the whole folder back and redo sets it aside again. A check made on a draft that changed or went since no longer counts as current.
 - **Deleting a model** sets its drafts aside too and lists them (`drafts`). crabsim has no operation that renames a model.
 - **Publishing an overtaken draft** (`settled`): where a version later than the one the draft started from moved a class, the published version and the model have it where it moved to, and `answer_request`'s `published.moved` lists those. A class the draft moved itself stays where the draft put it. The new version's `moves` are written from the newest version's names, so models on any earlier version can upgrade to it. Refused with what to rename where the draft has another class in that place.
 - **Choices made here:** the other changes of the later version, such as values, are not merged into the draft's; an agent holding the claim may still delete a model that has a draft.
-- **For the window** (frontend's review): the publish dialog (`ui/src/main.rs`, `overtaken` in `workspace.rs`) still says a later version's changes are all left out, where moved classes are now taken over; a refused publish ends "The request stays waiting", though the window withdraws its own request; and an open class window or selection should follow `published.moved`.
+- **In the window:** a bin at the end of a draft's row, and Throw the draft away… in its menu, ask first; a refusal is shown as it is, and one undo brings the draft back. The publish dialog says moved classes are taken over and the later version's other changes aren't, a refused publish no longer speaks of a waiting request, and an open class window follows `published.moved` (`follow_libraries`). Tested in `ui/tests/libraries.rs`.
 - **Known gap, there before:** the first file written into a draft's code changes its `library.json` outside the history, so the draft's steps before it can't be undone.
 - **Budget:** unchanged, the new entry paid for by shorter words in `add_request` and `delete_model`.
 - **Tests:** `catalogue/tests/library_classes.rs`.

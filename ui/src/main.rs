@@ -1733,6 +1733,8 @@ enum Building {
     UseLibrary { library: String, from: Option<u32>, to: u32, versions: BTreeMap<String, MeetingChoice> },
     /// The model's draft of a library, as its next version.
     PublishDraft { library: String, version: u32 },
+    /// The model's draft of a library thrown away.
+    DiscardDraft { library: String },
     /// A class, with everything depending on it.
     RemoveClass { name: String },
     MakeClass { instance: String, name: String },
@@ -1786,6 +1788,7 @@ impl Building {
             Building::UseLibrary { library, from: Some(from), to, .. } => format!("Upgrading {library} from v{from} to v{to}"),
             Building::UseLibrary { library, from: None, to, .. } => format!("Adding {library} v{to}"),
             Building::PublishDraft { library, version } => format!("Publishing {library} as v{version}"),
+            Building::DiscardDraft { library } => format!("Throwing away the draft of {library}"),
             Building::Line { .. } => "The command line".to_string(),
         }
     }
@@ -1820,6 +1823,7 @@ impl Building {
             Building::CopyIntoModel { class } => workspace.copy_into_model(class, take_over).map(|()| None),
             Building::UseLibrary { library, to, versions, .. } => workspace.use_library(library, *to, versions, take_over).map(|()| None),
             Building::PublishDraft { library, version } => workspace.publish_draft(library, *version, take_over).map(|()| None),
+            Building::DiscardDraft { library } => workspace.discard_draft(library, take_over).map(|()| None),
             Building::RemoveClass { name } => workspace.remove_class(name, take_over).map(|()| None),
             Building::MakeClass { instance, name } => workspace.make_class(instance, name, take_over).map(|()| Some(instance.clone())),
             Building::SetClassAttribute { class, attribute, value } => workspace.set_class_attribute(class, attribute, value.clone(), take_over).map(|()| None),
@@ -2027,7 +2031,10 @@ fn after_saving(ui: &mut Ui, then: impl FnOnce(&mut Ui) + Send + 'static) {
 fn take_saved(ui: &mut Ui) -> bool {
     let Some(saved) = ui.workspace.saved() else { return false };
     match saved.map(|answer| answer.downcast::<Then>()) {
-        Ok(Ok(then)) => (then.0)(ui),
+        Ok(Ok(then)) => {
+            (then.0)(ui);
+            follow_libraries(ui);
+        }
         Ok(Err(_)) => unreachable!("every change the window makes is answered by a `Then`"),
         Err(what) => {
             ui.save_refused = true;
@@ -2044,6 +2051,21 @@ fn take_saved(ui: &mut Ui) -> bool {
         ui.save_refused = false;
     }
     true
+}
+
+/// Has the class shown and its window follow where a published draft has it, and a library whose
+/// draft was thrown away no longer open for editing, whoever asked for it (issue 380).
+fn follow_libraries(ui: &mut Ui) {
+    let changed = ui.workspace.take_libraries_changed();
+    let shown = [ui.class_selected.as_mut(), ui.class_window.as_mut().map(|window| &mut window.class)];
+    for class in shown.into_iter().flatten() {
+        if let Some((_, to)) = changed.moved.iter().find(|(from, _)| from == class) {
+            class.clone_from(to);
+        }
+    }
+    for library in &changed.discarded {
+        ui.tree.opened.remove(library);
+    }
 }
 
 /// Whether the user is asked about a change that was refused, the ones after it waiting.
@@ -4358,6 +4380,8 @@ enum LibraryAsk {
     Export(String, u32),
     /// The model's draft of a library, as its next version.
     Publish(String),
+    /// The model's draft of a library, thrown away.
+    DiscardDraft(String),
 }
 
 /// What the class window asks for, about its own class.
@@ -4692,22 +4716,38 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
 
     // What stands at the right first, since the name gets the room it leaves.
     let mut right = rect.right() - 6.0;
-    if row.kind == RowKind::Model {
-        let place = egui::Rect::from_min_max(egui::pos2(right - 24.0, rect.top() + 2.0), egui::pos2(right, rect.bottom() - 2.0));
-        let add = panel.interact(place, id.with("new folder"), if building { egui::Sense::click() } else { egui::Sense::hover() });
-        let add = if building { add.on_hover_text("New folder") } else { add.on_hover_text(RESET_FIRST) };
-        add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, building, "New folder"));
-        if add.hovered() && building {
+    // A button at the right end, its icon drawn on it by the caller.
+    let end = right;
+    let button = |panel: &egui::Ui, words: &str, hint: &str| {
+        let place = egui::Rect::from_min_max(egui::pos2(end - 24.0, rect.top() + 2.0), egui::pos2(end, rect.bottom() - 2.0));
+        let button = panel.interact(place, id.with(words), if building { egui::Sense::click() } else { egui::Sense::hover() });
+        let button = button.on_hover_text(if building { hint } else { RESET_FIRST });
+        button.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, building, words));
+        if building && (button.hovered() || button.has_focus()) {
             painter.rect_filled(place, 4.0, c32(palette.raised));
         }
-        let colour = if building { text } else { muted.gamma_multiply(0.6) };
+        if button.has_focus() {
+            painter.rect_stroke(place, 4.0, egui::Stroke::new(1.5, c32(palette.accent)), egui::StrokeKind::Inside);
+        }
+        (button.clicked(), place, if building { text } else { muted.gamma_multiply(0.6) })
+    };
+    if row.kind == RowKind::Model {
+        let (clicked, place, colour) = button(panel, "New folder", "New folder");
         paint_folder(&painter, place.center() - egui::vec2(3.0, 0.0), colour);
         let plus = place.center() + egui::vec2(8.0, -3.0);
         for reach in [egui::vec2(3.0, 0.0), egui::vec2(0.0, 3.0)] {
             painter.line_segment([plus - reach, plus + reach], egui::Stroke::new(1.5, colour));
         }
-        if add.clicked() {
+        if clicked {
             asked = Some(LibraryAsk::NewFolder(None));
+        }
+        right = place.left() - 4.0;
+    }
+    if matches!(row.kind, RowKind::Library { editing: Editing::Draft, .. }) {
+        let (clicked, place, colour) = button(panel, "Throw the draft away", DISCARD_DRAFT);
+        paint_bin(&painter, place.center(), colour);
+        if clicked {
+            asked = Some(LibraryAsk::DiscardDraft(row.path.clone()));
         }
         right = place.left() - 4.0;
     }
@@ -4787,7 +4827,9 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
         asked = Some(ask);
     }
     let lines = row_hint(row, building);
-    if !lines.is_empty() {
+    // What stands at the right has a hint of its own, which the row's would cover.
+    let at_name = response.hover_pos().is_none_or(|at| at.x < right);
+    if !lines.is_empty() && at_name {
         response.on_hover_ui(|hover| {
             for line in lines {
                 hover.label(line);
@@ -4830,7 +4872,7 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
         RowKind::Library { about, editing, version, .. } => {
             lines.extend(about.lines().map(str::to_string));
             match editing {
-                Editing::Draft => lines.push(format!("This model uses its own draft of it, begun from v{version}, until you publish it. Other models don't see it.")),
+                Editing::Draft => lines.push(format!("This model uses its own draft of it, begun from v{version}, until you publish it or throw it away. Other models don't see it.")),
                 Editing::Opened => lines.push("Open for editing: your first change makes this model's own draft of it.".to_string()),
                 Editing::Offered | Editing::No => {}
             }
@@ -4846,6 +4888,9 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
     }
     lines
 }
+
+/// What throwing a library's draft away does, for its hover.
+const DISCARD_DRAFT: &str = "Throw this model's draft of the library away, and use the version it was begun from again. It asks first";
 
 /// What "Edit in library" does, for its hover.
 const EDIT_IN_LIBRARY: &str = "Change the library itself, in this model's own draft of it, which your first change makes. Other models keep the version they use until you publish the draft and upgrade them";
@@ -4902,6 +4947,7 @@ fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, buil
             }
             if *editing == Editing::Draft {
                 items.push(("Publish the draft\u{2026}".into(), "Make this model's draft the library's next version. It asks first", LibraryAsk::Publish(path())));
+                items.push(("Throw the draft away\u{2026}".into(), DISCARD_DRAFT, LibraryAsk::DiscardDraft(path())));
             }
             items.push((format!("Export v{version}\u{2026}"), "Write this version, and what it builds on, as one file for another crabsim", LibraryAsk::Export(row.name.clone(), *version)));
             items
@@ -4964,6 +5010,18 @@ fn paint_folder(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color
     ));
 }
 
+/// A bin, about 12 points high, for what is thrown away.
+fn paint_bin(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32) {
+    let stroke = egui::Stroke::new(1.4, colour);
+    let at = |x: f32, y: f32| centre + egui::vec2(x, y);
+    painter.line_segment([at(-5.5, -4.0), at(5.5, -4.0)], stroke);
+    painter.line(vec![at(-2.0, -4.0), at(-2.0, -6.0), at(2.0, -6.0), at(2.0, -4.0)], stroke);
+    painter.line(vec![at(-4.0, -4.0), at(-3.2, 6.0), at(3.2, 6.0), at(4.0, -4.0)], stroke);
+    for x in [-1.2, 1.2] {
+        painter.line_segment([at(x, -1.5), at(x, 3.5)], stroke);
+    }
+}
+
 /// Does what the Libraries panel or the class window asked for.
 fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
     match asked {
@@ -5010,7 +5068,12 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
         }
         LibraryAsk::Publish(library) => {
             let version = ui.workspace.next_version(&library);
-            ui.library_dialog = Some(LibraryDialog::Publish { library, version });
+            let overtaken = ui.workspace.overtaken(&library);
+            ui.library_dialog = Some(LibraryDialog::Publish { library, version, overtaken });
+        }
+        LibraryAsk::DiscardDraft(library) => {
+            let to = ui.workspace.model().library_version(&library);
+            ui.library_dialog = Some(LibraryDialog::DiscardDraft { library, to });
         }
     }
     ui.view.commanded(wall);
@@ -5030,7 +5093,10 @@ enum LibraryDialog {
     Import { file: String, offered: Vec<String>, clashes: Vec<Clash>, refused: Option<String> },
     /// `from_list` when it was opened from the installed libraries, which it returns to.
     Export { library: String, version: u32, file: String, refused: Option<String>, from_list: bool },
-    Publish { library: String, version: u32 },
+    /// `overtaken` as `Workspace::overtaken` gives it, read once.
+    Publish { library: String, version: u32, overtaken: Option<(u32, u32)> },
+    /// Whether to throw the model's draft away, which goes back to version `to`.
+    DiscardDraft { library: String, to: Option<u32> },
 }
 
 impl LibraryDialog {
@@ -5104,17 +5170,28 @@ fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
             export_dialog(ctx, ui, (library, version), file, refused, from_list);
             None
         }
-        LibraryDialog::Publish { library, version } => {
-            let overtaken = ui.workspace.overtaken(&library);
+        LibraryDialog::Publish { library, version, overtaken } => {
             let answer = library_question(ctx, &format!("Publish {library} as v{version}?"), "Publish", |modal| {
                 modal.label(format!("This model's draft becomes version {version} of {library}, which never changes again, and this model then uses it. Other models keep the version they use until you upgrade them."));
                 if let Some((from, newest)) = overtaken {
-                    prose_in(modal, &format!("The draft was begun from v{from}, and the newest installed is v{newest}: what v{newest} changed isn't in the draft, so v{version} goes without it."), c32(pal().note));
+                    prose_in(modal, &format!("The draft was begun from v{from}, and the newest installed is v{newest}. Classes v{newest} moved or renamed go where it has them, here and in this model. What else v{newest} changed, such as values, isn't in the draft, so v{version} goes without it."), c32(pal().note));
                 }
             });
             match answer {
-                None => ui.library_dialog = Some(LibraryDialog::Publish { library, version }),
+                None => ui.library_dialog = Some(LibraryDialog::Publish { library, version, overtaken }),
                 Some(true) => return Some(Building::PublishDraft { library, version }),
+                Some(false) => {}
+            }
+            None
+        }
+        LibraryDialog::DiscardDraft { library, to } => {
+            let answer = library_question(ctx, &format!("Throw away the draft of {library}?"), "Throw away", |modal| {
+                let to = to.map_or_else(String::new, |to| format!(" v{to}"));
+                modal.label(format!("This model uses {library}{to} again, and everything changed in its draft goes: classes, values and code. Undo brings the draft back."));
+            });
+            match answer {
+                None => ui.library_dialog = Some(LibraryDialog::DiscardDraft { library, to }),
+                Some(true) => return Some(Building::DiscardDraft { library }),
                 Some(false) => {}
             }
             None

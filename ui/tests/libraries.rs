@@ -9,7 +9,7 @@ use crabsim_model::{ClashAnswer, MeetingChoice};
 use crabsim_ui::libraries::{dropped_on, family, names_apart, rows, takes, typed_path, typed_path_in, Contents, Editing, Folds, Node, Row, RowKind, Whose};
 use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, ImportOutcome, Offer, RequestChoices};
 use crabsim_ui::status::StatusTab;
-use crabsim_ui::workspace::{Refusal, Workspace};
+use crabsim_ui::workspace::{LibrariesChanged, Refusal, Workspace};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -497,6 +497,7 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
     let refused = workspace.publish_draft("conveyors", 3, false);
     let Err(Refusal::Invalid(why)) = refused else { panic!("{refused:?}") };
     assert!(why.contains("Lines/Belt"), "{why}");
+    assert!(!why.contains("waiting"), "the window withdrew its own request: {why}");
     again(&mut workspace);
     assert_eq!(workspace.drafts(), opened);
     assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
@@ -506,7 +507,11 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
     // Published, the draft is the library's next version, which the model uses instead of the
     // draft: with the draft's own values, and the belt where version 2 moved it, in the model too
     // (issue 380).
+    workspace.take_libraries_changed();
     workspace.publish_draft("conveyors", 3, false).unwrap();
+    let moved = vec![("conveyors/Belt".to_string(), "conveyors/Lines/Belt".to_string())];
+    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged { moved, discarded: Vec::new() }, "for the class window to follow");
+    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged::default(), "once");
     again(&mut workspace);
     assert!(workspace.drafts().is_empty());
     assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
@@ -515,6 +520,54 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
     let read = workspace.class_attributes("conveyors/Lines/Belt").unwrap();
     assert_eq!(read.iter().find(|attribute| attribute.attribute == "process_time").unwrap().value, Some(json!("00:00:07")));
     assert_eq!(workspace.installed_libraries().unwrap()[0].versions, [3, 2, 1]);
+}
+
+#[test]
+fn a_draft_is_thrown_away_unless_the_model_needs_it_and_undo_brings_it_back() {
+    let place = Place::new("discard");
+    let mut workspace = place.window();
+    let changed = |library: &str| LibrariesChanged { moved: Vec::new(), discarded: vec![library.to_string()] };
+    workspace.set_class_attribute("conveyors/Belt", "process_time", json!("0:07"), false).unwrap();
+    again(&mut workspace);
+    let before = place.saved();
+    workspace.discard_draft("conveyors", false).unwrap();
+    assert_eq!(workspace.take_libraries_changed(), changed("conveyors"));
+    assert!(workspace.check().is_some(), "the window takes it up though the model file is as it was");
+    again(&mut workspace);
+    assert!(workspace.drafts().is_empty());
+    assert_eq!(process_time(&workspace), json!("00:00:04"), "as version 1 has it");
+    assert_eq!(place.saved(), before);
+
+    // One undo brings the draft back, and what was changed in it.
+    workspace.undo(1, false).unwrap();
+    assert!(workspace.check().is_some());
+    again(&mut workspace);
+    assert_eq!(workspace.drafts(), BTreeSet::from(["conveyors".to_string()]));
+    assert_eq!(process_time(&workspace), json!("00:00:07"));
+
+    // A class only the draft has, which the model uses, is in the way.
+    let added = json!({ "path": "line.json", "library": "conveyors", "classes": [{ "name": "Fast belt", "parent": "Belt" }] });
+    workspace.catalogue().unwrap().call("add_classes", added).unwrap();
+    again(&mut workspace);
+    workspace.set_class("Belt", "conveyors/Fast belt", false).unwrap();
+    again(&mut workspace);
+    let refused = workspace.discard_draft("conveyors", false);
+    let Err(Refusal::Invalid(why)) = refused else { panic!("{refused:?}") };
+    println!("{why}");
+    assert!(why.contains("Fast belt") && why.contains("Belt"), "{why}");
+    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged::default());
+    assert_eq!(workspace.drafts().len(), 1);
+    workspace.set_class("Belt", "conveyors/Belt", false).unwrap();
+    again(&mut workspace);
+
+    // An agent asks for it: accepted, the same follows.
+    let agent = Catalogue::open(place.settings(Source::Mcp)).unwrap();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "tidy up", "doing": "asking" })).unwrap();
+    agent.call("add_request", json!({ "path": "line.json", "reason": "not needed", "discard_library_draft": "conveyors" })).unwrap();
+    workspace.answer("r1", "accept", None).unwrap();
+    assert_eq!(workspace.take_libraries_changed(), changed("conveyors"));
+    again(&mut workspace);
+    assert!(workspace.drafts().is_empty());
 }
 
 #[test]

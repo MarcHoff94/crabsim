@@ -5,17 +5,14 @@
 //! `crabsim_ui::layout_rules` and `crabsim_ui::scenarios`.
 
 use crate::expectation_rows::{self, cell, Columns as LineColumns, Writing};
-use crate::pick_field::{self, OpenList, PickField};
-use crate::{c32, line_code, pal, prose, prose_in, request_choices, spinner};
+use crate::{c32, line_code, pal, prose, prose_in, request_choices, scenario_grid, spinner};
 use bevy_egui::egui;
-use crabsim_model::{ChangedValue, Model, Scenario};
+use crabsim_model::{Model, Scenario};
 use crabsim_ui::flaws::fix_first;
 use crabsim_ui::layout_rules::{self, Judged, RuleEdit};
-use crabsim_ui::pick::Entry;
-use crabsim_ui::scenarios::{Facts, Kind, RowEdit, ScenarioEdit, Unclear, What, ALL_OBJECTS};
+use crabsim_ui::scenarios::ScenarioEdit;
 use crabsim_ui::shared_libraries::AcceptedWith;
-use crabsim_ui::status::{line_key, rule_key, ExpectationLine, InScenario, LineEdit, NextButton, RequestLine, Row, RowPlace, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
-use std::sync::Arc;
+use crabsim_ui::status::{line_key, rule_key, ExpectationLine, InScenario, LineEdit, NextButton, RequestLine, Row, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
 
 /// What the tab asks of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +68,9 @@ pub fn tone_colour(tone: Tone) -> egui::Color32 {
 /// answer. Esc gives the keys back to the canvas; Tab and Enter work its controls.
 pub fn status_in_dock(root: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<StatusAsk> {
     let mut asked = None;
-    let escaped = state.had_keyboard && root.input(|input| input.key_pressed(egui::Key::Escape));
+    // Esc in a cell of a scenario's table gives the keys back to the table.
+    let typing = state.tables.values().any(|table| table.typing.is_some());
+    let escaped = state.had_keyboard && !typing && root.input(|input| input.key_pressed(egui::Key::Escape));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(root, |inside| {
         if let Some(action) = contents(inside, open, state) {
             asked = Some(StatusAsk::Act(Box::new(action)));
@@ -129,11 +128,6 @@ fn contents(ui: &mut egui::Ui, open: Open, state: &mut StatusTab) -> Option<Stat
         }
     };
     state.facts.outdated = !state.facts.is_of(open.hash);
-    for scenario in &open.model.scenarios {
-        if state.follow_rows(&scenario.name, &scenario.changes) {
-            state.say(format!("A changed value of \"{}\" you were typing in was changed or removed meanwhile, so what you typed is gone", scenario.name));
-        }
-    }
     let keyboard = state.take_keyboard_wish();
 
     // ---- The model and all its scenarios ----
@@ -407,14 +401,11 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
         |right| {
             // From the right.
             let going = !block.running.is_empty() || state.starting.contains(name);
-            let unsaved = state.has_unsaved_rows(name);
-            let can_run = state.problems == 0 && !going && !unsaved && block.problems.is_empty();
+            let can_run = state.problems == 0 && !going && block.problems.is_empty();
             let why_not = if state.problems > 0 {
                 fix_first(state.problems, "run")
             } else if going {
                 "It is running".to_string()
-            } else if unsaved {
-                "Save or cancel its changed values first".to_string()
             } else {
                 "It can't run until its changed values are right".to_string()
             };
@@ -494,11 +485,12 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
 
         let mut rows_shown = false;
         if let Some(scenario) = scenario {
-            rows_shown = !scenario.changes.is_empty() || state.rows.contains_key(&(name.to_string(), RowPlace::New));
+            rows_shown = !scenario.changes.is_empty() || state.tables.get(name).is_some_and(|table| table.is_shown(scenario));
             if rows_shown {
-                if let Some(action) = changed_values(inside, scenario, open, state) {
+                if let Some(action) = scenario_grid::table(inside, scenario, state) {
                     acted = Some(action);
                 }
+                inside.horizontal_wrapped(|row| scenario_grid::buttons(row, scenario, open.selected, state));
                 inside.add_space(6.0);
             }
         }
@@ -522,8 +514,8 @@ fn scenario_block(ui: &mut egui::Ui, block: &ScenarioBlock, scenario: Option<&Sc
             if !writing && row.button("Add an expectation").on_hover_text("Write what the model must do in this scenario. It is agreed at once, and only you change it").clicked() {
                 state.want_line(name);
             }
-            if !rows_shown && scenario.is_some() {
-                add_value(row, name, open, state);
+            if !rows_shown && let Some(scenario) = scenario {
+                scenario_grid::buttons(row, scenario, open.selected, state);
             }
         });
     });
@@ -552,261 +544,6 @@ fn which_scenario(button: &egui::Response, scenarios: &[String]) -> Option<Strin
         }
     });
     chosen
-}
-
-/// Add a value, and with objects selected on the canvas the button that takes them.
-fn add_value(row: &mut egui::Ui, scenario: &str, open: Open, state: &mut StatusTab) {
-    let new = (scenario.to_string(), RowPlace::New);
-    if row.add_enabled(!state.rows.contains_key(&new), egui::Button::new("Add a value")).on_hover_text("Give objects another value in this scenario than in the model, such as a lower availability").clicked() {
-        state.want_row(scenario);
-    }
-    let count = open.selected.len();
-    let words = if count == 1 { "Use the selected object".to_string() } else { format!("Use the {count} selected objects") };
-    if count > 0 && row.button(words).on_hover_text("Adds what is selected on the canvas to the row you are writing, or to a new one").clicked() {
-        // The facts are taken out while the row, also of the state, is written.
-        let facts = std::mem::take(&mut state.facts);
-        state.row_for_selected(scenario).take(open.selected, &facts);
-        state.facts = facts;
-    }
-}
-
-// ---------- Changed values ----------
-
-/// The widths of a row's fields, and whether what stands beside it has room there.
-struct Columns {
-    objects: f32,
-    what: f32,
-    value: f32,
-    beside: bool,
-}
-
-impl Columns {
-    fn of(available: f32) -> Columns {
-        let objects = (available * 0.32).clamp(130.0, 340.0);
-        let (what, value) = if available < 520.0 { (120.0, 70.0) } else { (170.0, 100.0) };
-        Columns { objects, what, value, beside: available - objects - what - value > 260.0 }
-    }
-}
-
-/// What is different in the scenario from the model, a row for each changed value, each a line of
-/// fields as it stands in the file until something is typed in it.
-fn changed_values(ui: &mut egui::Ui, scenario: &Scenario, open: Open, state: &mut StatusTab) -> Option<StatusAction> {
-    let mut acted = None;
-    ui.label("Different from the model").on_hover_text("Rows apply from the top. Where two change the same value of an object, the lower one holds, and a change such as -10% starts from what the rows above left");
-    let columns = Columns::of(ui.available_width());
-    ui.horizontal(|row| {
-        for (words, width) in [("Which objects", columns.objects), ("What", columns.what), ("In this scenario", columns.value)] {
-            row.allocate_ui_with_layout(egui::vec2(width - 8.0, 18.0), egui::Layout::left_to_right(egui::Align::Center), |cell| {
-                cell.set_min_width(width - 8.0);
-                cell.weak(words);
-            });
-        }
-    });
-    let mut facts = std::mem::take(&mut state.facts);
-    let places = (0..scenario.changes.len()).map(RowPlace::At).chain([RowPlace::New]);
-    for place in places {
-        let key = (scenario.name.clone(), place);
-        let typed = state.rows.remove(&key);
-        let mut edit = match (typed, place) {
-            (Some(edit), _) => edit,
-            (None, RowPlace::At(at)) => RowEdit::of(&scenario.changes[at]),
-            (None, RowPlace::New) => continue,
-        };
-        let wanted = place == RowPlace::New && state.take_field_wish(&format!("row {}", scenario.name));
-        let done = value_row(ui, scenario, place, &mut edit, &columns, open.model, &mut facts, wanted);
-        // What is typed goes once the change went through, or when it is cancelled.
-        let kept = !matches!(done, Some(RowDone::Cancel)) && (place == RowPlace::New || edit.changed());
-        let mut rows = scenario.changes.clone();
-        match (done, place) {
-            (Some(RowDone::Save(row)), RowPlace::At(at)) => rows[at] = row,
-            (Some(RowDone::Save(row)), RowPlace::New) => rows.push(row),
-            (Some(RowDone::Remove), RowPlace::At(at)) => drop(rows.remove(at)),
-            _ => {}
-        }
-        if rows != scenario.changes {
-            acted = Some(StatusAction::SetRows { scenario: scenario.name.clone(), rows, saved: Some(place) });
-        }
-        if kept {
-            state.rows.insert(key, edit);
-        }
-    }
-    state.facts = facts;
-    ui.horizontal_wrapped(|row| add_value(row, &scenario.name, open, state));
-    acted
-}
-
-/// What was done with a row.
-enum RowDone {
-    Save(ChangedValue),
-    /// What is typed goes.
-    Cancel,
-    Remove,
-}
-
-/// One changed value: which objects, what and its value as fields, and beside them how many
-/// objects it reaches with what they have in the model, or Save and Cancel once something is typed.
-#[allow(clippy::too_many_arguments)]
-fn value_row(ui: &mut egui::Ui, scenario: &Scenario, place: RowPlace, edit: &mut RowEdit, columns: &Columns, model: &Model, facts: &mut Facts, wanted: bool) -> Option<RowDone> {
-    let mut done = None;
-    let mut entered = false;
-    let salt = ("changed value", scenario.name.as_str(), place);
-    let beside = |ui: &mut egui::Ui, edit: &RowEdit, facts: &mut Facts, entered: bool, done: &mut Option<RowDone>| {
-        let row = edit.row(facts);
-        let looked = row.as_ref().ok().and_then(|row| {
-            let mut rows = scenario.changes.clone();
-            let at = match place {
-                RowPlace::At(at) => {
-                    rows[at] = row.clone();
-                    at
-                }
-                RowPlace::New => {
-                    rows.push(row.clone());
-                    rows.len() - 1
-                }
-            };
-            facts.look(model, scenario, &rows, at)
-        });
-        let writing = place == RowPlace::New || edit.changed();
-        if writing {
-            let sound = matches!(looked, Some(Ok(_)));
-            let why_not = match (&row, &looked) {
-                _ if facts.outdated && !sound => "The model has just changed: looking at what this does in it".to_string(),
-                (Err(why), _) | (_, Some(Err(why))) => why.clone(),
-                _ => String::new(),
-            };
-            if ui.add_enabled(sound, egui::Button::new("Save")).on_disabled_hover_text(why_not).clicked() || (entered && sound) {
-                *done = row.clone().ok().map(RowDone::Save);
-            }
-            if ui.button("Cancel").clicked() {
-                *done = Some(RowDone::Cancel);
-            }
-        } else if ui.small_button(REMOVE).on_hover_text("Remove this changed value: the objects keep what they have in the model. Undo brings it back").clicked() {
-            *done = Some(RowDone::Remove);
-        }
-        match &looked {
-            Some(Ok(beside)) => {
-                ui.weak(&beside.says);
-                if let Some(warning) = &beside.warning {
-                    prose_in(ui, warning, c32(pal().note));
-                }
-            }
-            Some(Err(why)) => drop(prose_in(ui, why, c32(pal().problem))),
-            // What is missing in a row only begun is said by Save.
-            None => {
-                if let Err(why) = &row
-                    && !facts.outdated
-                    && !matches!(edit.which(facts), Err(Unclear::Both(_)))
-                    && !edit.objects.trim().is_empty()
-                    && edit.what.is_some()
-                    && !edit.value.trim().is_empty()
-                {
-                    prose_in(ui, why, c32(pal().problem));
-                }
-            }
-        }
-    };
-    ui.horizontal(|row| {
-        entered |= objects_field(row, salt, edit, columns.objects, facts, wanted);
-        what_field(row, salt, edit, columns.what, facts);
-        let only = edit.what.as_ref().and_then(What::only_value);
-        let hint = edit.what.as_ref().map(What::hint).unwrap_or_default();
-        let field = match only {
-            Some(mut only) => row.add(row_field(&mut only, columns.value)).on_hover_text("A scenario can only turn breakdowns off. To change them, change the availability or the repair time"),
-            None => row.add(row_field(&mut edit.value, columns.value).id_salt((salt, "value")).hint_text(hint)).on_hover_text("The value in this scenario, or a change from each object's own, such as -10%"),
-        };
-        entered |= field.lost_focus() && row.input(|input| input.key_pressed(egui::Key::Enter));
-        if columns.beside {
-            beside(row, edit, facts, entered, &mut done);
-        }
-    });
-    if !columns.beside {
-        ui.horizontal_wrapped(|row| beside(row, edit, facts, entered, &mut done));
-    }
-    if let Err(Unclear::Both(name)) = edit.which(facts) {
-        ui.horizontal_wrapped(|row| {
-            prose(row, &format!("`{name}` is a class and an object. Which do you mean?"));
-            for (words, kind) in [("The class", Kind::Class), ("The object", Kind::Object)] {
-                if row.button(words).clicked() {
-                    edit.mean(&name, kind);
-                }
-            }
-        });
-    }
-    done
-}
-
-/// A field of a row, as high as the list beside it.
-fn row_field(text: &mut dyn egui::TextBuffer, width: f32) -> egui::TextEdit<'_> {
-    egui::TextEdit::singleline(text).desired_width(width - 16.0).min_size(egui::vec2(0.0, 26.0)).vertical_align(egui::Align::Center)
-}
-
-/// The field for which objects a row is for, with the names that complete the one being typed in a
-/// list under it, every name while nothing is typed. Gives whether Enter was pressed on a finished
-/// text: on an unfinished name, Enter takes the one marked.
-fn objects_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut RowEdit, width: f32, facts: &Facts, wanted: bool) -> bool {
-    let id = ui.make_persistent_id((salt, "objects"));
-    let open_id = id.with("open");
-    let mut open: Option<OpenList> = ui.data_mut(|data| data.remove_temp(open_id));
-    if let Some(list) = &mut open {
-        pick_field::step(ui, id, list);
-    }
-    let field = ui.add(row_field(&mut edit.objects, width).id(id).hint_text("Conveyor, or M04, M05"));
-    let hover = format!("Objects and classes, with commas between them, or `{ALL_OBJECTS}`. `except` leaves some out, such as Production station except M05");
-    if wanted {
-        field.request_focus();
-        field.scroll_to_me(Some(egui::Align::Center));
-    }
-    if field.changed() || (field.gained_focus() && edit.objects.is_empty()) {
-        open = Some(OpenList::new(edit.suggestions(facts))).filter(|list| !list.picking.is_empty());
-    }
-    let mut chosen = None;
-    let mut over_list = false;
-    if let Some(list) = &mut open {
-        let (clicked, over) = pick_field::list(ui, id, field.rect, list);
-        chosen = clicked;
-        over_list = over;
-    } else {
-        field.clone().on_hover_text(hover.replace('`', ""));
-    }
-    let mut entered = false;
-    if field.lost_focus() && !over_list {
-        let (enter, tab) = ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Tab)));
-        let marked = open.as_ref().filter(|list| list.picking.moved() || edit.completes(facts)).and_then(|list| list.picking.place(list.picking.marked()));
-        match marked {
-            Some(place) if enter || tab => chosen = Some(place),
-            _ => entered = enter,
-        }
-        if chosen.is_none() {
-            open = None;
-        }
-    }
-    let picked = chosen.and_then(|place| open.take()?.picking.entry(place).cloned());
-    if let Some(entry) = picked {
-        edit.complete(&entry, facts);
-        // The keyboard stays in the field, after the name, for a comma and the next one.
-        let mut typing = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
-        let end = egui::text::CCursor::new(edit.objects.chars().count());
-        typing.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-        typing.store(ui.ctx(), id);
-        ui.memory_mut(|memory| memory.request_focus(id));
-    }
-    if !field.has_focus() && !over_list && ui.input(|input| input.pointer.any_pressed()) {
-        open = None;
-    }
-    if let Some(list) = open {
-        ui.data_mut(|data| data.insert_temp(open_id, list));
-    }
-    entered
-}
-
-/// The list of what a row can change of the objects it names.
-fn what_field(ui: &mut egui::Ui, salt: (&str, &str, RowPlace), edit: &mut RowEdit, width: f32, facts: &Facts) {
-    let shown = edit.what.as_ref().map(What::label).unwrap_or_default();
-    let field = PickField { value: &shown, shown: &shown, hint: "Choose", hover: "What it changes of them. Type to narrow the list", width: width - 8.0, height: 26.0, focus: None };
-    let picked = pick_field::pick_field(ui, (salt, "what"), &field, || Arc::new(facts.whats(edit).iter().map(|what| Entry::new(what.label(), "")).collect()));
-    if let Some(what) = picked.and_then(|picked| facts.whats(edit).into_iter().find(|what| what.label() == picked)) {
-        edit.choose(what);
-    }
 }
 
 // ---------- Expectations ----------

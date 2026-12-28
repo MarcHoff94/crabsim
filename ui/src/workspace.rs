@@ -1034,6 +1034,15 @@ impl Workspace {
         self.change("set_scenario", json!({ "name": name, "changes": rows }), take_over)
     }
 
+    /// Makes a change to the scenario's table: refused where it adds a problem to the scenario.
+    pub fn change_scenario_table(&mut self, name: &str, change: &crate::scenario_table::Change, take_over: bool) -> Result<(), Refusal> {
+        let rows = change.on(self.latest(), name).map_err(Refusal::Invalid)?;
+        if self.latest().scenario(name).is_some_and(|scenario| scenario.changes == rows) {
+            return Ok(());
+        }
+        self.set_scenario_rows(name, &rows, take_over)
+    }
+
     /// Removes the scenario called `name` (`remove_scenario`): refused while an expectation counts
     /// in it alone.
     pub fn remove_scenario(&mut self, name: &str, take_over: bool) -> Result<(), Refusal> {

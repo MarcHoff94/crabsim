@@ -736,7 +736,7 @@ fn remove_rows(view: &mut TableView, what: &Drawn, asked: &mut Vec<Ask>) {
 
 /// A key's way out of the field of a cell. Tab leaves it as Enter does, which egui would otherwise
 /// answer by giving the keyboard to whatever is drawn next.
-fn way_out(ui: &egui::Ui) -> Option<Go> {
+pub(crate) fn way_out(ui: &egui::Ui) -> Option<Go> {
     ui.input_mut(|input| {
         let back = input.modifiers.shift;
         for event in &mut input.events {

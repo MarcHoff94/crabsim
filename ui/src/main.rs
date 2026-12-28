@@ -22,6 +22,7 @@ mod hall_section;
 mod layout_windows;
 mod must_do;
 mod pick_field;
+mod scenario_grid;
 mod server_windows;
 mod csv_dialog;
 mod table_window;
@@ -1055,7 +1056,7 @@ fn status_change(workspace: &mut Workspace, action: &StatusAction, agrees: bool,
         StatusAction::AddScenario(edit) => workspace.add_scenario(edit, take_over).map(|()| format!("Added the scenario \"{}\": it runs the model as it is until you add a changed value", edit.name.trim())),
         StatusAction::ChangeScenario { name, edit } => workspace.change_scenario(name, edit, take_over).map(|()| format!("Changed the scenario \"{}\"", edit.name.trim())),
         StatusAction::RemoveScenario(name) => workspace.remove_scenario(name, take_over).map(|()| format!("Removed the scenario \"{name}\"")),
-        StatusAction::SetRows { scenario, rows, .. } => workspace.set_scenario_rows(scenario, rows, take_over).map(|()| format!("Changed what is different from the model in \"{scenario}\"")),
+        StatusAction::ChangeTable { scenario, change } => workspace.change_scenario_table(scenario, change, take_over).map(|()| String::new()),
         StatusAction::ChangeDraft { request, id, was, text } => return workspace.change_draft(request, id, was, text).map(|()| format!("Changed `{id}` of {request}: its agent is told")),
         StatusAction::RemoveDraft { request, id, was } => match workspace.remove_draft(request, id, was) {
             Ok(()) => Ok(format!("Took `{id}` out of {request}: its agent is told")),
@@ -1090,7 +1091,10 @@ fn status_changed(ui: &mut Ui, action: StatusAction, take_over: bool, done: Resu
                 ui.workspace.tell_the_chat();
             }
             ui.status_tab.done(&action);
-            ui.status_tab.say(note);
+            // A table shows its changes itself, and a note would move it under the pointer.
+            if !matches!(action, StatusAction::ChangeTable { .. }) {
+                ui.status_tab.say(note);
+            }
         }
         Err(DraftRefusal::Revised(now)) => {
             if let StatusAction::ChangeDraft { request, id, .. } = &action {
@@ -1101,6 +1105,11 @@ fn status_changed(ui: &mut Ui, action: StatusAction, take_over: bool, done: Resu
         // An agent holds the model: as everywhere else, the user may change it anyway.
         Err(DraftRefusal::Refused(Refusal::NotEditor(_))) if action.takes_over() && !take_over => {
             ui.editors = Some(ui.workspace.editors());
+            if let StatusAction::ChangeTable { scenario, change } = &action
+                && let Some(table) = ui.status_tab.tables.get_mut(scenario)
+            {
+                table.dropped(change);
+            }
             let holding = ui.workspace.opened().and_then(|path| ui.editors.as_ref()?.as_ref().ok()?.agent_holding(path).cloned());
             let agent = match holding {
                 Some(claim) => format!("{} ({}) holds the model, with the goal \"{}\"", claim.agent, claim.client, claim.goal),
@@ -1118,7 +1127,14 @@ fn status_changed(ui: &mut Ui, action: StatusAction, take_over: bool, done: Resu
             if !ui.bottom.showing(DockTab::MustDo) {
                 ui.build_error = Some(refused_text(&refusal));
             }
-            ui.status_tab.say(refused_text(&refusal));
+            match &action {
+                StatusAction::ChangeTable { scenario, change } => {
+                    if let Some(table) = ui.status_tab.tables.get_mut(scenario) {
+                        table.came(change, Some(refused_text(&refusal)));
+                    }
+                }
+                _ => ui.status_tab.say(refused_text(&refusal)),
+            }
         }
     }
     read_status_again(ui);
@@ -3555,10 +3571,10 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // Delete removes what is selected, unless a field is being typed in or a dialog is open.
     let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.csv.is_open() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
     // While the hall's pillars and areas are moved, it is the one chosen of them.
-    if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+    if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && !scenario_grid::has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         remove_from_the_hall(ui);
         ui.view.commanded(wall);
-    } else if !dialog_open && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+    } else if !dialog_open && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && !scenario_grid::has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
     }

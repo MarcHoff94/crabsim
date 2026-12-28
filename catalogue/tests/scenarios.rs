@@ -404,11 +404,26 @@ fn an_agent_is_refused_every_way_to_a_changed_scenario_and_shown_the_request() {
     agent.call("set_scenario", json!({ "path": "line.json", "name": WITHOUT, "length": "1:00:00" })).unwrap();
     // Renaming an object a scenario names is the agent's to do: the row says the same.
     agent.call("release_model", json!({ "path": "line.json" })).unwrap();
-    folder.user("set_scenario", json!({ "name": WITH, "changes": [{ "objects": ["Press A"], "attribute": "process_time", "value": "9s" }] }));
+    folder.user("set_scenario", json!({ "name": WITH, "changes": [{ "objects": ["Press A"], "attribute": "process_time", "value": "9s" }, { "all": true, "attribute": "detour", "value": "Press A" }, { "all": true, "attribute": "detour", "value": "Press" }] }));
     agent.call("claim_model", json!({ "path": "line.json", "goal": "tidy", "doing": "renaming" })).unwrap();
     common::edit(&agent, json!({ "path": "line.json", "changes": [{ "change": "rename_instance", "name": "Press A", "to": "Press 1" }, { "change": "rename_class", "name": "Press", "to": "Former" }] })).unwrap();
     let file: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
     assert_eq!(file["scenarios"][1]["changes"][0]["objects"], json!(["Press 1"]));
+    // So does a value naming another object, or a class.
+    assert_eq!((&file["scenarios"][1]["changes"][1]["value"], &file["scenarios"][1]["changes"][2]["value"]), (&json!("Press 1"), &json!("Former")));
+    let mut other = file.clone();
+    other["scenarios"][1]["changes"][1]["value"] = json!("Press B");
+    let refused = |file: &Value| {
+        let said = agent.call("write_model", json!({ "path": "line.json", "text": file.to_string(), "overwrite": true })).unwrap_err().message;
+        assert!(said.contains(&format!("changes the scenario `{WITH}`")), "{said}");
+    };
+    refused(&other);
+    // Nor can it put any object in the class's place in the very change that renames the class.
+    for object in file["instances"].as_array().unwrap() {
+        let mut swapped: Value = serde_json::from_str(&file.to_string().replace("Former", "Latter")).unwrap();
+        swapped["scenarios"][1]["changes"][2]["value"] = object["name"].clone();
+        refused(&swapped);
+    }
 }
 
 #[test]

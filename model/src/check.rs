@@ -689,24 +689,11 @@ impl<'m> Checker<'m> {
 
     /// Why `name` is no destination, or nothing when it is one.
     fn destination_problem(&self, name: &str) -> Option<String> {
-        let model = self.model;
-        if model.destination_members(name).is_some() {
-            return None;
-        }
+        // A class of a library this one builds on is checked where a model uses both.
         if self.in_library && self.library_named_by(name).is_some() {
-            // A class of a library this one builds on: checked where a model uses both.
             return None;
         }
-        let table = model.is_table_class(name) || model.instances.iter().any(|instance| instance.name == name && model.is_table_class(&instance.class));
-        Some(if table {
-            format!("`{name}` is a table, not a place MUs go to: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
-        } else if model.is_mu_class(name) {
-            format!("`{name}` is an MU class, not a place: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
-        } else {
-            let known = model.instances.iter().map(|instance| instance.name.as_str()).chain(model.classes.iter().map(|class| class.name.as_str()));
-            let guess = crate::suggest::closest(name, known).map_or(String::new(), |known| format!(" (did you mean `{known}`?)"));
-            format!("nothing is called `{name}`{guess}: a destination is an instance or a class")
-        })
+        self.model.destination_problem(name)
     }
 
     /// An MU counts its step and its detour in 16 bits each (ADR 0027), so a model can have at
@@ -1005,6 +992,25 @@ impl<'m> Checker<'m> {
             }
         }
         None
+    }
+}
+
+impl Model {
+    /// Why `name` is no destination, or nothing when it is one.
+    pub(crate) fn destination_problem(&self, name: &str) -> Option<String> {
+        if self.destination_members(name).is_some() {
+            return None;
+        }
+        let table = self.is_table_class(name) || self.instances.iter().any(|instance| instance.name == name && self.is_table_class(&instance.class));
+        Some(if table {
+            format!("`{name}` is a table, not a place MUs go to: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
+        } else if self.is_mu_class(name) {
+            format!("`{name}` is an MU class, not a place: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors")
+        } else {
+            let known = self.instances.iter().map(|instance| instance.name.as_str()).chain(self.classes.iter().map(|class| class.name.as_str()));
+            let guess = crate::suggest::closest(name, known).map_or(String::new(), |known| format!(" (did you mean `{known}`?)"));
+            format!("nothing is called `{name}`{guess}: a destination is an instance or a class")
+        })
     }
 }
 

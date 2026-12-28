@@ -688,7 +688,7 @@ The conditions a model is checked under, defined by the user or proposed by an a
 _Avoid_: Stage, phase, run (one started job, such as `run-3`), variant (an experiment's change to try out)
 
 **Changed value**:
-A row of a scenario saying which objects have which attribute at which value there, fixed (`94%`) or relative to each object's own (`-10%`), such as `Production station except M05`, `availability`, `94%`. The window shows a scenario's as one table, a row for each object or class and a column for each attribute. A class reaches every object of it, also those with a value of their own. The model itself doesn't change.
+A row of a scenario saying which objects have which attribute at which value there, fixed (`94%`) or relative to each object's own (`-10%`), such as `Production station except M05`, `availability`, `94%`. It may also give an object another one, such as a Source another order list. The window shows a scenario's as one table, a row for each object or class and a column for each attribute. A class reaches every object of it, also those with a value of their own. The model itself doesn't change.
 _Avoid_: Override (an instance's own value over its class's), intervention (a change during a run)
 
 **Check**:

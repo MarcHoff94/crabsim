@@ -260,12 +260,17 @@ pub enum ChangeableFile {
     Capacity,
     StartingMus,
     Limit,
+    /// The order list a Source works off, by name, in place of what it had: its `mu_class` and
+    /// `limit`, or another list.
+    Orders,
     Accumulating,
     StopFreezesDwelling,
+    /// Where MUs go first after a Station: an object, or a class standing for its objects.
+    Detour,
 }
 
-/// A row's value: a text such as "off", "94%", "45s", "-10%" or "unlimited", a number, or true or
-/// false.
+/// A row's value: a text such as "off", "94%", "45s", "-10%", "unlimited" or another object's name,
+/// a number, or true or false.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 pub enum NewValueFile {

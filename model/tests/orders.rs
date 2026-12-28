@@ -321,6 +321,98 @@ fn a_scenario_changes_no_limit_of_a_source_with_orders() {
     assert_eq!(found, ["/scenarios/0/changes/0/objects/0: `In` has no `limit` to change: it works off the order list `Orders`, which says how many MUs it makes"]);
 }
 
+/// The shop with a second Source of its own MU class and limit, a list for December, and one scenario
+/// of these rows.
+fn december(rows: Value) -> Value {
+    let mut file = shop(json!([["Frame", 2, null]]));
+    let instances = file["instances"].as_array_mut().unwrap();
+    instances.push(json!({ "name": "Other", "class": "Source", "attributes": { "interval": "10s", "limit": 5, "mu_class": "Lid" } }));
+    instances.push(json!({ "name": "Orders December", "class": "Order list", "attributes": { "rows": [["Door", 4, null]] } }));
+    file["connections"].as_array_mut().unwrap().push(json!({ "from": "Other", "to": "Press", "exit": 1, "entrance": 2 }));
+    file["scenarios"] = json!([{ "name": "December", "length": "1h", "changes": rows }]);
+    file
+}
+
+fn scenario_problems(file: &Value) -> Vec<String> {
+    model(file).scenario_problems().iter().map(|problem| format!("{}: {}", problem.pointer, problem.message)).collect()
+}
+
+#[test]
+fn a_scenario_gives_sources_other_orders() {
+    let row = |which: Value, value: &str| {
+        let mut row = which;
+        row["attribute"] = json!("orders");
+        row["value"] = json!(value);
+        row
+    };
+    let file = december(json!([row(json!({ "classes": ["Source"] }), "Orders December")]));
+    let all = model(&file);
+    assert_eq!(all.scenarios[0].changes[0].value, NewValue::Object("Orders December".into()));
+    assert_eq!(serde_json::from_str::<Value>(&all.save()).unwrap()["scenarios"][0]["changes"], file["scenarios"][0]["changes"]);
+    let inside = all.in_scenario("December").unwrap().unwrap();
+    assert_eq!(inside.changed, [vec![IN, 4]]);
+    // The other Source's own MU class and limit make way for the orders.
+    for source in [IN, 4] {
+        let has = inside.model.resolve(source).unwrap().attributes;
+        assert_eq!((has.orders.as_deref(), has.mu_class, has.limit), (Some("Orders December"), None, None));
+        assert_eq!(inside.model.makes(source).into_iter().map(|made| made.class).collect::<Vec<_>>(), ["Door"]);
+    }
+    let mut run = begun(&inside.model);
+    let mut occurrences = run.init().unwrap();
+    occurrences.extend(run.advance_to(SimTime::from_secs(600)).unwrap());
+    let created = created(&inside.model, occurrences);
+    assert_eq!((created.len(), created.iter().all(|(_, length)| *length == DOOR)), (8, true));
+    // The model itself still makes what it did.
+    assert_eq!(all.resolve(4).unwrap().attributes.limit, Some(5));
+
+    // A limit an earlier row gave goes too, and a later one passes over what then has orders.
+    let limit = json!({ "all": true, "attribute": "limit", "value": 1 });
+    let other = row(json!({ "objects": ["Other"] }), "Orders December");
+    assert_eq!(scenario_problems(&december(json!([limit, other]))), Vec::<String>::new());
+    assert_eq!(scenario_problems(&december(json!([other, limit]))), ["/scenarios/0/changes/1: it reaches no object with `limit`"]);
+
+    // A class whose MU class and limit every Source has gives way with them.
+    let mut classed = december(json!([other]));
+    classed["classes"].as_array_mut().unwrap().push(json!({ "name": "Gate", "parent": "Source", "attributes": { "mu_class": "Lid", "limit": 5 } }));
+    classed["instances"][4] = json!({ "name": "Other", "class": "Gate", "attributes": { "interval": "10s" } });
+    classed["scenarios"][0]["changes"] = json!([row(json!({ "classes": ["Gate"] }), "Orders December")]);
+    let inside = model(&classed).in_scenario("December").unwrap().unwrap().model;
+    assert_eq!(inside.resolve(4).unwrap().attributes.orders.as_deref(), Some("Orders December"));
+    assert_eq!(inside.resolve_class("Gate").unwrap().attributes.limit, None);
+}
+
+#[test]
+fn a_scenario_s_orders_that_can_t_be_are_a_problem_at_the_row() {
+    let told = |which: &str, value: &str| scenario_problems(&december(json!([{ "objects": [which], "attribute": "orders", "value": value }])));
+    assert_eq!(told("In", "Orders Decembre"), ["/scenarios/0/changes/0/value: there is no object `Orders Decembre`: did you mean `Orders December`?"]);
+    assert_eq!(told("In", "Press"), ["/scenarios/0/changes/0/value: `Press` is of class `Station`, not an Object<Order list>"]);
+    assert_eq!(told("Press", "Orders December"), ["/scenarios/0/changes/0/objects/0: `Press` has no `orders`: a Station hasn't one"]);
+    // What is wrong whatever the model holds is the file's problem.
+    let wrong = |value: Value| problems(&december(json!([{ "objects": ["In"], "attribute": "orders", "value": value }])));
+    assert_eq!(wrong(json!("")), ["/scenarios/0/changes/0/value: `orders` needs the name of an order list, such as \"Orders December\""]);
+    assert_eq!(wrong(json!(3)), ["/scenarios/0/changes/0/value: 3 is not a value for `orders`: write the name of an order list, such as \"Orders December\""]);
+    // The Source gives its MUs a length, which only a class's orders can't take.
+    let mut file = december(json!([{ "objects": ["Other"], "attribute": "orders", "value": "Orders December" }]));
+    file["instances"][4]["attributes"]["mu_values"] = json!({ "length": 1 });
+    let found = scenario_problems(&file);
+    assert!(found.len() == 1 && found[0].starts_with("/scenarios/0/changes/0: the model can't run with this value at `Other`: "), "{found:#?}");
+}
+
+#[test]
+fn renaming_an_order_list_reaches_the_scenarios_naming_it() {
+    let row = json!([{ "objects": ["In"], "attribute": "orders", "value": "Orders December" }]);
+    let mut file = december(row.clone());
+    file["requests"] = json!([{ "id": "r1", "reason": "more work", "agent": "claude", "scenarios": [{ "name": "More", "changes": row }] }]);
+    // A class of the same name is another thing.
+    let before = file.clone();
+    assert!(crabsim_model::rename_in_file(&mut file, Renamed::Class, "Orders December", "Gone").is_empty());
+    assert_eq!(file, before);
+    assert!(crabsim_model::rename_in_file(&mut file, Renamed::Instance, "Orders December", "Week 50").is_empty());
+    assert_eq!(file["scenarios"][0]["changes"][0]["value"], "Week 50");
+    assert_eq!(file["requests"][0]["scenarios"][0]["changes"][0]["value"], "Week 50");
+    assert!(scenario_problems(&file).is_empty());
+}
+
 #[test]
 fn the_mix_reaching_a_station_is_the_orders() {
     let file = shop(json!([["Frame", 30, null], ["Door", 60, null], ["Frame", 10, null], ["Lid", 0, null]]));

@@ -12,7 +12,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
 use crabsim_model::expect::{Check, CheckSubject};
-use crabsim_model::{Answer, ChangedValue, Draft, Expectation, LayoutRule, Model, Request, RequestState, Said, Scenario, ScenarioDraft};
+use crabsim_model::{Answer, Attribute, Changeable, ChangedValue, Draft, Expectation, LayoutRule, Model, NewValue, Request, RequestState, Said, Scenario, ScenarioDraft};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,7 +271,8 @@ struct NamedAlike {
     after: Identities,
 }
 
-/// What each name in a model stands for, whatever it is called: an instance's and a class's.
+/// What each name in a model stands for, whatever it is called: an instance's and a class's, marked
+/// apart, since a detour in a scenario may name either.
 struct Identities {
     objects: std::collections::HashMap<String, String>,
     classes: std::collections::HashMap<String, String>,
@@ -286,8 +287,8 @@ impl NamedAlike {
                 return Identities { objects: Default::default(), classes: Default::default() };
             }
             Identities {
-                objects: model.instances.iter().filter_map(|instance| Some((instance.name.clone(), format!("\0{}", instance.stream?)))).collect(),
-                classes: model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate().map(|(place, class)| (class.name.clone(), format!("\0{place}"))).collect(),
+                objects: model.instances.iter().filter_map(|instance| Some((instance.name.clone(), format!("\0object {}", instance.stream?)))).collect(),
+                classes: model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate().map(|(place, class)| (class.name.clone(), format!("\0class {place}"))).collect(),
             }
         };
         NamedAlike { before: identities(before, after), after: identities(after, before) }
@@ -319,6 +320,13 @@ impl Identities {
             row.classes = renamed(&row.classes, &self.classes);
             row.except.objects = renamed(&row.except.objects, &self.objects);
             row.except.classes = renamed(&row.except.classes, &self.classes);
+            // The object a row gives another, such as a Source its orders. A detour may name a class.
+            let or_class = row.attribute == Changeable::Of(Attribute::Detour);
+            if let NewValue::Object(name) = &mut row.value
+                && let Some(known) = self.objects.get(name.as_str()).or_else(|| self.classes.get(name.as_str()).filter(|_| or_class))
+            {
+                *name = known.clone();
+            }
             row
         };
         Scenario { changes: scenario.changes.iter().map(row).collect(), ..scenario.clone() }

@@ -2332,11 +2332,21 @@
           "description": "A whole number, or for a Buffer \"unlimited\".",
           "type": "string",
           "const": "capacity"
+        },
+        {
+          "description": "The order list a Source works off, by name, in place of what it had: its `mu_class` and `limit`, or another list.",
+          "type": "string",
+          "const": "orders"
+        },
+        {
+          "description": "Where MUs go first after a Station: an object, or a class standing for its objects.",
+          "type": "string",
+          "const": "detour"
         }
       ]
     },
     "NewValueFile": {
-      "description": "A row's value: a text such as \"off\", \"94%\", \"45s\", \"-10%\" or \"unlimited\", a number, or true or false.",
+      "description": "A row's value: a text such as \"off\", \"94%\", \"45s\", \"-10%\", \"unlimited\" or another object's name, a number, or true or false.",
       "anyOf": [
         {
           "type": "string"

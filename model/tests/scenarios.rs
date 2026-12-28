@@ -840,6 +840,22 @@ fn the_trial_models_convert() {
     assert!(read >= 3);
 }
 
+#[test]
+fn a_detour_names_an_object_or_a_class_and_is_renamed_with_either() {
+    let detour = |to: &str| json!([{ "classes": ["Press"], "attribute": "detour", "value": to }]);
+    assert_eq!(values(detour("Belt"), "M2").detour.as_deref(), Some("Belt"));
+    assert_eq!(values(detour("Conveyor"), "M1").detour.as_deref(), Some("Conveyor"));
+    assert_eq!(row_problem(detour("Bel")), "/scenarios/0/changes/0/value: nothing is called `Bel` (did you mean `Belt`?): a destination is an instance or a class");
+    assert_eq!(row_problem(detour("Frame")), "/scenarios/0/changes/0/value: `Frame` is an MU class, not a place: a destination is an instance, or a class of Sources, Stations, Buffers, Drains or Conveyors");
+
+    let mut renamed = file(json!([{ "name": "Test", "changes": detour("Big press") }]), json!([]));
+    assert!(rename_in_file(&mut renamed, Renamed::Class, "Big press", "Giant").is_empty());
+    assert_eq!(renamed["scenarios"][0]["changes"][0]["value"], "Giant");
+    let mut model = with_rows(detour("Big press"));
+    model.rename_class("Big press", "Giant");
+    assert_eq!(model.scenarios[0].changes[0].value, crabsim_model::NewValue::Object("Giant".into()));
+}
+
 // ---------- The schema and broken files ----------
 
 #[test]

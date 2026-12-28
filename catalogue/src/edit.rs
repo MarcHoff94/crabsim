@@ -103,7 +103,7 @@ pub struct ChangedValueInput {
     /// Those left out again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub except: Option<ExceptInput>,
-    /// Such as `process_time`, `speed`, `breakdowns`, `availability` or `repair_time`.
+    /// Such as `process_time`, `speed`, `orders`, `breakdowns`, `availability` or `repair_time`.
     pub attribute: String,
     /// The failure profile meant, all of them by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]

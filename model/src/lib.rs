@@ -14,6 +14,7 @@ mod build;
 mod carrying;
 pub use carrying::AttributeTable;
 mod check;
+mod classes_first;
 mod code;
 pub mod ends;
 pub use ends::EndFit;

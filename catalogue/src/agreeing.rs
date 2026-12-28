@@ -12,7 +12,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
 use crabsim_model::expect::{Check, CheckSubject};
-use crabsim_model::{Answer, ChangedValue, Draft, Expectation, LayoutRule, Model, Request, RequestState, Said, Scenario, ScenarioDraft};
+use crabsim_model::{Answer, ChangedValue, Draft, Expectation, LayoutRule, Model, NewValue, Request, RequestState, Said, Scenario, ScenarioDraft};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -319,6 +319,12 @@ impl Identities {
             row.classes = renamed(&row.classes, &self.classes);
             row.except.objects = renamed(&row.except.objects, &self.objects);
             row.except.classes = renamed(&row.except.classes, &self.classes);
+            // The object a row gives another, such as a Source its orders. A detour may name a class.
+            if let NewValue::Object(name) = &mut row.value
+                && let Some(known) = self.objects.get(name.as_str()).or_else(|| self.classes.get(name.as_str()))
+            {
+                *name = known.clone();
+            }
             row
         };
         Scenario { changes: scenario.changes.iter().map(row).collect(), ..scenario.clone() }

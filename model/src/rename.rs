@@ -666,6 +666,10 @@ impl FileRenaming<'_> {
         for row in items(owner, "scenarios").flat_map(|(_, scenario)| items(scenario, "changes")).map(|(_, row)| row) {
             self.values(row.get_mut(key));
             self.values(row.get_mut("except").and_then(|except| except.get_mut(key)));
+            // Only instances are order lists, while a detour may name a class too.
+            if row.get("attribute").is_some_and(|attribute| *attribute == "detour" || *attribute == "orders" && !self.class) {
+                self.value(row.get_mut("value"));
+            }
         }
     }
 

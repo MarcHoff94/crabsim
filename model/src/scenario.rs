@@ -64,8 +64,8 @@ impl Except {
     }
 }
 
-/// What a row can change: an attribute that is a time, a speed, a number or yes or no, or an
-/// object's breakdowns.
+/// What a row can change: an attribute that is a time, a speed, a number, yes or no or another
+/// object, or an object's breakdowns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Changeable {
     /// Whether it breaks down at all, which a row only turns off.
@@ -90,11 +90,12 @@ enum Takes {
     Decimal,
     Whole,
     YesNo,
+    Object,
 }
 
 impl Changeable {
     /// Everything a row can change, breakdowns first.
-    pub const ALL: [Changeable; 19] = [
+    pub const ALL: [Changeable; 21] = [
         Changeable::Breakdowns,
         Changeable::Availability,
         Changeable::RepairTime,
@@ -112,8 +113,10 @@ impl Changeable {
         Changeable::Of(Attribute::Capacity),
         Changeable::Of(Attribute::StartingMus),
         Changeable::Of(Attribute::Limit),
+        Changeable::Of(Attribute::Orders),
         Changeable::Of(Attribute::Accumulating),
         Changeable::Of(Attribute::StopFreezesDwelling),
+        Changeable::Of(Attribute::Detour),
     ];
 
     /// Its name in a file.
@@ -161,6 +164,12 @@ impl Changeable {
         matches!(self.takes(), Takes::Time | Takes::Decimal)
     }
 
+    /// Whether its value names an object, such as a Source's `orders`: the list it works off, or a
+    /// `detour`, which may also name a class standing for its objects.
+    pub fn takes_object(self) -> bool {
+        self.takes() == Takes::Object
+    }
+
     /// The type of the fixed values it takes: what its attribute gives, a Buffer's capacity
     /// standing for every one.
     pub fn value_type(self) -> ValueType {
@@ -175,7 +184,7 @@ impl Changeable {
     /// Why `value` is of the wrong type for it, `None` when it isn't: a relative one, `"-10%"`, is
     /// of the right type for what takes one, and one that doesn't fit is no wrong type (ADR 0044).
     pub fn wrong_type(self, value: &Value) -> Option<String> {
-        if value.as_str().and_then(signed_percent).is_some() {
+        if !self.takes_object() && value.as_str().and_then(signed_percent).is_some() {
             return self.read(value).err().filter(|_| !self.takes_relative());
         }
         let wrong = self.value_type().wrong(value).into_iter().next()?;
@@ -189,6 +198,7 @@ impl Changeable {
             Some(Type::Length | Type::Speed) => Takes::Decimal,
             Some(Type::Int) => Takes::Whole,
             Some(Type::Bool) => Takes::YesNo,
+            Some(Type::Object(_)) => Takes::Object,
             Some(_) => Takes::Time,
         }
     }
@@ -197,7 +207,7 @@ impl Changeable {
     pub fn read(self, value: &Value) -> Result<NewValue, String> {
         let name = self.name();
         let takes = self.takes();
-        if let Some(percent) = value.as_str().and_then(signed_percent) {
+        if let Some(percent) = value.as_str().and_then(signed_percent).filter(|_| takes != Takes::Object) {
             let new = NewValue::Relative(percent);
             return self.value_problem(&new).map_or(Ok(new), Err);
         }
@@ -222,6 +232,7 @@ impl Changeable {
             Takes::Whole if self == Changeable::Of(Attribute::Capacity) && (text == Some("unlimited") || value.as_i64() == Some(-1)) => Some(NewValue::Unlimited),
             Takes::Whole => value.as_u64().map(NewValue::Count),
             Takes::YesNo => value.as_bool().map(NewValue::YesNo),
+            Takes::Object => value.as_str().map(|name| NewValue::Object(name.to_string())),
         };
         let Some(new) = new else {
             return Err(match takes {
@@ -232,9 +243,18 @@ impl Changeable {
                 Takes::Whole if self == Changeable::Of(Attribute::Capacity) => format!("{value} should be a whole number from 1, or \"unlimited\""),
                 Takes::Whole => format!("{value} should be a whole number, 0 or more"),
                 Takes::YesNo => format!("{value} should be true or false"),
+                Takes::Object => format!("{value} is not a value for `{name}`: write {}", self.names_what()),
             });
         };
         self.value_problem(&new).map_or(Ok(new), Err)
+    }
+
+    /// What the name in a value of it is.
+    fn names_what(self) -> &'static str {
+        match self {
+            Changeable::Of(Attribute::Orders) => "the name of an order list, such as \"Orders December\"",
+            _ => "the name of an object or of a class standing for its objects, such as \"Rework\"",
+        }
     }
 
     /// Why it can't have this value, whatever the object.
@@ -243,18 +263,20 @@ impl Changeable {
         match (self.takes(), value) {
             (Takes::Share, NewValue::Relative(_)) => Some(format!("`{name}` takes only a fixed value, such as \"94%\": 10% less of a share could be read two ways")),
             (Takes::Whole, NewValue::Relative(_)) => Some(format!("`{name}` takes only a fixed value, a whole number")),
-            (Takes::Off | Takes::YesNo, NewValue::Relative(_)) => Some(format!("`{name}` takes no relative value")),
+            (Takes::Off | Takes::YesNo | Takes::Object, NewValue::Relative(_)) => Some(format!("`{name}` takes no relative value")),
             (_, NewValue::Relative(percent)) if !(percent.is_finite() && *percent > -100.0) => Some("a relative value takes away less than 100%: write the fixed value instead".to_string()),
             (_, NewValue::Relative(percent)) if *percent > MOST_PERCENT => Some(format!("a relative value adds at most {MOST_PERCENT}%")),
             (Takes::Share, NewValue::Share(percent)) if !(*percent > 0.0 && *percent < 100.0) => {
                 Some(format!("an availability is above 0% and below 100%, not {}: for objects that never break down, turn their `breakdowns` \"off\"", value.text()))
             }
+            (Takes::Object, NewValue::Object(named)) if named.is_empty() => Some(format!("`{name}` needs {}", self.names_what())),
             (Takes::Off, NewValue::Off)
             | (Takes::Share, NewValue::Share(_))
             | (Takes::Time, NewValue::Time(_) | NewValue::Relative(_))
             | (Takes::Decimal, NewValue::Number(_) | NewValue::Relative(_))
             | (Takes::Whole, NewValue::Count(_))
-            | (Takes::YesNo, NewValue::YesNo(_)) => None,
+            | (Takes::YesNo, NewValue::YesNo(_))
+            | (Takes::Object, NewValue::Object(_)) => None,
             (Takes::Whole, NewValue::Unlimited) if self == Changeable::Of(Attribute::Capacity) => None,
             _ => Some(format!("`{name}` can't be {}", value.text())),
         }
@@ -273,7 +295,7 @@ fn signed_percent(text: &str) -> Option<f64> {
 }
 
 /// The value a row gives its attribute.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NewValue {
     /// No breakdowns.
     Off,
@@ -285,6 +307,8 @@ pub enum NewValue {
     /// A capacity without a limit.
     Unlimited,
     YesNo(bool),
+    /// Another object by name, such as the order list a Source works off.
+    Object(String),
     /// Relative to each object's own value, in percent: -10 for `-10%`.
     Relative(f64),
 }
@@ -300,6 +324,7 @@ impl NewValue {
             NewValue::Count(count) => json!(count),
             NewValue::Unlimited => json!("unlimited"),
             NewValue::YesNo(yes) => json!(yes),
+            NewValue::Object(name) => json!(name),
             NewValue::Relative(percent) => json!(format!("{}{}%", if *percent < 0.0 { "" } else { "+" }, crate::expect::plain(*percent))),
         }
     }
@@ -314,7 +339,7 @@ impl NewValue {
 }
 
 /// `by` percent more, or less when it is below 0.
-fn scaled_time(time: SimTime, by: f64) -> SimTime {
+pub(crate) fn scaled_time(time: SimTime, by: f64) -> SimTime {
     SimTime::from_millis((time.as_millis() as f64 * (100.0 + by) / 100.0).round() as u64)
 }
 
@@ -348,10 +373,13 @@ impl Failures {
 
 /// The availability an earlier row of the scenario gave a profile, by the object and the
 /// profile's name, which a later row changing its repair time keeps.
-type Held = HashMap<(usize, String), f64>;
+pub(crate) type Held = HashMap<(usize, String), f64>;
+
+/// How the problem of a row that changes nothing begins.
+pub(crate) const REACHES_NOTHING: &str = "it reaches no object";
 
 /// What is wrong with a row: where in it, such as `/objects/1`, and what.
-type Wrong = (String, String);
+pub(crate) type Wrong = (String, String);
 
 /// A model as a scenario runs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -410,6 +438,14 @@ impl Scenario {
         for row in &mut self.changes {
             let lists = if class { [&mut row.classes, &mut row.except.classes] } else { [&mut row.objects, &mut row.except.objects] };
             for name in lists.into_iter().flatten().filter(|name| *name == from) {
+                *name = to.to_string();
+            }
+            // Only instances are order lists to work off, while a detour may name a class too.
+            let names_it = !class || row.attribute == Changeable::Of(Attribute::Detour);
+            if let NewValue::Object(name) = &mut row.value
+                && names_it
+                && name == from
+            {
                 *name = to.to_string();
             }
         }
@@ -510,7 +546,7 @@ impl Model {
         (0..self.instances.len()).any(|index| self.breakdowns_of(index).is_some_and(|list| !list.is_empty()))
     }
 
-    fn breakdowns_of(&self, index: usize) -> Option<Vec<Failures>> {
+    pub(crate) fn breakdowns_of(&self, index: usize) -> Option<Vec<Failures>> {
         self.resolve(index)?.attributes.failures
     }
 
@@ -623,14 +659,27 @@ impl Model {
             .collect()
     }
 
+    /// Why `name` is no object `attribute` can name in this model: said once at the row, rather than
+    /// at each object it reaches.
+    fn named_value_problem(&self, attribute: Changeable, name: &str) -> Option<String> {
+        match attribute.value_type().single() {
+            Some(kind @ Type::Object(Some(_))) => self.unfit_value(&crate::OwnValue::Text(name.to_string()), kind),
+            _ => self.destination_problem(name),
+        }
+    }
+
     /// Applies a row, giving the objects whose value it changed, or everything wrong with it,
     /// the model then partly changed. An object that hasn't what the row changes is passed over
     /// when `all` or a class brings it, and wrong when the row names it.
-    fn change(&mut self, change: &ChangedValue, held: &mut Held) -> Result<Vec<usize>, Vec<Wrong>> {
+    pub(crate) fn change(&mut self, change: &ChangedValue, held: &mut Held) -> Result<Vec<usize>, Vec<Wrong>> {
         let named = self.named_by(change)?;
         let attribute = change.attribute;
         let mut wrong = Vec::new();
         if let Some(message) = attribute.value_problem(&change.value) {
+            wrong.push(("/value".to_string(), message));
+        } else if let NewValue::Object(name) = &change.value
+            && let Some(message) = self.named_value_problem(attribute, name)
+        {
             wrong.push(("/value".to_string(), message));
         }
         // A class has one built-in class at its root, so all of its objects have an attribute, or
@@ -693,11 +742,11 @@ impl Model {
         let fine = change.only_turns_off_breakdowns() && (change.all || !named.is_empty());
         if changed.is_empty() && wrong.is_empty() && !fine {
             let message = if named.is_empty() {
-                "it reaches no object".to_string()
+                REACHES_NOTHING.to_string()
             } else if attribute.about_breakdowns() {
-                format!("it reaches no object with {}", change.breakdowns_text())
+                format!("{REACHES_NOTHING} with {}", change.breakdowns_text())
             } else {
-                format!("it reaches no object with `{}`", attribute.name())
+                format!("{REACHES_NOTHING} with `{}`", attribute.name())
             };
             wrong.push((String::new(), message));
         }
@@ -707,7 +756,7 @@ impl Model {
 
 impl ChangedValue {
     /// Whether it turns off all breakdowns, which is already so where there are none.
-    fn only_turns_off_breakdowns(&self) -> bool {
+    pub(crate) fn only_turns_off_breakdowns(&self) -> bool {
         self.attribute == Changeable::Breakdowns && self.profile.is_none()
     }
 
@@ -771,6 +820,7 @@ fn change_attribute(own: &mut Attributes, has: &Attributes, change: &ChangedValu
     };
     let count = |now: Option<u64>| if let NewValue::Count(count) = change.value { Some(count) } else { now };
     let yes = |now: Option<bool>| if let NewValue::YesNo(yes) = change.value { Some(yes) } else { now };
+    let object = |now: Option<&String>| if let NewValue::Object(name) = &change.value { Some(name.clone()) } else { now.cloned() };
     match attribute {
         Attribute::Interval => own.interval = time(has.interval),
         Attribute::ProcessTime => {
@@ -800,6 +850,14 @@ fn change_attribute(own: &mut Attributes, has: &Attributes, change: &ChangedValu
         }
         Attribute::StartingMus => own.starting_mus = count(has.starting_mus),
         Attribute::Limit => own.limit = count(has.limit),
+        // An order list says which MU classes a Source makes and how many, so what it had for that
+        // goes, as when the model is given one.
+        Attribute::Orders => {
+            own.orders = object(has.orders.as_ref());
+            own.mu_class = None;
+            own.limit = None;
+        }
+        Attribute::Detour => own.detour = object(has.detour.as_ref()),
         Attribute::Accumulating => own.accumulating = yes(has.accumulating),
         Attribute::StopFreezesDwelling => own.stop_freezes_dwelling = yes(has.stop_freezes_dwelling),
         _ => {}

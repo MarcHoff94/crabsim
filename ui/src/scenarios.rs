@@ -173,6 +173,8 @@ impl What {
             Changeable::Of(crabsim_model::Attribute::Capacity | crabsim_model::Attribute::Limit | crabsim_model::Attribute::StartingMus) => "10",
             Changeable::Of(crabsim_model::Attribute::Accumulating | crabsim_model::Attribute::StopFreezesDwelling) => "yes or no",
             Changeable::Of(crabsim_model::Attribute::Speed | crabsim_model::Attribute::Gap) => "0.5 or -10%",
+            Changeable::Of(crabsim_model::Attribute::Orders) => "an order list",
+            Changeable::Of(crabsim_model::Attribute::Detour) => "an object or a class",
             _ => "45s or -10%",
         }
     }
@@ -701,6 +703,9 @@ pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<Str
         }),
         Attribute::StartingMus => attributes.starting_mus.map(|count| count.to_string()),
         Attribute::Limit => attributes.limit.map(|count| count.to_string()),
+        // One without says what it has instead, rather than nothing.
+        Attribute::Orders => Some(attributes.orders.clone().unwrap_or_else(|| "none".to_string())),
+        Attribute::Detour => Some(attributes.detour.clone().unwrap_or_else(|| "none".to_string())),
         Attribute::Accumulating => yes(attributes.accumulating),
         Attribute::StopFreezesDwelling => yes(attributes.stop_freezes_dwelling),
         _ => None,

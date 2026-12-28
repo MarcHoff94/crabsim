@@ -177,6 +177,8 @@ fn beside_a_row_stands_what_it_reaches_and_what_that_has_in_the_model() {
     assert_eq!(look(row("Production station", "process_time", "+10%").unwrap()).unwrap(), "3 stations, each from its own process_time");
     assert_eq!(look(row("Belt", "speed", "-10%").unwrap()).unwrap(), "1 conveyor, 0.5 in the model, 0.405 here", "from what the row above left");
     assert_eq!(look(row("Belt", "speed", "0.3").unwrap()).unwrap(), "1 conveyor, 0.5 in the model");
+    assert_eq!(look(row("M04", "detour", "Oven").unwrap()).unwrap(), "1 station, none in the model");
+    assert!(look(row("M04", "detour", "Ofen").unwrap()).unwrap_err().contains("did you mean `Oven`?"));
     let wrong = look(ChangedValue { objects: vec!["M99".to_string()], classes: Vec::new(), ..row("M04", "process_time", "45s").unwrap() }).unwrap_err();
     assert!(wrong.contains("M99"), "{wrong}");
 }

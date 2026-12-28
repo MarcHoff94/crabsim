@@ -16,6 +16,23 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A scenario's table in the window (2026-12-28, ADR 0044, spec issue 403 T17)
+- **Chosen:** what a scenario changes, line by line, is worked out from the file's rows beside the window, once per change of the model, and only the lines in view are drawn. Likely mistakes are read apart and come later, since `Model::warnings` is the slow part. A cell typed is checked and written as rows beside the window too, showing at once.
+- **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test smooth -- --nocapture scenarios_table`, a model of 3,000 Stations and a scenario of 200 rows:
+
+  | | |
+  |---|---|
+  | beside the window: what the scenario changes | 169 ms |
+  | beside the window: likely mistakes | 662 ms |
+  | beside the window: the rows for a cell typed | 123 ms |
+  | on the drawing thread: the lines, once per change or fold | 2.1 ms |
+  | on the drawing thread: 60 lines' cells, each frame | 0.14 ms |
+  | on the drawing thread: one value for 3,000 objects | 8.9 ms |
+
+  In the real window on that model, scrolling, clicking and typing keep a frame under 21 ms. The frame that takes in a saved change takes 33 to 55 ms, of which the table's part is under 5 ms and the rest is what every change of such a model costs.
+- **Cost:** a typed cell shows its value at once, but what comes of it, such as 49.5 s beside +10%, only once the change is saved and read again beside the window, and a warning after that.
+- **Decided by** Claude, by Marcus's rule that the window is smooth and a delay needs a good reason.
+
 ### Order lists in the window (2026-12-28, ADR 0044, spec issue 403 T15)
 - **Chosen:** an order list is a table to the window, so its grid costs what a table's does. A row typed is looked at alone rather than the whole list again. What a Source's fields need of its list, which classes its orders make, is read once per change of the model, by walking its rows. In a run, the rows Sources are at are looked up each frame in the state the window has anyway.
 - **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test orders -- --nocapture long_list`, best of 3, a model of 3,000 other objects and a list of 99,999 orders that 1,000 Sources work off:

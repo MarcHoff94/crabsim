@@ -8,9 +8,9 @@
 
 use crate::expecting::Fields;
 use crate::layout_rules::{RuleEdit, RuleFields, Rules};
-use crate::scenarios::{Facts, RowEdit, ScenarioEdit};
+use crate::scenario_table::{Change, Table};
+use crate::scenarios::{Facts, ScenarioEdit};
 use crate::shared_libraries::{AcceptedWith, RequestChoices};
-use crabsim_model::ChangedValue;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -1203,8 +1203,10 @@ pub enum StatusAction {
     AddScenario(ScenarioEdit),
     ChangeScenario { name: String, edit: ScenarioEdit },
     RemoveScenario(String),
-    /// Gives a scenario these rows of changed values, from a row saved or taken out.
-    SetRows { scenario: String, rows: Vec<ChangedValue>, saved: Option<RowPlace> },
+    /// Changes what is different from the model in a scenario.
+    ChangeTable { scenario: String, change: Change },
+    /// Undoes the last change of the model, or makes it again, from the keys in a scenario's table.
+    Step { redo: bool },
     /// Takes a scenario, or the removal of one, out of a waiting request.
     RemoveScenarioDraft { request: String, name: String },
     ChangeDraft { request: String, id: String, was: String, text: String },
@@ -1251,17 +1253,10 @@ impl StatusAction {
                 | StatusAction::AddScenario(_)
                 | StatusAction::ChangeScenario { .. }
                 | StatusAction::RemoveScenario(_)
-                | StatusAction::SetRows { .. }
+                | StatusAction::ChangeTable { .. }
                 | StatusAction::RemoveRequests(_)
         )
     }
-}
-
-/// Which row of a scenario is typed in: one it has, by its place, or a new one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RowPlace {
-    At(usize),
-    New,
 }
 
 /// What a line's row in a scenario's block is folded and scrolled to by.
@@ -1334,8 +1329,8 @@ pub struct StatusTab {
     pub settings: Option<(String, ScenarioEdit)>,
     /// A scenario being written.
     pub new_scenario: Option<ScenarioEdit>,
-    /// The rows of changed values typed in and not saved, by scenario and place.
-    pub rows: HashMap<(String, RowPlace), RowEdit>,
+    /// The tables of changed values, by scenario.
+    pub tables: HashMap<String, Table>,
     /// The scenarios Run was pressed for, until the catalogue has answered.
     pub starting: HashSet<String>,
     /// Where the model stands is being worked out anew and takes a while, so what shows may be
@@ -1343,7 +1338,7 @@ pub struct StatusTab {
     pub behind: bool,
     /// The scenarios folded to their header.
     pub folded: HashSet<String>,
-    /// What rows are read and looked at with, for the model as it is.
+    /// What those tables are read with, for the model as it is.
     pub facts: Facts,
     /// The hash of the model file whose facts are being worked out.
     pub facts_asked: Option<String>,
@@ -1505,46 +1500,6 @@ impl StatusTab {
         self.field_wanted = Some("new scenario".to_string());
     }
 
-    /// Add a value: an empty row in `scenario`'s block, with the cursor in its objects.
-    pub fn want_row(&mut self, scenario: &str) {
-        self.rows.entry((scenario.to_string(), RowPlace::New)).or_default();
-        self.field_wanted = Some(format!("row {scenario}"));
-    }
-
-    /// The row of `scenario` typed in last or being written, which the objects selected on the
-    /// canvas go into: a new one if none is.
-    pub fn row_for_selected(&mut self, scenario: &str) -> &mut RowEdit {
-        let mut open: Vec<RowPlace> = self.rows.keys().filter(|(name, _)| name == scenario).map(|(_, place)| *place).collect();
-        open.sort_by_key(|place| match place {
-            RowPlace::New => usize::MAX,
-            RowPlace::At(at) => *at,
-        });
-        let place = open.pop().unwrap_or(RowPlace::New);
-        self.rows.entry((scenario.to_string(), place)).or_default()
-    }
-
-    /// Keeps what is typed in `scenario`'s rows with the row it was typed in, whose place may have
-    /// changed with the model, and lets go of it where that row is gone. Gives whether any was.
-    pub fn follow_rows(&mut self, scenario: &str, rows: &[ChangedValue]) -> bool {
-        let moved = |edit: &RowEdit, at: usize| edit.was.as_ref().is_none_or(|was| rows.get(at) != Some(was));
-        let stray: Vec<(String, RowPlace)> = self.rows.iter().filter(|((name, place), edit)| name == scenario && matches!(place, RowPlace::At(at) if moved(edit, *at))).map(|(key, _)| key.clone()).collect();
-        let mut lost = false;
-        for key in stray {
-            let edit = self.rows.remove(&key).expect("just found");
-            let now = rows.iter().position(|row| edit.was.as_ref() == Some(row)).map(|at| (scenario.to_string(), RowPlace::At(at)));
-            match now.filter(|key| !self.rows.contains_key(key)) {
-                Some(key) => drop(self.rows.insert(key, edit)),
-                None => lost = true,
-            }
-        }
-        lost
-    }
-
-    /// Whether something typed in `scenario`'s rows waits for Save.
-    pub fn has_unsaved_rows(&self, scenario: &str) -> bool {
-        self.rows.iter().any(|((name, _), edit)| name == scenario && edit.changed())
-    }
-
     /// Whether its first control is to take the keyboard, once.
     pub fn take_keyboard_wish(&mut self) -> bool {
         std::mem::take(&mut self.keyboard_wanted)
@@ -1632,11 +1587,13 @@ impl StatusTab {
             }
             StatusAction::RemoveScenario(name) => {
                 self.settings = None;
-                self.rows.retain(|(scenario, _), _| scenario != name);
+                self.tables.remove(name);
                 self.new_line = self.new_line.take().filter(|line| line.within != *name);
             }
-            StatusAction::SetRows { scenario, saved: Some(place), .. } => {
-                self.rows.remove(&(scenario.clone(), *place));
+            StatusAction::ChangeTable { scenario, change } => {
+                if let Some(table) = self.tables.get_mut(scenario) {
+                    table.came(change, None);
+                }
             }
             _ => {}
         }
@@ -1647,10 +1604,8 @@ impl StatusTab {
         if from == to {
             return;
         }
-        let typed: Vec<(String, RowPlace)> = self.rows.keys().filter(|(name, _)| name == from).cloned().collect();
-        for key in typed {
-            let edit = self.rows.remove(&key).expect("just found");
-            self.rows.insert((to.to_string(), key.1), edit);
+        if let Some(table) = self.tables.remove(from) {
+            self.tables.insert(to.to_string(), table);
         }
         if self.folded.remove(from) {
             self.folded.insert(to.to_string());

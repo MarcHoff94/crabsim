@@ -9,6 +9,7 @@ use crate::tables::{cell, Cell, Edit, Names, Row};
 use crabsim::time::format_time_exact;
 use crabsim::{OrderProgress, OrderWait, TableId};
 use crabsim_model::orders::{COUNT, PRODUCT, START};
+use crabsim_model::scenario::{Changeable, Scenario};
 use crabsim_model::tables::Columns;
 use crabsim_model::{Attribute, Attributes, Model, OwnValue, Type, BUILT_IN_MU_CLASS};
 use std::collections::{HashMap, HashSet};
@@ -102,11 +103,60 @@ impl Orders {
 
 /// The Sources that work off the order list called `list`, in file order.
 pub fn sources_of(model: &Model, list: &str) -> Vec<String> {
+    worked_off_by(model).remove(list).unwrap_or_default()
+}
+
+/// The Sources that work off each order list, in file order.
+fn worked_off_by(model: &Model) -> HashMap<String, Vec<String>> {
     // Each class is looked at once, however many objects it has.
     let mut known: HashMap<&str, bool> = HashMap::new();
     let is_source = |class: &'_ str| model.chain(class).is_some_and(|(_, built_in)| built_in == "Source");
-    let sources = (0..model.instances.len()).filter(|&index| *known.entry(model.instances[index].class.as_str()).or_insert_with_key(|class| is_source(class)));
-    sources.filter(|&index| model.resolve(index).is_some_and(|resolved| resolved.attributes.orders.as_deref() == Some(list))).map(|index| model.instances[index].name.clone()).collect()
+    let mut lists: HashMap<String, Vec<String>> = HashMap::new();
+    for (index, instance) in model.instances.iter().enumerate() {
+        if *known.entry(instance.class.as_str()).or_insert_with_key(|class| is_source(class))
+            && let Some(list) = model.resolve(index).and_then(|resolved| resolved.attributes.orders)
+        {
+            lists.entry(list).or_default().push(instance.name.clone());
+        }
+    }
+    lists
+}
+
+/// Who works off which order list in the scenarios that give Sources another one. Worked out away
+/// from the drawing thread, since each scenario is a model of its own.
+#[derive(Debug, Clone, Default)]
+pub struct InScenarios {
+    /// Each such scenario with its lists' Sources.
+    scenarios: Vec<(String, HashMap<String, Vec<String>>)>,
+    in_model: HashMap<String, Vec<String>>,
+}
+
+impl InScenarios {
+    /// Whether a scenario of `model` gives a Source another list.
+    pub fn any(model: &Model) -> bool {
+        model.scenarios.iter().any(changes_orders)
+    }
+
+    pub fn of(model: &Model) -> InScenarios {
+        let bare = crate::scenarios::without_expectations(model);
+        let sources = |scenario: &Scenario| Some((scenario.name.clone(), worked_off_by(&bare.in_scenario(&scenario.name)?.ok()?.model)));
+        InScenarios { scenarios: model.scenarios.iter().filter(|scenario| changes_orders(scenario)).filter_map(sources).collect(), in_model: worked_off_by(model) }
+    }
+
+    /// Who works `list` off in `scenario`, where the scenario changes that.
+    pub fn in_one<'s>(&'s self, scenario: &str, list: &'s str) -> Option<&'s [String]> {
+        self.others(list).find(|(name, _)| *name == scenario).map(|(_, sources)| sources)
+    }
+
+    /// The scenarios in which others work `list` off than in the model, each with its Sources.
+    pub fn others<'s>(&'s self, list: &'s str) -> impl Iterator<Item = (&'s str, &'s [String])> {
+        let of = |lists: &'s HashMap<String, Vec<String>>| lists.get(list).map(Vec::as_slice).unwrap_or_default();
+        self.scenarios.iter().map(move |(name, lists)| (name.as_str(), of(lists))).filter(move |(_, sources)| *sources != of(&self.in_model))
+    }
+}
+
+fn changes_orders(scenario: &Scenario) -> bool {
+    scenario.changes.iter().any(|row| row.attribute == Changeable::Of(Attribute::Orders))
 }
 
 /// Whether changing this attribute can take others off with it.

@@ -2,7 +2,7 @@
 //! 0044, spec issue 403, T16): the same values for every object and class, in fewer surprises.
 
 use crabsim::{Capacity, SimTime};
-use crabsim_model::{Attributes, ChangedValue, Changeable, Except, Model, NewValue};
+use crabsim_model::{Attributes, ChangedValue, Changeable, Except, Model, NewValue, OwnValue};
 use serde_json::{json, Value};
 
 /// Presses of two classes, one below the other, two Stations of neither, and two Sources, one with
@@ -11,11 +11,12 @@ fn file(rows: Value) -> Value {
     json!({
         "format_version": 5,
         "classes": [
-            { "name": "Press", "parent": "Station", "attributes": { "process_time": "100000s", "failures": [
+            { "name": "Frame", "parent": "MU" },
+            { "name": "Press", "parent": "Station", "attributes": { "own_attributes": { "wear": { "type": "Float", "default": 1000 } }, "process_time": "100000s", "failures": [
                 { "name": "Jam", "availability": 0.9, "repair_time": { "constant": "100000s" } },
                 { "name": "Tool", "repair_time": { "constant": "200000s" }, "time_between_failures": { "constant": "900000s" } }
             ] } },
-            { "name": "Big press", "parent": "Press", "attributes": { "process_time": "300000s" } },
+            { "name": "Big press", "parent": "Press", "attributes": { "process_time": "300000s", "wear": 3000 } },
             { "name": "Oven", "parent": "Station" }
         ],
         "instances": [
@@ -137,6 +138,24 @@ fn breakdowns_turned_off_and_orders_take_away_what_they_overrule() {
     let limit = json!({ "objects": ["In"], "attribute": "limit", "value": 3 });
     let orders = json!({ "classes": ["Source"], "attribute": "orders", "value": "December" });
     assert_eq!(in_order(json!([limit, orders])), json!([orders]));
+    let makes = json!({ "classes": ["Source"], "attribute": "mu_class", "value": "Frame" });
+    assert_eq!(in_order(json!([{ "objects": ["In"], "attribute": "orders", "value": "December" }, makes])), json!([makes]));
+    assert_eq!(in_order(json!([{ "objects": ["In"], "attribute": "mu_class", "value": "Frame" }, orders])), json!([orders]));
+    // Not a limit, which counts again once an MU class takes the orders' place.
+    let back = json!({ "objects": ["In"], "attribute": "mu_class", "value": "Frame" });
+    assert_eq!(in_order(json!([limit, orders, back])), json!([limit, orders, back]));
+}
+
+#[test]
+fn an_attribute_of_ones_own_is_put_in_order_as_any_other() {
+    let wear = |names: Value, value: Value| {
+        let mut row = names;
+        row["attribute"] = json!("wear");
+        row["value"] = value;
+        row
+    };
+    let rows = json!([wear(json!({ "objects": ["P1"] }), json!(500)), wear(json!({ "classes": ["Press"] }), json!("-10%"))]);
+    assert_eq!(in_order(rows), json!([wear(json!({ "classes": ["Press"] }), json!("-10%")), wear(json!({ "objects": ["P1"] }), json!(450))]));
 }
 
 #[test]
@@ -167,19 +186,22 @@ impl Dice {
     fn row(&mut self) -> ChangedValue {
         let percent = [-10.0, 50.0, 20.0][self.below(3)];
         let whole = SimTime::from_secs([100_000, 400_000][self.below(2)]);
-        let (attribute, value) = match self.below(9) {
+        let (attribute, value) = match self.below(13) {
             0 => ("breakdowns", NewValue::Off),
             1 | 2 => ("availability", NewValue::Share([80.0, 50.0][self.below(2)])),
             3 => ("repair_time", NewValue::Relative(percent)),
             4 => ("repair_time", NewValue::Time(whole)),
             5 => ("process_time", NewValue::Relative(percent)),
             6 => ("process_time", NewValue::Time(whole)),
-            7 => ("limit", NewValue::Count(self.below(5) as u64)),
+            7 => ("limit", NewValue::Count(1 + self.below(5) as u64)),
+            8 | 9 => ("mu_class", NewValue::Class(["Frame", "MU"][self.below(2)].into())),
+            10 => ("wear", NewValue::Relative(percent)),
+            11 => ("wear", NewValue::Own(OwnValue::Number([500.0, 7000.0][self.below(2)]))),
             _ => ("orders", NewValue::Object(["November", "December"][self.below(2)].into())),
         };
         // Names that have it, or most rows would be a problem.
-        let of_sources = matches!(attribute, "limit" | "orders");
-        let (objects, classes): (&[&str], &[&str]) = if of_sources { (&["In", "Ordered"], &["Source"]) } else { (&["P1", "P2", "B1", "B2", "O1"], &["Station", "Press", "Big press"]) };
+        let of_sources = matches!(attribute, "limit" | "orders" | "mu_class");
+        let (objects, classes): (&[&str], &[&str]) = if of_sources { (&["In", "Ordered"], &["Source"]) } else { (if attribute == "wear" { &["P1", "P2", "B1", "B2"] } else { &["P1", "P2", "B1", "B2", "O1"] }, &["Station", "Press", "Big press"]) };
         let attribute = Changeable::named(attribute).unwrap();
         let profile = (attribute.about_breakdowns() && self.below(2) == 0).then(|| ["Jam", "Tool"][self.below(2)].to_string());
         let all = self.below(8) == 0;
@@ -215,7 +237,7 @@ fn any_rows_have_the_same_effect_once_in_order() {
     let model = load(json!([]));
     let mut dice = Dice(7);
     let (mut sound, mut changed) = (0, 0);
-    // 60,000 were fine when this was written.
+    // 60,000 were fine when this was written, and again with MU classes and an own attribute.
     for _ in 0..2000 {
         let count = 2 + dice.below(4);
         let rows: Vec<ChangedValue> = (0..count).map(|_| dice.row()).collect();

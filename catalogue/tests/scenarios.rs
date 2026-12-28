@@ -426,6 +426,91 @@ fn an_agent_is_refused_every_way_to_a_changed_scenario_and_shown_the_request() {
     }
 }
 
+/// The run keeps the scenario's model, in which nothing has the text the line compares with.
+#[test]
+fn a_check_reads_back_a_line_on_a_text_its_scenario_took_away() {
+    let folder = Folder::new("scenarios-text", json!([]));
+    let mut file: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
+    file["classes"][0]["attributes"] = json!({ "own_attributes": { "finish": { "type": "String", "default": "red" } } });
+    file["scenarios"] = json!([{ "name": "Blue", "length": "1:00:00", "observations": 1, "changes": [{ "classes": ["Press"], "attribute": "finish", "value": "blue" }] }]);
+    file["expectations"] = json!([
+        { "id": "red", "text": "Press A.finish now = red", "scenarios": ["Blue"] },
+        { "id": "blue", "text": "Press A.finish now = blue", "scenarios": ["Blue"] }
+    ]);
+    folder.user("write_model", json!({ "text": file.to_string(), "overwrite": true }));
+    let checked = folder.check(&["Blue"]);
+    let status = &checked["status"];
+    assert_eq!(scenario(status, "Blue")["current"], true, "{checked:#}");
+    assert_eq!((verdict_in(status, "red", "Blue"), verdict_in(status, "blue", "Blue")), (json!("not_met"), json!("met")), "{checked:#}");
+    let run = checked["runs"][0]["run"].as_str().unwrap();
+    folder.user.call("get_decisions", json!({ "run": run, "object": "Press A" })).unwrap();
+    // The model file itself has none of it, and what a run doesn't read leaves the check current.
+    assert!(!folder.folder.read("line.json").contains("texts_replaced"));
+}
+
+#[test]
+fn a_scenario_gives_a_source_another_mu_class_and_an_attribute_of_the_users_own_another_value() {
+    let folder = Folder::new("scenarios-own", json!([{ "id": "all", "text": "Out.mus_in since start >= 100", "scenarios": [WITHOUT, WITH] }]));
+    folder.user("set_enums", json!({ "enums": [{ "name": "Paint", "words": ["red", "blue"] }] }));
+    folder.edit(json!([
+        { "change": "add_class", "name": "Door", "parent": "MU" },
+        { "change": "add_class", "name": "Frame", "parent": "MU" },
+        { "change": "set_attribute", "target": { "class": "Press" }, "attribute": "own_attributes", "value": { "tool_wear": { "type": "Share", "default": "0%" }, "spare": { "type": "Object", "default": "" }, "paint": { "type": "Paint", "default": "red" } } },
+        { "change": "set_attribute", "target": { "instance": "In" }, "attribute": "mu_class", "value": "Door" },
+    ]));
+    let agent = folder.agent();
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "worn tools", "doing": "proposing" })).unwrap();
+    // An agent proposes it as any other row, in the types the classes declare.
+    let propose = |attribute: &str, value: Value| agent.call("add_request", json!({ "path": "line.json", "reason": "tools wear", "scenarios": [{ "name": "Worn", "changes": [{ "classes": ["Press"], "attribute": attribute, "value": value }] }] }));
+    propose("tool_wear", json!("60%")).unwrap();
+    propose("tool_wear", json!("soon")).unwrap_err();
+    agent.call("release_model", json!({ "path": "line.json" })).unwrap();
+    // A name nothing declares is the scenario's problem, and the model's others stay as they are.
+    folder.user("set_scenario", json!({ "name": WITH, "changes": [{ "classes": ["Press"], "attribute": "tool_waer", "value": "60%" }] }));
+    let status = folder.status(&folder.user);
+    assert!(scenario(&status, WITH).to_string().contains("tool_wear"), "it says what was likely meant: {status:#}");
+    folder.settle(&agent);
+    let status = folder.status(&folder.user);
+    assert_eq!(scenario(&status, WITHOUT)["verdict"], "met", "{status:#}");
+
+    folder.user("set_scenario", json!({ "name": WITH, "observations": 1, "changes": [
+        { "objects": ["In"], "attribute": "mu_class", "value": "Frame" },
+        { "classes": ["Press"], "attribute": "tool_wear", "value": "60%" },
+        { "classes": ["Press"], "attribute": "spare", "value": "Out" },
+        { "classes": ["Press"], "attribute": "paint", "value": "blue" },
+    ] }));
+    let checked = folder.check(&[WITH]);
+    assert_eq!(scenario(&checked["status"], WITH)["verdict"], "met", "{checked:#}");
+    let run = checked["runs"][0]["run"].as_str().unwrap();
+    let made = folder.user.call("run_results", json!({ "run": run })).unwrap().to_string();
+    assert!(made.contains("Frame"), "the scenario's MUs are Frames: {made}");
+
+    // What its values name follows a rename an agent makes, which changes nothing agreed.
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "tidy", "doing": "renaming" })).unwrap();
+    common::edit(&agent, json!({ "path": "line.json", "changes": [
+        { "change": "rename_class", "name": "Frame", "to": "Window frame" },
+        { "change": "rename_instance", "name": "Out", "to": "Exit" },
+    ] })).unwrap();
+    let file: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
+    let values = |file: &Value| file["scenarios"][1]["changes"].as_array().unwrap().iter().map(|row| row["value"].clone()).collect::<Vec<Value>>();
+    assert_eq!(values(&file), [json!("Window frame"), json!("60%"), json!("Exit"), json!("blue")]);
+    // An enum's word is a value like any other, as in an agreed line: the user renames it.
+    let said = agent.call("rename_enum", json!({ "path": "line.json", "name": "Paint", "word": "blue", "to": "navy" })).unwrap_err().message;
+    assert!(said.contains(&format!("changes the scenario `{WITH}`")), "{said}");
+    // Another MU class, object or word instead is a change of the scenario.
+    let file: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
+    for (row, value) in [(0, "Door"), (1, "50%"), (2, "Press A"), (3, "red")] {
+        let mut other = file.clone();
+        other["scenarios"][1]["changes"][row]["value"] = json!(value);
+        let said = agent.call("write_model", json!({ "path": "line.json", "text": other.to_string(), "overwrite": true })).unwrap_err().message;
+        assert!(said.contains(&format!("changes the scenario `{WITH}`")), "{value}: {said}");
+    }
+    agent.call("release_model", json!({ "path": "line.json" })).unwrap();
+    folder.user("rename_enum", json!({ "name": "Paint", "word": "blue", "to": "navy" }));
+    let file: Value = serde_json::from_str(&folder.folder.read("line.json")).unwrap();
+    assert_eq!(values(&file)[3], "navy");
+}
+
 #[test]
 fn a_new_model_starts_with_two_scenarios_and_one_cant_go_while_a_line_counts_in_it_alone() {
     let folder = Folder::new("scenarios-new", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%" }]));

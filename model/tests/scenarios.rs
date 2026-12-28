@@ -18,7 +18,7 @@ fn file(scenarios: Value, expectations: Value) -> Value {
                 { "name": "Jam", "availability": 0.9, "repair_time": { "erlang": { "mean": "0:10:00", "k": 2 } } },
                 { "name": "Tool", "stream": 7, "repair_time": { "constant": "0:20:00" }, "time_between_failures": { "normal": { "mean": "8h", "std": "1h" } } }
             ] } },
-            { "name": "Press", "parent": "Station", "attributes": { "process_time": "40" } },
+            { "name": "Press", "parent": "Station", "attributes": { "process_time": "40", "own_attributes": { "tool_wear": { "type": "Share", "default": "5%" } } } },
             { "name": "Big press", "parent": "Press" },
             { "name": "Frame", "parent": "MU" },
             { "name": "Unplaced", "parent": "Station" }
@@ -98,7 +98,9 @@ fn everything() -> Value {
                 { "classes": ["Conveyor"], "attribute": "gap", "value": 0.25 },
                 { "classes": ["Buffer"], "attribute": "capacity", "value": "unlimited" },
                 { "classes": ["Buffer"], "attribute": "starting_mus", "value": 3 },
-                { "classes": ["Conveyor"], "attribute": "accumulating", "value": false }
+                { "classes": ["Conveyor"], "attribute": "accumulating", "value": false },
+                { "objects": ["Source"], "attribute": "mu_class", "value": "MU" },
+                { "classes": ["Press"], "attribute": "tool_wear", "value": "40%" }
             ] }
         ]),
         json!([{ "id": "output", "text": "Drain.throughput_per_hour since start >= 48/h", "scenarios": ["Without breakdowns", "A bad month"], "assumptions": "two shifts" }]),
@@ -191,8 +193,10 @@ fn what_is_wrong_with_a_scenario_whatever_the_model_is_a_problem_of_the_file_at_
         (row(json!({ "all": true, "value": 1 })), none.clone(), "/scenarios/0/changes/0: `attribute` is missing"),
         (row(json!({ "all": true, "attribute": "speed" })), none.clone(), "/scenarios/0/changes/0: `value` is missing"),
         (row(json!({ "objects": "M1", "attribute": "speed", "value": 1 })), none.clone(), "/scenarios/0/changes/0/objects: `objects` should be a list of names"),
-        (row(json!({ "all": true, "attribute": "sped", "value": 1 })), none.clone(), "/scenarios/0/changes/0/attribute: there is no attribute `sped`: did you mean `speed`?"),
         (row(json!({ "all": true, "attribute": "path", "value": 1 })), none.clone(), "/scenarios/0/changes/0/attribute: a scenario can't change `path`"),
+        (row(json!({ "all": true, "attribute": "tool wear", "value": 1 })), none.clone(), "/scenarios/0/changes/0/attribute: a scenario can't change `tool wear`"),
+        (row(json!({ "all": true, "attribute": "tool_wear", "value": [1] })), none.clone(), "/scenarios/0/changes/0/value: `tool_wear` can't be [1]: a scenario gives an attribute one value"),
+        (row(json!({ "all": true, "attribute": "mu_class", "value": 3 })), none.clone(), "/scenarios/0/changes/0/value: 3 is not a value for `mu_class`: write the name of an MU class"),
         (row(json!({ "all": true, "attribute": "failures", "value": [] })), none.clone(), "/scenarios/0/changes/0/attribute: a scenario changes breakdowns by `breakdowns`"),
         (row(json!({ "all": true, "attribute": "speed", "profile": "Jam", "value": 1 })), none.clone(), "/scenarios/0/changes/0/profile: `profile` names a failure profile"),
         (row(json!({ "all": true, "attribute": "breakdowns", "value": false })), none.clone(), "/scenarios/0/changes/0/value: false is no value for `breakdowns`"),
@@ -263,6 +267,12 @@ fn a_row_that_doesnt_fit_the_model_is_a_problem_at_its_place_and_the_model_still
         (row("classes", "Frame", "speed", json!(1)), "/scenarios/0/changes/0/classes/0: `Frame` is an MU class"),
         (row("classes", "Press", "speed", json!(1)), "/scenarios/0/changes/0/classes/0: `Press` has no `speed`: a Station hasn't one"),
         (row("objects", "M1", "speed", json!(1)), "/scenarios/0/changes/0/objects/0: `M1` has no `speed`: a Station hasn't one"),
+        (row("objects", "Belt", "sped", json!(1)), "/scenarios/0/changes/0/attribute: there is no attribute `sped`: did you mean `speed`?"),
+        (row("objects", "M1", "tool_ware", json!(1)), "/scenarios/0/changes/0/attribute: there is no attribute `tool_ware`: did you mean `tool_wear`?"),
+        (row("objects", "M1", "zzz", json!(1)), "/scenarios/0/changes/0/attribute: there is no attribute `zzz`, and no class declares it in `own_attributes`: a scenario changes breakdowns, "),
+        (row("objects", "Source", "mu_class", json!("Fram")), "/scenarios/0/changes/0/value: there is no class `Fram`: did you mean `Frame`?"),
+        (row("objects", "Source", "mu_class", json!("Press")), "/scenarios/0/changes/0/value: `Press` is not an MU class"),
+        (row("objects", "M1", "mu_class", json!("Frame")), "/scenarios/0/changes/0/objects/0: `M1` has no `mu_class`: a Station hasn't one"),
         (row("classes", "Unplaced", "process_time", json!("9")), "/scenarios/0/changes/0: it reaches no object"),
         (row("classes", "Unplaced", "breakdowns", json!("off")), "/scenarios/0/changes/0: it reaches no object"),
         (row("classes", "Conveyor", "availability", json!("94%")), "/scenarios/0/changes/0: it reaches no object with breakdowns"),
@@ -863,19 +873,38 @@ fn a_detour_names_an_object_or_a_class_and_is_renamed_with_either() {
     assert_eq!((model.scenarios[0].changes[0].value.text().as_str(), model.scenarios[0].changes[0].classes[0].as_str()), ("Press", "Puncher"));
 }
 
+#[test]
+fn a_scenario_names_attributes_as_the_schema_and_a_class_do() {
+    // What a class of objects can't declare, a row can't name as the user's own.
+    let validator = jsonschema::validator_for(&schema()).unwrap();
+    let names = crabsim_model::Attribute::ALL.into_iter().map(crabsim_model::Attribute::name).chain(["load", "class", "step", "state", "mus", "blocked", "holding", "working_share", "availability", "repair_time", "breakdowns", "failures", "mu_attributes", "weight", "Weight_2", "2nd", "a b", ""]);
+    for name in names {
+        let row = with_a_row(name);
+        let read = Changeable::named(name);
+        assert_eq!(read.is_ok(), validator.is_valid(&row), "{name}");
+        let mut declared = file(json!([]), json!([]));
+        declared["classes"][4]["attributes"] = json!({ "own_attributes": { name: { "type": "Float" } } });
+        assert_eq!(matches!(read, Ok(Changeable::Own(_))), crabsim_model::load(&declared.to_string()).is_ok(), "{name}");
+    }
+}
+
+fn with_a_row(attribute: &str) -> Value {
+    file(json!([{ "name": "Test", "changes": [{ "all": true, "attribute": attribute, "value": 1 }] }]), json!([]))
+}
+
 // ---------- The schema and broken files ----------
 
 #[test]
 fn the_schema_names_what_a_row_can_change_and_refuses_what_the_reader_does() {
     let schema = schema();
     let mut names: Vec<&str> = Vec::new();
-    let mut find = vec![&schema["$defs"]["ChangeableFile"]];
+    let mut find = vec![&schema["$defs"]["BuiltInChangeableFile"]];
     while let Some(value) = find.pop() {
         names.extend(value["const"].as_str());
         names.extend(value["enum"].as_array().into_iter().flatten().filter_map(Value::as_str));
         find.extend(value["oneOf"].as_array().into_iter().flatten());
     }
-    let mut known = Changeable::ALL.map(Changeable::name);
+    let mut known: Vec<&str> = Changeable::ALL.iter().map(Changeable::name).collect();
     names.sort_unstable();
     known.sort_unstable();
     assert_eq!(names, known);

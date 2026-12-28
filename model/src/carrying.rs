@@ -8,7 +8,7 @@
 //! bool 0 or 1, a time in milliseconds, a text its place among the model's texts, sorted, an object
 //! its id, -1 for none, and any other the number a file saves.
 
-use crate::{Attribute, Attributes, Choose, Model, OwnAttribute, OwnValue, Origin, PartsCount, Problem, Resolved, SourceMuValue, Type, UnloadChoose, BUILT_IN_MU_CLASS};
+use crate::{Attribute, Attributes, Changeable, Choose, Model, OwnAttribute, OwnValue, Origin, PartsCount, Problem, Resolved, SourceMuValue, Type, UnloadChoose, BUILT_IN_MU_CLASS};
 use crate::types::with_article;
 use crabsim::AttributeId;
 use std::collections::BTreeMap;
@@ -127,7 +127,8 @@ impl Model {
     }
 
     /// Every value the model's files give an attribute of the user's own: each class's starting
-    /// values, the values classes and instances give by name, and the Sources' for their MUs.
+    /// values, the values classes and instances give by name, the Sources' for their MUs, and those a
+    /// scenario gives, so that a line can compare with one before any object has it.
     fn given_values(&self) -> impl Iterator<Item = (&str, &OwnValue)> {
         let owners = self.classes.iter().map(|class| &class.attributes).chain(self.instances.iter().map(|instance| &instance.attributes));
         owners.flat_map(|attributes| {
@@ -138,7 +139,7 @@ impl Model {
                 SourceMuValue::Sequence => None,
             });
             declared.chain(own).chain(mus)
-        })
+        }).chain(self.values_in_scenarios())
     }
 
     /// Whether an MU class declares the attribute `name`, so MUs have it.
@@ -172,6 +173,7 @@ impl Model {
             OwnValue::Text(text) => Some(text.clone()),
             _ => None,
         }));
+        texts.extend(self.texts_replaced.get(name).into_iter().flatten().cloned());
         texts.sort();
         texts.dedup();
         texts
@@ -692,6 +694,9 @@ pub(crate) fn name_problem(name: &str, built_in: Option<&str>) -> Option<String>
     let built_in_attribute = Attribute::ALL.into_iter().find(|attribute| attribute.name() == name).filter(|attribute| !mus || attribute.applies_to(BUILT_IN_MU_CLASS));
     if built_in_attribute.is_some() || name == OLDER_NAME {
         return Some(format!("an attribute can't be called `{name}`, the name of a built-in one: give it another, such as `own_{name}`"));
+    }
+    if !mus && Changeable::ALL.iter().any(|changeable| changeable.name() == name) {
+        return Some(format!("an attribute can't be called `{name}`, by which a scenario changes an object's failure profiles: give it another, such as `own_{name}`"));
     }
     if !mus && crate::observe::is_read_only(name) {
         return Some(format!("an attribute can't be called `{name}`, which every object has as crabsim's own: give it another, such as `own_{name}`"));

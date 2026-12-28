@@ -69,6 +69,9 @@ pub(crate) fn write(model: &Model) -> String {
     if !model.scenarios.is_empty() {
         file.insert("scenarios".into(), Value::Array(model.scenarios.iter().map(|own| scenario(model, own)).map(Value::Object).collect()));
     }
+    if !model.texts_replaced.is_empty() {
+        file.insert("texts_replaced".into(), json!(model.texts_replaced));
+    }
     if !model.requests.is_empty() {
         file.insert("requests".into(), Value::Array(model.requests.iter().map(|own| request(model, own)).collect()));
     }

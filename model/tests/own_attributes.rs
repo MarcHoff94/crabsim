@@ -488,11 +488,163 @@ fn a_scenario_sets_a_time_over_code_but_no_share_of_it() {
     let problems = with("-10%").in_scenario("Quick").unwrap().unwrap_err();
     assert_eq!(problems[0].pointer, "/scenarios/0/changes/0/objects/0");
     assert!(problems[0].message.contains("comes from the code function `tools.worn_time`, which a value in percent can't change"), "{}", problems[0].message);
-    // A scenario changes crabsim's own attributes so far.
+}
+
+/// The presses with a scenario, `Test`, of these rows.
+fn with_rows(rows: Value) -> Value {
     let mut file = presses();
-    file["scenarios"] = json!([{ "name": "Worn", "changes": [{ "objects": ["Press 1"], "attribute": "tool_wear", "value": "70%" }] }]);
-    let found = found(&file);
-    assert!(found[0].contains("no attribute `tool_wear` a scenario can change, not yet one of your own"), "{found:?}");
+    file["scenarios"] = json!([{ "name": "Normal" }, { "name": "Test", "changes": rows }]);
+    file
+}
+
+fn in_test(rows: Value) -> Model {
+    load(&with_rows(rows).to_string()).unwrap().in_scenario("Test").unwrap().unwrap_or_else(|problems| panic!("{problems:#?}")).model
+}
+
+/// What the scenario of these rows can't run for.
+fn row_problems(file: &Value) -> Vec<String> {
+    load(&file.to_string()).unwrap().scenario_problems().iter().map(|problem| format!("{}: {}", problem.pointer, problem.message)).collect()
+}
+
+fn own(model: &Model, object: usize, name: &str) -> OwnValue {
+    model.resolve(object).unwrap().own(name).unwrap().value.clone()
+}
+
+#[test]
+fn a_scenario_changes_attributes_of_ones_own() {
+    let rows = json!([
+        { "classes": ["Press"], "attribute": "tool_wear", "value": "70%" },
+        { "all": true, "attribute": "most", "value": "-10%" },
+        { "objects": ["Press 1"], "attribute": "most", "value": 6 },
+        { "classes": ["Station"], "except": { "objects": ["Press 1"] }, "attribute": "due", "value": "+50%" },
+        { "objects": ["Press 1"], "attribute": "spare", "value": "" },
+        { "classes": ["Big press"], "attribute": "spare", "value": "Press 1" },
+        { "objects": ["Press 2"], "attribute": "paint", "value": "red" },
+        { "objects": ["Press 2"], "attribute": "strokes", "value": 12 }
+    ]);
+    let model = in_test(rows.clone());
+    let text = |text: &str| OwnValue::Text(text.into());
+    assert_eq!([own(&model, 1, "tool_wear"), own(&model, 2, "tool_wear")], [OwnValue::Share(0.7), OwnValue::Share(0.7)], "one with a value of its own too");
+    assert_eq!([own(&model, 1, "most"), own(&model, 2, "most")], [OwnValue::Number(6.0), OwnValue::Number(18.0)]);
+    assert_eq!([own(&model, 1, "due"), own(&model, 2, "due")], [OwnValue::Time(secs(60)), OwnValue::Time(secs(90))]);
+    assert_eq!([own(&model, 1, "spare"), own(&model, 2, "spare")], [text(""), text("Press 1")]);
+    assert_eq!([own(&model, 1, "paint"), own(&model, 2, "paint"), own(&model, 2, "strokes")], [text("blue"), text("red"), OwnValue::Number(12.0)]);
+    // A class changes with all its objects: the one declaring it in the default there.
+    let class = |name: &str, attribute: &str| model.resolve_class(name).unwrap().own(attribute).unwrap().value.clone();
+    assert_eq!([class("Press", "tool_wear"), class("Press", "most"), class("Big press", "most"), class("Press", "due")], [OwnValue::Share(0.7), OwnValue::Number(2.7), OwnValue::Number(18.0), OwnValue::Time(secs(60))]);
+    assert!(model.check().is_empty(), "{:#?}", model.check());
+
+    // Saved as it was given, and the model itself stays as it is.
+    let whole = load(&with_rows(rows.clone()).to_string()).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&whole.save()).unwrap()["scenarios"][1]["changes"], rows);
+    assert_eq!(load(&whole.save()).unwrap(), whole);
+    assert_eq!(own(&whole, 1, "tool_wear"), OwnValue::Share(0.125));
+}
+
+#[test]
+fn a_run_of_the_scenario_starts_with_its_values() {
+    let mut file = with_rows(json!([{ "classes": ["Press"], "attribute": "tool_wear", "value": "90%" }]));
+    file["instances"][1]["attributes"]["process_time"] = json!({ "rules": ["when this.tool_wear >= 80% then 9s"], "default": "4" });
+    file["scenarios"][1]["length"] = json!("1min");
+    let model = load(&file.to_string()).unwrap();
+    let out = |model: &Model| {
+        let mut run = model.to_description().build(1);
+        run.init().unwrap();
+        run.advance_to(secs(29)).unwrap();
+        run.state().objects[3].statistics.mus_in
+    };
+    // MUs come at 10 and 20 s and are through in 4 + 4 s, or in 9 + 4 s: by 29 s two are out, or one.
+    assert_eq!((out(&model), out(&model.in_scenario("Test").unwrap().unwrap().model)), (2, 1));
+}
+
+#[test]
+fn a_value_is_kept_in_its_types_one_form_and_relative_only_where_that_is_one_thing() {
+    let saved = |attribute: &str, value: Value| {
+        let mut file = with_rows(json!([{ "objects": ["Press 1"], "attribute": attribute, "value": value }]));
+        file["classes"][1]["attributes"]["own_attributes"]["note"] = json!({ "type": "String" });
+        file["classes"][1]["attributes"]["own_attributes"]["reach"] = json!({ "type": "Length" });
+        file["classes"][1]["attributes"]["own_attributes"]["ready"] = json!({ "type": "Bool" });
+        let model = load(&file.to_string()).unwrap();
+        let problems = row_problems(&file);
+        assert!(problems.len() <= 1, "{problems:#?}");
+        assert_eq!(load(&model.save()).unwrap(), model);
+        match problems.first() {
+            Some(problem) => Err(problem.strip_prefix("/scenarios/1/changes/0/value: ").unwrap_or(problem).to_string()),
+            None => Ok(serde_json::from_str::<Value>(&model.save()).unwrap()["scenarios"][1]["changes"][0]["value"].clone()),
+        }
+    };
+    assert_eq!(saved("tool_wear", json!(0.5)), Ok(json!("50%")));
+    assert_eq!(saved("reach", json!("600 mm")), Ok(json!(0.6)));
+    assert_eq!(saved("reach", json!("+12.50%")), Ok(json!("+12.5%")));
+    assert_eq!(saved("due", json!("90s")), Ok(json!("00:01:30")));
+    assert_eq!(saved("ready", json!(true)), Ok(json!(true)));
+    assert_eq!(saved("note", json!("-10%")), Ok(json!("-10%")), "a text is a text");
+    let refused = |attribute: &str, value: Value| saved(attribute, value).unwrap_err();
+    assert_eq!(refused("tool_wear", json!("-10%")), "`tool_wear` takes only a fixed value, such as \"94%\": 10% less of a share could be read two ways");
+    assert_eq!(refused("ready", json!("-10%")), "`ready` takes no relative value");
+    assert_eq!(refused("paint", json!("blu")), "\"blu\" is not a Colour (red or blue): did you mean `blue`?");
+    assert_eq!(refused("spare", json!("Press 3")), "there is no object `Press 3`: did you mean `Press 1`?");
+    assert_eq!(refused("spare", json!("Out")), "`Out` is of class `Drain`, not an Object<Press>");
+    // Whatever the objects, and so the file's problem, as for crabsim's own attributes.
+    let nothing = with_rows(json!([{ "all": true, "attribute": "due", "value": "-100%" }]));
+    assert_eq!(found(&nothing), ["/scenarios/1/changes/0/value: a relative value takes away less than 100%: write the fixed value instead"]);
+    assert!(refused("most", json!("many")).contains("is not a Float"), "{}", refused("most", json!("many")));
+    assert_eq!(saved("tool_wear", json!(-0.1)), Ok(json!(-0.1)), "as text it would be relative");
+}
+
+#[test]
+fn a_row_on_an_attribute_that_isnt_there_is_a_problem_at_its_place() {
+    let told = |row: Value| {
+        let mut file = with_rows(json!([row]));
+        file["classes"][1]["attributes"]["own_attributes"]["times"] = json!({ "type": "List<Time>" });
+        let problems = row_problems(&file);
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        problems[0].strip_prefix("/scenarios/1/changes/0").unwrap().to_string()
+    };
+    assert_eq!(told(json!({ "all": true, "attribute": "weight", "value": 1 })), "/attribute: `weight` is an attribute of MUs, and a scenario changes only objects' values: give their Sources another `mu_class`");
+    assert_eq!(told(json!({ "all": true, "attribute": "times", "value": 1 })), "/attribute: `times` is a List<Time>, and a scenario changes no table's or list's rows");
+    assert_eq!(told(json!({ "all": true, "attribute": "tool_ware", "value": 1 })), "/attribute: there is no attribute `tool_ware`: did you mean `tool_wear`?");
+    assert_eq!(told(json!({ "objects": ["In"], "attribute": "most", "value": 1 })), "/objects/0: `In` has no `most`: no class of `Source`'s declares it");
+    assert_eq!(told(json!({ "objects": ["Press 1"], "attribute": "strokes", "value": 1 })), "/objects/0: `Press 1` has no `strokes`: no class of `Press`'s declares it");
+    assert_eq!(told(json!({ "classes": ["Press", "Drain"], "attribute": "most", "value": 1 })), "/classes/1: `Drain` has no `most`: no class it is or derives from declares it, and none derived from it");
+    assert_eq!(told(json!({ "all": true, "except": { "classes": ["Press"] }, "attribute": "most", "value": 1 })), ": it reaches no object with `most`");
+    // Passed over by a class that only some objects of have it.
+    assert_eq!(own(&in_test(json!([{ "classes": ["Press"], "attribute": "strokes", "value": 7 }])), 2, "strokes"), OwnValue::Number(7.0));
+    // A class that no longer declares it leaves the model as sound as it was.
+    let mut gone = with_rows(json!([{ "all": true, "attribute": "most", "value": 1 }]));
+    gone["classes"][1]["attributes"]["own_attributes"].as_object_mut().unwrap().remove("most");
+    gone["classes"][2]["attributes"].as_object_mut().unwrap().remove("most");
+    assert_eq!(row_problems(&gone).len(), 1);
+}
+
+#[test]
+fn a_line_may_compare_with_a_text_only_a_scenario_gives_or_takes() {
+    let mut file = with_rows(json!([{ "all": true, "attribute": "mode", "value": "fast" }]));
+    file["classes"][1]["attributes"]["own_attributes"]["mode"] = json!({ "type": "String", "default": "normal" });
+    file["instances"][1]["attributes"]["mode"] = json!("slow");
+    file["instances"][1]["attributes"]["process_time"] = json!({ "rules": ["when this.mode = slow then 9s", "when this.mode = fast then 1s", "when this.mode = normal then 4s"], "default": "4" });
+    let model = load(&file.to_string()).unwrap();
+    let fast = model.in_scenario("Test").unwrap().unwrap().model;
+    assert_eq!(own(&fast, 1, "mode"), OwnValue::Text("fast".into()));
+    // To run it, it is checked again.
+    fast.to_description();
+    file["instances"][1]["attributes"]["process_time"]["rules"][0] = json!("when this.mode = slwo then 9s");
+    assert!(found(&file)[0].contains("no object ever has `mode` `slwo`"), "{:?}", found(&file));
+}
+
+#[test]
+fn renaming_reaches_what_a_scenario_gives_ones_own() {
+    let mut file = with_rows(json!([
+        { "objects": ["Press 1"], "attribute": "spare", "value": "Press 2" },
+        { "objects": ["Press 1"], "attribute": "paint", "value": "red" }
+    ]));
+    file["requests"] = json!([{ "id": "r1", "reason": "try", "agent": "claude", "scenarios": [{ "name": "More", "changes": file["scenarios"][1]["changes"].clone() }] }]);
+    assert!(crabsim_model::rename_in_file(&mut file, Renamed::Instance, "Press 2", "Mill").is_empty());
+    assert!(crabsim_model::rename_enum_word_in_file(&mut file, "Colour", "red", "crimson").is_empty());
+    for changes in [&file["scenarios"][1]["changes"], &file["requests"][0]["scenarios"][0]["changes"]] {
+        assert_eq!((&changes[0]["value"], &changes[1]["value"]), (&json!("Mill"), &json!("crimson")));
+    }
+    assert!(row_problems(&file).is_empty());
 }
 
 #[test]

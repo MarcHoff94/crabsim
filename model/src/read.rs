@@ -740,7 +740,18 @@ impl Reader {
             None => Default::default(),
             Some(value) => self.libraries(value, true),
         };
-        Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new() }
+        let mut texts_replaced = std::collections::BTreeMap::new();
+        match fields.get("texts_replaced") {
+            None => {}
+            Some(Value::Object(by_attribute)) => {
+                for attribute in by_attribute.keys() {
+                    let texts = self.names(by_attribute, attribute, "/texts_replaced", None).unwrap_or_default();
+                    texts_replaced.insert(attribute.clone(), texts.into_iter().collect());
+                }
+            }
+            Some(_) => self.problem("/texts_replaced".to_owned(), None, "`texts_replaced` should be an object: each attribute's name with a list of texts"),
+        }
+        Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests, scenarios, linked: Vec::new(), version_choices, meetings: Vec::new(), texts_replaced }
     }
 
     /// Notes that a file of this version has no `scenarios`, given at `pointer`.
@@ -803,7 +814,7 @@ impl Reader {
             None => Some(None),
             Some(value) => self.text(value, &format!("{pointer}/profile"), name).map(Some),
         };
-        let new = match (fields.get("value"), attribute) {
+        let new = match (fields.get("value"), &attribute) {
             (None, _) => {
                 self.problem(pointer.to_owned(), name, "`value` is missing: a fixed value, such as \"45s\", or one relative to each object's own, such as \"-10%\"");
                 None

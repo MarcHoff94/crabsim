@@ -425,7 +425,9 @@ pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &s
             continue;
         }
         items(request, "drafts").for_each(|(place, draft)| in_line(draft, format!("/requests/{index}/drafts/{place}")));
+        rename_word_in_scenarios(request, &its, from, to);
     }
+    rename_word_in_scenarios(file, &its, from, to);
     items(file, "expectations").for_each(|(index, expectation)| in_line(expectation, format!("/expectations/{index}")));
     renaming.not_renamed
 }
@@ -441,6 +443,18 @@ fn rename_target(check: &mut crate::expect::Check, its: &HashSet<String>, from: 
             true
         }
         _ => false,
+    }
+}
+
+/// Renames the word `from` where a scenario of `owner`, a file or a request, gives it to one of the
+/// attributes `its`.
+fn rename_word_in_scenarios(owner: &mut Value, its: &HashSet<String>, from: &str, to: &str) {
+    for (_, row) in items(owner, "scenarios").flat_map(|(_, scenario)| items(scenario, "changes")) {
+        if row.get("attribute").and_then(Value::as_str).is_some_and(|attribute| its.contains(attribute))
+            && let Some(value) = row.get_mut("value").filter(|value| **value == *from)
+        {
+            *value = to.into();
+        }
     }
 }
 
@@ -685,6 +699,9 @@ impl FileRenaming<'_> {
             match row.get("attribute").and_then(Value::as_str) {
                 Some("detour") => self.place(row.get_mut("value")),
                 Some("orders") if !self.class => self.value(row.get_mut("value")),
+                Some("mu_class") if self.class => self.value(row.get_mut("value")),
+                // One of the user's own holding objects.
+                Some(own) if self.objects.contains(own) => self.value(row.get_mut("value")),
                 _ => {}
             }
         }

@@ -170,6 +170,29 @@ fn a_scenarios_changed_value_of_a_wrong_type_is_refused_in_the_model_and_in_a_re
         }
     }
     assert_eq!(setup.folder.read("line.json"), before);
+    // One of the user's own takes what its class declares.
+    let mut own: Value = serde_json::from_str(LINE).unwrap();
+    own["classes"].as_array_mut().unwrap().push(json!({ "name": "Worn", "parent": "Station", "attributes": { "own_attributes": { "tool_wear": { "type": "Share", "default": "0%" } } } }));
+    own["instances"].as_array_mut().unwrap().push(json!({ "name": "Worn 1", "class": "Worn" }));
+    agent.call("write_model", json!({ "path": "line.json", "text": own.to_string(), "overwrite": true })).unwrap();
+    let tool_wear = |value: &Value| json!([{ "name": "Worn", "changes": [{ "classes": ["Worn"], "attribute": "tool_wear", "value": value }] }]);
+    for value in [json!("soon"), json!(true), json!([1])] {
+        let refused = agent.call("add_request", json!({ "path": "line.json", "reason": "why not", "scenarios": tool_wear(&value) })).expect_err(&value.to_string());
+        assert!(refused.message.contains("[1]") || refused.problems[0].message.contains("not a Share"), "{value}: {refused:?}");
+        own["scenarios"] = tool_wear(&value);
+        let refused = agent.call("write_model", json!({ "path": "line.json", "text": own.to_string(), "overwrite": true })).expect_err(&value.to_string());
+        assert_eq!(refused.problems[0].pointer, "/scenarios/0/changes/0/value", "{value}: {refused}");
+    }
+    agent.call("add_request", json!({ "path": "line.json", "reason": "worn", "scenarios": tool_wear(&json!("15%")) })).unwrap();
+    // Another type for it leaves the value as a problem of the scenario, which only the user changes.
+    own["scenarios"] = tool_wear(&json!("15%"));
+    agent.call("release_model", json!({ "path": "line.json" })).unwrap();
+    setup.ok("write_model", json!({ "path": "line.json", "text": own.to_string(), "overwrite": true }));
+    agent.call("claim_model", json!({ "path": "line.json", "goal": "a check", "doing": "retyping" })).unwrap();
+    let retyped = agent.call("set_class_values", json!({ "path": "line.json", "values": [{ "name": "Worn", "attribute": "own_attributes", "value": { "tool_wear": { "type": "Bool", "default": false } } }] })).unwrap();
+    assert_eq!(retyped["valid"], true, "{retyped:#}");
+    let checked = setup.ok("validate_model", json!({ "path": "line.json" }));
+    assert_eq!(checked["scenario_problems"][0]["pointer"], "/scenarios/0/changes/0/value", "{checked:#}");
     // Its own settings have types too.
     for (field, value) in [("length", json!("soon")), ("warm_up", json!(3)), ("observations", json!("many"))] {
         let mut text: Value = serde_json::from_str(LINE).unwrap();

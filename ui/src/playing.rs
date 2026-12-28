@@ -49,7 +49,7 @@ impl Run {
         // A later row of the same value wins, so each is said once, as the run has it.
         let mut whats: Vec<What> = Vec::new();
         for (row, changed) in self.rows.iter().zip(&self.inside.changed) {
-            let what = What { attribute: row.attribute, profile: row.profile.clone() };
+            let what = What { attribute: row.attribute.clone(), profile: row.profile.clone() };
             if changed.contains(&index) && !whats.contains(&what) {
                 whats.push(what);
             }

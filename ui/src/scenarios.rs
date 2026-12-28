@@ -7,7 +7,7 @@ use crate::pick::{Entries, Entry};
 use crate::scenario_table::{Named, Nesting, Said, Worked};
 use crabsim::SimTime;
 use crabsim_model::scenario::{ChangedValue, Changeable, NewValue, Scenario};
-use crabsim_model::{Attribute, Attributes, Capacity, Model};
+use crabsim_model::{Attribute, Attributes, Capacity, Model, OwnValue};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -102,9 +102,10 @@ impl What {
     }
 
     /// Where it stands among a table's columns: in the order of [`Changeable::ALL`], all failure
-    /// profiles before each.
-    pub(crate) fn order(&self) -> (usize, Option<&str>) {
-        (Changeable::ALL.iter().position(|known| *known == self.attribute).unwrap_or(usize::MAX), self.profile.as_deref())
+    /// profiles before each, then the user's own by name.
+    pub(crate) fn order(&self) -> (usize, &str, Option<&str>) {
+        let own = if let Changeable::Own(name) = &self.attribute { name } else { "" };
+        (Changeable::ALL.iter().position(|known| *known == self.attribute).unwrap_or(usize::MAX), own, self.profile.as_deref())
     }
 
     /// A value it could have, for its empty field.
@@ -117,6 +118,8 @@ impl What {
             Changeable::Of(crabsim_model::Attribute::Speed | crabsim_model::Attribute::Gap) => "0.5 or -10%",
             Changeable::Of(crabsim_model::Attribute::Orders) => "an order list",
             Changeable::Of(crabsim_model::Attribute::Detour) => "an object or a class",
+            Changeable::Of(crabsim_model::Attribute::MuClass) => "an MU class",
+            Changeable::Own(_) => "a value",
             _ => "45s or -10%",
         }
     }
@@ -149,7 +152,7 @@ impl What {
 pub(crate) fn typed_value(value: &NewValue) -> String {
     match value {
         NewValue::Time(time) => typed_time(*time),
-        NewValue::YesNo(yes) => if *yes { "yes" } else { "no" }.to_string(),
+        NewValue::YesNo(yes) | NewValue::Own(OwnValue::Bool(yes)) => if *yes { "yes" } else { "no" }.to_string(),
         value => value.text(),
     }
 }
@@ -353,7 +356,9 @@ impl Facts {
         let Some((built_in, attributes)) = &self.values[place] else { return false };
         // A Source's orders say how many MUs it makes, so it has no limit to change.
         let by_orders = what.attribute == Changeable::Of(Attribute::Limit) && attributes.orders.is_some();
-        what.attribute.applies_to(built_in) && !by_orders && (!what.attribute.about_breakdowns() || attributes.failures.iter().flatten().any(|failures| what.profile.as_ref().is_none_or(|profile| failures.name == *profile)))
+        let declares = |name: &String| attributes.own_attributes.iter().flatten().any(|own| own.name == *name);
+        let has_it = if let Changeable::Own(name) = &what.attribute { declares(name) } else { what.attribute.applies_to(built_in) };
+        has_it && !by_orders && (!what.attribute.about_breakdowns() || attributes.failures.iter().flatten().any(|failures| what.profile.as_ref().is_none_or(|profile| failures.name == *profile)))
     }
 
     /// What can be changed of these: what at least one of their objects has, breakdowns also by
@@ -361,15 +366,17 @@ impl Facts {
     pub fn whats(&self, of: &[Named]) -> Vec<What> {
         let reached: BTreeSet<usize> = of.iter().flat_map(|named| self.reached(named)).collect();
         let mut whats = Vec::new();
-        for attribute in Changeable::ALL {
-            let all = What::all_of(attribute);
+        // An MU class and the user's own attributes aren't offered yet, only shown where the file
+        // has them.
+        for attribute in Changeable::ALL.into_iter().filter(|attribute| *attribute != Changeable::Of(Attribute::MuClass)) {
+            let all = What::all_of(attribute.clone());
             if of.is_empty() || reached.iter().any(|&place| self.has(place, &all)) {
                 whats.push(all);
             }
             if attribute.about_breakdowns() {
                 let several = reached.iter().filter_map(|&place| self.values[place].as_ref()?.1.failures.as_ref()).filter(|profiles| profiles.len() > 1);
                 let profiles: BTreeSet<&String> = several.flatten().map(|failures| &failures.name).collect();
-                whats.extend(profiles.into_iter().map(|profile| What { attribute, profile: Some(profile.clone()) }));
+                whats.extend(profiles.into_iter().map(|profile| What { attribute: attribute.clone(), profile: Some(profile.clone()) }));
             }
         }
         whats
@@ -381,8 +388,13 @@ impl Facts {
 pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<String>> {
     let number = |value: f64| format!("{}", (value * 1e6).round() / 1e6);
     let share = |share: f64| format!("{}%", (share * 1e4).round() / 1e2);
-    let attribute = match what.attribute {
-        Changeable::Of(attribute) => attribute,
+    let attribute = match &what.attribute {
+        Changeable::Of(attribute) => *attribute,
+        // Resolved, an object's attributes hold its values of the user's own as their defaults.
+        Changeable::Own(name) => {
+            let value = attributes.own_attributes.iter().flatten().find(|own| own.name == *name).and_then(|own| own.default.clone());
+            return vec![value.map(|value| typed_value(&NewValue::Own(value)))];
+        }
         about => {
             let meant = attributes.failures.iter().flatten().filter(|failures| what.profile.as_ref().is_none_or(|profile| failures.name == *profile));
             return meant
@@ -415,6 +427,8 @@ pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<Str
             Capacity::Unlimited => "unlimited".to_string(),
         }),
         Attribute::StartingMus => attributes.starting_mus.map(|count| count.to_string()),
+        Attribute::MuClass if attributes.orders.is_some() => Some("by its orders".to_string()),
+        Attribute::MuClass => Some(attributes.mu_class.clone().unwrap_or_else(|| "none".to_string())),
         Attribute::Limit => attributes.limit.map(|count| count.to_string()),
         // One without says so, or nothing would stand beside the row.
         Attribute::Orders => Some(attributes.orders.clone().unwrap_or_else(|| "none".to_string())),

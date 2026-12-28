@@ -1271,7 +1271,7 @@ impl Workspace {
     pub fn pending_runs_differently(&self) -> bool {
         let Some(loaded) = &self.pending else { return false };
         let new = &loaded.model;
-        let Model { schema: _, description: _, layout: _, enums, classes, folders: _, instances, connections, hooks, libraries, expectations: _, requests: _, scenarios, linked, version_choices, meetings } = &self.model;
+        let Model { schema: _, description: _, layout: _, enums, classes, folders: _, instances, connections, hooks, libraries, expectations: _, requests: _, scenarios, linked, version_choices, meetings, texts_replaced: _ } = &self.model;
         let same_instances = instances.len() == new.instances.len() && instances.iter().zip(&new.instances).all(|(before, after)| before == after || self.runs_alike(before, after));
         !same_instances
             || (enums, classes, connections, hooks, scenarios) != (&new.enums, &new.classes, &new.connections, &new.hooks, &new.scenarios)

@@ -7,7 +7,7 @@
 use crate::pick::{Entries, Entry};
 use crate::scenarios::{own_values, typed_value, Facts, What, ALL_OBJECTS};
 use crabsim_model::scenario::{ChangedValue, Changeable, Except, NewValue, Scenario};
-use crabsim_model::{Attribute, Attributes, Model, Problem, Type};
+use crabsim_model::{Attribute, Attributes, Model, Problem, Type, ValueType};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -99,7 +99,7 @@ impl Nesting {
 type Part = (Named, Vec<Named>);
 
 fn what_of(row: &ChangedValue) -> What {
-    What { attribute: row.attribute, profile: row.profile.clone() }
+    What { attribute: row.attribute.clone(), profile: row.profile.clone() }
 }
 
 /// A row by its names, without those that one of its classes holds already.
@@ -145,8 +145,8 @@ fn is_left_out(rows: &[(What, Vec<Part>)], nesting: &Nesting, out: &Named, what:
 }
 
 /// Whether two attributes' values depend on one another, so that their rows keep their order.
-fn related(one: Changeable, other: Changeable) -> bool {
-    let making = |attribute| matches!(attribute, Changeable::Of(Attribute::Limit | Attribute::Orders));
+fn related(one: &Changeable, other: &Changeable) -> bool {
+    let making = |attribute: &Changeable| matches!(attribute, Changeable::Of(Attribute::MuClass | Attribute::Limit | Attribute::Orders));
     one == other || one.about_breakdowns() && other.about_breakdowns() || making(one) && making(other)
 }
 
@@ -315,7 +315,7 @@ fn except(rows: &mut [ChangedValue], nesting: &Nesting, lines: &HashSet<&Named>,
 /// one for something narrower, near `at` where it can: a narrower line's value counts over a wider
 /// one's, whichever was typed first.
 fn put(rows: &mut Vec<ChangedValue>, nesting: &Nesting, group: Vec<Part>, what: &What, value: &NewValue, at: Option<usize>) {
-    let is_related = |row: &ChangedValue| related(row.attribute, what.attribute);
+    let is_related = |row: &ChangedValue| related(&row.attribute, &what.attribute);
     let wider = |row: &ChangedValue| is_related(row) && parts(row, nesting).iter().any(|(named, _)| group.iter().any(|(own, _)| nesting.is_narrower(own, named)));
     let narrower = |named: &Named| group.iter().any(|(own, _)| nesting.is_narrower(named, own));
     let after = rows.iter().rposition(wider).map_or(0, |last| last + 1);
@@ -337,7 +337,7 @@ fn put(rows: &mut Vec<ChangedValue>, nesting: &Nesting, group: Vec<Part>, what: 
     *rows = before;
     let most = if behind.is_empty() { rows.iter().skip(least).position(|row| is_related(row) && parts(row, nesting).iter().any(|(named, _)| narrower(named))).map_or(rows.len(), |first| least + first) } else { least };
     let place = at.unwrap_or(usize::MAX).clamp(least, most);
-    let like = ChangedValue { all: false, objects: Vec::new(), classes: Vec::new(), except: Except::default(), attribute: what.attribute, profile: what.profile.clone(), value: value.clone() };
+    let like = ChangedValue { all: false, objects: Vec::new(), classes: Vec::new(), except: Except::default(), attribute: what.attribute.clone(), profile: what.profile.clone(), value: value.clone() };
     let Some(row) = row_of(&like, group) else { return };
     // One beside a row that says the same of others joins it.
     let fits = |other: &ChangedValue| {
@@ -1070,16 +1070,16 @@ impl Table {
             offered.push(Entry::shown(AS_MODEL, "as in the model", if self.chosen.len() == 1 { shows.in_model.as_str() } else { "each what it has" }));
         }
         let kind = what.attribute.value_type();
-        let picked = match kind.single() {
-            None => {
+        let picked = match kind.as_ref().map(ValueType::single) {
+            Some(None) => {
                 offered.push(Entry::new("off", "never breaks down"));
                 true
             }
-            Some(Type::Bool) => {
+            Some(Some(Type::Bool)) => {
                 offered.extend([Entry::new("yes", ""), Entry::new("no", "")]);
                 true
             }
-            Some(Type::Object(_)) => {
+            Some(Some(Type::Object(_))) => {
                 offered.extend(facts.nameable(&what).iter().cloned());
                 true
             }

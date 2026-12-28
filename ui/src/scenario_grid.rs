@@ -277,8 +277,8 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
             let at = egui::Rect::from_min_size(egui::pos2(rect.left() + lefts[place], head), egui::vec2(wide[place], HEAD));
             grid_painter.vline(at.left(), at.y_range(), line_stroke);
             head_text(at.with_max_x(at.right() - CROSS), &labels[place]);
-            let kind = what.attribute.value_type();
-            ui.interact(at.intersect(clip), id.with(("heading", place)), egui::Sense::hover()).on_hover_text(format!("{}: {kind}", labels[place]));
+            let kind = what.attribute.value_type().map(|kind| format!(": {kind}")).unwrap_or_default();
+            ui.interact(at.intersect(clip), id.with(("heading", place)), egui::Sense::hover()).on_hover_text(format!("{}{kind}", labels[place]));
             if cross(ui, &grid_painter, at, id.with(("take a column", place)), "Take this column out, with all that is changed in it. Undo brings it back") {
                 change = table.take_column(scenario, facts, what);
             }

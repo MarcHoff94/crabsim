@@ -234,10 +234,35 @@ pub struct ExceptFile {
     pub classes: Option<Vec<String>>,
 }
 
-/// What a row of a scenario can change.
+/// What a row of a scenario can change: one of crabsim's own attributes, or one a class of objects
+/// declares in `own_attributes`.
+#[derive(JsonSchema)]
+#[serde(untagged)]
+pub enum ChangeableFile {
+    BuiltIn(BuiltInChangeableFile),
+    Own(OwnChangeableFile),
+}
+
+/// An attribute of the user's own that a class of objects declares, by its name, but for a table or
+/// list.
+#[derive(JsonSchema)]
+pub struct OwnChangeableFile(#[schemars(regex(pattern = r"^[A-Za-z][A-Za-z0-9_]*$"), extend("not" = never_own()))] pub String);
+
+/// The names crabsim keeps, which no class of objects declares.
+fn never_own() -> serde_json::Value {
+    use crabsim::figures::Figure;
+    let built_in = crate::Attribute::ALL.into_iter().map(crate::Attribute::name).chain(Figure::ALL.into_iter().map(Figure::name));
+    let mut names: Vec<&str> = built_in.chain(crate::carrying::RESERVED).chain(crate::State::ALL.into_iter().map(crate::State::name)).chain([crate::observe::STATE, crate::observe::MUS, "forced_failure", crate::carrying::OLDER_NAME]).collect();
+    names.extend(crate::Changeable::ALL.iter().filter(|changeable| changeable.about_breakdowns()).map(crate::Changeable::name));
+    names.sort_unstable();
+    names.dedup();
+    serde_json::json!({ "enum": names })
+}
+
+/// What a row can change in every model.
 #[derive(JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum ChangeableFile {
+pub enum BuiltInChangeableFile {
     /// "off": the objects never break down.
     Breakdowns,
     /// Their failure profiles' availability, such as "94%", never relative.
@@ -259,6 +284,9 @@ pub enum ChangeableFile {
     /// A whole number, or for a Buffer "unlimited".
     Capacity,
     StartingMus,
+    /// The MU class a Source makes, by name, in place of what it had: another one, or its `orders`,
+    /// after which its `limit` counts again.
+    MuClass,
     Limit,
     /// The order list a Source works off, by name, in place of what it had: its `mu_class` and
     /// `limit`, or another list.
@@ -269,8 +297,8 @@ pub enum ChangeableFile {
     Detour,
 }
 
-/// A row's value: a text such as "off", "94%", "45s", "-10%", "unlimited" or another object's name,
-/// a number, or true or false.
+/// A row's value: a text such as "off", "94%", "45s", "-10%", "unlimited" or the name of an object or
+/// an MU class, a number, or true or false.
 #[derive(JsonSchema)]
 #[serde(untagged)]
 pub enum NewValueFile {

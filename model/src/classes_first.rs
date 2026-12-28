@@ -4,7 +4,7 @@
 //! changes that object again, which no such table can show.
 
 use crate::scenario::{scaled_time, Held, REACHES_NOTHING};
-use crate::{Attribute, ChangedValue, Changeable, Except, Failures, Model, NewValue};
+use crate::{Attribute, ChangedValue, Changeable, Except, Failures, Model, NewValue, OwnValue};
 use std::collections::{HashMap, HashSet};
 
 /// Whom a row names: every object, a class, or an object.
@@ -36,12 +36,14 @@ impl Part {
         matches!(self.value, NewValue::Relative(_))
     }
 
-    /// Whether it leaves nothing of what the earlier `before` gave an object both reach.
-    fn covers(&self, before: &Part) -> bool {
+    /// Whether it leaves nothing of what the earlier `before` gave an object both reach. `limits` says
+    /// that a Source's limit may count again after its orders ([`Names::limits`]).
+    fn covers(&self, before: &Part, limits: bool) -> bool {
         let profile = self.profile.is_none() || self.profile == before.profile;
-        match (self.attribute, before.attribute) {
-            // Orders take the place of a Source's limit.
-            (Changeable::Of(Attribute::Orders), Changeable::Of(Attribute::Limit)) => true,
+        match (&self.attribute, &before.attribute) {
+            // Orders take the place of a Source's limit, and they and its MU class each other's.
+            (Changeable::Of(Attribute::Orders), Changeable::Of(Attribute::Limit)) => !limits,
+            (Changeable::Of(Attribute::Orders), Changeable::Of(Attribute::MuClass)) | (Changeable::Of(Attribute::MuClass), Changeable::Of(Attribute::Orders)) => true,
             (Changeable::Breakdowns, before) => before.about_breakdowns() && profile,
             (after, before) => after == before && !self.relative() && profile,
         }
@@ -49,14 +51,15 @@ impl Part {
 
     /// Whether an object both reach has another value when `before` comes after it instead. Two
     /// relative values don't mind their order.
-    fn clashes(&self, before: &Part) -> bool {
+    fn clashes(&self, before: &Part, limits: bool) -> bool {
         let profiles = self.profile.is_none() || before.profile.is_none() || self.profile == before.profile;
-        self.covers(before) || self.attribute == before.attribute && self.attribute != Changeable::Breakdowns && profiles && !(self.relative() && before.relative())
+        self.covers(before, limits) || self.attribute == before.attribute && self.attribute != Changeable::Breakdowns && profiles && !(self.relative() && before.relative())
     }
 
     /// Whether both are about values that depend on one another, whose rows keep their order.
-    fn related(&self, other: &Part) -> bool {
-        let about_making = |part: &Part| matches!(part.attribute, Changeable::Of(Attribute::Limit | Attribute::Orders));
+    fn related(&self, other: &Part, limits: bool) -> bool {
+        // A limit that may count again stands for itself, before the orders or after.
+        let about_making = |part: &Part| matches!(part.attribute, Changeable::Of(Attribute::MuClass | Attribute::Orders)) || !limits && part.attribute == Changeable::Of(Attribute::Limit);
         self.attribute == other.attribute || self.attribute.about_breakdowns() && other.attribute.about_breakdowns() || about_making(self) && about_making(other)
     }
 
@@ -65,6 +68,8 @@ impl Part {
         let value = match self.value {
             NewValue::Time(time) => NewValue::Time(scaled_time(time, percent)),
             NewValue::Number(number) => NewValue::Number(number * (100.0 + percent) / 100.0),
+            NewValue::Own(OwnValue::Time(time)) => NewValue::Own(OwnValue::Time(scaled_time(time, percent))),
+            NewValue::Own(OwnValue::Number(number)) => NewValue::Own(OwnValue::Number(number * (100.0 + percent) / 100.0)),
             value => value,
         };
         Part { value, ..self }
@@ -84,13 +89,16 @@ impl Model {
     /// 45s and then at `-10%`.
     ///
     /// `None` for rows that have a problem in this model, or can't be written so: a class in percent
-    /// after an object of it whose own time, from code or a table, takes no percent.
+    /// after an object of it whose own time, from code or a table, takes no percent, or a Source's limit
+    /// that would come after the orders its class gets, when a later row gives it an MU class instead.
     pub fn classes_first(&self, rows: &[ChangedValue]) -> Option<Vec<ChangedValue>> {
-        let (mut model, mut held) = (self.clone(), Held::new());
+        let (mut model, mut held) = (self.clone(), Held::default());
         if !rows.iter().all(|row| model.change(row, &mut held).is_ok()) {
             return None;
         }
-        let names = Names { model: self, classes: self.instances.iter().map(|instance| (instance.name.as_str(), instance.class.as_str())).collect() };
+        let about = |attribute| rows.iter().any(|row| row.attribute == Changeable::Of(attribute));
+        let limits = about(Attribute::MuClass) && about(Attribute::Orders) && about(Attribute::Limit);
+        let names = Names { model: self, limits, classes: self.instances.iter().map(|instance| (instance.name.as_str(), instance.class.as_str())).collect() };
         let split: Vec<Vec<Part>> = rows.iter().enumerate().map(|(from, row)| names.parts(from, row)).collect();
         let mut parts: Vec<Part> = split.iter().flatten().cloned().collect();
         let mut passes = 0;
@@ -104,7 +112,21 @@ impl Model {
         if passes == 0 {
             return Some(rows.to_vec());
         }
-        self.taken(names.joined(rows, &split, parts))
+        let taken = self.taken(names.joined(rows, &split, parts))?;
+        if limits {
+            let mut now = self.clone();
+            let mut held = Held::default();
+            taken.iter().try_for_each(|row| now.change(row, &mut held).map(drop)).ok()?;
+            let makes = |model: &Model| -> Vec<_> {
+                let objects = (0..model.instances.len()).map(|index| model.resolve(index));
+                let classes = model.classes.iter().map(|class| model.resolve_class(&class.name));
+                objects.chain(classes).map(|resolved| resolved.map(|resolved| (resolved.attributes.orders, resolved.attributes.mu_class, resolved.attributes.limit))).collect()
+            };
+            if makes(&now) != makes(&model) {
+                return None;
+            }
+        }
+        Some(taken)
     }
 
     /// The rows without what reaches nothing, applied one after another, or `None` when one can't be.
@@ -112,13 +134,20 @@ impl Model {
     /// beside it are gone, and an object may be named whose breakdowns an earlier row turned off,
     /// which its class had passed over.
     fn taken(&self, rows: Vec<ChangedValue>) -> Option<Vec<ChangedValue>> {
-        let (mut model, mut held) = (self.clone(), Held::new());
+        let (mut model, mut held) = (self.clone(), Held::default());
         let mut taken = Vec::new();
         let places: HashMap<&str, usize> = self.instances.iter().enumerate().map(|(index, instance)| (instance.name.as_str(), index)).collect();
         for mut row in rows {
             if row.attribute.about_breakdowns() && !row.objects.is_empty() && !row.only_turns_off_breakdowns() {
                 let meant = |list: Vec<Failures>| list.iter().any(|failures| row.profile.as_ref().is_none_or(|profile| failures.name == *profile));
                 row.objects.retain(|name| places.get(name.as_str()).and_then(|&index| model.breakdowns_of(index)).is_some_and(meant));
+                if row.objects.is_empty() && row.classes.is_empty() {
+                    continue;
+                }
+            }
+            // Nor has a Source a limit once its orders say how many.
+            if row.attribute == Changeable::Of(Attribute::Limit) && !row.objects.is_empty() {
+                row.objects.retain(|name| places.get(name.as_str()).and_then(|&index| model.resolve(index)).is_some_and(|resolved| resolved.attributes.orders.is_none()));
                 if row.objects.is_empty() && row.classes.is_empty() {
                     continue;
                 }
@@ -136,6 +165,9 @@ impl Model {
 /// What a model's names stand for.
 struct Names<'m> {
     model: &'m Model,
+    /// Whether the rows change Sources' orders, MU class and limit, all three. A limit under orders
+    /// then counts again where a later row gives an MU class.
+    limits: bool,
     /// Each object's class.
     classes: HashMap<&'m str, &'m str>,
 }
@@ -166,7 +198,7 @@ impl Names<'_> {
                 continue;
             }
             let except = except.iter().filter(|out| self.is_within(out, name)).cloned().collect();
-            parts.push(Part { from, name: name.clone(), except, attribute: row.attribute, profile: row.profile.clone(), value: row.value.clone() });
+            parts.push(Part { from, name: name.clone(), except, attribute: row.attribute.clone(), profile: row.profile.clone(), value: row.value.clone() });
         }
         parts
     }
@@ -181,23 +213,23 @@ impl Names<'_> {
             let inside = |before: &Part| before.name != part.name && self.is_within(&before.name, &part.name);
             // Nothing is in an object but itself.
             let holds_others = !matches!(part.name, Name::Object(_));
-            if !holds_others || !done.iter().any(|before| part.clashes(before) && inside(before) && reaches(before)) {
+            if !holds_others || !done.iter().any(|before| part.clashes(before, self.limits) && inside(before) && reaches(before)) {
                 done.push(part.clone());
                 continue;
             }
             moved = true;
             // All about the same go behind it together, keeping their order.
-            let (behind, before): (Vec<Part>, Vec<Part>) = done.into_iter().partition(|before| part.related(before) && inside(before));
+            let (behind, before): (Vec<Part>, Vec<Part>) = done.into_iter().partition(|before| part.related(before, self.limits) && inside(before));
             done = before;
             done.push(part.clone());
             for own in behind {
-                if !reaches(&own) || !part.clashes(&own) {
+                if !reaches(&own) || !part.clashes(&own, self.limits) {
                     done.push(own);
                     continue;
                 }
                 let out: Vec<Name> = part.except.iter().filter(|out| self.is_within(out, &own.name)).cloned().collect();
                 match part.value {
-                    _ if out.is_empty() && part.covers(&own) => {}
+                    _ if out.is_empty() && part.covers(&own, self.limits) => {}
                     NewValue::Relative(percent) if out.is_empty() && (part.profile.is_none() || part.profile == own.profile) => done.push(own.scaled(percent)),
                     // It changes some of what the narrower one gave: that one, and then this one again
                     // on what both reach.
@@ -219,7 +251,7 @@ impl Names<'_> {
         for part in parts {
             let fits = |group: &Vec<Part>| {
                 let first = &group[0];
-                let alike = (first.from, first.attribute, &first.profile, &first.value) == (part.from, part.attribute, &part.profile, &part.value);
+                let alike = (first.from, &first.attribute, &first.profile, &first.value) == (part.from, &part.attribute, &part.profile, &part.value);
                 // What one leaves out another may name, which one row can't say.
                 alike && group.iter().all(|other| !self.is_within(&other.name, &part.name) && !self.is_within(&part.name, &other.name))
             };
@@ -235,7 +267,7 @@ impl Names<'_> {
             if group == split[group[0].from] && (was.all || group.len() == was.objects.len() + was.classes.len()) {
                 return was.clone();
             }
-            let mut row = ChangedValue { all: false, objects: Vec::new(), classes: Vec::new(), except: Except::default(), attribute: group[0].attribute, profile: group[0].profile.clone(), value: group[0].value.clone() };
+            let mut row = ChangedValue { all: false, objects: Vec::new(), classes: Vec::new(), except: Except::default(), attribute: group[0].attribute.clone(), profile: group[0].profile.clone(), value: group[0].value.clone() };
             for part in group {
                 match part.name {
                     Name::All => row.all = true,

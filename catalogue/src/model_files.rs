@@ -449,16 +449,21 @@ impl Operation for WriteModel {
             None => with_starting_scenarios(&given.value).unwrap_or_else(|| given.value.clone()),
         };
         let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
-            Ok(model) => (model.save(), Saved::Canonical, Vec::new()),
+            Ok(model) => {
+                let had = before.as_deref().map(|text| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0);
+                crate::wrong_types::refuse_in_scenarios(had.as_ref(), &model, "this text")?;
+                (model.save(), Saved::Canonical, Vec::new())
+            }
             Err(problems) => {
                 // Saved as given, but never with a new connection that can never be right
                 // (Marcus, 2026-12-22), nor a new value of the wrong type (ADR 0044).
                 let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-                let (had, now) = (before.as_deref().map(read), read(&text));
-                crate::edit::refuse_never_right(had.as_ref(), &now, "this text")?;
+                let (read_before, now) = (before.as_deref().map(read), read(&text));
+                crate::edit::refuse_never_right(read_before.as_ref(), &now, "this text")?;
                 let wrong = |text: &str, read: &crabsim_model::Model| serde_json::from_str(text).map(|json| crate::wrong_types::wrong_values(&json, read)).unwrap_or_default();
-                let had = before.as_deref().zip(had.as_ref()).map(|(text, read)| wrong(text, read)).unwrap_or_default();
+                let had = before.as_deref().zip(read_before.as_ref()).map(|(text, read)| wrong(text, read)).unwrap_or_default();
                 crate::wrong_types::refuse(&had, wrong(&text, &now), "this text")?;
+                crate::wrong_types::refuse_in_scenarios(read_before.as_ref(), &now, "this text")?;
                 (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect())
             }
         };

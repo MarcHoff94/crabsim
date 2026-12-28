@@ -103,13 +103,14 @@ pub struct ChangedValueInput {
     /// Those left out again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub except: Option<ExceptInput>,
-    /// Such as `process_time`, `speed`, `orders`, `breakdowns`, `availability` or `repair_time`.
+    /// Such as `process_time`, `speed`, `mu_class`, `orders`, `breakdowns`, `availability` or
+    /// `repair_time`, or an attribute of the user's own by its name.
     pub attribute: String,
     /// The failure profile meant, all of them by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// Fixed, such as "45s" or "94%", relative, such as "-10%", "off" for `breakdowns`, or for
-    /// `orders` and `detour` the name of another object.
+    /// `orders` and `detour` the name of another object, for `mu_class` an MU class's.
     pub value: Value,
 }
 
@@ -2447,6 +2448,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         let json = applied.json.as_ref().expect("changes that leave problems give the file's JSON");
         let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places);
         refuse_never_right(Some(&start.read), &after, "these changes")?;
+        crate::wrong_types::refuse_in_scenarios(Some(&start.read), &after, "these changes")?;
         // Nor is a value of the wrong type (ADR 0044). The window's rule below refuses it with
         // every other new problem.
         if rule == Rule::SaveAny {
@@ -2460,6 +2462,9 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
                 error
             })?;
         }
+    }
+    if let Ok(after) = &applied.model {
+        crate::wrong_types::refuse_in_scenarios(Some(&start.read), after, "these changes")?;
     }
     if rule == Rule::NoNewProblems
         && let Err(after) = &applied.model

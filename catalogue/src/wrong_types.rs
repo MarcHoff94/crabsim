@@ -6,7 +6,7 @@
 //! may be changed while it has them: a change is refused only for those it adds.
 
 use crate::{ErrorKind, ModelProblem, OperationError};
-use crabsim_model::{Attribute, Changeable, Model, ValueType, BUILT_IN_CLASSES};
+use crabsim_model::{Attribute, Changeable, Model, RequestState, ValueType, BUILT_IN_CLASSES};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -115,11 +115,41 @@ fn scenarios(owner: &Value, at: &str, found: &mut Vec<WrongValue>) {
         for (row, change) in items(scenario, "changes") {
             let changeable = change.get("attribute").and_then(Value::as_str).and_then(|name| Changeable::named(name).ok());
             let (Some(changeable), Some(value)) = (changeable, change.get("value")) else { continue };
-            if let Some(message) = changeable.wrong_type(value) {
+            // Those of the user's own have their type from the model: see `refuse_in_scenarios`.
+            let message = match &changeable {
+                Changeable::Own(_) => changeable.read(value).err(),
+                built_in => built_in.wrong_type(value),
+            };
+            if let Some(message) = message {
                 wrong(format!("/changes/{row}/value"), changeable.name(), value, message);
             }
         }
     }
+}
+
+/// The values scenarios give attributes of the user's own in `model` that are of the wrong type by
+/// what the classes of `declaring` declare. Such a value is a problem of its scenario, not of the
+/// model, so the model reads with it.
+fn own_in_scenarios(model: &Model, declaring: &Model) -> Vec<WrongValue> {
+    let agreed = model.scenarios.iter().enumerate().map(|(place, scenario)| (format!("/scenarios/{place}"), scenario));
+    let waiting = model.requests.iter().enumerate().filter(|(_, request)| request.state == RequestState::Waiting);
+    let proposed = waiting.flat_map(|(at, request)| request.scenarios.iter().enumerate().filter_map(move |(place, draft)| Some((format!("/requests/{at}/scenarios/{place}"), draft.scenario.as_ref()?))));
+    let rows = agreed.chain(proposed).flat_map(|(at, scenario)| scenario.changes.iter().enumerate().map(move |(row, change)| (format!("{at}/changes/{row}/value"), scenario, change)));
+    rows.filter(|(_, _, change)| matches!(change.attribute, Changeable::Own(_)))
+        .filter_map(|(pointer, scenario, change)| {
+            let value = change.value.to_json();
+            let message = declaring.wrong_changed_value(&change.attribute, &value)?;
+            Some(WrongValue { pointer, name: Some(scenario.name.clone()), message, key: key("scenarios", change.attribute.name(), Some(&value)) })
+        })
+        .collect()
+}
+
+/// Refuses `what` for each value of the wrong type `after`'s scenarios give an attribute of the
+/// user's own that `before`'s didn't. An attribute given another type leaves the values scenarios
+/// have for it as problems of theirs, as it does with expectations: an agent couldn't change them.
+pub(crate) fn refuse_in_scenarios(before: Option<&Model>, after: &Model, what: &str) -> Result<(), OperationError> {
+    let had = before.map(|before| own_in_scenarios(before, after)).unwrap_or_default();
+    refuse(&had, own_in_scenarios(after, after), what)
 }
 
 fn key(attribute: &str, pointer: &str, value: Option<&Value>) -> (String, String, String) {

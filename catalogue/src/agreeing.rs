@@ -12,7 +12,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
 use crabsim_model::expect::{Check, CheckSubject};
-use crabsim_model::{Answer, Attribute, Changeable, ChangedValue, Draft, Expectation, LayoutRule, Model, NewValue, Request, RequestState, Said, Scenario, ScenarioDraft};
+use crabsim_model::{Answer, Attribute, Changeable, ChangedValue, Draft, Expectation, LayoutRule, Model, NewValue, OwnValue, Request, RequestState, Said, Scenario, ScenarioDraft, Type, ValueType};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -242,7 +242,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
 
 /// Whether `before` and `after` are the same model but for their requests.
 fn same_but_for_requests(before: &Model, after: &Model) -> bool {
-    let Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, scenarios, linked: _, version_choices, meetings: _ } = before;
+    let Model { schema, description, layout, enums, classes, folders, instances, connections, hooks, libraries, expectations, requests: _, scenarios, linked: _, version_choices, meetings: _, texts_replaced: _ } = before;
     (schema, description, layout) == (&after.schema, &after.description, &after.layout)
         && (enums, classes, folders, instances, connections, hooks, libraries, version_choices, expectations, scenarios)
             == (&after.enums, &after.classes, &after.folders, &after.instances, &after.connections, &after.hooks, &after.libraries, &after.version_choices, &after.expectations, &after.scenarios)
@@ -276,6 +276,8 @@ struct NamedAlike {
 struct Identities {
     objects: std::collections::HashMap<String, String>,
     classes: std::collections::HashMap<String, String>,
+    /// The attributes of the user's own whose values name an object.
+    of_objects: std::collections::HashSet<String>,
 }
 
 impl NamedAlike {
@@ -284,11 +286,12 @@ impl NamedAlike {
         let any = |model: &Model| model.scenarios.iter().chain(model.requests.iter().flat_map(|request| &request.scenarios).filter_map(|draft| draft.scenario.as_ref())).any(|scenario| !scenario.changes.is_empty());
         let identities = |model: &Model, other: &Model| {
             if !any(model) {
-                return Identities { objects: Default::default(), classes: Default::default() };
+                return Identities { objects: Default::default(), classes: Default::default(), of_objects: Default::default() };
             }
             Identities {
                 objects: model.instances.iter().filter_map(|instance| Some((instance.name.clone(), format!("\0object {}", instance.stream?)))).collect(),
                 classes: model.classes.iter().filter(|class| other.class(&class.name).is_none()).enumerate().map(|(place, class)| (class.name.clone(), format!("\0class {place}"))).collect(),
+                of_objects: model.own_changeable().into_iter().filter(|own| matches!(model.changed_type(own).as_ref().and_then(ValueType::single), Some(Type::Object(_)))).map(|own| own.name().to_string()).collect(),
             }
         };
         NamedAlike { before: identities(before, after), after: identities(after, before) }
@@ -326,6 +329,23 @@ impl Identities {
                 && let Some(known) = self.objects.get(name.as_str()).or_else(|| self.classes.get(name.as_str()).filter(|_| or_class))
             {
                 *name = known.clone();
+            }
+            // The MU class it gives a Source, and the object one of the user's own names.
+            if let NewValue::Class(name) = &mut row.value
+                && let Some(known) = self.classes.get(name.as_str())
+            {
+                *name = known.clone();
+            }
+            if let NewValue::Own(OwnValue::Text(name)) = &mut row.value
+                && self.of_objects.contains(row.attribute.name())
+                && let Some(known) = self.objects.get(name.as_str())
+            {
+                *name = known.clone();
+            }
+            // What is written, whatever type the attribute has: one given another type leaves the
+            // row as it was, at most a problem of the scenario.
+            if let Changeable::Own(_) = row.attribute {
+                row.value = NewValue::Own(OwnValue::Text(row.value.to_json().to_string()));
             }
             row
         };

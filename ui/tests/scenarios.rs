@@ -531,3 +531,27 @@ fn facts_older_than_the_model_never_show_the_old_value_again() {
     seen.save(&second);
     assert_eq!(changed(&seen.cell(&belt, "speed")), ("-20%", "0.56"));
 }
+
+/// What an agent or another window wrote, though this one doesn't offer either yet.
+#[test]
+fn an_mu_class_and_an_attribute_of_the_users_own_show_with_what_the_model_has() {
+    let mut file: serde_json::Value = serde_json::from_str(LINE).unwrap();
+    file["format_version"] = json!(5);
+    let classes = file["classes"].as_array_mut().unwrap();
+    classes[0]["attributes"]["own_attributes"] = json!({ "tool_wear": { "type": "Share", "default": "5%" }, "checked": { "type": "Bool", "default": true } });
+    classes.push(json!({ "name": "Door", "parent": "MU" }));
+    file["instances"][2]["attributes"] = json!({ "tool_wear": "20%" });
+    file["scenarios"][0]["changes"] = json!([
+        { "classes": ["Production station"], "attribute": "checked", "value": false },
+        { "classes": ["Production station"], "attribute": "tool_wear", "value": "60%" },
+        { "objects": ["In"], "attribute": "mu_class", "value": "Door" }
+    ]);
+    let mut seen = Seen::of(crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}")));
+    assert_eq!(seen.table.columns().iter().map(What::label).collect::<Vec<_>>(), ["mu_class", "checked", "tool_wear"]);
+    let stations = class("Production station");
+    assert_eq!((changed(&seen.cell(&stations, "tool_wear")).0, seen.cell(&stations, "tool_wear").in_model.as_str()), ("60%", "each its own"));
+    assert_eq!((changed(&seen.cell(&stations, "checked")).0, seen.cell(&stations, "checked").in_model.as_str()), ("no", "yes"));
+    assert_eq!(changed(&seen.cell(&object("In"), "mu_class")).0, "Door");
+    assert!(seen.cell(&object("In"), "tool_wear").shut.unwrap().contains("has no tool_wear"));
+    assert!(!seen.facts.whats(&[Named::All]).iter().any(|what| matches!(what.label().as_str(), "mu_class" | "tool_wear")), "not offered yet");
+}

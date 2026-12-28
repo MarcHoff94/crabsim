@@ -1184,7 +1184,7 @@ pub fn mix_words(answer: &Value, id: &str) -> Vec<String> {
             words.push(format!("Only a run tells the whole mix: {} send{} MUs elsewhere too, or as fast as they leave", partly.join(", "), if partly.len() == 1 { "s" } else { "" }));
         }
         if !open.is_empty() {
-            words.push(format!("Only a run tells the whole mix: the orders of {} wait for a start, or there are none yet", open.join(", ")));
+            words.push(format!("Only a run tells the whole mix: {} work{} off an order list whose orders wait for a Start, or that has none yet", open.join(", "), if open.len() == 1 { "s" } else { "" }));
         }
     }
     words

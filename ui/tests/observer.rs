@@ -202,10 +202,10 @@ fn each_row_is_switched_off_added_and_restored_on_its_own() {
     let folder = Folder::new("save");
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("line.json"));
-    let apply = |workspace: &mut Workspace, change: AttributeChange| match change {
+    let apply = |workspace: &mut Workspace, change: AttributeChange| match change.clone() {
         AttributeChange::Set(attribute, value) => workspace.set_attribute("Press", &attribute, value, false),
         AttributeChange::Restore(attribute) => workspace.restore("Press", &attribute, false),
-        AttributeChange::OpenTable(table) => panic!("no observer opens {table}"),
+        AttributeChange::OpenTable(_) | AttributeChange::OpenOrders(_) | AttributeChange::AddOrders => panic!("no observer asks for {change:?}"),
     };
     let class = || "Seat station".to_string();
 

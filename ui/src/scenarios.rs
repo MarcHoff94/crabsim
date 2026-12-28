@@ -7,7 +7,7 @@
 use crate::pick::{Entries, Entry, Picking};
 use crabsim::SimTime;
 use crabsim_model::scenario::{ChangedValue, Changeable, Except, NewValue, Scenario};
-use crabsim_model::{Attributes, Capacity, Failures, Model};
+use crabsim_model::{Attribute, Attributes, Capacity, Failures, Model};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -565,7 +565,9 @@ impl Facts {
         let reached = edit.which(self).map(|which| self.reached(&which)).unwrap_or_default();
         let mut whats = Vec::new();
         for attribute in Changeable::ALL {
-            let has = |index: &usize| self.values[*index].as_ref().is_some_and(|(built_in, _)| attribute.applies_to(built_in)) && (!attribute.about_breakdowns() || !self.failures(*index).is_empty());
+            // A Source's orders say how many MUs it makes, so it has no limit to change.
+            let by_orders = |attributes: &Attributes| attribute == Changeable::Of(Attribute::Limit) && attributes.orders.is_some();
+            let has = |index: &usize| self.values[*index].as_ref().is_some_and(|(built_in, attributes)| attribute.applies_to(built_in) && !by_orders(attributes)) && (!attribute.about_breakdowns() || !self.failures(*index).is_empty());
             if reached.is_empty() || reached.iter().any(has) {
                 whats.push(What::all_of(attribute));
             }
@@ -662,7 +664,6 @@ impl Facts {
 /// An object's own values of what a row changes, in words, one for each failure profile meant:
 /// `None` for one with no single value, such as a process time by rules, and none for breakdowns.
 pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<String>> {
-    use crabsim_model::Attribute;
     let number = |value: f64| format!("{}", (value * 1e6).round() / 1e6);
     let share = |share: f64| format!("{}%", (share * 1e4).round() / 1e2);
     let attribute = match what.attribute {
@@ -681,6 +682,7 @@ pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<Str
     let time = |time: Option<SimTime>| time.map(typed_time);
     let yes = |yes: Option<bool>| yes.map(|yes| if yes { "yes" } else { "no" }.to_string());
     vec![match attribute {
+        Attribute::Limit if attributes.orders.is_some() => Some("by its orders".to_string()),
         Attribute::Interval => time(attributes.interval),
         Attribute::ProcessTime if attributes.process_time_rules.is_some() => None,
         Attribute::ProcessTime => time(attributes.process_time),

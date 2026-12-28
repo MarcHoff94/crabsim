@@ -364,6 +364,12 @@ pub struct Form {
     pub observer: Option<crate::observer::ObserverTable>,
     /// The MU classes a when/then line of a process time or distribution is for.
     pub mu_classes: Entries,
+    /// What decides it in place of a value of its own, as a Source's orders do what it makes.
+    pub decided: Option<&'static str>,
+    /// What to say under its name of how another attribute bears on it.
+    pub says: Option<&'static str>,
+    /// Whether that attribute leaves it nothing to give, so that it has no fields.
+    pub shut: bool,
     /// The texts as read, which wait for nothing.
     read: Texts,
 }
@@ -457,7 +463,13 @@ pub struct Names {
     pub instances: Entries,
     /// What the object the forms are for passes MUs to; for a class, every instance.
     pub successors: Entries,
-    /// The attributes of the MUs the Source the forms are for makes.
+    /// The model's order lists, which a Source works off, each with how many orders it has.
+    pub order_lists: Entries,
+    /// The order list the Source the forms are for works off, whose orders say what it makes and how
+    /// many.
+    pub orders: Option<String>,
+    /// The attributes of the MUs the Source the forms are for makes, of every class its orders can be
+    /// of.
     pub mu_attributes: Vec<OwnField>,
     /// The attributes of one's own the object or class the forms are for has (ADR 0044), but for
     /// those a class declares itself, whose rows hold their values.
@@ -1234,10 +1246,14 @@ impl Form {
             ],
             // Each may be left empty, taking the MU class's, and its own work plan has rows.
             "mu_values" => {
-                form.plan = Some(PlanRows::from_value(value.and_then(|values| values.get("work_plan"))));
-                form.choices = names.destinations.clone();
-                let mut fields = vec![field("length", Type::Length), field("width", Type::Length), field("booking_point", Type::Share)];
-                fields.iter_mut().for_each(|field| field.empty = Some("its class's".to_string()));
+                let mut fields = Vec::new();
+                // An order's MUs have the size and the plan of their class.
+                if names.orders.is_none() {
+                    form.plan = Some(PlanRows::from_value(value.and_then(|values| values.get("work_plan"))));
+                    form.choices = names.destinations.clone();
+                    fields.extend([field("length", Type::Length), field("width", Type::Length), field("booking_point", Type::Share)]);
+                    fields.iter_mut().for_each(|field| field.empty = Some("its class's".to_string()));
+                }
                 let own = |name: &str| value.and_then(|values| values.get(name));
                 for declared in &names.mu_attributes {
                     fields.push(own_value(declared.part(declared.name.clone(), own(&declared.name)), own(&declared.name)).or_empty(declared.default.clone()));
@@ -1277,6 +1293,16 @@ impl Form {
             }
             _ => vec![Form::single(attribute, value, names)],
         };
+        // A Source's orders decide what it makes and how many.
+        if names.built_in == "Source" {
+            (form.decided, form.says, form.shut) = match (attribute, names.orders.is_some()) {
+                ("mu_class", true) => (Some("by its orders"), Some("Each order makes MUs of its Product. Choosing a class here takes the orders off."), false),
+                ("limit", true) => (Some("by its orders"), Some("Each order makes as many MUs as its Count."), true),
+                ("mu_values", true) => (None, Some("MUs of an order have the length, width, booking point and work plan of their class. A column of the order list headed by one of these attributes goes before the value here."), false),
+                ("repeat_orders", false) => (None, Some("It has no orders to begin again."), true),
+                _ => (None, None, false),
+            };
+        }
         if attribute == "process_time" {
             form.mu_classes = names.mu_classes.clone();
             form.lookups = names.lookups();
@@ -1291,7 +1317,10 @@ impl Form {
         let kind = Attribute::ALL.iter().find(|known| known.name() == attribute).and_then(|known| known.value_type(&names.built_in).gives.single().cloned());
         let part = Part::new("", kind.unwrap_or(Type::String), value);
         match attribute {
+            "mu_class" if names.orders.is_some() => part.offering(&names.mu_classes).or_empty("each order's Product"),
             "mu_class" => part.offering(&names.mu_classes),
+            "orders" => part.offering(&names.order_lists).or_empty("none"),
+            "repeat_orders" => part.or_shown("false"),
             "detour" => part.offering(&names.destinations).or_empty("none"),
             "histogram_bar_width" => part.or_empty("automatic"),
             "limit" => part.or_empty("no limit"),
@@ -1729,6 +1758,7 @@ impl Form {
             table.offer(fresh.lookups.clone());
         }
         self.lookups = fresh.lookups;
+        (self.decided, self.says, self.shut) = (fresh.decided, fresh.says, fresh.shut);
         for (part, fresh) in self.parts.iter_mut().zip(fresh.parts) {
             (part.offers, part.empty) = (fresh.offers, fresh.empty);
         }

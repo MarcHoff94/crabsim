@@ -16,6 +16,21 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Order lists in the window (2026-12-28, ADR 0044, spec issue 403 T15)
+- **Chosen:** an order list is a table to the window, so its grid costs what a table's does. A row typed is looked at alone rather than the whole list again. What a Source's fields need of its list, which classes its orders make, is read once per change of the model, by walking its rows. In a run, the rows Sources are at are looked up each frame in the state the window has anyway.
+- **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test orders -- --nocapture long_list`, best of 3, a model of 3,000 other objects and a list of 99,999 orders that 1,000 Sources work off:
+
+  | On the drawing thread | |
+  |---|---|
+  | the list opened | 1 ms |
+  | the marks of the rows Sources are at, each frame of a run | 0.02 ms |
+  | an order typed, checked | under 0.01 ms |
+  | all orders pasted | 50 to 60 ms |
+  | a Source's fields read, once per change | 8 to 9 ms |
+
+- **Cost:** an order typed is saved in 0.4 to 0.5 s and a Source's `orders` in 0.3 s, both beside the window, since the whole model is loaded and checked again (T11, below). The order shows at once.
+- **Decided by** Claude, by Marcus's rule that the window is smooth and a delay needs a good reason.
+
 ### Order lists in model files: every product followed on its own (2026-12-28, ADR 0044, spec issue 403 T14)
 - **Chosen:** what a check, a warning or a bound says about a Source with an order list, it works out for every MU class that has an order, by reading the list's rows each time it is asked, rather than keeping a summary of them that every change would have to renew. Every class the list may name gets an MU kind in the run, ordered or not, since code and users add orders during a run.
 - **Measured** in the cloud container, release, best of 7, with 100,000 orders of 50 classes in a plain table and as an order list that 20 Sources work off, before 3,000 Stations:

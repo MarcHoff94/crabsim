@@ -20,12 +20,17 @@ pub enum AttributeChange {
     Restore(String),
     /// No change: opens the table or list that an attribute of the user's own is, in its window.
     OpenTable(String),
+    /// No change: opens the window of the order list a Source works off.
+    OpenOrders(String),
+    /// A new order list beside the Source, which it works off from then on.
+    AddOrders,
 }
 
 impl AttributeChange {
     pub fn attribute(&self) -> &str {
         match self {
             AttributeChange::Set(attribute, _) | AttributeChange::Restore(attribute) | AttributeChange::OpenTable(attribute) => attribute,
+            AttributeChange::OpenOrders(_) | AttributeChange::AddOrders => "orders",
         }
     }
 }

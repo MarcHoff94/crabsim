@@ -18,6 +18,7 @@ use crate::flaws::Flaws;
 use crate::history::{Entry, History};
 use crate::attributes::Names;
 use crate::entry_rows::OwnField;
+use crate::orders;
 use crate::pick::{Entries, Entry as Offered};
 use crate::view::{Change, Shape, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
@@ -37,7 +38,7 @@ use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
 use crabsim_model::tables::{rows_json, Columns};
-use crabsim_model::{own_name, Attribute, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
+use crabsim_model::{built_in_parent, own_name, Attribute, Attributes, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, ORDER_LIST};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -303,6 +304,9 @@ fn stamp_of(file: &Path) -> Option<Stamp> {
 
 /// A call of a change operation, its input without the model file's path.
 type Call = (&'static str, Value);
+
+/// How far over a Source a new order list for it is placed, in metres.
+const ORDERS_ABOVE: f64 = 2.0;
 
 /// set_instance_values' and set_class_values' input: each name's attribute with its value, `null`
 /// restoring inheritance.
@@ -1337,8 +1341,11 @@ impl Workspace {
     /// Sets an attribute on a class of the model's own, which every instance following it and
     /// not setting it itself then takes.
     pub fn set_class_attribute(&mut self, class: &str, attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
+        let found = self.latest().class(class);
+        let gone = found.map_or_else(Vec::new, |class| self.given_up(&class.attributes, &class.parent, attribute, &value));
         let (library, class) = self.placed(class);
-        self.change_in(library, "set_class_values", values_of([(class.as_str(), attribute, value)]), take_over)
+        let values = gone.into_iter().chain([(attribute, value)]).map(|(attribute, value)| (class.as_str(), attribute, value));
+        self.change_in(library, "set_class_values", values_of(values), take_over)
     }
 
     /// Takes an attribute set on a class back to what its parent gives.
@@ -1381,7 +1388,7 @@ impl Workspace {
     /// `take_over` makes the one change while an agent holds the editor right, which it keeps.
     /// The window picks up the saved file through `check`.
     pub fn set_attribute(&mut self, instance: &str, attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
-        self.change("set_instance_values", values_of([(instance, attribute, value)]), take_over)
+        self.set_attribute_on_all(&[instance.to_string()], attribute, value, take_over)
     }
 
     /// Saves values changed during the run to the model file, as Reset keeping changes does: each
@@ -1418,7 +1425,7 @@ impl Workspace {
     /// Takes one attribute set on the instance back to what its class gives, saving the model
     /// file. The instance's other attributes stay as they are.
     pub fn restore(&mut self, instance: &str, attribute: &str, take_over: bool) -> Result<(), Refusal> {
-        self.change("set_instance_values", values_of([(instance, attribute, Value::Null)]), take_over)
+        self.set_attribute(instance, attribute, Value::Null, take_over)
     }
 
     /// The neighbours the instance `name` can be attached to (spec issue 141), in the order of
@@ -1526,10 +1533,17 @@ impl Workspace {
                 below(model, &class.name, depth + 1, into);
             }
         }
+        fn built_in(model: &Model, class: &str, depth: usize, into: &mut Vec<ClassEntry>) {
+            let parent = built_in_parent(class).map(str::to_string);
+            into.push(ClassEntry { name: class.to_string(), parent, depth, built_in: true, mu: class == BUILT_IN_MU_CLASS });
+            for derived in BUILT_IN_CLASSES.into_iter().filter(|derived| built_in_parent(derived) == Some(class)) {
+                built_in(model, derived, depth + 1, into);
+            }
+            below(model, class, depth + 1, into);
+        }
         let mut entries = Vec::new();
-        for built_in in BUILT_IN_CLASSES {
-            entries.push(ClassEntry { name: built_in.to_string(), parent: None, depth: 0, built_in: true, mu: built_in == crabsim_model::BUILT_IN_MU_CLASS });
-            below(&self.model, built_in, 1, &mut entries);
+        for class in BUILT_IN_CLASSES.into_iter().filter(|class| built_in_parent(class).is_none()) {
+            built_in(&self.model, class, 0, &mut entries);
         }
         entries
     }
@@ -1763,6 +1777,8 @@ impl Workspace {
         let instances = Arc::new(instances);
         Names {
             built_in: String::new(),
+            order_lists: Arc::new(self.order_lists()),
+            orders: None,
             drains: self.drains(),
             mu_classes: Arc::new(self.mu_class_entries()),
             destinations: Arc::new(destinations),
@@ -1810,20 +1826,20 @@ impl Workspace {
         let successors = if passes_to.is_empty() { names.successors.clone() } else { Arc::new(passes_to.iter().filter_map(|to| names.instances.iter().find(|entry| entry.name == **to).cloned()).collect()) };
         let resolved = self.model.instances.iter().position(|instance| instance.name == name).and_then(|index| self.model.resolve(index));
         let names = resolved.iter().fold(names, |names, resolved| self.with_own_tables(names, name, &resolved.own));
-        let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| (self.own_fields(&resolved.own, &names), resolved.attributes.mu_class));
-        Names { successors, own: Arc::new(own), mu_attributes: makes.map_or(names.mu_attributes, |class| self.mu_fields(&class)), ..names }
+        let Some(resolved) = resolved else { return Names { successors, own: Arc::default(), ..names } };
+        let own = Arc::new(self.own_fields(&resolved.own, &names));
+        Names { successors, own, mu_attributes: self.fields_of_what_it_makes(&resolved.attributes), orders: resolved.attributes.orders, ..names }
     }
 
     /// The names a class's fields offer, an MU class's too: a rule every instance.
     pub fn names_of_class(&self, class: &str) -> Names {
         let resolved = self.model.resolve_class(class);
         let names = resolved.iter().fold(self.names(), |names, resolved| self.with_own_tables(names, class, &resolved.own));
-        let (own, makes) = resolved.map_or((Vec::new(), None), |resolved| {
-            let inherited: Vec<OwnResolved> = resolved.own.into_iter().filter(|own| own.declared_by != class).collect();
-            (self.own_fields(&inherited, &names), resolved.attributes.mu_class)
-        });
         let built_in = self.built_in_of(class).unwrap_or_default().to_string();
-        Names { built_in, own: Arc::new(own), mu_attributes: makes.map_or_else(Vec::new, |class| self.mu_fields(&class)), ..names }
+        let Some(resolved) = resolved else { return Names { built_in, own: Arc::default(), ..names } };
+        let inherited: Vec<OwnResolved> = resolved.own.into_iter().filter(|own| own.declared_by != class).collect();
+        let own = Arc::new(self.own_fields(&inherited, &names));
+        Names { built_in, own, mu_attributes: self.fields_of_what_it_makes(&resolved.attributes), orders: resolved.attributes.orders, ..names }
     }
 
     /// Attributes of one's own as fields for their values, one of type Object offering the objects
@@ -1842,6 +1858,27 @@ impl Workspace {
         // A table's rows, which may be thousands, are its window's to show.
         let default = |own: &OwnResolved| if matches!(own.kind, Type::Table | Type::List(_)) { String::new() } else { own.value.written() };
         own.iter().map(|own| OwnField { name: own.name.clone(), kind: own.kind.clone(), offers: offers(&own.kind), default: default(own), declared_by: own.declared_by.clone() }).collect()
+    }
+
+    /// The attributes of the MUs a Source with these attributes makes, as fields for their values: of
+    /// its MU class, or of every class its orders can be of.
+    fn fields_of_what_it_makes(&self, source: &Attributes) -> Vec<OwnField> {
+        let Some(orders) = &source.orders else { return source.mu_class.as_ref().map_or_else(Vec::new, |class| self.mu_fields(class)) };
+        let mut fields: Vec<OwnField> = Vec::new();
+        for class in orders::products(&self.model, orders) {
+            let fresh: Vec<OwnField> = self.mu_fields(&class).into_iter().filter(|field| !fields.iter().any(|known| known.name == field.name)).collect();
+            fields.extend(fresh);
+        }
+        fields
+    }
+
+    /// The model's order lists, which a Source works off, each with how many orders it has.
+    fn order_lists(&self) -> Vec<Offered> {
+        // Asked of each class once, as `readable_tables` does.
+        let mut kinds = HashMap::new();
+        let lists = (0..self.model.instances.len()).filter(|&index| *kinds.entry(self.model.instances[index].class.as_str()).or_insert_with_key(|class| self.model.is_order_list(class)));
+        let count = |index| self.model.resolve(index).and_then(|resolved| resolved.attributes.rows).map_or(0, |rows| rows.len());
+        lists.map(|index| (index, count(index))).map(|(index, count)| Offered::new(self.model.instances[index].name.clone(), format!("{count} order{}", if count == 1 { "" } else { "s" }))).collect()
     }
 
     /// The attributes MUs of an MU class have, as fields for their values.
@@ -2074,9 +2111,11 @@ impl Workspace {
         self.model.instances.iter().find(|instance| instance.name == name).map(|instance| instance.class.as_str())
     }
 
-    /// The built-in class at the root of `class`'s chain, if it has a sound one.
+    /// The built-in class at the root of `class`'s chain, if it has a sound one: `Order list` for
+    /// one made from that, which crabsim derives from its Table.
     pub fn built_in_of(&self, class: &str) -> Option<&'static str> {
-        self.model.chain(class).map(|(_, built_in)| built_in)
+        let (_, built_in) = self.model.chain(class)?;
+        Some(if built_in == "Table" && self.model.is_order_list(class) { ORDER_LIST } else { built_in })
     }
 
     /// The name an instance of `class` gets when placed: the class's own name, without its
@@ -2112,6 +2151,26 @@ impl Workspace {
         }
         calls.push(("add_instances", json!({ "instances": [added] })));
         self.together(calls, take_over)?;
+        Ok(name)
+    }
+
+    /// Places an order list beside the Source called `source` and has the Source work it off, in one
+    /// change. Its first order is what the Source makes now. Returns the list's name.
+    pub fn add_orders(&mut self, source: &str, take_over: bool) -> Result<String, Refusal> {
+        let name = self.next_name(ORDER_LIST);
+        let index = self.model.instances.iter().position(|instance| instance.name == source).ok_or_else(|| Refusal::Invalid(format!("no instance is called `{source}`")))?;
+        let resolved = self.model.resolve(index).ok_or_else(|| Refusal::Invalid(format!("the class of `{source}` can't be worked out")))?;
+        let at = self.model.instances[index].position.unwrap_or(Position { x: 0.0, y: 0.0, z: 0.0 });
+        // Over the Source, clear of what stands in line with it and of the lists already there.
+        let taken = |y: f64| self.model.instances.iter().filter_map(|instance| instance.position).any(|other| (other.x - at.x).abs() < 0.5 && (other.y - y).abs() < 0.5);
+        let y = (1..=20).map(|up| at.y + ORDERS_ABOVE * f64::from(up)).find(|&y| !taken(y)).unwrap_or(at.y + ORDERS_ABOVE);
+        let position = Position { y, ..at };
+        let first = rows_json(&[orders::first_order(&resolved.attributes)]);
+        let added = json!({ "name": name, "class": ORDER_LIST, "position": position_json(position), "attributes": { "rows": first } });
+        let instance = &self.model.instances[index];
+        let values = self.given_up(&instance.attributes, &instance.class, "orders", &json!(name)).into_iter().chain([("orders", json!(name))]);
+        let values = values_of(values.map(|(attribute, value)| (source, attribute, value)));
+        self.together(vec![("add_instances", json!({ "instances": [added] })), ("set_instance_values", values)], take_over)?;
         Ok(name)
     }
 
@@ -2252,9 +2311,25 @@ impl Workspace {
         self.change("remove_instances", json!({ "names": names }), take_over)
     }
 
-    /// Sets an attribute on each of these instances, in one change.
+    /// Sets an attribute on each of these instances, in one change, taking off what it takes the
+    /// place of ([`orders::given_up`]).
     pub fn set_attribute_on_all(&mut self, names: &[String], attribute: &str, value: Value, take_over: bool) -> Result<(), Refusal> {
-        self.change("set_instance_values", values_of(names.iter().map(|name| (name.as_str(), attribute, value.clone()))), take_over)
+        let mut values = Vec::with_capacity(names.len());
+        if orders::takes_others(attribute) {
+            let known: HashMap<&str, &crabsim_model::Instance> = self.latest().instances.iter().map(|instance| (instance.name.as_str(), instance)).collect();
+            for instance in names.iter().filter_map(|name| known.get(name.as_str())) {
+                values.extend(self.given_up(&instance.attributes, &instance.class, attribute, &value).into_iter().map(|(gone, value)| (instance.name.clone(), gone, value)));
+            }
+        }
+        values.extend(names.iter().map(|name| (name.clone(), attribute, value.clone())));
+        self.change("set_instance_values", values_of(values.iter().map(|(name, attribute, value)| (name.as_str(), *attribute, value.clone()))), take_over)
+    }
+
+    /// What of an object's or class's `own` attributes comes off as `attribute` is given `value`, or
+    /// taken off with `null`, as changes to it. `above` is the class it follows.
+    fn given_up(&self, own: &Attributes, above: &str, attribute: &str, value: &Value) -> Vec<(&'static str, Value)> {
+        let gives = || self.latest().resolve_class(above).is_some_and(|class| class.attributes.orders.is_some());
+        orders::given_up(attribute, value.is_null(), own, gives).into_iter().map(|gone| (gone.name(), Value::Null)).collect()
     }
 
     /// Makes a class called `name` from several instances of one class: derived from it, with the

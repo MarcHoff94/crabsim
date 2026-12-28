@@ -33,6 +33,7 @@ pub mod markdown;
 pub mod marks;
 pub mod mcp_servers;
 pub mod observer;
+pub mod orders;
 pub mod own_values;
 pub mod pace;
 pub mod palette;

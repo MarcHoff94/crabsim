@@ -425,7 +425,7 @@ Built on 2026-12-22, stacked on A2, with #339's recommendations for its open que
 - **Building:** `build_libraries` before a run also builds a `libraries/` version with sources and no `.wasm`, into its own folder, passing over a version a draft takes the place of.
 - **Version choices:** an agent's change to which versions a model keeps or uses where two meet (`version_choices`) is refused as agreed, as a change to `libraries` is (`agreeing::touches`; found in F3's review).
 - **Words:** the chat's request card words a draft's publishing, a `use_library` and a `grant` (`crabsim_chat::requests::library_words`); the window's Status card still words only publishing (frontend).
-- **Not done:** reading in `code/lib/` and the shared `code/` modules once (A2c); removing a draft, and drafts left when a model is renamed or deleted; a draft's class changes (#353).
+- **Not done:** reading in `code/lib/` and the shared `code/` modules once (A2c); a draft's class changes (#353, built since). Throwing a draft away, and drafts left when a model is deleted: built since, see "Throwing a library draft away".
 - **Tests:** `catalogue/tests/library_drafts.rs` (publishing a draft, a draft that can't be read), `catalogue/tests/libraries.rs` (a module frozen into `libraries/`, built), the request entry in `model/tests/code.rs` and `schema.rs`.
 
 ### Reading in phase 4's code (spec issue 339, PR A2c)
@@ -657,6 +657,20 @@ Built on 2026-12-22, stacked on E5, as ADR 0040 settles, with #339's recommendat
 - **Tests:** `catalogue/tests/library_export.rs`; `library_window.rs` answers a meeting with `versions`; model/tests/code.rs reads both entries.
 - **Choices made here, flag to Marcus:** keep both renumbers the imported version rather than renaming the library (a name would mean rewriting every path that names it); clashes are judged against crabsim's home, not the models folder's copies; versions meeting are asked at use, not at import, since installed versions sit side by side.
 - **Not done:** the window's dialogs for clashes and meetings and the Settings toggle (F4); importing from a git URL.
+
+### Throwing a library draft away, and publishing one that was overtaken (issue 380)
+
+Built on 2026-12-28 in the catalogue, the model crate and the chat's words. The window's button follows, and #380 stays open until then.
+- **Who:** the user calls `discard_library_draft`; an agent asks with `add_request`'s entry of the same name (`crabsim_model::DiscardLibraryDraft`), checked at once and again when accepted (`library_drafts.rs`).
+- **What the model becomes:** it names classes as the version the draft started from does, the draft's own renames taken back (`without_draft`). Refused, naming what is in the way, while the model uses a class or a code function only the draft has, or would have a new problem without it. A draft that can't be read can be thrown away too.
+- **One step:** the draft's folder moves to `.crabsim/discarded-drafts/`, and the model's history keeps the model file with the draft's `library.json` and `moves.json`, so undo brings the whole folder back and redo sets it aside again. A check made on a draft that changed or went since no longer counts as current.
+- **Deleting a model** sets its drafts aside too and lists them (`drafts`). crabsim has no operation that renames a model.
+- **Publishing an overtaken draft** (`settled`): where a version later than the one the draft started from moved a class, the published version and the model have it where it moved to, and `answer_request`'s `published.moved` lists those. A class the draft moved itself stays where the draft put it. The new version's `moves` are written from the newest version's names, so models on any earlier version can upgrade to it. Refused with what to rename where the draft has another class in that place.
+- **Choices made here:** the other changes of the later version, such as values, are not merged into the draft's; an agent holding the claim may still delete a model that has a draft.
+- **For the window** (frontend's review): the publish dialog (`ui/src/main.rs`, `overtaken` in `workspace.rs`) still says a later version's changes are all left out, where moved classes are now taken over; a refused publish ends "The request stays waiting", though the window withdraws its own request; and an open class window or selection should follow `published.moved`.
+- **Known gap, there before:** the first file written into a draft's code changes its `library.json` outside the history, so the draft's steps before it can't be undone.
+- **Budget:** unchanged, the new entry paid for by shorter words in `add_request` and `delete_model`.
+- **Tests:** `catalogue/tests/library_classes.rs`.
 
 ### Class operations on a library draft (spec issue 353, PR E6)
 

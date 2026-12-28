@@ -252,7 +252,6 @@ pub(crate) fn note_module(catalogue: &Catalogue, folder: &str, module: &str) -> 
     Ok(())
 }
 
-/// Records each text file under `folder`, but `target/`, as crabsim's own at `key`.
 /// Copies the model at `from`'s library drafts as the model at `to`'s, each where `to` has none,
 /// as crabsim's own files: a copy of a model runs on the same drafts. The libraries copied.
 pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::Editing, from: &str, to: &str) -> Result<Vec<String>, OperationError> {
@@ -271,7 +270,8 @@ pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::E
     Ok(copied)
 }
 
-fn record_sources(editing: &mut crate::editing::Editing, folder: &Path, key: &str) {
+/// Records each text file under `folder`, but `target/`, as crabsim's own at `key`.
+pub(crate) fn record_sources(editing: &mut crate::editing::Editing, folder: &Path, key: &str) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
@@ -393,6 +393,17 @@ pub struct Published {
     /// For a draft: the model now uses the new version, its draft gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_draft: bool,
+    /// For a draft: its classes that are where a newer version than the one it started from moved
+    /// them, the model following.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<Moved>,
+}
+
+/// A class at another path in its library.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
 }
 
 /// Publishes what a request's publish entry names, accepted: a module of `model`'s own code as
@@ -426,7 +437,7 @@ fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, v
         library.code.push(name.to_string());
     }
     let built = freeze(catalogue, library, Some(&source), None)?;
-    Ok(Published { library: name.to_string(), version, built, from_draft: false })
+    Ok(Published { library: name.to_string(), version, built, from_draft: false, moved: Vec::new() })
 }
 
 fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &str, version: u32) -> Result<Published, OperationError> {
@@ -447,17 +458,29 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
             return Err(OperationError::invalid_input(format!("the draft builds on `{dependency}` version {at}, which isn't published")));
         }
     }
-    // The version records the classes the draft moved since the version it started from, so a
-    // model upgrading follows them (spec issue 353, PR E6).
+    // The version records the classes the draft moved, so a model upgrading follows them (spec
+    // issue 353, PR E6), and has those a newer version moved meanwhile where that one put them
+    // (issue 380).
+    let own_places = places_for(catalogue, Some(path));
+    let settled = crate::library_drafts::settled(&places, name, &library, &draft_moves(&folder))
+        .map_err(|why| OperationError::invalid_input(format!("publishing `{relative}` as `{name}` version {version}: {why}{STAYS_WAITING}")))?;
+    library = crate::library_drafts::renamed(model, &own_places, path, library, &text, &settled.renames)?;
     library.version = version;
-    library.moves = draft_moves(&folder);
+    library.moves = settled.moves;
     let sources = folder.join(name);
     let wasm = folder.join(format!("{name}.wasm"));
     let built = freeze(catalogue, library, sources.join("Cargo.toml").is_file().then_some(sources.as_path()), wasm.is_file().then_some(wasm.as_path()))?;
-    // The model moves to the new version; refused, the version goes again.
+    // The model runs on the draft, so it names its classes as the draft does, and only those a newer
+    // version moved change. Refused, the version goes again.
     let mut changed = model.clone();
-    let moved = match changed.upgrade(name, version, &[], &places) {
-        Ok(()) => crabsim_model::load_with_libraries(&changed.save(), &places).map(|_| ()).map_err(|problems| OperationError::invalid_model(&format!("`{path}` on `{name}` version {version}"), &problems)),
+    for (from, to) in &settled.renames {
+        changed.rename_class(&format!("{name}{}{from}", crabsim_model::PATH_SEPARATOR), &format!("{name}{}{to}", crabsim_model::PATH_SEPARATOR));
+    }
+    if let Some(entry) = changed.libraries.iter_mut().find(|(library, _)| library == name) {
+        entry.1 = version;
+    }
+    let moved = match changed.answer_meetings(&[], &own_places) {
+        Ok(()) => crabsim_model::load_with_libraries(&changed.save(), &own_places).map(|_| ()).map_err(|problems| OperationError::invalid_model(&format!("`{path}` on `{name}` version {version}"), &problems)),
         Err(crabsim_model::LibraryRefused::Problem(why)) => Err(OperationError::invalid_input(why)),
         Err(crabsim_model::LibraryRefused::Meetings(meetings)) => {
             let said: Vec<String> = meetings.iter().map(crabsim_model::VersionsMeeting::message).collect();
@@ -471,8 +494,9 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
         return Err(error);
     }
     *model = changed;
-    std::fs::remove_dir_all(&folder).map_err(|error| OperationError::run_error(format!("the published draft `{relative}` can't be removed: {error}")))?;
-    Ok(Published { library: name.to_string(), version, built, from_draft: true })
+    crate::library_drafts::remove(&folder).map_err(|error| OperationError::run_error(format!("the published draft `{relative}` can't be removed: {error}")))?;
+    let moved = settled.classes_moved;
+    Ok(Published { library: name.to_string(), version, built, from_draft: true, moved })
 }
 
 /// Freezes `library` as its version: its `library.json`, its code module's `sources` and built

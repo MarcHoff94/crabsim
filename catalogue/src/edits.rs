@@ -1249,7 +1249,7 @@ pub struct AddRequestInput {
     pub path: String,
     /// Left out: the first free of `r1`, `r2`…
     pub id: Option<String>,
-    /// What the user wants, exactly as they said it; or else `reason`, for your own suggestion.
+    /// The user's exact words; or else `reason`, for your own suggestion.
     pub words: Option<String>,
     pub reason: Option<String>,
     /// Your precise restatement.
@@ -1264,14 +1264,16 @@ pub struct AddRequestInput {
     pub use_library: Option<UseLibraryInput>,
     /// A library to edit, in its draft, while you hold the claim.
     pub grant: Option<String>,
-    /// A `.crablib` or folder in the models folder to install into crabsim.
+    /// A `.crablib` or folder in the models folder to install.
     pub import_library: Option<ImportLibraryInput>,
+    /// A library whose draft to throw away.
+    pub discard_library_draft: Option<String>,
     pub expected_hash: Option<String>,
 }
 
 impl Operation for AddRequest {
     const NAME: &'static str = "add_request";
-    const DESCRIPTION: &'static str = "Proposes a request (ADR 0030), the only way an agent proposes lines the model must meet, scenarios they count in, a library to use, publish or import, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its scenarios become the model's and its drafts agreed lines with their ids, which crabsim judges in each scenario they count in.";
+    const DESCRIPTION: &'static str = "Proposes a request, the only way an agent proposes lines the model must meet, scenarios they count in, a library to use, publish or import, or a grant: it waits for the user, who accepts it whole, asks for changes or declines it. Accepted, its scenarios become the model's and its drafts agreed lines, judged in each scenario they count in.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = AddRequestInput;
@@ -1295,6 +1297,7 @@ impl Asks for AddRequest {
             use_library: input.use_library.clone(),
             grant: input.grant.clone(),
             import_library: input.import_library.clone(),
+            discard_library_draft: input.discard_library_draft.clone(),
         };
         Ok(Asked::one(Self::NAME, &input.path, &input.expected_hash, change))
     }

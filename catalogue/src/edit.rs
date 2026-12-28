@@ -364,7 +364,8 @@ pub enum Change {
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
     /// you hold the claim. `import_library`: a `.crablib` or folder in the models folder to
-    /// install into crabsim.
+    /// install into crabsim. `discard_library_draft`: a library whose draft of the model's to throw
+    /// away.
     AddRequest {
         id: Option<String>,
         words: Option<String>,
@@ -376,6 +377,7 @@ pub enum Change {
         use_library: Option<UseLibraryInput>,
         grant: Option<String>,
         import_library: Option<ImportLibraryInput>,
+        discard_library_draft: Option<String>,
     },
     /// Changes a waiting request's `words`, `reason` or `restatement`, `""` removing the
     /// restatement; giving `words` drops a `reason` and the other way round. Only the agent that
@@ -727,6 +729,18 @@ pub struct AlsoRemoved {
     pub mu_classes_from: Vec<String>,
 }
 
+/// What depends on a class, by `Draft::dependents`.
+struct Dependents {
+    /// The class and those deriving from it.
+    family: Vec<String>,
+    derived: Vec<String>,
+    instances: Vec<String>,
+    /// The instances and classes whose own MU class is one of the family.
+    making: Vec<String>,
+    /// Each kind of dependence there is, in words.
+    words: Vec<String>,
+}
+
 /// The model's JSON while a batch applies to it.
 struct Draft {
     model: Value,
@@ -890,6 +904,18 @@ impl Draft {
             let used = if used.is_empty() { "none".to_string() } else { used.join(", ") };
             return Err(format!("the model uses no library `{library}`, so it has no draft of it to edit: it uses {used}"));
         }
+        Ok(json!({ "library": library }))
+    }
+
+    /// A request's discard_library_draft entry: an agent's, for a draft the model has and could do
+    /// without, so what is in the way is the agent's to change before it asks.
+    fn discard_library_draft(&self, library: String) -> Result<Value, Refusal> {
+        if self.user {
+            return Err("the user throws a library's draft away with discard_library_draft: a request for it is an agent's to make".to_string());
+        }
+        let (read, problems) = crabsim_model::load_with_libraries_what_can_be_read(&self.model.to_string(), &self.places);
+        let start = Start { json: Some(self.model.clone()), from: None, read, problems };
+        crate::library_drafts::without_draft(&self.places, &self.path, &start, &library).map_err(|error| error.message)?;
         Ok(json!({ "library": library }))
     }
 
@@ -1470,11 +1496,8 @@ impl Draft {
         self.instances().iter().any(named) || self.classes().iter().any(named)
     }
 
-    /// Before the class `name` goes: refused, listing them, if classes derive from it,
-    /// instances are of it or of one of those, or something makes MUs of them, unless
-    /// `delete_dependents`, which removes those instances with their connections and the MU
-    /// classes named. Gives the classes deriving from it, still to be removed.
-    fn remove_dependents(&mut self, name: &str, delete_dependents: bool) -> Result<Vec<String>, Refusal> {
+    /// What derives from the class `name`, is of it or makes MUs of it, with the words for each.
+    fn dependents(&mut self, name: &str) -> Dependents {
         let derived = self.derived_from(name);
         let mut family = derived.clone();
         family.push(name.to_string());
@@ -1485,26 +1508,34 @@ impl Draft {
             .map(|instance| instance["name"].as_str().unwrap_or_default().to_string())
             .collect();
         let making = self.making_mus_of(&family);
-        let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+        let mut words = Vec::new();
+        if !derived.is_empty() {
+            words.push(format!("the classes {} derive from it", quoted(&derived)));
+        }
+        if !instances.is_empty() {
+            words.push(format!("the instances {} are of it or of a class derived from it, with their connections", quoted(&instances)));
+        }
+        if !making.is_empty() {
+            let verb = if making.len() == 1 { "makes" } else { "make" };
+            words.push(format!("{} {verb} MUs of it or of a class derived from it, and would make the MUs they inherit", quoted(&making)));
+        }
+        Dependents { family, derived, instances, making, words }
+    }
+
+    /// Before the class `name` goes: refused, listing them, if classes derive from it,
+    /// instances are of it or of one of those, or something makes MUs of them, unless
+    /// `delete_dependents`, which removes those instances with their connections and the MU
+    /// classes named. Gives the classes deriving from it, still to be removed.
+    fn remove_dependents(&mut self, name: &str, delete_dependents: bool) -> Result<Vec<String>, Refusal> {
+        let Dependents { family, derived, instances, making, words } = self.dependents(name);
         // Orders are what the user wants made, so they never go with a class.
         let ordering = if self.named_in_rows(&family) { self.read().ordering(&family) } else { Vec::new() };
         if !ordering.is_empty() {
             let have = if ordering.len() == 1 { "has" } else { "have" };
-            return Err(format!("{} {have} orders of `{name}` or of a class derived from it: remove or change those rows first (remove_rows, set_cells)", list(&ordering)));
+            return Err(format!("{} {have} orders of `{name}` or of a class derived from it: remove or change those rows first (remove_rows, set_cells)", quoted(&ordering)));
         }
-        if !delete_dependents && !(derived.is_empty() && instances.is_empty() && making.is_empty()) {
-            let mut what = Vec::new();
-            if !derived.is_empty() {
-                what.push(format!("the classes {} derive from it", list(&derived)));
-            }
-            if !instances.is_empty() {
-                what.push(format!("the instances {} are of it or of a class derived from it, with their connections", list(&instances)));
-            }
-            if !making.is_empty() {
-                let verb = if making.len() == 1 { "makes" } else { "make" };
-                what.push(format!("{} {verb} MUs of it or of a class derived from it, and would make the MUs they inherit", list(&making)));
-            }
-            return Err(format!("{} depend on `{name}`: removing it would remove them too. Give `delete_dependents: true` to remove them all, or change them first", what.join(", and ")));
+        if !delete_dependents && !words.is_empty() {
+            return Err(format!("{} depend on `{name}`: removing it would remove them too. Give `delete_dependents: true` to remove them all, or change them first", words.join(", and ")));
         }
         for instance in &instances {
             let at = self.instance(instance)?;
@@ -1973,14 +2004,15 @@ impl Draft {
                     request.get_mut("drafts").and_then(Value::as_array_mut).into_iter().flatten().for_each(leave);
                 }
             }
-            Change::AddRequest { id, words, reason, restatement, drafts, scenarios, publish, use_library, grant, import_library } => {
-                if [publish.is_some(), use_library.is_some(), grant.is_some(), import_library.is_some()].iter().filter(|given| **given).count() > 1 {
-                    return Err("a request publishes a module, uses a library, asks a grant or imports libraries, only one of them: add a request for each".to_string());
+            Change::AddRequest { id, words, reason, restatement, drafts, scenarios, publish, use_library, grant, import_library, discard_library_draft } => {
+                if [publish.is_some(), use_library.is_some(), grant.is_some(), import_library.is_some(), discard_library_draft.is_some()].iter().filter(|given| **given).count() > 1 {
+                    return Err("a request publishes a module, uses a library, asks a grant, imports libraries or throws a library's draft away, only one of them: add a request for each".to_string());
                 }
                 let import_library = import_library.map(|import| self.import_library(import)).transpose()?;
                 let publish = publish.map(|publish| self.publish(publish)).transpose()?;
                 let use_library = use_library.map(|using| self.use_library(using)).transpose()?;
                 let grant = grant.map(|library| self.grant(library)).transpose()?;
+                let discard = discard_library_draft.map(|library| self.discard_library_draft(library)).transpose()?;
                 let id = match id {
                     Some(id) => {
                         if self.request(&id).is_ok() {
@@ -2013,6 +2045,9 @@ impl Draft {
                 }
                 if let Some(import) = import_library {
                     request["import_library"] = import;
+                }
+                if let Some(discard) = discard {
+                    request["discard_library_draft"] = discard;
                 }
                 self.requests().push(request);
                 let index = self.requests().len() - 1;
@@ -2836,6 +2871,21 @@ pub(crate) fn carry_into_model(start: &Start, library: &str, renamed: &[(String,
         return Err(OperationError::invalid_input(format!("{}. Nothing was changed", refused.join("; "))));
     }
     Ok((draft.model, draft.also, draft.not_renamed))
+}
+
+/// What of the model `start` holds uses the class `name` of its draft of `library`, a path in the
+/// library, in words: what is of it, derives from it or makes MUs of it, or else that a line, rule
+/// or other value names it. `None` when nothing does. What an answered request says is its record.
+pub(crate) fn uses_of_draft_class(start: &Start, library: &str, name: &str, places: &LibraryPlaces, path: &str) -> Option<String> {
+    let class = format!("{library}{}{name}", crabsim_model::PATH_SEPARATOR);
+    let mut draft = draft_of(start, true, None, (places, path.to_string()));
+    let depends = draft.dependents(&class);
+    if !depends.words.is_empty() {
+        return Some(format!("{} depend on `{class}`", depends.words.join(", and ")));
+    }
+    let before = draft.model.clone();
+    let missed = crabsim_model::rename_in_file_with(&mut draft.model, crabsim_model::Renamed::Class, &class, &format!("{class} (going)"), &draft.library_names);
+    (draft.model != before || !missed.is_empty()).then(|| format!("a rule, a line or another value names `{class}`"))
 }
 
 // A line a rename couldn't be carried into, by its JSON Pointer.

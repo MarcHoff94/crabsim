@@ -645,6 +645,8 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             Works,
             false,
         ),
+        // Refused for having no draft; library_classes.rs throws one away from a model with problems.
+        ("discard_library_draft", json!({ "path": path, "library": "sorting" }), NotForProblems, false),
         ("delete_model", json!({ "path": "copy.json" }), Works, false),
     ];
     // Every operation that takes a model file's path is in the table.

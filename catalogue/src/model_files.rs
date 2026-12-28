@@ -31,6 +31,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::code::entries());
     entries.extend(crate::code_files::entries());
     entries.extend(crate::libraries::entries());
+    entries.extend(crate::library_drafts::entries());
     entries.extend(crate::switches::entries());
     entries.extend(crate::mcp_servers::entries());
     entries.extend(crate::crablib::entries());
@@ -665,11 +666,14 @@ pub struct DeleteModel;
 pub struct DeleteModelOutput {
     /// The deleted file's path.
     pub deleted: String,
+    /// The libraries it had drafts of, which went with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<String>,
 }
 
 impl Operation for DeleteModel {
     const NAME: &'static str = "delete_model";
-    const DESCRIPTION: &'static str = "Deletes a model file in the models folder. Results of runs of it stay in the results store. An agent needs its claim on the file first (claim_model), and no file changed outside crabsim is deleted until adopt_model.";
+    const DESCRIPTION: &'static str = "Deletes a model file in the models folder, with its library drafts. Results of its runs stay in the results store. An agent needs its claim first (claim_model), and no file changed outside crabsim is deleted until adopt_model.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -683,9 +687,10 @@ impl Operation for DeleteModel {
             crate::layouts::before_delete(catalogue, &input.path)?;
         }
         std::fs::remove_file(&file).map_err(|error| OperationError::run_error(format!("`{}` can't be deleted: {error}", input.path)))?;
+        let drafts = crate::library_drafts::set_all_aside(catalogue, &input.path)?;
         editing.forget();
         crate::history::forget(catalogue, &input.path);
-        Ok(DeleteModelOutput { deleted: input.path })
+        Ok(DeleteModelOutput { deleted: input.path, drafts })
     }
 }
 

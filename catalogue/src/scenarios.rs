@@ -296,7 +296,10 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 let verdicts = crate::expectations::verdicts(connection, &run, &text, deterministic, length)?.into_iter().map(|result| (result.id.clone(), result)).collect();
                 let on_draft = connection.query_row("SELECT count(*) FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL", [&run], |count| count.get::<_, i64>(0))? > 0;
                 let settings = Settings { length, warm_up: SimTime::from_secs_f64(warm_up), observations };
-                let checked = crate::libraries::load(catalogue, Some(key), &text).ok().map(|model| Checked::of(&model, settings));
+                // A draft changed or thrown away since leaves the model's text as it was, but not what
+                // the check ran.
+                let as_ran = !on_draft || crate::libraries::same_drafts(catalogue, connection, &run, key).is_ok();
+                let checked = if as_ran { crate::libraries::load(catalogue, Some(key), &text).ok().map(|model| Checked::of(&model, settings)) } else { None };
                 checks.finished = Some(Finished { run, checked, change, at, verdicts, on_draft });
             }
             // Cancelled or interrupted, it checked nothing.
@@ -622,6 +625,9 @@ pub struct RequestStatus {
     /// choice for each clash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_library: Option<crabsim_model::ImportLibrary>,
+    /// The library whose draft of the model's the agent asks the user to throw away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_library_draft: Option<crabsim_model::DiscardLibraryDraft>,
     /// waiting, declined, superseded, or once accepted, met when every line of it is met in the
     /// latest check of each scenario it counts in, broken when one met in an earlier check isn't in
     /// the latest, and not_met_yet otherwise.
@@ -824,6 +830,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
                 use_library: request.use_library.clone(),
                 grant: request.grant.clone(),
                 import_library: request.import_library.clone(),
+                discard_library_draft: request.discard_library_draft.clone(),
                 state,
                 waiting_for: request.waiting_for(),
                 drafts: request

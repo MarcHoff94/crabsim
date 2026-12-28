@@ -2426,6 +2426,10 @@
           "description": "Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which accepting the request does, with a choice for each version installed already with other content.",
           "$ref": "#/$defs/ImportLibraryFile"
         },
+        "discard_library_draft": {
+          "description": "The library whose draft, made for this model, the agent asks the user to throw away, which accepting the request does: the model goes back to the version the draft started from.",
+          "$ref": "#/$defs/DiscardLibraryDraftFile"
+        },
         "expectations": {
           "description": "From an older file: the ids of the expectations that checked it. Read and converted into drafts, and not written again.",
           "type": "array",
@@ -2804,6 +2808,21 @@
           "type": "string",
           "const": "use_existing"
         }
+      ]
+    },
+    "DiscardLibraryDraftFile": {
+      "description": "A request's discard_library_draft entry (ADR 0040): the library whose draft, made for this model, the agent asks the user to throw away.",
+      "type": "object",
+      "properties": {
+        "library": {
+          "description": "The library's name.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "library"
       ]
     },
     "ExpectationFile": {

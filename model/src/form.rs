@@ -30,12 +30,13 @@ pub(crate) const STAGES: [&str; 2] = ["verification", "validation"];
 /// drafts have (ADR 0030, amended on 2026-11-28), read to convert them.
 pub(crate) const EXPECTATION: [&str; 12] = ["id", "text", "scenarios", "stage", "assumptions", "source", "request", "length", "warm_up", "observations", "state", "question"];
 /// A request's fields, and `expectations` and `accepted`, which older files have.
-pub(crate) const REQUEST: [&str; 15] = ["id", "words", "reason", "agent", "restatement", "scenarios", "drafts", "thread", "publish", "use_library", "grant", "import_library", "state", "expectations", "accepted"];
+pub(crate) const REQUEST: [&str; 16] = ["id", "words", "reason", "agent", "restatement", "scenarios", "drafts", "thread", "publish", "use_library", "grant", "import_library", "discard_library_draft", "state", "expectations", "accepted"];
 pub(crate) const DRAFT: [&str; 11] = ["id", "text", "scenarios", "stage", "assumptions", "source", "length", "warm_up", "observations", "replaces", "removes"];
 pub(crate) const SAID: [&str; 4] = ["at", "by", "answer", "comment"];
 pub(crate) const PUBLISH: [&str; 3] = ["module", "library", "version"];
 pub(crate) const USE_LIBRARY: [&str; 3] = ["library", "version", "versions"];
 pub(crate) const GRANT: [&str; 1] = ["library"];
+pub(crate) const DISCARD_LIBRARY_DRAFT: [&str; 1] = ["library"];
 pub(crate) const IMPORT_LIBRARY: [&str; 2] = ["file", "clashes"];
 pub(crate) const CLASH: [&str; 3] = ["library", "version", "choice"];
 pub(crate) const RUN_SETTINGS: [&str; 3] = ["length", "warm_up", "observations"];
@@ -411,6 +412,7 @@ fn request(value: &mut Value) {
         "publish" => leaf(value, &PUBLISH),
         "use_library" => leaf(value, &USE_LIBRARY),
         "grant" => leaf(value, &GRANT),
+        "discard_library_draft" => leaf(value, &DISCARD_LIBRARY_DRAFT),
         "import_library" => within(value, &IMPORT_LIBRARY, |key, value| {
             if key == "clashes" {
                 each(value, |clash| leaf(clash, &CLASH));

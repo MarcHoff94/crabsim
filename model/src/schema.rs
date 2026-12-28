@@ -359,6 +359,16 @@ pub struct GrantFile {
     pub library: String,
 }
 
+/// A request's discard_library_draft entry (ADR 0040): the library whose draft, made for
+/// this model, the agent asks the user to throw away.
+#[derive(JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardLibraryDraftFile {
+    /// The library's name.
+    #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
+    pub library: String,
+}
+
 /// A request's import_library entry (ADR 0040).
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -713,6 +723,9 @@ pub struct RequestFile {
     /// accepting the request does, with a choice for each version installed already with other
     /// content.
     pub import_library: Option<ImportLibraryFile>,
+    /// The library whose draft, made for this model, the agent asks the user to throw away, which
+    /// accepting the request does: the model goes back to the version the draft started from.
+    pub discard_library_draft: Option<DiscardLibraryDraftFile>,
     /// From an older file: the ids of the expectations that checked it. Read and converted into
     /// drafts, and not written again.
     #[schemars(extend("deprecated" = true))]

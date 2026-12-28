@@ -209,7 +209,7 @@ pub(crate) fn touches(before: &Model, after: &Model, me: &str) -> Vec<String> {
         if others(was) != others(now) {
             touched.push(format!("changes what the user said in the thread of `{id}`"));
         }
-        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone(), request.grant.clone(), request.import_library.clone());
+        let content = |request: &Request| (request.words.clone(), request.reason.clone(), request.restatement.clone(), request.publish.clone(), request.use_library.clone(), request.grant.clone(), request.import_library.clone(), request.discard_library_draft.clone());
         if content(was) != content(now) || !same_drafts(before, was, after, now) || !named.same_proposals(&was.scenarios, &now.scenarios) {
             if was.state != RequestState::Waiting {
                 touched.push(format!("changes the request `{id}`, which the user answered"));
@@ -633,6 +633,10 @@ pub struct AnswerRequestOutput {
     /// What accepting it imported into crabsim, for a request with `import_library`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<crate::crablib::ImportOutput>,
+    /// The library whose draft accepting it threw away, for a request with
+    /// `discard_library_draft`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_discarded: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -645,7 +649,7 @@ pub struct Granted {
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. `versions` and `clashes` accept either with your own choices, which the request's thread tells its agent.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. Accepting one with `discard_library_draft` throws the model's draft of that library away, as discard_library_draft does, a change too. `versions` and `clashes` accept either with your own choices, which the request's thread tells its agent.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -678,6 +682,7 @@ impl Operation for AnswerRequest {
         let use_library = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.use_library.clone());
         let grant = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| Some((request.grant.clone()?, request.agent.clone()?)));
         let import = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.import_library.clone());
+        let discard = model.request(&input.request).filter(|request| request.state == RequestState::Waiting && input.answer == Answer::Accept).and_then(|request| request.discard_library_draft.clone());
         model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
         // Using a library, or publishing the model's draft of one, rewrites the model, which
         // needs it valid: the request stays waiting.
@@ -735,22 +740,38 @@ impl Operation for AnswerRequest {
         } else {
             model.save()
         };
-        std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        // Throwing a draft away starts from the answered file, with problems or without: a draft that
+        // can't be read is one of them.
+        let edited = match &discard {
+            Some(discard) => crate::library_drafts::text_without_draft(catalogue, &input.path, &edited, &discard.library, Self::NAME, &crate::editing::iso(editing.now())).map_err(|mut error| {
+                error.message.push_str(crate::libraries::STAYS_WAITING);
+                error
+            })?,
+            None => edited,
+        };
         let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
-        editing.record(&edited);
-        // Using a library, or publishing the model's draft of one, which moves the model to the new
-        // version, rewrites the model, so it is a change the agent reads (ADR 0040).
-        if library_used.is_none() && !published.as_ref().is_some_and(|published| published.from_draft) {
-            editing.carry_claim(&before_hash, &after_hash);
-        }
         let comment = input.comment.as_deref().map(str::trim).filter(|comment| !comment.is_empty());
         let wording = match (input.answer, comment) {
             (Answer::Accept, _) => format!("accept the request {}", input.request),
             (Answer::AskForChanges, comment) => format!("ask for changes to {}: {}", input.request, comment.unwrap_or_default()),
             (Answer::Decline, comment) => format!("decline the request {}: {}", input.request, comment.unwrap_or_default()),
         };
-        let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording: crate::edit::shortened(&wording, 1) };
-        crate::history::keep(catalogue, &editing, &input.path, change);
+        let wording = crate::edit::shortened(&wording, 1);
+        match &discard {
+            Some(discard) => crate::library_drafts::save_without_draft(catalogue, &mut editing, &input.path, &discard.library, (&text, &edited), crate::history::Kind::Answer, wording)?,
+            None => {
+                std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+                editing.record(&edited);
+                let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording };
+                crate::history::keep(catalogue, &editing, &input.path, change);
+            }
+        }
+        // Using a library, publishing the model's draft of one, which moves the model to the new
+        // version, or throwing one away rewrites the model, so it is a change the agent reads
+        // (ADR 0040).
+        if discard.is_none() && library_used.is_none() && !published.as_ref().is_some_and(|published| published.from_draft) {
+            editing.carry_claim(&before_hash, &after_hash);
+        }
         let agreed_now: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
         let request = model.request(&input.request).expect("answered");
         Ok(AnswerRequestOutput {
@@ -766,6 +787,7 @@ impl Operation for AnswerRequest {
             library_used,
             granted,
             imported,
+            draft_discarded: discard.map(|discard| discard.library),
         })
     }
 }

@@ -140,7 +140,7 @@ pub fn publish_words(publish: &Value) -> Option<String> {
 }
 
 /// What a request asks of the libraries, worded for the user: publishing, using a library
-/// version, the right to edit a library's draft, or importing libraries (ADR 0040).
+/// version, the right to edit a library's draft or throwing one away, or importing libraries (ADR 0040).
 pub fn library_words(request: &Value) -> Option<String> {
     if let Some(words) = publish_words(&request["publish"]) {
         return Some(words);
@@ -178,6 +178,9 @@ pub fn library_words(request: &Value) -> Option<String> {
         let chosen = if choices.is_empty() { String::new() } else { format!(", where installed versions differ: {}", choices.join("; ")) };
         return Some(format!("Import the libraries of `{file}` into crabsim{chosen}"));
     }
+    if let Some(library) = request["discard_library_draft"]["library"].as_str() {
+        return Some(format!("Throw away the model's draft of library `{library}`, and go back to the version it started from"));
+    }
     let library = request["grant"]["library"].as_str()?;
     Some(format!("Let the agent edit the model's draft of library `{library}` while it holds the model"))
 }
@@ -202,7 +205,7 @@ impl RequestCard {
             .flatten()
             .map(|proposal| ScenarioLine { name: text(&proposal["scenario"]["name"]), text: crabsim_catalogue::scenario_words(&proposal["scenario"]), replaces: optional(&proposal["replaces"]) })
             .collect();
-        let signature = serde_json::json!([request["words"], request["reason"], request["restatement"], request["publish"], request["use_library"], request["grant"], request["import_library"], drafts.iter().map(|draft| serde_json::json!([draft.id, draft.text, draft.scenarios, draft.replaces])).collect::<Vec<_>>(), removes, request["scenarios"], removes_scenarios]).to_string();
+        let signature = serde_json::json!([request["words"], request["reason"], request["restatement"], request["publish"], request["use_library"], request["grant"], request["import_library"], request["discard_library_draft"], drafts.iter().map(|draft| serde_json::json!([draft.id, draft.text, draft.scenarios, draft.replaces])).collect::<Vec<_>>(), removes, request["scenarios"], removes_scenarios]).to_string();
         RequestCard {
             path: path.to_string(),
             id: text(&request["id"]),

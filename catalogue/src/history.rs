@@ -761,19 +761,33 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
         }
         std::fs::write(&file, text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))
     };
-    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write, &InModelsFolder(catalogue)))?;
+    let others = InModelsFolder::new(catalogue);
+    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write, &others))?;
     editing.record(&stepped.text);
+    for draft in others.brought_back.take() {
+        crate::libraries::record_sources(&mut editing, &catalogue.folder().subfolder(&draft)?, &draft);
+    }
     Ok((stepped.entries.iter().map(|row| row.stepped_view(agent.as_deref())).collect(), crate::edit::hash(&stepped.text), stepped.stopped))
 }
 
 /// Other files in the models folder, by their paths there.
-pub(crate) struct InModelsFolder<'a>(pub(crate) &'a Catalogue);
+pub(crate) struct InModelsFolder<'a> {
+    catalogue: &'a Catalogue,
+    /// The folders of the library drafts a step brought back.
+    brought_back: std::cell::RefCell<Vec<String>>,
+}
+
+impl<'a> InModelsFolder<'a> {
+    pub(crate) fn new(catalogue: &'a Catalogue) -> InModelsFolder<'a> {
+        InModelsFolder { catalogue, brought_back: std::cell::RefCell::default() }
+    }
+}
 
 /// A file that isn't there reads as empty, and an empty text removes it, as a step that made the
-/// file kept it.
+/// file kept it. A library draft's `library.json` goes and comes back with its whole folder.
 impl Others for InModelsFolder<'_> {
     fn read(&self, key: &str) -> Option<String> {
-        match std::fs::read_to_string(self.0.folder().subfolder(key).ok()?) {
+        match std::fs::read_to_string(self.catalogue.folder().subfolder(key).ok()?) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
             Err(_) => None,
@@ -781,7 +795,17 @@ impl Others for InModelsFolder<'_> {
     }
 
     fn write(&self, key: &str, text: &str) -> Result<(), OperationError> {
-        let file = self.0.folder().subfolder(key)?;
+        let file = self.catalogue.folder().subfolder(key)?;
+        if let Some(draft) = crate::library_drafts::draft_of_key(key) {
+            match (text.is_empty(), file.is_file()) {
+                (true, true) => return crate::library_drafts::set_aside(self.catalogue, draft),
+                (false, false) => {
+                    crate::library_drafts::bring_back(self.catalogue, draft, text)?;
+                    self.brought_back.borrow_mut().push(draft.to_string());
+                }
+                _ => {}
+            }
+        }
         let written = match text.is_empty() {
             true => std::fs::remove_file(&file).or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }),
             false => std::fs::write(&file, text),

@@ -489,25 +489,32 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
     assert_eq!(workspace.runs().unwrap().iter().find(|row| row.id == run).unwrap().drafts, "conveyors");
     assert_eq!(workspace.run_results(run, 1).unwrap().drafts, "conveyors");
 
-    // Version 2 came out since and moved the belt, which the model couldn't follow to a version
-    // made from 1: it is refused with why, and leaves no request waiting.
+    // Version 2 came out since and moved the belt. While the draft has another class there,
+    // publishing is refused with why, and leaves no request waiting.
     assert_eq!((workspace.next_version("conveyors"), workspace.overtaken("conveyors")), (3, Some((1, 2))));
+    workspace.move_class("conveyors/Pallet", "conveyors/Lines/Belt", false).unwrap();
+    again(&mut workspace);
     let refused = workspace.publish_draft("conveyors", 3, false);
     let Err(Refusal::Invalid(why)) = refused else { panic!("{refused:?}") };
     assert!(why.contains("Lines/Belt"), "{why}");
     again(&mut workspace);
     assert_eq!(workspace.drafts(), opened);
     assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
+    workspace.move_class("conveyors/Lines/Belt", "conveyors/Pallet", false).unwrap();
+    again(&mut workspace);
 
-    // Published, it is the library's next version, which the model uses instead of the draft.
-    workspace.delete_library("conveyors", 2).unwrap();
-    assert_eq!((workspace.next_version("conveyors"), workspace.overtaken("conveyors")), (2, None));
-    workspace.publish_draft("conveyors", 2, false).unwrap();
+    // Published, the draft is the library's next version, which the model uses instead of the
+    // draft: with the draft's own values, and the belt where version 2 moved it, in the model too
+    // (issue 380).
+    workspace.publish_draft("conveyors", 3, false).unwrap();
     again(&mut workspace);
     assert!(workspace.drafts().is_empty());
-    assert_eq!(workspace.library_words("conveyors/Belt").as_deref(), Some("conveyors v2"));
-    assert_eq!(process_time(&workspace), json!("00:00:07"));
-    assert_eq!(workspace.installed_libraries().unwrap()[0].versions, [2, 1]);
+    assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
+    assert_eq!(workspace.model().instances[1].class, "conveyors/Lines/Belt", "the model follows the move");
+    assert_eq!(workspace.library_words("conveyors/Lines/Belt").as_deref(), Some("conveyors v3"));
+    let read = workspace.class_attributes("conveyors/Lines/Belt").unwrap();
+    assert_eq!(read.iter().find(|attribute| attribute.attribute == "process_time").unwrap().value, Some(json!("00:00:07")));
+    assert_eq!(workspace.installed_libraries().unwrap()[0].versions, [3, 2, 1]);
 }
 
 #[test]

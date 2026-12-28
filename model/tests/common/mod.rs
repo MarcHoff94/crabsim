@@ -79,7 +79,8 @@ pub fn valid_files() -> Vec<Value> {
         { "id": "r5", "reason": "the newer belts", "agent": "claude-code", "use_library": { "library": "conveyors", "version": 4, "versions": { "pallets": "keep", "rails": 2 } } },
         { "id": "r6", "reason": "faster belts", "agent": "claude-code", "grant": { "library": "conveyors" } },
         { "id": "r8", "reason": "robots for the cell", "agent": "claude-code", "import_library": { "file": "robots-v2.crablib", "clashes": [{ "library": "conveyors", "version": 3, "choice": "keep_both" }] } },
-        { "id": "r7", "reason": "the faster belts are done", "agent": "claude-code", "publish": { "library": "conveyors", "version": 5 } }
+        { "id": "r7", "reason": "the faster belts are done", "agent": "claude-code", "publish": { "library": "conveyors", "version": 5 } },
+        { "id": "r9", "reason": "the belts were fast enough", "agent": "claude-code", "discard_library_draft": { "library": "conveyors" } }
     ]);
     everything["expectations"] = json!([
         { "id": "busy", "text": "every Mill.working_share since start >= 50%", "request": "r1", "assumptions": "two shifts", "source": "the plant manager", "length": "8:00:00", "warm_up": "1:00:00", "observations": 3 },

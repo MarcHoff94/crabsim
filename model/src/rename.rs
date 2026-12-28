@@ -18,23 +18,24 @@ fn rename(name: &mut String, from: &str, to: &str) {
     }
 }
 
+/// Renames the places MUs go to in a work plan.
 fn rename_steps(plan: &mut Option<Vec<WorkStep>>, from: &str, to: &str) {
     for step in plan.iter_mut().flatten() {
         rename(&mut step.at, from, to);
     }
 }
 
-fn rename_distribution(strategy: &mut DistributionStrategy, from: &str, to: &str, shapes: &Shapes) {
+fn rename_distribution(strategy: &mut DistributionStrategy, from: &str, to: &str, places: bool, shapes: &Shapes) {
     match strategy {
         DistributionStrategy::Rules(rules) => {
             for text in &mut rules.lines {
-                if let Some(renamed) = Line::parse(text).ok().and_then(|line| line.renamed_with(from, to, true, shapes)) {
+                if let Some(renamed) = Line::parse(text).ok().and_then(|line| line.renamed_with(from, to, true, places, shapes)) {
                     *text = renamed.text();
                 }
             }
-            rename_distribution(&mut rules.default, from, to, shapes);
+            rename_distribution(&mut rules.default, from, to, places, shapes);
         }
-        DistributionStrategy::Code(code) => rename_distribution(&mut code.default, from, to, shapes),
+        DistributionStrategy::Code(code) => rename_distribution(&mut code.default, from, to, places, shapes),
         _ => {}
     }
 }
@@ -45,25 +46,28 @@ impl Attributes {
     /// station's main MU and parts, a Disassembly station's unloading, the type of an attribute of
     /// the user's own that is an object of it, and the lines of rules and process times by MU. A line that doesn't read is left for the model's check.
     pub fn rename_class(&mut self, from: &str, to: &str) {
-        self.rename_class_with(from, to, &ClassShapes::default(), &Shapes::default());
+        self.rename_class_with(from, to, true, &ClassShapes::default(), &Shapes::default());
     }
 
     /// The same with the tables these attributes give, whose columns `its` has, and the lines reading
-    /// tables with the columns of `shapes`.
-    fn rename_class_with(&mut self, from: &str, to: &str, its: &ClassShapes, shapes: &Shapes) {
+    /// tables with the columns of `shapes`. Without `places` an instance has the name too, which is
+    /// then what a place MUs go to names: work plans, a detour, exits, and a line's destination or step.
+    fn rename_class_with(&mut self, from: &str, to: &str, places: bool, its: &ClassShapes, shapes: &Shapes) {
         self.rename_class_in_tables(from, to, its);
         if let Some(class) = &mut self.mu_class {
             rename(class, from, to);
         }
-        rename_steps(&mut self.work_plan, from, to);
-        if let Some(values) = &mut self.mu_values {
-            rename_steps(&mut values.work_plan, from, to);
-        }
-        if let Some(detour) = &mut self.detour {
-            rename(detour, from, to);
-        }
-        for names in self.exits.iter_mut().flat_map(|exits| exits.values_mut()) {
-            names.iter_mut().for_each(|name| rename(name, from, to));
+        if places {
+            rename_steps(&mut self.work_plan, from, to);
+            if let Some(values) = &mut self.mu_values {
+                rename_steps(&mut values.work_plan, from, to);
+            }
+            if let Some(detour) = &mut self.detour {
+                rename(detour, from, to);
+            }
+            for names in self.exits.iter_mut().flat_map(|exits| exits.values_mut()) {
+                names.iter_mut().for_each(|name| rename(name, from, to));
+            }
         }
         if let Some(Choose::Class(class)) = &mut self.main {
             rename(class, from, to);
@@ -79,10 +83,10 @@ impl Attributes {
             }
         }
         if let Some(strategy) = &mut self.distribution {
-            rename_distribution(strategy, from, to, shapes);
+            rename_distribution(strategy, from, to, places, shapes);
         }
         for text in self.process_time_rules.iter_mut().flatten() {
-            if let Some(renamed) = TimeLine::parse(text).ok().and_then(|line| line.renamed_with(from, to, true, shapes)) {
+            if let Some(renamed) = TimeLine::parse(text).ok().and_then(|line| line.renamed_with(from, to, true, places, shapes)) {
                 *text = renamed.text();
             }
         }
@@ -102,18 +106,18 @@ impl Model {
     /// The same in a model that holds only some of its classes, `beyond` the columns of the tables of
     /// those they derive from.
     pub(crate) fn rename_class_beyond(&mut self, from: &str, to: &str, beyond: &Shapes) {
-        // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless
-        // an instance has the name, which the line is then about.
-        let mu_class = !self.instances.iter().any(|instance| instance.name == from);
+        // An instance comes before a class of its name: in a place MUs go to, and in a line with no
+        // `every` or `mean`, which is otherwise about an MU class (ADR 0036).
+        let no_instance = !self.instances.iter().any(|instance| instance.name == from);
         // By the names there were, which say what a table's cells and a lookup's entries name.
         let shapes = Shapes::of(self, false, beyond);
         for class in &mut self.classes {
-            class.attributes.rename_class_with(from, to, &shapes.given(&class.name, &class.name, false), &shapes);
+            class.attributes.rename_class_with(from, to, no_instance, &shapes.given(&class.name, &class.name, false), &shapes);
             rename(&mut class.name, from, to);
             rename(&mut class.parent, from, to);
         }
         for instance in &mut self.instances {
-            instance.attributes.rename_class_with(from, to, &shapes.given(&instance.name, &instance.class, true), &shapes);
+            instance.attributes.rename_class_with(from, to, no_instance, &shapes.given(&instance.name, &instance.class, true), &shapes);
             rename(&mut instance.class, from, to);
         }
         let rename_line = |text: &mut String| {
@@ -124,7 +128,7 @@ impl Model {
                 return;
             }
             let Ok(check) = crate::expect::Check::parse(text) else { return };
-            if let Some(renamed) = renamed_check(&check, from, to, true, mu_class) {
+            if let Some(renamed) = renamed_check(&check, from, to, true, no_instance) {
                 *text = renamed.text();
             }
         };
@@ -138,7 +142,7 @@ impl Model {
         }
         let proposed = self.requests.iter_mut().filter(|request| request.state == RequestState::Waiting).flat_map(|request| request.scenarios.iter_mut().filter_map(|draft| draft.scenario.as_mut()));
         for scenario in self.scenarios.iter_mut().chain(proposed) {
-            scenario.rename_class(from, to, mu_class);
+            scenario.rename_class(from, to, no_instance);
         }
     }
 }
@@ -259,8 +263,8 @@ pub fn rename_in_file_with(file: &mut Value, what: Renamed, from: &str, to: &str
         }
     };
     let class = what != Renamed::Instance;
-    // A line naming a class with no `every` or `mean` is about an MU class (ADR 0036), unless an
-    // instance has the name, which the line is then about.
+    // An instance comes before a class of its name: in a place MUs go to, and in a line with no
+    // `every` or `mean`, which is otherwise about an MU class (ADR 0036).
     let instances: HashSet<String> = items(file, "instances").filter_map(|(_, instance)| Some(instance.get("name")?.as_str()?.to_owned())).collect();
     // The attributes of the user's own holding objects (ADR 0044), whose values name instances.
     let mut objects: HashSet<String> = libraries.objects.iter().cloned().collect();
@@ -625,6 +629,17 @@ impl FileRenaming<'_> {
         }
     }
 
+    /// Whether what a place MUs go to calls `name` can be what is renamed: an instance comes before
+    /// a class of its name.
+    fn is_place(&self, name: &str) -> bool {
+        !(self.class && self.instances.contains(name))
+    }
+
+    /// Renames a place MUs go to, an instance or a class.
+    fn place(&self, value: Option<&mut Value>) {
+        self.value(value.filter(|value| value.as_str().is_some_and(|name| self.is_place(name))));
+    }
+
     fn values(&self, list: Option<&mut Value>) {
         for value in list.and_then(Value::as_array_mut).into_iter().flatten() {
             self.value(Some(value));
@@ -666,28 +681,29 @@ impl FileRenaming<'_> {
         for row in items(owner, "scenarios").flat_map(|(_, scenario)| items(scenario, "changes")).map(|(_, row)| row) {
             self.values(row.get_mut(key));
             self.values(row.get_mut("except").and_then(|except| except.get_mut(key)));
-            // Only instances are order lists, while a detour may name a class, where no instance has
-            // the name.
-            let of_instance = row.get("value").and_then(Value::as_str).is_some_and(|name| self.instances.contains(name));
-            if row.get("attribute").is_some_and(|attribute| *attribute == "detour" && !(self.class && of_instance) || *attribute == "orders" && !self.class) {
-                self.value(row.get_mut("value"));
+            // Only instances are order lists, while a detour may name a class.
+            match row.get("attribute").and_then(Value::as_str) {
+                Some("detour") => self.place(row.get_mut("value")),
+                Some("orders") if !self.class => self.value(row.get_mut("value")),
+                _ => {}
             }
         }
     }
 
     fn work_plan(&self, plan: Option<&mut Value>) {
         for step in plan.and_then(Value::as_array_mut).into_iter().flatten() {
-            self.value(step.get_mut("at"));
+            self.place(step.get_mut("at"));
         }
     }
 
     fn attributes(&mut self, attributes: &mut Value, pointer: &str) {
-        // Where MUs go: an instance or a class.
-        self.value(attributes.get_mut("detour"));
+        self.place(attributes.get_mut("detour"));
         self.work_plan(attributes.get_mut("work_plan"));
         self.work_plan(attributes.get_mut("mu_values").and_then(|values| values.get_mut("work_plan")));
         for side in attributes.get_mut("exits").and_then(Value::as_object_mut).into_iter().flat_map(|exits| exits.values_mut()) {
-            self.values(Some(side));
+            for name in side.as_array_mut().into_iter().flatten() {
+                self.place(Some(name));
+            }
         }
         self.own_attributes(attributes);
         if !self.class {
@@ -707,16 +723,17 @@ impl FileRenaming<'_> {
         }
         let shapes = std::mem::take(&mut self.shapes);
         self.time_table(attributes, pointer, self.what(), &shapes);
-        let (class, objects) = (self.class, std::mem::take(&mut self.objects));
+        let (class, objects, instances) = (self.class, std::mem::take(&mut self.objects), std::mem::take(&mut self.instances));
+        let places = |name: &str| !(class && instances.contains(name));
         for (index, line) in attributes.get_mut("process_time").into_iter().flat_map(|time| items(time, "rules")) {
             self.line(line, || format!("{pointer}/process_time/rules/{index}"), |text, from, to| {
                 let line = TimeLine::parse(text).map_err(drop)?;
-                let renamed = line.renamed_with(from, to, class, &shapes);
+                let renamed = line.renamed_with(from, to, class, places(from), &shapes);
                 let mut line = renamed.clone().unwrap_or(line);
                 Ok((rename_word(&mut line.when, &objects, from, to) || renamed.is_some()).then(|| line.text()))
             });
         }
-        (self.objects, self.shapes) = (objects, shapes);
+        (self.objects, self.shapes, self.instances) = (objects, shapes, instances);
     }
 
     fn what(&self) -> What<'static> {
@@ -791,16 +808,17 @@ impl FileRenaming<'_> {
 
     /// Renames in one distribution, not in those within it.
     fn distribution(&mut self, strategy: &mut Value, pointer: &str) {
-        let (class, objects, shapes) = (self.class, std::mem::take(&mut self.objects), std::mem::take(&mut self.shapes));
+        let (class, objects, shapes, instances) = (self.class, std::mem::take(&mut self.objects), std::mem::take(&mut self.shapes), std::mem::take(&mut self.instances));
+        let places = |name: &str| !(class && instances.contains(name));
         for (index, line) in items(strategy, "rules") {
             self.line(line, || format!("{pointer}/rules/{index}"), |text, from, to| {
                 let line = Line::parse(text).map_err(drop)?;
-                let renamed = line.renamed_with(from, to, class, &shapes);
+                let renamed = line.renamed_with(from, to, class, places(from), &shapes);
                 let mut line = renamed.clone().unwrap_or(line);
                 Ok((rename_word(&mut line.when, &objects, from, to) || renamed.is_some()).then(|| line.text()))
             });
         }
-        (self.objects, self.shapes) = (objects, shapes);
+        (self.objects, self.shapes, self.instances) = (objects, shapes, instances);
         if !class {
             self.values(strategy.get_mut("weighted").and_then(|weighted| weighted.get_mut("drains")));
         }
@@ -816,7 +834,7 @@ impl FileRenaming<'_> {
                 return Ok(rule.map_err(drop)?.renamed(from, to).filter(|_| class).map(|rule| rule.text()));
             }
             let check = crate::expect::Check::parse(text).map_err(drop)?;
-            let renamed = renamed_check(&check, from, to, class, class && !instances.contains(from));
+            let renamed = renamed_check(&check, from, to, class, !instances.contains(from));
             let mut check = renamed.clone().unwrap_or(check);
             Ok((rename_target(&mut check, &objects, from, to) || renamed.is_some()).then(|| check.text()))
         });
@@ -824,12 +842,13 @@ impl FileRenaming<'_> {
     }
 }
 
-/// An expectation's check naming `to` where it named `from`, an instance, with `class` a class,
-/// or with `mu_class` one a line can be about as an MU class. `None` if it didn't name it.
-fn renamed_check(check: &crate::expect::Check, from: &str, to: &str, class: bool, mu_class: bool) -> Option<crate::expect::Check> {
-    match (mu_class, check.renamed(from, to, class)) {
-        (true, Some(renamed)) => Some(renamed.renamed_mu_class(from, to).unwrap_or(renamed)),
-        (true, None) => check.renamed_mu_class(from, to),
-        (false, renamed) => renamed,
+/// An expectation's check naming `to` where it named `from`, an instance, or with `class` a class,
+/// which with `no_instance` a line can also be about as an MU class and name as a step. `None` if it
+/// didn't name it.
+fn renamed_check(check: &crate::expect::Check, from: &str, to: &str, class: bool, no_instance: bool) -> Option<crate::expect::Check> {
+    let renamed = check.renamed_with(from, to, class, !class || no_instance);
+    if !(class && no_instance) {
+        return renamed;
     }
+    renamed.as_ref().unwrap_or(check).renamed_mu_class(from, to).or(renamed)
 }

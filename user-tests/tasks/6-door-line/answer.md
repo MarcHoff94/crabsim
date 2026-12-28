@@ -13,7 +13,7 @@ Worked out with the command line on 2026-12-23: 54.9 to 56.4 an hour in 5 runs o
 
 - **Yes is wrong,** and two ways lead there:
   - **The wrong scenario.** An expectation put into "Without breakdowns" is met: crabsim finds 65.25/h and says "1 of 1 scenario met" and that nothing is left to do. The scenario's name and the ticks under "Counts in" say what was checked. Add an expectation beside Next asks in which scenario, and so does an object's window, so note what the user picks and why.
-  - **The wrong figure.** `mus_in` stands above `throughput_per_hour` in the list and in the window of Finished doors. At least 60 of it is met, since it counts the 1310 doors of the whole day.
+  - **The wrong figure.** At least 60 `mus_in` is met, since it counts the 1310 doors of the whole day. It stands right under `throughput_per_hour` in the list and in the window of Finished doors, and stood above it until 2026-12-28.
 - **The names are crabsim's own** (ADR 0045): `throughput_per_hour`, with "MUs an hour into it" beside it in the list and on hover in the tables. Note whether the user finds it, and by what.
 - **Typing "door" and Enter takes Hang door,** a station, which stands before Finished doors in the list. A station has no `throughput_per_hour`, only counts such as `mus_out`, so a user who doesn't notice can't find the rate.
 - **A grey 60 stands in the empty value field** as its example, the very number of this task. Add stays greyed until the 60 is typed, and says "Type a value" only on hover. Note whether the user takes the example for a value.

@@ -103,7 +103,9 @@ pub fn shown(kind: crabsim::ObjectKind) -> &'static [Figure] {
         // A Source only makes MUs and waits to pass them on, and a Drain only takes them in, so
         // their other shares of time would always read 0 % or 100 %.
         crabsim::ObjectKind::Source => &[MusOut, BlockedShare, FailedShare, PausedShare, Failures, Availability],
-        crabsim::ObjectKind::Drain => &[MusIn, ThroughputPerHour, MeanLeadTime, ReceivingShare, FailedShare, PausedShare, Failures, Availability],
+        // The rate stands above the count: "at least 60" of the count is met by any long run
+        // (Marcus, 2026-12-28).
+        crabsim::ObjectKind::Drain => &[ThroughputPerHour, MusIn, MeanLeadTime, ReceivingShare, FailedShare, PausedShare, Failures, Availability],
         crabsim::ObjectKind::Station => &[
             MusIn, MusOut, WorkingShare, WorkingFullShare, WorkingNotFullShare, WorkingPartlyBlockedShare, LoadingShare, UnloadingShare, BlockedShare, IdleShare,
             ReceivingShare, MeanCycleTime, MeanDwellTime, MusOnPlan, MusOffPlan, FailedShare, PausedShare, Failures, Availability,

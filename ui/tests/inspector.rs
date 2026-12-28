@@ -160,9 +160,9 @@ fn each_type_shows_only_the_statistics_that_can_vary_for_it() {
         statistics_labels(&mut watched, STATION_1),
         ["mus_in", "mus_out", "working_share", "blocked_share", "idle_share", "failed_share", "paused_share", "failures", "Pauses", "availability"]
     );
-    assert_eq!(statistics_labels(&mut watched, DRAIN), ["mus_in", "throughput_per_hour", "mean_lead_time_s"]);
+    assert_eq!(statistics_labels(&mut watched, DRAIN), ["throughput_per_hour", "mus_in", "mean_lead_time_s"]);
     let rows = watched.view.inspection().unwrap().statistics_rows();
-    assert!(rows[1].value.ends_with(" an hour"), "{:?}", rows[1]);
+    assert!(rows[0].value.ends_with(" an hour"), "{:?}", rows[0]);
 }
 
 #[test]

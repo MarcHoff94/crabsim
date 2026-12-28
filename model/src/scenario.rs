@@ -675,12 +675,18 @@ impl Model {
             } else if let (Changeable::Of(Attribute::ProcessTime), NewValue::Relative(_), Some(cell)) = (attribute, &change.value, cell_of(&resolved.attributes)) {
                 let at = place.map_or_else(String::new, |place| format!("/objects/{place}"));
                 wrong.push((at, format!("`{name}`'s process time comes from the table's cell `{cell}`, which a value in percent can't change: write a time")));
+            } else if let (Changeable::Of(Attribute::Limit), Some(orders)) = (attribute, &resolved.attributes.orders) {
+                // Its orders say how many: passed over like an object without a limit, unless the row
+                // names it.
+                if let Some(place) = place {
+                    wrong.push((format!("/objects/{place}"), format!("`{name}` has no `limit` to change: it works off the order list `{orders}`, which says how many MUs it makes")));
+                }
             } else {
                 change_attribute(&mut self.instances[index].attributes, &resolved.attributes, change);
                 changed.push(index);
             }
         }
-        for (index, has) in classes {
+        for (index, has) in classes.into_iter().filter(|(_, has)| attribute != Changeable::Of(Attribute::Limit) || has.orders.is_none()) {
             change_attribute(&mut self.classes[index].attributes, &has, change);
         }
         // With no breakdowns to turn off, they are off, and an empty model may say so too.
@@ -1119,9 +1125,10 @@ impl Model {
     /// whose Source's MUs follow it.
     fn planned_time(&self, stations: &[usize]) -> Option<(String, String)> {
         (0..self.instances.len()).find_map(|source| {
-            let plan = self.work_plan_of(source)?;
-            let station = plan.iter().filter(|step| step.process_time.is_some()).flat_map(|step| self.destination_members(&step.at).unwrap_or_default()).find(|member| stations.contains(member))?;
-            Some((self.instances[station].name.clone(), self.source_mu_class(source)?))
+            self.makes(source).into_iter().find_map(|made| {
+                let station = made.plan.iter().filter(|step| step.process_time.is_some()).flat_map(|step| self.destination_members(&step.at).unwrap_or_default()).find(|member| stations.contains(member))?;
+                Some((self.instances[station].name.clone(), made.class))
+            })
         })
     }
 

@@ -10,14 +10,15 @@ use bevy_egui::egui;
 use crabsim::TableId;
 use crabsim_model::tables::Columns;
 use crabsim_model::{Attribute, Model, Origin, OwnValue, Type};
+use crabsim_ui::orders::{self, Orders, Progress};
 use crabsim_ui::pick::Entries;
 use crabsim_ui::run_tables::{inner, Run, Shown};
 use crabsim_ui::table_columns::{types_offered, ColumnsForm};
 use crabsim_ui::table_files::no_csv;
-use crabsim_ui::tables::{self, cells_of, copy, count_words, made_of, name_inside, paste, read, refused, row_with, typed_as, Cell, Edit, Go, MadeOf, Names, Opened, RowPlaces, Rows, Seen, Selection, TableChange};
+use crabsim_ui::tables::{self, cells_of, copy, count_words, made_of, name_inside, paste, read, refused, row_with, typed_as, Cell, Edit, Go, MadeOf, Names, Opened, Row, RowPlaces, Rows, Seen, Selection, TableChange};
 use crabsim_ui::view::ViewState;
 use crabsim_ui::workspace::{Refusal, Workspace};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -57,6 +58,8 @@ pub enum Ask {
     ReadAgain { table: String, file: String },
     /// A window of its own.
     Open(String),
+    /// The window of an object of the model, such as a Source working off the orders.
+    OpenObject(String),
     OpenClass(String),
     Step { redo: bool },
 }
@@ -81,6 +84,8 @@ struct Changing {
     wrong: Option<String>,
     empties: Option<usize>,
     types: Entries,
+    /// For an order list, the attributes a column can give the MUs of each order.
+    gives: Vec<(String, Type)>,
 }
 
 /// What a table's grid keeps between frames.
@@ -277,6 +282,9 @@ pub fn section(ui: &mut egui::Ui, views: &mut TableViews, source: &Source, name:
             let shown = view.shown(source);
             let names = Names::new(source.model(view.in_run.is_some()));
             let what = Drawn { name, opened: &opened, shown: &shown, names: &names, locked, source, in_run: view.in_run };
+            if let Some(orders) = &opened.orders {
+                worked_off(ui, &mut view, &what, orders, &mut asked);
+            }
             if opened.columns.columns.is_empty() {
                 no_columns(ui, views, &mut view, &what, &mut asked);
             } else {
@@ -292,6 +300,67 @@ pub fn section(ui: &mut egui::Ui, views: &mut TableViews, source: &Source, name:
     }
     views.views.insert(name.to_string(), view);
     asked
+}
+
+/// The most Sources working off an order list that are named over it.
+const SOURCES: usize = 5;
+
+/// Which Sources work off an order list, each a link to its window, and during a run the order each
+/// is at, a click on which selects it.
+fn worked_off(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, orders: &Orders, asked: &mut Vec<Ask>) {
+    if orders.of_class {
+        return;
+    }
+    let mut source_link = |row: &mut egui::Ui, source: &str| {
+        if row.link(source).on_hover_text("Open its window").clicked() {
+            asked.push(Ask::OpenObject(source.to_string()));
+        }
+    };
+    if let (Shown::Run(run, _), Some(id)) = (what.shown, what.in_run) {
+        let (shown, more) = Progress::of_list(run, id, SOURCES);
+        for progress in &shown {
+            ui.horizontal_wrapped(|row| {
+                source_link(row, &progress.source);
+                row.label("is at");
+                match progress.row {
+                    Some(at) => {
+                        if row.link(&progress.at).on_hover_text("Show this order in the rows below").clicked() {
+                            view.selection = Some(Selection::at(Cell { row: at as usize, column: 0 }));
+                            view.follow = true;
+                        }
+                    }
+                    None => drop(row.label(&progress.at)),
+                }
+                if let Some(waits) = &progress.waits {
+                    row.label(egui::RichText::new(waits).color(c32(pal().note)));
+                }
+            });
+        }
+        if more > 0 {
+            ui.label(egui::RichText::new(format!("and {more} more Sources, whose rows are marked below")).weak());
+        }
+        if !shown.is_empty() {
+            return;
+        }
+    }
+    ui.horizontal_wrapped(|row| {
+        let count = orders.sources.len();
+        if count == 0 {
+            row.label("No Source works it off yet: choose it in a Source's");
+            row.label(egui::RichText::new("orders").strong());
+            return;
+        }
+        row.label("Worked off by");
+        for source in orders.sources.iter().take(SOURCES) {
+            source_link(row, source);
+        }
+        if count > SOURCES {
+            row.label(format!("and {} more", count - SOURCES));
+        }
+        if count > 1 {
+            row.label(egui::RichText::new("Each makes every order").weak());
+        }
+    });
 }
 
 /// Whether the grid takes the keyboard now, once the click that opened its window has ended: a click
@@ -333,7 +402,10 @@ fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &s
         ui.horizontal_wrapped(|row| {
             let what = if opened.is_list() { "Type" } else { "Columns" };
             from(row, what, origin, asked);
-            if opened.class_gives && of_class && *origin == Origin::Instance && restores(row, "Take its class's again. Cells that don't fit them would be a problem") {
+            if opened.orders.is_some() && *origin == Origin::BuiltIn {
+                row.label("Columns every order list has");
+            }
+            if opened.columns_above && of_class && *origin == Origin::Instance && restores(row, if opened.class_gives { "Take its class's again. Cells that don't fit them would be a problem" } else { "Take the columns every order list has again" }) {
                 asked.push(Ask::Restore { table: name.to_string(), attribute: if opened.is_list() { Attribute::ValueType } else { Attribute::Columns } });
             }
             // An own attribute's columns are given where it is declared.
@@ -373,7 +445,8 @@ fn where_from(ui: &mut egui::Ui, view: &mut TableView, source: &Source, name: &s
 }
 
 fn changing(source: &Source, opened: &Opened) -> Changing {
-    Changing { form: ColumnsForm::of(&opened.columns), types: types_offered(source.workspace.latest(), !opened.is_list()), ..Changing::default() }
+    let gives = opened.orders.as_ref().map(|orders| orders::attributes_to_give(source.workspace.latest(), orders)).unwrap_or_default();
+    Changing { gives, form: ColumnsForm::of(&opened.columns), types: types_offered(source.workspace.latest(), !opened.is_list()), ..Changing::default() }
 }
 
 /// The form of a table's columns, or of a list's type. Says when it is done with.
@@ -383,6 +456,9 @@ fn columns_form(ui: &mut egui::Ui, changing: &mut Changing, source: &Source, nam
     egui::Frame::group(ui.style()).show(ui, |ui| {
         let list = opened.is_list();
         column_rows(ui, &mut changing.form, &changing.types, list, 0);
+        if opened.orders.is_some() {
+            columns_for_mus(ui, changing);
+        }
         if changing.form != before {
             (changing.wrong, changing.empties) = (None, None);
         }
@@ -406,6 +482,23 @@ fn columns_form(ui: &mut egui::Ui, changing: &mut Changing, source: &Source, nam
         });
     });
     done
+}
+
+/// The attributes of the MUs an order list has no column for yet, a click on which adds one.
+fn columns_for_mus(ui: &mut egui::Ui, changing: &mut Changing) {
+    let Changing { form, gives, .. } = changing;
+    prose_in(ui, "A column headed by an attribute of the MUs gives its value to every MU of the order.", c32(pal().muted));
+    let missing: Vec<&(String, Type)> = gives.iter().filter(|(name, _)| !form.rows.iter().any(|row| row.heading.trim() == name)).collect();
+    if missing.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|row| {
+        for (name, kind) in missing {
+            if row.small_button(format!("+ {name}")).on_hover_text(format!("A column for {name}, {}", crabsim_model::types::with_article(kind))).clicked() {
+                form.add_called(name, kind);
+            }
+        }
+    });
 }
 
 fn column_rows(ui: &mut egui::Ui, form: &mut ColumnsForm, types: &Entries, list: bool, depth: usize) {
@@ -487,9 +580,23 @@ impl Drawn<'_, '_> {
         Ask::Edit { table: self.name.to_string(), edit, run }
     }
 
-    /// Asks for `edit`, or says why it can't be: two rows with one entry, too many rows.
+    /// A row to put in before the place `before`, with nothing in it but the cell at `column`. One of
+    /// an order list is an order at once, with the product of the row above it.
+    fn new_row(&self, before: usize, column: usize, value: Row) -> Row {
+        let row = row_with(&self.opened.columns, column, value);
+        let Some(orders) = &self.opened.orders else { return row };
+        let above = before.checked_sub(1).map(|row| row_with(&self.opened.columns, orders.product, self.shown.value(self.opened, Cell { row, column: orders.product })));
+        orders.new_row(row, above.as_ref())
+    }
+
+    /// Asks for `edit`, or says why it can't be: two rows with one entry, too many rows, an order
+    /// without its product or count.
     fn change(&self, view: &mut TableView, edit: Edit, asked: &mut Vec<Ask>) -> bool {
         if edit.is_empty() {
+            return false;
+        }
+        if let Some(why) = self.opened.orders.as_ref().and_then(|orders| orders.refused(&edit, self.shown.count())) {
+            view.said = Some((why, true));
             return false;
         }
         let limit = row_limit(self.names.model(), self.opened);
@@ -573,7 +680,7 @@ fn toolbar(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, asked: &mut Ve
         let why = what.locked.unwrap_or("Select a cell first");
         let insert_why = if what.in_run.is_some() { "A run takes new rows at the end only" } else { why };
         let insert = row.add_enabled(what.locked.is_none() && chosen.is_some() && what.in_run.is_none(), egui::Button::new(format!("Insert {one}")).small());
-        if insert.on_hover_text(format!("An empty {one} above the one selected")).on_disabled_hover_text(insert_why).clicked() {
+        if insert.on_hover_text(if what.opened.orders.is_some() { "One more order above the one selected, of the product above it".to_string() } else { format!("An empty {one} above the one selected") }).on_disabled_hover_text(insert_why).clicked() {
             insert_row(view, what, asked);
         }
         let words = if many > 1 { format!("Remove {many} {one}s") } else { format!("Remove {one}") };
@@ -614,7 +721,7 @@ fn csv_buttons(row: &mut egui::Ui, name: &str, opened: &Opened, locked: Locked, 
 fn insert_row(view: &mut TableView, what: &Drawn, asked: &mut Vec<Ask>) {
     let Some(selection) = view.selection else { return };
     let before = *selection.rows().start();
-    let edit = Edit { add: Some((before, vec![row_with(&what.opened.columns, 0, None)])), ..Edit::default() };
+    let edit = Edit { add: Some((before, vec![what.new_row(before, 0, None)])), ..Edit::default() };
     view.unfolded.clear();
     what.change(view, edit, asked);
 }
@@ -718,8 +825,14 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
     for &at in view.unfolded.iter().filter(|at| at.row < rows) {
         *places.under.entry(at.row).or_default() += f64::from(unfolded_height(nested_rows(at), what.locked.is_some()));
     }
+    // The orders Sources are at.
+    let at_work = match (shown, what.in_run) {
+        (Shown::Run(run, _), Some(id)) if opened.orders.is_some() => orders::rows_at(run, id),
+        _ => HashSet::new(),
+    };
     let id = ui.make_persistent_id(("table grid", what.name));
-    let gutter = 18.0 + 7.5 * rows.max(1).ilog10() as f32 + 7.5;
+    // An order list's has room for the mark of the rows Sources are at.
+    let gutter = 18.0 + 7.5 * rows.max(1).ilog10() as f32 + if opened.orders.is_some() { 14.0 } else { 7.5 };
     let width = gutter + view.widths.iter().sum::<f32>();
     // With room for the bar it is scrolled sideways by, which would cover the last row.
     let bar = if width > ui.available_width() { 12.0 } else { 0.0 };
@@ -771,6 +884,10 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
         while row < lines && line_y(row) < body.bottom() {
             let y = line_y(row);
             let line = egui::Rect::from_min_size(egui::pos2(left - gutter, y), egui::vec2(width, ROW));
+            if at_work.contains(&row) {
+                painter.rect_filled(line, 0.0, c32(pal().accent).gamma_multiply(0.12));
+                painter.text(egui::pos2(left - gutter + 3.0, line.center().y), egui::Align2::LEFT_CENTER, "\u{25b8}", body_font.clone(), c32(pal().accent));
+            }
             if row < rows {
                 painter.text(egui::pos2(left - 8.0, line.center().y), egui::Align2::RIGHT_CENTER, row + 1, small_font.clone(), muted);
             } else {
@@ -990,7 +1107,10 @@ fn keys(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, id: egui::Id, lin
             match what.locked {
                 Some(why) => view.said = Some((why.to_string(), true)),
                 None => match paste(&what.shown.rows(), &what.opened.columns, selection, &cells_of(text), what.names) {
-                    Ok(pasted) => {
+                    Ok(mut pasted) => {
+                        if let Some(orders) = &what.opened.orders {
+                            orders.fill_pasted(&mut pasted.edit, &what.shown.rows());
+                        }
                         if what.change(view, pasted.edit, asked) {
                             view.selection = pasted.filled.or(view.selection);
                             view.said = pasted.said.map(|said| (said, false));
@@ -1117,7 +1237,7 @@ fn field(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, mut typing: Typi
                 let edit = if typing.at.row < what.shown.count() {
                     Edit::set(typing.at, value)
                 } else {
-                    Edit { add: Some((what.shown.count(), vec![row_with(&what.opened.columns, typing.at.column, value)])), ..Edit::default() }
+                    Edit { add: Some((what.shown.count(), vec![what.new_row(what.shown.count(), typing.at.column, value)])), ..Edit::default() }
                 };
                 // One picked is picked again, since its list would lie over what is said.
                 if !what.change(view, edit, asked) && go.is_some() && typing.offered.is_none() {
@@ -1164,7 +1284,7 @@ fn nested(ui: &mut egui::Ui, views: &mut TableViews, what: &Drawn, at: Cell, rec
     };
     let mut view = views.views.remove(&name).unwrap_or_default();
     view.in_run = in_run;
-    let opened = Opened { nested: true, columns, rows: rows.clone(), ..what.opened.clone() };
+    let opened = Opened { nested: true, columns, rows: rows.clone(), orders: None, ..what.opened.clone() };
     if view.opened.as_ref().is_none_or(|known| known.as_ref().ok() != Some(&opened)) {
         view.take(Ok(opened.clone()));
         view.read_at = None;
@@ -1261,6 +1381,7 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
     ui.view.commanded(wall);
     match asked {
         Ask::Open(table) => ui.tables.open(&table),
+        Ask::OpenObject(name) => crate::open_object(ui, &name),
         Ask::OpenClass(class) => show_class(ui, class),
         Ask::Csv { table, writes } => crate::csv_dialog::ask(ui, &table, writes),
         Ask::ReadAgain { table, file } => crate::csv_dialog::read(ui, table, file),

@@ -23,6 +23,7 @@ pub mod picture;
 pub mod random_numbers;
 pub mod simulation_run;
 pub mod statistics;
+pub mod orders;
 pub mod tables;
 pub mod time;
 pub mod types;
@@ -51,5 +52,6 @@ pub use crate::hooks::{Action, ActionTaken, BreakHit, Breakpoint, CallKind, Call
 pub use crate::statistics::{BeltStatistics, DrainStatistics, FillStatistics, Histogram, MeasuringPeriods, ObjectStatistics, PeriodFigures, Spread, HISTOGRAM_BARS};
 pub use crate::time::SimTime;
 pub use crate::types::Type;
+pub use crate::orders::{OrderProgress, OrderWait, SourceOrders};
 pub use crate::tables::{ClassId, ClassTree, Lookup, LookupId, TableDescription, TableEdit, TableId, TableRows};
 pub use crate::decisions::{Answer, Builtin, BuiltinAnswer, DecidedBy, Listed, Made, Read, Readout, RecordedDecision, Refused};

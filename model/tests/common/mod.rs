@@ -220,5 +220,25 @@ pub fn valid_files() -> Vec<Value> {
         "connections": [{ "from": "In", "to": "Weld 1", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Weld 2", "exit": 1, "entrance": 1 }, { "from": "Weld 1", "to": "Weld 3", "exit": 2, "entrance": 1 },
             { "from": "Weld 2", "to": "Out", "exit": 1, "entrance": 1 }, { "from": "Weld 3", "to": "Out", "exit": 1, "entrance": 2 }]
     });
-    vec![demo, everything, cross, code, older, folders, joining, typed, layout_rules, tables]
+    let orders = json!({
+        "format_version": 5,
+        "classes": [
+            { "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "order": { "type": "Int", "default": 1 }, "station": { "type": "Object<Station>" } } } },
+            { "name": "Parts/Frame", "parent": "Part" },
+            { "name": "Feeder", "parent": "Source", "attributes": { "interval": "30s", "orders": "Week 1", "mu_values": { "order": { "from": "sequence" } } } },
+            { "name": "Lists/Week", "parent": "Order list", "attributes": {
+                "columns": [{ "name": "Product", "type": "Class<Part>" }, { "name": "Count", "type": "Int" }, { "name": "Start", "type": "Time" }, { "name": "order", "type": "Int" }, { "name": "station", "type": "Object<Station>" }, { "name": "Customer", "type": "String" }] } }
+        ],
+        "instances": [
+            { "name": "In 1", "class": "Feeder", "attributes": { "repeat_orders": true } },
+            { "name": "In 2", "class": "Feeder", "attributes": { "orders": "Rest", "repeat_orders": false } },
+            { "name": "In 3", "class": "Feeder", "attributes": { "mu_class": "Parts/Frame", "limit": 3 } },
+            { "name": "Press", "class": "Station", "attributes": { "process_time": "10s" } },
+            { "name": "Out", "class": "Drain" },
+            { "name": "Week 1", "class": "Lists/Week", "attributes": { "rows": [["Part", 20, null, 7, "Press", "Miller"], ["Parts/Frame", 5, "8h", null, null, null]] } },
+            { "name": "Rest", "class": "Order list", "position": { "x": 2, "y": 8 }, "attributes": { "csv_file": "data/rest.csv", "reset_to_default": false, "rows": [["Parts/Frame", 1, "10s"], ["MU", 0, null]] } }
+        ],
+        "connections": [{ "from": "In 1", "to": "Press", "exit": 1, "entrance": 1 }, { "from": "In 2", "to": "Press", "exit": 1, "entrance": 2 }, { "from": "In 3", "to": "Press", "exit": 1, "entrance": 3 }, { "from": "Press", "to": "Out", "exit": 1, "entrance": 1 }]
+    });
+    vec![demo, everything, cross, code, older, folders, joining, typed, layout_rules, tables, orders]
 }

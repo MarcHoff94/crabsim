@@ -7,7 +7,7 @@
 //! window; `main.rs` draws the rows and does what is asked of them.
 
 use crate::code_window::{CodeKey, Listed};
-use crabsim_model::{folder_of, own_name, Model, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, PATH_SEPARATOR, VERSION_MARK};
+use crabsim_model::{built_in_parent, folder_of, own_name, Model, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, PATH_SEPARATOR, VERSION_MARK};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The default library's name.
@@ -231,8 +231,11 @@ impl Tree<'_> {
 
     fn built_ins(&mut self, model: &Model) {
         if self.folding(0, RowKind::BuiltIn, BUILT_IN.into(), String::new(), Node::BuiltIn, true) {
-            for class in BUILT_IN_CLASSES {
+            for class in BUILT_IN_CLASSES.into_iter().filter(|class| built_in_parent(class).is_none()) {
                 self.class(model, class, class == BUILT_IN_MU_CLASS, Whose::BuiltIn, 1);
+                for derived in BUILT_IN_CLASSES.into_iter().filter(|derived| built_in_parent(derived) == Some(class)) {
+                    self.class(model, derived, false, Whose::BuiltIn, 2);
+                }
             }
         }
     }
@@ -410,8 +413,11 @@ fn with_folder(model: &Model, path: &str, whose: String) -> String {
 /// The class `class` derives from and the classes deriving straight from it, by path, which its
 /// window links to. A class refining a built-in one is that one, so it has no parent of its own.
 pub fn family(model: &Model, class: &str) -> (Option<String>, Vec<String>) {
-    let parent = model.class(class).filter(|found| !found.refines_built_in()).map(|found| found.parent.clone());
+    let of_the_model = model.class(class).filter(|found| !found.refines_built_in()).map(|found| found.parent.clone());
+    let parent = of_the_model.or_else(|| built_in_parent(class).map(str::to_string));
     let mut derived: Vec<String> = model.classes.iter().filter(|other| other.parent == class && !other.refines_built_in()).map(|other| other.name.clone()).collect();
     derived.sort_by_key(|path| by_name(own_name(path)));
+    let built_in = BUILT_IN_CLASSES.into_iter().filter(|other| built_in_parent(other) == Some(class)).map(str::to_string);
+    let derived = built_in.chain(derived).collect();
     (parent, derived)
 }

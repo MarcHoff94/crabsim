@@ -8,7 +8,7 @@
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_ui::layout_rules::Rules;
 use crabsim_ui::scenarios::ScenarioEdit;
-use crabsim_ui::status::{check_line, line_key, line_parts, CheckSettings, LineChecks, LineEdit, NextButton, Row, RowPlace, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
+use crabsim_ui::status::{check_line, line_key, line_parts, mix_words, CheckSettings, LineChecks, LineEdit, NextButton, Row, RowPlace, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
 use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -526,4 +526,19 @@ fn what_is_typed_in_a_block_follows_its_scenario() {
     let key = line_key("e1", "a");
     assert!(!tab.folded.contains("a") && tab.is_unfolded(&key));
     assert!(!tab.take_scroll("r1") && tab.take_scroll(&key) && !tab.take_scroll(&key));
+}
+
+/// A Source whose orders wait leaves the mix open for its orders, not for making MUs as fast as they
+/// leave, and is named once though it makes several classes.
+#[test]
+fn a_mix_left_open_by_orders_says_so() {
+    let source = |name: &str, class: &str, reach: &str| json!({ "source": name, "mu_class": class, "reach": reach, "per_hour": null });
+    let words = |sources: Vec<serde_json::Value>, open: serde_json::Value| mix_words(&json!({ "to": "Press", "settled": false, "sources": sources, "open_orders": open }), "none");
+    let by_orders = "off an order list whose orders wait for a Start, or that has none yet";
+    assert_eq!(words(vec![source("In", "Frame", "always"), source("In", "Door", "always")], json!(["In"])), [format!("Only a run tells the whole mix: In works {by_orders}")]);
+    assert_eq!(words(vec![source("In", "Frame", "always")], json!(["In", "Gate"])), [format!("Only a run tells the whole mix: In, Gate work {by_orders}")]);
+    assert_eq!(
+        words(vec![source("In", "Frame", "always"), source("Endless", "MU", "always"), source("Gate", "Frame", "sometimes"), source("Gate", "Door", "sometimes")], json!(["In"])),
+        ["Only a run tells the whole mix: Endless, Gate send MUs elsewhere too, or as fast as they leave".to_string(), format!("Only a run tells the whole mix: In works {by_orders}")]
+    );
 }

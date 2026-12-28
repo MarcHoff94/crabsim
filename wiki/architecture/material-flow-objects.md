@@ -68,6 +68,7 @@ Every object must:
 - Creates an MU every interval (`proc_time`), the first at Init, recording `MuCreated` with its kind, and schedules its `MUExit` for when the interval is over.
 - On `MUExit` it passes the MU on, and once it has moved, creates the next. Refused everywhere, it is `Blocked` and waits in line; it answers a retry only once its MU's interval is over.
 - It never takes an MU. Interrupted, its interval freezes, so its next MU comes later by the interruption's length.
+- With a limit it stays `Idle` for good once it has made that many. With an order list (`set_source_orders`, ADR 0044, `src/orders.rs`) it works off a table's rows in order, each row's count of its MU class from its start on, and is `Idle` while no order has begun. Its limit is then 0, so a Source without a list pays nothing for them.
 
 ## Station (`SingleStation` and `MultiStation`)
 

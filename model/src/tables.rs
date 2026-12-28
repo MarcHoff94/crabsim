@@ -669,6 +669,7 @@ impl Model {
                 problems.push(Problem { pointer: format!("{at}/name"), name: Some(name.clone()), message: "a table's name can't end with `]`: a line reads a cell as `<table>[<column>, <row>]`".into() });
             }
         }
+        let mus = std::cell::LazyCell::new(|| self.attribute_table());
         for (instance, index, list, columns) in self.tables_given() {
             if self.table_unread(broken, instance, index) {
                 continue;
@@ -693,6 +694,20 @@ impl Model {
             if !wrong.is_empty() {
                 continue;
             }
+            let orders = if self.is_order_list(if instance { &self.instances[index].class } else { name }) {
+                match self.order_columns(&columns, &mus) {
+                    Ok(orders) => Some(orders),
+                    Err(wrong) => {
+                        // Those of its class are said there.
+                        for (below, message) in wrong.into_iter().filter(|_| attributes.columns.is_some()) {
+                            problem(format!("/attributes{below}"), message);
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let resolved = if instance { self.resolve(index) } else { self.resolve_class(name) };
             let Some(rows) = resolved.and_then(|resolved| resolved.attributes.rows) else { continue };
             // What is wrong with its class's rows is said there, unless they are of other columns here.
@@ -701,7 +716,8 @@ impl Model {
                 continue;
             }
             let place = if own { "/attributes/rows" } else if list { "/attributes/value_type" } else if attributes.columns.is_some() { "/attributes/columns" } else { "/attributes/row_index" };
-            for (below, row, message) in self.told(&rows, &columns, false) {
+            let incomplete = orders.map(|orders| self.order_problems(&rows, &orders, MOST_TOLD)).unwrap_or_default();
+            for (below, row, message) in self.told(&rows, &columns, false).into_iter().chain(incomplete) {
                 if !own {
                     problem(place.into(), format!("its class's rows don't go with these columns: {}{message}", row.map_or(String::new(), |row| format!("row {}: ", row + 1))));
                     break;
@@ -960,7 +976,13 @@ impl<'m> Building<'m> {
         let class_ids: HashMap<String, crabsim::ClassId> = names.iter().enumerate().map(|(id, name)| (name.clone(), id as crabsim::ClassId)).collect();
         let id = |name: &str| class_ids.get(name).copied();
         let classes = crabsim::ClassTree {
-            parents: names.iter().map(|name| model.class(name).filter(|class| !class.refines_built_in()).and_then(|class| id(&class.parent))).collect(),
+            parents: names
+                .iter()
+                .map(|name| match crate::built_in_parent(name) {
+                    Some(parent) => id(parent),
+                    None => model.class(name).filter(|class| !class.refines_built_in()).and_then(|class| id(&class.parent)),
+                })
+                .collect(),
             mu_kinds: mu_classes.iter().map(|class| id(class).or_else(|| id(crate::BUILT_IN_MU_CLASS)).expect("a built-in class")).collect(),
             objects: model.instances.iter().map(|instance| id(&instance.class).expect("checked: an instance's class is in the model")).collect(),
             names,

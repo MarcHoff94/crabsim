@@ -1,10 +1,11 @@
 //! What reading a table by index costs (ADR 0044), by each kind of entry, on tables of 10, 1,000
-//! and 100,000 rows: `cargo bench --bench tables`, a quarter of a minute.
+//! and 100,000 rows: `cargo bench --bench tables`, under a minute.
 //!
 //! First the lookups alone, visiting rows all over the table, so the larger tables' figures hold
 //! the memory's own slowness too. Then a run whose Stations take each MU's process time from the
 //! table, against the same run with the time written in the line: every cell holds that time, so
-//! both runs are the same, event for event, and the difference is the lookup.
+//! both runs are the same, event for event, and the difference is the lookup. Last a run whose
+//! Sources work off an order list of so many rows, against the same run with Sources of one MU kind.
 //!
 //! `cargo test --all-targets` runs this without `--bench`: then it only checks that they are the
 //! same.
@@ -14,7 +15,7 @@ use crabsim::flows::FailureProfile;
 use crabsim::random_numbers::Distribution;
 use crabsim::rules::{LineTime, TimeLine, TimeRules};
 use crabsim::tables::{Column, ColumnAt, Contents, RowAt, Shape, TableAt, Value};
-use crabsim::{ClassTree, Lookup, ModelDescription, MuKind, SimTime, TableDescription, Type};
+use crabsim::{ClassTree, Lookup, ModelDescription, MuKind, SimTime, SourceOrders, TableDescription, Type};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
@@ -146,6 +147,30 @@ fn model(from: Option<(By, u32)>) -> ModelDescription {
     model
 }
 
+/// `LINES` Sources, each into a Station and a Drain, making MUs of one kind, or working off a list of
+/// `rows` orders of an MU each, over and over: every order costs a step to the next row.
+fn ordered(rows: Option<u32>) -> ModelDescription {
+    let mut model = ModelDescription::new();
+    let kind = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    let table = rows.map(|rows| {
+        let classes = Arc::new(ClassTree { names: vec!["MU".into(), "Body".into()], parents: vec![None, Some(0)], mu_kinds: vec![0, 1], objects: Vec::new() });
+        model.set_classes(classes.clone());
+        let columns = vec![Column::named("Product", Type::Class(None)), Column::named("Count", Type::Int), Column::named("Start", Type::Time)];
+        let cells: Vec<f64> = (0..rows).flat_map(|_| [1.0, 1.0, 0.0]).collect();
+        model.add_table(TableDescription::new("Orders", Contents::new(Shape::new(columns, None, classes).expect("the columns fit"), &cells).expect("the rows fit"))).1
+    });
+    for _ in 0..LINES {
+        let source = model.add_source(SimTime::from_secs(10));
+        let station = model.add_station(SimTime::from_secs(5), FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0));
+        let drain = model.add_drain();
+        model.connect(source, station);
+        model.connect(station, drain);
+        model.set_mu_kind(source, kind);
+        model.set_source_orders(source, table.map(|table| SourceOrders { table, product: 0, count: 1, start: Some(2), values: Vec::new(), repeat: true }));
+    }
+    model
+}
+
 /// The MUs worked on, the events and the seconds it took.
 fn measure(model: &ModelDescription, length: SimTime) -> (u64, u64, f64) {
     let mut run = model.build(0);
@@ -168,7 +193,10 @@ fn main() {
             let found = measure(&model(Some((by, 1_000))), hour);
             assert_eq!((found.0, found.1), (mus, events), "by {name}, the run is the same");
         }
-        println!("tables: a time read from a table by any entry gives the run its line would");
+        let (mus, events, _) = measure(&ordered(None), hour);
+        let found = measure(&ordered(Some(10)), hour);
+        assert_eq!((found.0, found.1), (mus, events), "by orders, the run is the same");
+        println!("tables: a time read from a table by any entry, and orders, give the run its line and its Source would");
         return;
     }
     let best = |mut one: Box<dyn FnMut() -> f64>| (0..5).map(|_| one()).fold(f64::INFINITY, f64::min);
@@ -203,4 +231,22 @@ fn main() {
         let figures = walls.map(|wall| per_mu(wall) - per_mu(fixed));
         println!("{name:<24}{:>10.1}{:>10.1}{:>10.1}", figures[0], figures[1], figures[2]);
     }
+
+    let length = SimTime::from_secs(20 * 86_400);
+    let (without, with) = (ordered(None), SIZES.map(|rows| ordered(Some(rows))));
+    let (mus, events, _) = measure(&without, length);
+    let (mut fixed, mut walls) = (f64::INFINITY, [f64::INFINITY; 3]);
+    for _ in 0..7 {
+        fixed = fixed.min(measure(&without, length).2);
+        for (model, best) in with.iter().zip(&mut walls) {
+            let (found_mus, found_events, wall) = measure(model, length);
+            assert_eq!((found_mus, found_events), (mus, events), "by orders, the run is the same");
+            *best = best.min(wall);
+        }
+    }
+    let per_mu = |wall: f64| wall * 1e9 / mus as f64;
+    let figures = walls.map(|wall| per_mu(wall) - per_mu(fixed));
+    println!("\nAn order list worked off, an MU an order, ns an MU over a Source of one kind ({:.1} ns an MU in all), best of 7", per_mu(fixed));
+    println!("{:<24}{:>10}{:>10}{:>10}", "orders", 10, 1_000, 100_000);
+    println!("{:<24}{:>10.1}{:>10.1}{:>10.1}", "", figures[0], figures[1], figures[2]);
 }

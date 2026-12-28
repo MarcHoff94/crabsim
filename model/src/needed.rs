@@ -117,12 +117,13 @@ pub enum Reach {
     Never,
 }
 
-/// A Source and how its MUs reach the Stations.
+/// A Source, or one of the MU classes of its order list, and how those MUs reach the Stations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceReach {
     pub source: String,
     pub mu_class: String,
-    /// MUs an hour it makes, `None` for an interval of 0.
+    /// MUs of the class an hour it makes, by its orders' counts for one that works off an order list.
+    /// `None` for an interval of 0 and for orders that wait for their starts.
     pub per_hour: Option<f64>,
     pub reach: Reach,
 }
@@ -134,9 +135,12 @@ pub struct MixReaching {
     /// Each class's MUs an hour reaching them, from the Sources whose every MU does, in the
     /// order first found.
     pub mix: Vec<(String, f64)>,
-    /// Whether the Sources settle it: none reaches the Stations only sometimes or makes MUs as
-    /// fast as they leave.
+    /// Whether the Sources settle it: none reaches the Stations only sometimes, makes MUs as fast as
+    /// they leave, or works off an order list that has no orders yet or whose orders wait for a start.
     pub settled: bool,
+    /// The Sources whose order list leaves the mix open: it has no orders yet, or orders that reach
+    /// the Stations wait for a start.
+    pub open_orders: Vec<String>,
 }
 
 impl MixReaching {
@@ -164,57 +168,71 @@ impl Model {
     /// Source's MU class and rate, and whether every one of its MUs passes them, following only
     /// the exits its class can take (`exits_for_class`).
     pub fn mix_reaching(&self, class: &str) -> MixReaching {
-        let targets: Vec<usize> = match self.instances.iter().position(|instance| instance.name == class) {
-            Some(index) => vec![index],
-            None => self.instances_of(class).into_iter().map(|id| id as usize).collect(),
-        };
+        let mut targets = vec![false; self.instances.len()];
+        match self.instances.iter().position(|instance| instance.name == class) {
+            Some(index) => targets[index] = true,
+            None => self.instances_of(class).into_iter().for_each(|id| targets[id as usize] = true),
+        }
+        let nowhere = vec![false; self.instances.len()];
+        let ways = self.ways();
         let mut sources = Vec::new();
         let mut mix: Vec<(String, f64)> = Vec::new();
         let mut settled = true;
+        let mut open_orders = Vec::new();
         for index in 0..self.instances.len() {
             let Some(resolved) = self.resolve(index).filter(|resolved| resolved.built_in == "Source") else { continue };
-            let mu_class = self.source_mu_class(index).unwrap_or_else(|| crate::BUILT_IN_MU_CLASS.to_string());
             let interval = resolved.attributes.interval.unwrap_or_default().as_secs_f64();
-            let per_hour = (interval > 0.0).then(|| 3600.0 / interval);
-            let exits = self.exits_for_class(&mu_class, index);
-            let reachable = |avoiding: &[usize]| -> Vec<bool> {
-                let mut seen = vec![false; self.instances.len()];
-                seen[index] = true;
-                let mut queue = VecDeque::from([index]);
-                while let Some(at) = queue.pop_front() {
-                    if avoiding.contains(&at) {
-                        continue;
-                    }
-                    for exit in &exits[at] {
-                        if !seen[exit.to] {
-                            seen[exit.to] = true;
-                            queue.push_back(exit.to);
+            let waits = self.waits_for_starts(&resolved);
+            // Code may add an order of any class, and nothing is known of its way.
+            let made = self.makes(index);
+            let mut open = made.is_empty() && resolved.attributes.orders.is_some();
+            for crate::orders::Made { class: mu_class, plan, share, .. } in made {
+                let per_hour = (interval > 0.0 && !waits).then(|| 3600.0 / interval * share);
+                let exits = self.exits_along(&ways, &mu_class, index, Some(&plan));
+                let reachable = |avoiding: &[bool]| -> Vec<bool> {
+                    let mut seen = vec![false; self.instances.len()];
+                    seen[index] = true;
+                    let mut queue = VecDeque::from([index]);
+                    while let Some(at) = queue.pop_front() {
+                        if avoiding[at] {
+                            continue;
+                        }
+                        for exit in &exits[at] {
+                            if !seen[exit.to] {
+                                seen[exit.to] = true;
+                                queue.push_back(exit.to);
+                            }
                         }
                     }
+                    seen
+                };
+                let reached = reachable(&nowhere);
+                let reach = if !targets.iter().zip(&reached).any(|(target, reached)| *target && *reached) {
+                    Reach::Never
+                } else {
+                    // Every MU passes them when none can end anywhere without passing them first.
+                    let around = reachable(&targets);
+                    let ends_elsewhere = (0..self.instances.len()).any(|at| around[at] && !targets[at] && exits[at].is_empty());
+                    if ends_elsewhere { Reach::Sometimes } else { Reach::Always }
+                };
+                if reach == Reach::Sometimes || (reach == Reach::Always && per_hour.is_none()) {
+                    settled = false;
                 }
-                seen
-            };
-            let reached = reachable(&[]);
-            let reach = if !targets.iter().any(|&target| reached[target]) {
-                Reach::Never
-            } else {
-                // Every MU passes them when none can end anywhere without passing them first.
-                let around = reachable(&targets);
-                let ends_elsewhere = (0..self.instances.len()).any(|at| around[at] && !targets.contains(&at) && exits[at].is_empty());
-                if ends_elsewhere { Reach::Sometimes } else { Reach::Always }
-            };
-            if reach == Reach::Sometimes || (reach == Reach::Always && per_hour.is_none()) {
+                open |= waits && reach != Reach::Never;
+                if let (Reach::Always, Some(rate)) = (reach, per_hour) {
+                    match mix.iter_mut().find(|(name, _)| *name == mu_class) {
+                        Some((_, sum)) => *sum += rate,
+                        None => mix.push((mu_class.clone(), rate)),
+                    }
+                }
+                sources.push(SourceReach { source: self.instances[index].name.clone(), mu_class, per_hour, reach });
+            }
+            if open {
                 settled = false;
+                open_orders.push(self.instances[index].name.clone());
             }
-            if let (Reach::Always, Some(rate)) = (reach, per_hour) {
-                match mix.iter_mut().find(|(name, _)| *name == mu_class) {
-                    Some((_, sum)) => *sum += rate,
-                    None => mix.push((mu_class.clone(), rate)),
-                }
-            }
-            sources.push(SourceReach { source: self.instances[index].name.clone(), mu_class, per_hour, reach });
         }
-        MixReaching { sources, mix, settled }
+        MixReaching { sources, mix, settled, open_orders }
     }
 
     /// What the model settles about a "needed" line about `class`: how many Stations it has and
@@ -285,10 +303,8 @@ impl Model {
         let stations: Vec<usize> = self.instances_of(class).into_iter().map(|id| id as usize).collect();
         if let Some(mu_class) = mu_class {
             for source in 0..self.instances.len() {
-                if self.source_mu_class(source).as_deref() != Some(mu_class) {
-                    continue;
-                }
-                for step in self.work_plan_of(source).unwrap_or_default() {
+                let Some(made) = self.makes(source).into_iter().find(|made| made.class == mu_class) else { continue };
+                for step in made.plan {
                     let at_station = step.at == class || self.is_of_class(class, &step.at) || self.destination_members(&step.at).is_some_and(|members| members.iter().any(|member| stations.contains(member)));
                     if let (true, Some(time)) = (at_station, step.process_time) {
                         return Ok(time.as_secs_f64());

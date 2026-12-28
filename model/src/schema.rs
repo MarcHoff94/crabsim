@@ -1075,6 +1075,13 @@ pub struct AttributesFile {
     /// Source: how many MUs it makes in a run before it stops, such as the carriers of a loop. No
     /// limit by default.
     pub limit: Option<u64>,
+    /// Source: the order list it works off, an `Order list` by its name, in place of `mu_class` and
+    /// `limit`. Its rows are worked off in order, each from its `Start` or once the one before is done,
+    /// making `Count` MUs of the class `Product`, one an `interval`. After the last the Source stops,
+    /// and goes on if code adds an order.
+    pub orders: Option<String>,
+    /// Source: whether it begins its order list again after the last order. False by default.
+    pub repeat_orders: Option<bool>,
     /// A class: the attributes of the user's own its objects, or an MU class's MUs, have beside
     /// crabsim's (ADR 0044), by name, each with its type and the value it starts with, such as
     /// `{"tool_wear": {"type": "Share", "default": "0%"}, "order": {"type": "Int"}}`. A derived class

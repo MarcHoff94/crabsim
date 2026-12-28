@@ -1459,6 +1459,16 @@ impl Draft {
         instances.into_iter().chain(classes).collect()
     }
 
+    /// Whether a table's own rows hold the name of one of `family` anywhere, which tells apart the
+    /// models worth reading whole for their orders.
+    fn named_in_rows(&mut self, family: &[String]) -> bool {
+        let named = |owner: &Value| {
+            let rows = owner["attributes"][Attribute::Rows.name()].as_array();
+            rows.into_iter().flatten().filter_map(Value::as_array).flatten().any(|cell| cell.as_str().is_some_and(|cell| family.iter().any(|name| name == cell)))
+        };
+        self.instances().iter().any(named) || self.classes().iter().any(named)
+    }
+
     /// Before the class `name` goes: refused, listing them, if classes derive from it,
     /// instances are of it or of one of those, or something makes MUs of them, unless
     /// `delete_dependents`, which removes those instances with their connections and the MU
@@ -1474,8 +1484,14 @@ impl Draft {
             .map(|instance| instance["name"].as_str().unwrap_or_default().to_string())
             .collect();
         let making = self.making_mus_of(&family);
+        let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+        // Orders are what the user wants made, so they never go with a class.
+        let ordering = if self.named_in_rows(&family) { self.read().ordering(&family) } else { Vec::new() };
+        if !ordering.is_empty() {
+            let have = if ordering.len() == 1 { "has" } else { "have" };
+            return Err(format!("{} {have} orders of `{name}` or of a class derived from it: remove or change those rows first (remove_rows, set_cells)", list(&ordering)));
+        }
         if !delete_dependents && !(derived.is_empty() && instances.is_empty() && making.is_empty()) {
-            let list = |names: &[String]| names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
             let mut what = Vec::new();
             if !derived.is_empty() {
                 what.push(format!("the classes {} derive from it", list(&derived)));
@@ -3236,6 +3252,8 @@ impl Operation for GetAttributes {
         if let Target::Class(name) = &input.target {
             chain.retain(|class| class != name);
         }
+        // The model's own values for `Order list` come before what crabsim gives one, under one name.
+        chain.dedup();
         // The model's own values for the built-in class, if any, are last in the chain already.
         if chain.last().map(String::as_str) != Some(built_in) {
             chain.push(built_in.to_string());

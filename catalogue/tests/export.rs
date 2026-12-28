@@ -31,11 +31,11 @@ const LINE: &str = r#"{"format_version":2,"description":"Split, press and join",
   {"from":"Join","to":"Out","exit":1,"entrance":1}]}"#;
 
 const INSTANCES: usize = 8;
-/// The model's own two, the nine built-in classes of objects, the two of tables and the built-in MU class.
-const CLASSES: usize = 14;
+/// The model's own two, the nine built-in classes of objects, the three of tables and the built-in MU class.
+const CLASSES: usize = 15;
 const CONNECTIONS: usize = 8;
-/// Each derived class derives from one other.
-const DERIVATIONS: usize = 2;
+/// Each derived class derives from one other, the built-in Order list from Table.
+const DERIVATIONS: usize = 3;
 const ODD_NAME: &str = "Scrap 'A', \"bad\" & <worse>";
 
 fn setup(name: &str) -> Setup {

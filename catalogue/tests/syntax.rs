@@ -154,8 +154,11 @@ fn every_table_it_gives_as_an_example_is_valid_in_a_model_and_its_lookup_reads_i
         if attributes.get("process_time").is_some() {
             instances[2]["attributes"] = attributes;
             instances.push(json!({ "name": "Cycle times", "class": "Table", "attributes": first }));
+        } else if attributes.get("orders").is_some() {
+            instances[0]["attributes"] = attributes;
+            instances.push(json!({ "name": "Orders", "class": "Order list" }));
         } else {
-            let class = if attributes.get("value_type").is_some() { "List" } else { "Table" };
+            let class = if attributes.get("value_type").is_some() { "List" } else if attributes.get("columns").is_some() { "Table" } else { "Order list" };
             instances.push(json!({ "name": "Plans", "class": class, "attributes": attributes }));
         }
         setup.ok("write_model", json!({ "path": "line.json", "text": model.to_string(), "overwrite": true }));
@@ -235,6 +238,7 @@ fn a_refused_line_or_value_names_the_kind_syntax_gives_its_form_for() {
         (json!({ "change": "set_attribute", "target": { "class": "Frame" }, "attribute": "work_plan", "value": [{ "where": "Saw" }] }), "work_plan"),
         (json!({ "change": "set_attribute", "target": { "instance": "Saw" }, "attribute": "process_time", "value": "2 hours" }), "time"),
         (json!({ "change": "set_attribute", "target": { "class": "Table" }, "attribute": "row_index", "value": "Part" }), "table"),
+        (json!({ "change": "set_attribute", "target": { "instance": "Frames" }, "attribute": "orders", "value": "Mill" }), "table"),
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "broken": { "function": "routing.report", "with": {} } } }), "on_change"),
         (json!({ "change": "set_attribute", "target": { "instance": "Mill" }, "attribute": "on_change", "value": { "code": { "function": "routing.report", "with": {} }, "when": ["state = failed"] } }), "on_change"),
     ] {

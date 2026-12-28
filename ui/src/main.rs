@@ -458,6 +458,7 @@ fn main() {
             library_dialog: None,
             csv: csv_dialog::CsvAsk::default(),
             select_name: None,
+            open_name: None,
             connecting: None,
             pointer_floor: None,
             boxing: None,
@@ -1393,6 +1394,8 @@ struct Ui {
     csv: csv_dialog::CsvAsk,
     /// An instance to select once the model it was just saved into is drawn, by name.
     select_name: Option<String>,
+    /// The object to open a window of once the model is drawn with it.
+    open_name: Option<String>,
     /// The object a connection is being dragged from, by its connect handle.
     connecting: Option<u32>,
     /// Where the pointer is on the floor while it is over the canvas, for the handle and the
@@ -1649,6 +1652,8 @@ enum Removal {
 enum Building {
     /// An instance of the class at this point on the floor.
     AddInstance { class: String, at: crabsim::Position },
+    /// A new order list beside a Source, which works it off.
+    AddOrders { source: String },
     RenameInstance { name: String, to: String },
     /// Another class for an instance whose own can't be worked out.
     SetClass { name: String, class: String },
@@ -1703,6 +1708,7 @@ impl Building {
     fn what(&self) -> String {
         match self {
             Building::AddInstance { class, .. } => format!("Placing a {}", own_name(class)),
+            Building::AddOrders { source } => format!("Adding an order list for {source}"),
             Building::UseLayout { layout: Some(layout) } => format!("Putting the model in the layout {}", layout.name),
             Building::UseLayout { layout: None } => "Taking the model out of its layout".to_string(),
             Building::Layout(change) => change.what.clone(),
@@ -1742,6 +1748,7 @@ impl Building {
     fn apply(&self, workspace: &mut Workspace, take_over: bool) -> Result<Option<String>, Refusal> {
         match self {
             Building::AddInstance { class, at } => workspace.add_instance(class, *at, take_over).map(Some),
+            Building::AddOrders { source } => workspace.add_orders(source, take_over).map(Some),
             Building::RenameInstance { name, to } => workspace.rename_instance(name, to, take_over).map(|()| Some(to.clone())),
             Building::RemoveInstance { name } => workspace.remove_instance(name, take_over).map(|()| None),
             Building::RemoveInstances { names } => workspace.remove_instances(names, take_over).map(|()| None),
@@ -4089,6 +4096,9 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         .and_then(|()| fresh.set_breakpoints(ui.breakpoints.clone()));
     *session.0.lock().expect("the session lock is never poisoned") = fresh;
     ui.view = view;
+    if let Some(name) = ui.open_name.take() {
+        open_object(ui, &name);
+    }
     if new_model {
         ui.unsaved_moves.clear();
         ui.unsaved_adds.clear();
@@ -4471,7 +4481,7 @@ fn several_view(
                     folds.show_apply(&view.attribute);
                     unapplied.typed_again(&view.attribute);
                     match form.value() {
-                        Ok(serde_json::Value::Null) => {
+                        Ok(serde_json::Value::Null) if view.attribute == "failures" => {
                             ui.label(egui::RichText::new("Never failing can't be set on several at once yet: restore each one's failures instead.").weak());
                         }
                         Ok(value) => {
@@ -5534,7 +5544,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 }
                 let locked = read_only.as_deref().or((!building).then_some(CHANGE_WHEN));
                 if let Some(values) = &window.values
-                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, (window.refused.as_mut(), &mut window.unapplied), "class ", None, None)
+                    && let Some((change, take_over)) = attributes_section(inside, values, &mut window.forms, (built_in, &mut window.folds), locked, &problems, (window.refused.as_mut(), &mut window.unapplied), "class ", None, None, false)
                 {
                     asked = Some(ClassWindowAsk::Change(change, take_over));
                 }
@@ -5757,6 +5767,12 @@ fn class_window_does(ui: &mut Ui, session: &Session, class: String, asked: Class
             ui.tables.open(&format!("{class}.{attribute}"));
             return ui.view.commanded(wall);
         }
+        AttributeChange::OpenOrders(list) => {
+            open_object(ui, &list);
+            return ui.view.commanded(wall);
+        }
+        // Only offered on an object, which it is placed beside.
+        AttributeChange::AddOrders => return,
     };
     ui.view.commanded(wall);
     let (what, made) = (building.what(), building.clone());
@@ -6049,6 +6065,9 @@ fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>)
         // The window has the saved file, and draws the model again this frame.
         Ok(select) => {
             ui.history = None;
+            if let Building::AddOrders { .. } = &building {
+                ui.open_name = select.clone();
+            }
             ui.select_name = select;
             if let Building::SetAttributeOnAll { attribute, .. } = &building {
                 ui.several_unapplied.applied(attribute);
@@ -6844,6 +6863,13 @@ fn open_window(ui: &mut Ui, id: u32) {
     ui.windows.open(stream);
 }
 
+/// Opens the window of the object called `name`, where the model drawn has it.
+fn open_object(ui: &mut Ui, name: &str) {
+    if let Some(id) = ui.view.objects().iter().position(|object| object.name == name) {
+        open_window(ui, id as u32);
+    }
+}
+
 /// Opens the object's window with the section holding `field` open, and sends the keyboard to
 /// the field, which names an attribute, `name`, or an intervention.
 fn open_window_at(ctx: &egui::Context, ui: &mut Ui, id: u32, field: &str) {
@@ -6966,6 +6992,10 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let mut shown_expected = expected.shown(&of, &model_key, workspace, status, played.as_deref(), &status_tab.starting, &mut wanted);
         // Its own attributes as the run has them (ADR 0044): none before Init.
         let now = view.full_state().filter(|state| running && state.initialised).map(|state| own_values::now(workspace.attribute_table(), state, id)).unwrap_or_default();
+        let orders = view.full_state().filter(|state| running && state.initialised).and_then(|state| {
+            let run = crabsim_ui::run_tables::Run { model: workspace.model(), texts: workspace.attribute_table(), state };
+            crabsim_ui::orders::Progress::of_source(&run, id)
+        });
         let configured = |name: &str| workspace.model().resolve(id as usize)?.own(name).map(|own| own.value.clone());
         let own = OwnLive { table: workspace.attribute_table(), now: &now, configured: &configured };
         let live = |what: &What| {
@@ -7009,7 +7039,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // always in reach.
         let shown = window.resizable(!inspector.maximized).vscroll(false).show(ctx, |window| {
             close = object_window_title(window, &name, placeholder.is_none().then_some(built_in), inspector);
-            let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes, in_play: &in_play };
+            let what = WhatItIs { class: class.as_deref(), built_in, placeholder, problems: &problems, classes: &classes, in_play: &in_play, orders: orders.as_ref() };
             egui::ScrollArea::vertical().id_salt(("object window body", stream)).auto_shrink([false, true]).show(window, |body| {
                 if crabsim_model::is_table(built_in) && placeholder.is_none() {
                     let source = table_window::Source::new(workspace, view, *model_generation);
@@ -7065,13 +7095,15 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
                 }
             }
             WindowAsk::Change(AttributeChange::OpenTable(attribute), _) => ui.tables.open(&format!("{name}.{attribute}")),
+            WindowAsk::Change(AttributeChange::OpenOrders(list), _) => open_object(ui, &list),
+            WindowAsk::Change(AttributeChange::AddOrders, _) => build(ui, Building::AddOrders { source: name }),
             WindowAsk::Table(asked) => table_window::does(ui, session, asked, wall),
             WindowAsk::Change(change, take_over) => {
                 let (what, made) = (format!("Changing {} of {name}", change.attribute()), change.clone());
                 let work = move |workspace: &mut Workspace| match &made {
                     AttributeChange::Set(attribute, value) => workspace.set_attribute(&name, attribute, value.clone(), take_over),
                     AttributeChange::Restore(attribute) => workspace.restore(&name, attribute, take_over),
-                    AttributeChange::OpenTable(_) => Ok(()),
+                    AttributeChange::OpenTable(_) | AttributeChange::OpenOrders(_) | AttributeChange::AddOrders => Ok(()),
                 };
                 let named = what.clone();
                 save_change(ui, &what, false, work, move |ui, done| match (done, ui.windows.get_mut(stream)) {
@@ -7132,7 +7164,7 @@ fn table_object_contents(
         let problems: Vec<&Issue> = what.problems.iter().copied().filter(|problem| !in_grid(problem)).collect();
         section_header(window, Section::Attributes, open, |section| {
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), &problems, (refused.as_mut(), unapplied), &format!("{stream}:"), None, None)
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), &problems, (refused.as_mut(), unapplied), &format!("{stream}:"), None, None, false)
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -7227,6 +7259,8 @@ struct WhatItIs<'a> {
     classes: &'a [ClassEntry],
     /// What the scenario the run plays changes about it.
     in_play: &'a [String],
+    /// How far a Source is with its orders in the run.
+    orders: Option<&'a crabsim_ui::orders::Progress>,
 }
 
 /// An object's own attributes during a run (ADR 0044), for reading and setting them.
@@ -7362,7 +7396,7 @@ fn object_window_contents(
     }
 
     let open = inspector.is_open(Section::Now, running);
-    let mut clicked_mu = None;
+    let (mut clicked_mu, mut opens_orders) = (None, false);
     if section_header(window, Section::Now, open, |section| {
         egui::Grid::new("now").num_columns(2).spacing([12.0, 4.0]).show(section, |grid| {
             grid.label("Holds");
@@ -7400,6 +7434,19 @@ fn object_window_contents(
                 });
                 grid.end_row();
             }
+            if let Some(orders) = what.orders {
+                grid.label("Order").on_hover_text("The order it is at in the list it works off, and how many of its MUs it has made");
+                grid.vertical(|lines| {
+                    lines.label(&orders.at);
+                    if let Some(waits) = &orders.waits {
+                        lines.label(egui::RichText::new(waits).color(c32(pal().note)));
+                    }
+                    if lines.link(format!("Open {}", orders.list)).on_hover_text("Its order list, with this order marked").clicked() {
+                        opens_orders = true;
+                    }
+                });
+                grid.end_row();
+            }
             if let Some(remaining) = inspection.remaining {
                 grid.label("Work left");
                 grid.label(format_time_exact(remaining));
@@ -7429,6 +7476,9 @@ fn object_window_contents(
     }
     if let Some(mu) = clicked_mu {
         inspector.toggle_mu(mu);
+    }
+    if let Some(orders) = what.orders.filter(|_| opens_orders) {
+        asked.push(WindowAsk::Change(AttributeChange::OpenOrders(orders.list.clone()), false));
     }
 
     // Every object can be paused and stopped, and a Station's process time changed too.
@@ -7531,7 +7581,7 @@ fn object_window_contents(
             let mut add = false;
             let adds_own = what.class.map(|class| AddsOwn { class, asked: &mut add });
             if let Some(attributes) = attributes
-                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, (refused.as_mut(), unapplied), &salt, breaks.as_deref_mut(), adds_own)
+                && let Some(change) = attributes_section(section, attributes, forms, (what.built_in, folds), (!editable).then_some(CHANGE_WHEN), what.problems, (refused.as_mut(), unapplied), &salt, breaks.as_deref_mut(), adds_own, true)
             {
                 asked.push(WindowAsk::Change(change.0, change.1));
             }
@@ -9226,6 +9276,22 @@ struct AddsOwn<'a> {
 /// When values change, said while a run keeps them from changing.
 const CHANGE_WHEN: &str = "Attributes change before Init or after Reset.";
 
+/// Beside a Source's `orders`: the list it works off, to open, and, with `adds`, a new one.
+fn orders_buttons(ui: &mut egui::Ui, view: &AttributeView, adds: bool) -> Option<AttributeChange> {
+    let mut asked = None;
+    ui.horizontal_wrapped(|row| {
+        if let Some(list) = view.value.as_ref().and_then(serde_json::Value::as_str)
+            && row.link(format!("Open {list}")).on_hover_text("Its window, with the orders in it").clicked()
+        {
+            asked = Some(AttributeChange::OpenOrders(list.to_string()));
+        }
+        if adds && row.small_button("+ New order list").on_hover_text("Places an order list beside this Source, which then works it off. Its first order is what the Source makes now").clicked() {
+            asked = Some(AttributeChange::AddOrders);
+        }
+    });
+    asked
+}
+
 /// Every attribute of the selected instance, its value and where it comes from, in groups by what
 /// they are about (`crabsim_ui::groups`), each folded until opened, its header saying what is set
 /// in it. Before Init or after Reset each can be changed, saved to the model file, and each set on
@@ -9244,6 +9310,7 @@ fn attributes_section(
     salt: &str,
     mut breaks: Option<&mut RowBreaks>,
     mut adds_own: Option<AddsOwn>,
+    adds_orders: bool,
 ) -> Option<(AttributeChange, bool)> {
     let editable = locked.is_none();
     let of_attribute = |attribute: &str| problems.iter().copied().filter(|problem| problem.attribute().as_deref() == Some(attribute)).collect::<Vec<_>>();
@@ -9338,6 +9405,15 @@ fn attributes_section(
                         continue;
                     }
                     let Some(value) = &view.value else { continue };
+                    if view.attribute == "orders" {
+                        ui.horizontal_wrapped(|row| {
+                            row.label(egui::RichText::new(&view.attribute).strong());
+                            if let Some(change) = orders_buttons(row, view, false) {
+                                asked = Some((change, false));
+                            }
+                        });
+                        continue;
+                    }
                     ui.horizontal_wrapped(|row| {
                         match forms.get(&view.attribute) {
                             Some(form) => name_and_type(row, &view.attribute, &form.label),
@@ -9355,6 +9431,7 @@ fn attributes_section(
                     // What it is set to can't be read, so the value shown is the one it would have.
                     ValueFrom::Class(_) | ValueFrom::BuiltIn | ValueFrom::NotSet if !wrong.is_empty() => "set here, but can't be read".to_string(),
                     ValueFrom::Instance => "set here".to_string(),
+                    _ if let Some(decided) = forms.get(&view.attribute).and_then(|form| form.decided) => decided.to_string(),
                     ValueFrom::Class(class) => format!("from class {}", own_name(class)),
                     ValueFrom::BuiltIn => "built in".to_string(),
                     ValueFrom::NotSet => "not set".to_string(),
@@ -9386,6 +9463,13 @@ fn attributes_section(
                     problem_lines(ui, &wrong);
                     continue;
                 }
+                if let Some(says) = form.says {
+                    ui.label(egui::RichText::new(says).weak().small());
+                }
+                if form.shut {
+                    problem_lines(ui, &wrong);
+                    continue;
+                }
                 let key = format!("{salt}{}", view.attribute);
                 let mut commit = false;
                 if let Some(table) = form.observer.as_mut() {
@@ -9397,6 +9481,11 @@ fn attributes_section(
                 }
                 if let Some(table) = form.entries.as_mut().and_then(|entries| entries.opens.take()) {
                     asked = Some((AttributeChange::OpenTable(table), false));
+                }
+                if view.attribute == "orders"
+                    && let Some(change) = orders_buttons(ui, view, adds_orders)
+                {
+                    asked = Some((change, false));
                 }
                 form.look(view.value.as_ref());
                 let applying = ui.cursor().top();
@@ -15512,7 +15601,7 @@ pub(crate) mod tests {
             let output = self.ctx.clone().run_ui(input, |root| {
                 egui::CentralPanel::default().show(root, |panel| {
                     egui::ScrollArea::vertical().stick_to_bottom(true).show(panel, |inside| {
-                        asked = asked.take().or(attributes_section(inside, &attributes, forms, ("Station", folds), None, &[], (refused.as_mut(), unapplied), "test ", None, None));
+                        asked = asked.take().or(attributes_section(inside, &attributes, forms, ("Station", folds), None, &[], (refused.as_mut(), unapplied), "test ", None, None, false));
                     });
                 });
             });
@@ -16973,7 +17062,7 @@ pub(crate) mod tests {
                 let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
                     egui::CentralPanel::default().show(root, |panel| {
                         egui::ScrollArea::vertical().show(panel, |inside| {
-                            attributes_section(inside, &attributes, &mut forms, (built_in, &mut folds), None, &[], (None, &mut unapplied), name, None, None);
+                            attributes_section(inside, &attributes, &mut forms, (built_in, &mut folds), None, &[], (None, &mut unapplied), name, None, None, false);
                         });
                     });
                 });

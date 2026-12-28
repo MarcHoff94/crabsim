@@ -11,7 +11,7 @@ section: architecture
 - Interruptions: failures of named profiles, stops by hand (`StopOn`/`StopOff`), pauses (`PauseOn`/`PauseOff`), kept by `Interruptions`; first freezes work, last to end resumes; completion time = entry + process time + time interrupted, overlaps once
 - `state()` reports the most serious as `interrupted` (Failed > Stopped > Paused) and all of them, with since when, in `interruptions`
 - `FailureProfile::new(availability, mttr_distribution, seed)`; an object has a list of them, each with its stream and time basis; time between failures `TimeBetweenFailures` (ADR 0032): exponential by default with mean mttr_mean / (1/availability - 1), constant or Erlang with that mean, or `Given` (availability follows); 1.0 = never fails
-- Source creates the first MU at Init, ready after one interval, the next once one moves; never takes MUs; interrupted, its interval freezes
+- Source creates the first MU at Init, ready after one interval, the next once one moves; never takes MUs; interrupted, its interval freezes; `set_source_orders`: works off an order list (a table's rows, `src/orders.rs`), Idle while no order has begun, woken by `OrderDue` at a start or when the list changes
 - A successor taking a conveyor's MU reserves a place and is Receiving until it arrives (see Conveyors)
 - Drain: entrance open unless interrupted, records `MuLeft` and exit statistics, keeps no MU
 

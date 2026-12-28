@@ -13,7 +13,7 @@ use crate::model_files::read_file;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::parse_time;
 use crabsim::SimTime;
-use crabsim_model::{Attribute, Model, BUILT_IN_CLASSES};
+use crabsim_model::{built_in_parent, Attribute, Model, BUILT_IN_CLASSES};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -831,7 +831,7 @@ pub enum Query {
         /// With `weight`: `smallest` total first, the default, or `largest`, as for a critical path.
         order: Option<Order>,
         /// Only the routes MUs of this class can travel, as the model's rules settle them. The
-        /// Source's MU class when `from` is a Source and this is left out.
+        /// Source's MU class when `from` is a Source that makes only one and this is left out.
         mu_class: Option<String>,
     },
     /// The instances within `steps` connections of this one, following connections either way,
@@ -1016,14 +1016,19 @@ pub enum QueryModelOutput {
     },
     Mix {
         to: String,
-        /// Whether the Sources settle the mix: none sends only some of its MUs there, or makes
-        /// MUs as fast as they leave.
+        /// Whether the Sources settle the mix: none sends only some of its MUs there, makes MUs as
+        /// fast as they leave, or is in `open_orders`.
         settled: bool,
+        /// Sources whose order list leaves the mix open: it has no orders, or its orders wait for a
+        /// `Start`, so only a run tells how many they are an hour.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        open_orders: Vec<String>,
         /// MUs an hour that surely reach it.
         per_hour: f64,
         /// Each class's MUs an hour and share, from the Sources whose every MU reaches it.
         mix: Vec<MixShare>,
-        /// Every Source, its MU class and rate, and whether its MUs reach it.
+        /// Every Source, its MU class and rate, and whether its MUs reach it. One that works off
+        /// an order list is here once for each class ordered.
         sources: Vec<MixSource>,
         /// Each needed line about it, its mix beside the model's.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1051,7 +1056,7 @@ pub struct MixShare {
 pub struct MixSource {
     pub source: String,
     pub mu_class: String,
-    /// Left out for an interval of 0, as many as leave.
+    /// Left out for an interval of 0, as many as leave, and for orders waiting for a `Start`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per_hour: Option<f64>,
     pub reach: crabsim_model::needed::Reach,
@@ -1229,8 +1234,9 @@ impl Operation for QueryModel {
                 if start == end {
                     return Err(OperationError::invalid_input("`from` and `to` are the same instance: give two different ones"));
                 }
-                // A Source's own MU class is followed only in a valid model.
-                let mu_class = mu_class.or_else(|| model_problems.is_none().then(|| model.source_mu_class(start)).flatten());
+                // The one class a Source makes is followed, only in a valid model.
+                let one = |made: Vec<crabsim_model::Made>| <[_; 1]>::try_from(made).ok().map(|[made]| made.class);
+                let mu_class = mu_class.or_else(|| model_problems.is_none().then(|| one(model.makes(start))).flatten());
                 let mut run_steps: HashMap<(usize, usize), Vec<String>> = HashMap::new();
                 let graph = match &mu_class {
                     Some(class) => {
@@ -1384,7 +1390,7 @@ fn mix(model: &crabsim_model::Model, what: &str, to: String) -> Result<QueryMode
         };
         lines.push(line);
     }
-    Ok(QueryModelOutput::Mix { to, settled: reaching.settled, per_hour, mix, sources, lines })
+    Ok(QueryModelOutput::Mix { to, settled: reaching.settled, open_orders: reaching.open_orders, per_hour, mix, sources, lines })
 }
 
 fn reachable(graph: &Graph, at: usize, name: String, steps: Option<usize>, distance: Vec<Option<usize>>) -> Reachable {
@@ -2075,11 +2081,16 @@ fn sets(attributes: &crabsim_model::Attributes) -> Value {
 
 fn class_tree(model: &Model, what: &str, class: Option<String>, with_instances: bool) -> Result<QueryModelOutput, OperationError> {
     let roots: Vec<&str> = match &class {
-        None => BUILT_IN_CLASSES.to_vec(),
+        None => BUILT_IN_CLASSES.into_iter().filter(|class| built_in_parent(class).is_none()).collect(),
         Some(name) if model.chain(name).is_some() => vec![name.as_str()],
         Some(name) => return Err(OperationError::not_found(format!("{what} has no class called `{name}`"))),
     };
     let mut derived: HashMap<&str, Vec<&str>> = HashMap::new();
+    for class in BUILT_IN_CLASSES {
+        if let Some(parent) = built_in_parent(class) {
+            derived.entry(parent).or_default().push(class);
+        }
+    }
     for class in model.classes.iter().filter(|class| !class.refines_built_in()) {
         derived.entry(class.parent.as_str()).or_default().push(&class.name);
     }
@@ -2109,7 +2120,7 @@ fn class_tree(model: &Model, what: &str, class: Option<String>, with_instances: 
         });
         classes.push(ClassNode {
             name: name.to_string(),
-            parent: model.class(name).filter(|class| !class.refines_built_in()).map(|class| class.parent.clone()),
+            parent: built_in_parent(name).map(str::to_string).or_else(|| model.class(name).filter(|class| !class.refines_built_in()).map(|class| class.parent.clone())),
             depth,
             sets: model.class(name).map_or_else(|| Value::Object(Map::new()), |class| sets(&class.attributes)),
             derived: below.iter().map(|child| child.to_string()).collect(),

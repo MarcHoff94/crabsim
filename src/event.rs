@@ -227,6 +227,31 @@ impl EventContext {
         Some((extras.tables.as_mut()?, extras.texts.as_mut()))
     }
 
+    /// What a Source working off an order list, without an MU, does now (ADR 0044).
+    pub(crate) fn next_order(&mut self, source: u32) -> crate::orders::Next {
+        let now = self.time;
+        self.tables_mut().map_or(crate::orders::Next::Wait, |(tables, _)| tables.next_order(source, now))
+    }
+
+    /// Gives the MU a Source just made the attributes its order has for it, where its class has them.
+    pub(crate) fn give_order_values(&mut self, mu: u32, source: u32) {
+        let Some(Extras { tables: Some(tables), values: Some(values), .. }) = self.expectations.as_deref_mut() else { return };
+        for (attribute, value) in tables.order_values(source) {
+            values.set(mu, attribute, value);
+        }
+    }
+
+    /// The event for a Source to look at its order list has come: whether it still waits for one.
+    pub(crate) fn looks_for_order(&mut self, source: u32) -> bool {
+        let now = self.time;
+        self.tables_mut().is_some_and(|(tables, _)| tables.orders().looks(source, now))
+    }
+
+    /// Whether a Source has no MU because there was no order for one.
+    pub(crate) fn waits_for_order(&mut self, source: u32) -> bool {
+        self.tables_mut().is_some_and(|(tables, _)| tables.orders().waits(source))
+    }
+
     /// Every object's own attributes, in a run whose model declares any (ADR 0044).
     pub fn object_values(&self) -> Option<&crate::attributes::ObjectValues> {
         self.expectations.as_ref().and_then(|extras| extras.objects.as_ref())
@@ -964,6 +989,9 @@ pub enum EventType {
     /// The run hands an answer over at once, outside the queue. Queued only at the current time,
     /// after code took out an MU the object held by its answer, so its next MU is offered on.
     Decided,
+    /// A Source waiting for an order looks at its order list again: the next one's start has come,
+    /// or the list has changed (ADR 0044).
+    OrderDue,
     /// A timer user code started: the run calls `function` with `data`. Queued for no object.
     Timer { function: u32, data: u32 },
 }

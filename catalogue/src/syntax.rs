@@ -74,7 +74,7 @@ impl SyntaxKind {
             SyntaxKind::Hall
         } else if scenario {
             SyntaxKind::Scenario
-        } else if ["/attributes/rows", "/attributes/columns", "/attributes/row_index", "/attributes/value_type", "/process_time/table"].iter().any(|part| pointer.contains(part)) {
+        } else if ["/attributes/rows", "/attributes/columns", "/attributes/row_index", "/attributes/value_type", "/attributes/orders", "/process_time/table"].iter().any(|part| pointer.contains(part)) {
             SyntaxKind::Table
         } else if pointer.contains("/distribution/rules") {
             SyntaxKind::DistributionRules
@@ -434,6 +434,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 example(r#"{"process_time": {"table": "Cycle times[this, mu.class]", "default": "20s"}}"#, "on a Station, or once on its class: the time in the table Cycle times, in the column headed by the Station and the row of the MU's class"),
                 example(r#"{"value_type": "Time", "rows": ["30s", "45s"]}"#, "a List: `Pauses[#2]` reads its second value"),
                 example(r#"{"columns": [{"name": "Part", "type": "Class<MU>"}, {"name": "Steps", "type": "Table", "columns": [{"name": "What", "type": "String"}, {"name": "Takes", "type": "Time"}], "row_index": "none"}], "rows": [["Frame", [["clean", "10s"], ["dry", "20s"]]]]}"#, "a table in each cell of Steps: `Plans[Steps, Frame][Takes, #1]` reads 10s"),
+                example(r#"{"rows": [["Frame", 20, null], ["Door", 5, "08:00:00"]]}"#, "an `Order list`, whose columns are Product, Count and Start: 20 frames, then 5 doors, not before 8 hours into the run"),
+                example(r#"{"interval": "1min", "orders": "Orders"}"#, "on a Source: it works the order list Orders off, an MU a minute"),
             ],
             notes(&[
                 "Work on rows with get_rows, set_cells, add_rows and remove_rows, or `set Cycle times[Mill, Frame] 45s` in a command: they take the table as `Cycle times`, one in an attribute of your own as `<object>.<attribute>`, and one in a cell as `Plans[Steps, Frame]`. ",
@@ -443,6 +445,8 @@ pub fn syntax_of(kind: SyntaxKind) -> SyntaxOutput {
                 "A cell not of its column's type (kind `types`) is refused. A cell the model alone shows missing or empty is a problem; one only a run shows ends that run, and validate_model warns.",
                 "`columns` and `rows` are each inherited as a whole, so changing a cell of inherited rows gives the instance its own copy of all of them. Setting `columns` keeps the cells under their headings, a renamed heading in its place, and leaves new columns empty.",
                 "A renaming reaches headings, cells and lookups, but not a CSV file written before.",
+                "An order list is a class of tables, `Order list`. A Source's `orders` names one, in place of its `mu_class` and `limit`: its rows are worked off in order, each once the one before is done and its Start has come. Then the Source stops, or begins again with `repeat_orders`: true. An order added during a run goes on with it. `Start` is a time since the beginning of the run, so on a repeat it is past and holds nothing back.",
+                "To give an order list a column of its own, set all its `columns`, Product and Count among them. One headed like an attribute of the MU classes gives each MU of the order that value.",
             ]),
         ),
     };

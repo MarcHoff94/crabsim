@@ -16,6 +16,45 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Order lists in the window (2026-12-28, ADR 0044, spec issue 403 T15)
+- **Chosen:** an order list is a table to the window, so its grid costs what a table's does. A row typed is looked at alone rather than the whole list again. What a Source's fields need of its list, which classes its orders make, is read once per change of the model, by walking its rows. In a run, the rows Sources are at are looked up each frame in the state the window has anyway.
+- **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test orders -- --nocapture long_list`, best of 3, a model of 3,000 other objects and a list of 99,999 orders that 1,000 Sources work off:
+
+  | On the drawing thread | |
+  |---|---|
+  | the list opened | 1 ms |
+  | the marks of the rows Sources are at, each frame of a run | 0.02 ms |
+  | an order typed, checked | under 0.01 ms |
+  | all orders pasted | 50 to 60 ms |
+  | a Source's fields read, once per change | 8 to 9 ms |
+
+- **Cost:** an order typed is saved in 0.4 to 0.5 s and a Source's `orders` in 0.3 s, both beside the window, since the whole model is loaded and checked again (T11, below). The order shows at once.
+- **Decided by** Claude, by Marcus's rule that the window is smooth and a delay needs a good reason.
+
+### Order lists in model files: every product followed on its own (2026-12-28, ADR 0044, spec issue 403 T14)
+- **Chosen:** what a check, a warning or a bound says about a Source with an order list, it works out for every MU class that has an order, by reading the list's rows each time it is asked, rather than keeping a summary of them that every change would have to renew. Every class the list may name gets an MU kind in the run, ordered or not, since code and users add orders during a run.
+- **Measured** in the cloud container, release, best of 7, with 100,000 orders of 50 classes in a plain table and as an order list that 20 Sources work off, before 3,000 Stations:
+
+  | | Plain table | Order list |
+  |---|---|---|
+  | load | 100 ms | 89 ms |
+  | check | 33 ms | 35 ms |
+  | warnings | 47 ms | 94 ms |
+  | build the run's description | 65 ms | 68 ms |
+  | the mix reaching the Stations (`mix_reaching`) | 6 ms | 134 ms |
+
+  With one Source and 100 Stations the warnings take 10 ms rather than 7 and the mix 3 ms.
+- **The mix, for every model:** it took 12.7 s in the case above, and 208 ms without order lists, since each class looked up every object's successors and values again. They are looked up once for all classes now (`Ways` in `routes.rs`). A needed line asks for the mix whenever the model's status is read.
+- **Cost, for the models without order lists:** none beyond looking whether a Source has `orders`.
+- **Decided by** Claude, building #403's T14.
+
+### Order lists behind the check for a Source's limit (2026-12-25, ADR 0044, spec issue 403 T13)
+- **Chosen:** a Source working off an order list has a limit of 0, so it leaves the path every Source takes at the check for its limit, which each makes anyway, and makes its MUs on a cold path of its own. How far it has come lies beside the run's tables rather than in the Source. Its rows are read again for each MU, rather than an order copied as it begins, so that a change by code or by hand holds from the next MU on.
+- **Cost, for the models without order lists:** instructions against `master` (callgrind, 15 days, 3 for the crowded buffer, 2 hours for the 6,006 objects): demo +0.10%, demo with occurrences +0.07%, buffered line +0.04%, conveyor line +0.01%, cross line +0.01%, crowded buffer +0.11%, 6,006 objects +0.08%. Every scenario's final state, with two seeds, and every occurrence of the demo is the same as `master`'s.
+- **Cost, for a Source with one:** 24 to 26 ns an MU, of about 115 in all from Source through Station to Drain, with an MU an order, the dearest, and the same for 10, 1,000 and 100,000 orders (`cargo bench --bench tables`, cloud container). That includes what any run with tables pays to look for an MU's time as it enters (`decides_times`).
+- **Events:** a Source waiting for a start has at most one event queued for it, and one more at a time its list changes, however many cells code sets then. Without that, code setting a cell every second while a Source waits would queue an event each time until the start.
+- **Decided by** the engine specialist, building what the owner agreed in the spec.
+
 ### Tables in the window (2026-12-25, ADR 0044, spec issue 403 T12)
 - **Chosen:** a table's grid reads the rows the window has in memory anyway, shares them without a copy and draws only those in view. A cell typed shows at once and is saved beside the window, those typed meanwhile together. An entry typed into the row index is compared with the others in one pass rather than all of them put into a map. `get_attributes`, which a table's window asks for its other attributes, counts rows over 1,000 without writing them out first.
 - **Measured** in the cloud container with `cargo test -p crabsim-ui --profile ui --test tables -- --nocapture long_table`, best of 3, a model of 3,000 Stations and a table of 100,000 rows and 4 columns:

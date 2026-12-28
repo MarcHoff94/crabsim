@@ -1169,14 +1169,23 @@ pub fn mix_words(answer: &Value, id: &str) -> Vec<String> {
         }
     }
     if answer["settled"] != true {
-        let partly: Vec<String> = answer["sources"]
+        // What leaves it open for its orders isn't so for making MUs as fast as they leave.
+        let open: Vec<String> = answer["open_orders"].as_array().into_iter().flatten().map(text).collect();
+        let mut partly: Vec<String> = answer["sources"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|source| source["reach"] == "sometimes" || (source["reach"] == "always" && source["per_hour"].is_null()))
+            .filter(|source| source["reach"] == "sometimes" || (source["reach"] == "always" && source["per_hour"].is_null() && !open.iter().any(|name| source["source"] == name.as_str())))
             .map(|source| text(&source["source"]))
             .collect();
-        words.push(format!("Only a run tells the whole mix: {} send{} MUs elsewhere too, or as fast as they leave", partly.join(", "), if partly.len() == 1 { "s" } else { "" }));
+        // A Source is there once for each class it makes.
+        partly.dedup();
+        if !partly.is_empty() {
+            words.push(format!("Only a run tells the whole mix: {} send{} MUs elsewhere too, or as fast as they leave", partly.join(", "), if partly.len() == 1 { "s" } else { "" }));
+        }
+        if !open.is_empty() {
+            words.push(format!("Only a run tells the whole mix: {} work{} off an order list whose orders wait for a Start, or that has none yet", open.join(", "), if open.len() == 1 { "s" } else { "" }));
+        }
     }
     words
 }

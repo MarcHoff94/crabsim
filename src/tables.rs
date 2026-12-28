@@ -24,6 +24,7 @@
 use crate::attributes::{AttributeId, SetTo, Texts};
 use crate::error::RunError;
 use crate::flows::{MoveableUnit, MuKindId};
+use crate::orders::{OrderProgress, Orders, SourceOrders};
 use crate::rules::MuFacts;
 use crate::time::SimTime;
 use crate::types::Type;
@@ -878,6 +879,8 @@ pub(crate) struct ModelTables {
     pub(crate) objects: Vec<Option<u32>>,
     pub(crate) lookups: Vec<Lookup>,
     pub(crate) classes: Arc<ClassTree>,
+    /// The Sources working off an order list, by id.
+    pub(crate) orders: Vec<(u32, Arc<SourceOrders>)>,
 }
 
 impl ModelTables {
@@ -892,6 +895,31 @@ impl ModelTables {
         }
         let itself = holds(rows(id).flat_map(|rows| rows.inner_tables().collect::<Vec<_>>()), id, rows);
         assert!(!itself, "table \"{}\" lies within itself", self.tables[id as usize].name);
+    }
+
+    /// That every order list has the columns its Source reads, and MUs for every product in it.
+    pub(crate) fn check_orders(&self) {
+        let mut made = vec![false; self.classes.names.len()];
+        self.classes.mu_kinds.iter().filter(|_| !self.orders.is_empty()).for_each(|&class| made[class as usize] = true);
+        for (source, orders) in &self.orders {
+            let table = self.tables.get(orders.table as usize).unwrap_or_else(|| panic!("Source {source} works off table {}, which isn't in the model", orders.table));
+            let columns = table.rows.shape.columns();
+            let is = |column: u32, fits: fn(&Type) -> bool, what: &str| {
+                assert!(columns.get(column as usize).is_some_and(|column| fits(&column.ty)), "Source {source}'s order list \"{}\" has no column #{} that holds {what}", table.name, column + 1);
+            };
+            is(orders.product, |ty| matches!(ty, Type::Class(_)), "a class");
+            is(orders.count, |ty| *ty == Type::Int, "a count");
+            if let Some(start) = orders.start {
+                is(start, |ty| *ty == Type::Time, "a time");
+            }
+            for &(column, _) in &orders.values {
+                is(column, |_| true, "a value");
+            }
+            for rows in std::iter::once(&table.rows).chain(&table.class_rows) {
+                let without = rows.column(orders.product).iter().find(|&&product| !product.is_nan() && !made.get(product as usize).is_some_and(|&made| made));
+                assert!(without.is_none(), "order list \"{}\" has class {without:?}, which no MU kind is of", table.name);
+            }
+        }
     }
 }
 
@@ -935,6 +963,8 @@ pub struct Tables {
     /// Found from an object, by its id.
     by_object: Arc<Vec<u32>>,
     objects: u32,
+    /// How far each Source working off one of them has come.
+    orders: Orders,
 }
 
 /// A table as the run's state reports it.
@@ -998,7 +1028,36 @@ impl Tables {
                 by_object[*object as usize] = table;
             }
         }
-        Tables { tables, model: Arc::new(model), by_object: Arc::new(by_object), objects }
+        let orders = Orders::new(&model.orders, &model.classes);
+        Tables { tables, model: Arc::new(model), by_object: Arc::new(by_object), objects, orders }
+    }
+
+    // ---- Order lists ----
+
+    /// What a Source working off an order list, without an MU, does now.
+    pub(crate) fn next_order(&mut self, source: u32, now: SimTime) -> crate::orders::Next {
+        match self.orders.table_of(source) {
+            Some(table) => self.orders.next(source, &self.tables[table as usize].now, now),
+            None => crate::orders::Next::Wait,
+        }
+    }
+
+    /// The attributes that the order of the MU a Source just made gives it.
+    pub(crate) fn order_values(&mut self, source: u32) -> Vec<(AttributeId, f64)> {
+        match self.orders.table_of(source) {
+            Some(table) => self.orders.values(source, &self.tables[table as usize].now).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The Sources' progress, and what each waits for.
+    pub(crate) fn orders(&mut self) -> &mut Orders {
+        &mut self.orders
+    }
+
+    /// Every Source working off an order list, by id.
+    pub fn report_orders(&self) -> Vec<OrderProgress> {
+        self.orders.report(|table| &self.tables[table as usize].now)
     }
 
     pub fn classes(&self) -> &ClassTree {
@@ -1162,6 +1221,11 @@ impl Tables {
         if let Some(why) = shape.unfit(column, value, texts, self.objects) {
             return refused(why);
         }
+        if !self.orders.is_empty() {
+            if let Some(why) = self.orders.refuses(table, column, value, by_code, &shape.classes) {
+                return refused(why);
+            }
+        }
         match contents.taken(column, row, value) {
             Some(with) => refused(format!("row #{} has {} in its row index already, and two rows can't have the same", with + 1, shape.sought(column, value, texts))),
             None => Ok(()),
@@ -1197,6 +1261,7 @@ impl Tables {
     pub(crate) fn delete(&mut self, table: TableId, row: u32) -> Result<(), String> {
         self.check_place(table, &self.table(table)?.now, None, Some(row))?;
         self.change(table).delete(row);
+        self.orders.deleted(table, row);
         Ok(())
     }
 
@@ -1208,6 +1273,8 @@ impl Tables {
             let own = &mut self.tables[table as usize];
             own.now = rows;
             own.changed = true;
+            self.orders.replaced(table, own.now.rows());
+            self.orders.changed(table);
         }
         Ok(())
     }
@@ -1234,6 +1301,7 @@ impl Tables {
 
     /// The table's rows, to change for code: a copy of its own if anything else holds them.
     fn change(&mut self, table: TableId) -> &mut Contents {
+        self.orders.changed(table);
         let table = &mut self.tables[table as usize];
         table.changed = true;
         Arc::make_mut(&mut table.now)
@@ -1292,6 +1360,7 @@ impl Tables {
                 if let Some(row) = there(*row).filter(|_| !together) {
                     Arc::make_mut(&mut defaults).delete(row);
                 }
+                self.orders.deleted(table, *row);
             }
             TableEdit::Rows(values) => {
                 let values = values.iter().map(number).collect::<Result<Vec<f64>, String>>()?;
@@ -1318,6 +1387,7 @@ impl Tables {
         let own = &mut self.tables[table as usize];
         own.configured = if together { rows.clone() } else { defaults };
         own.now = rows;
+        self.orders.changed(table);
         Ok(())
     }
 
@@ -1328,6 +1398,8 @@ impl Tables {
         own.configured = rows;
         own.changed = false;
         own.unsaved = false;
+        self.orders.replaced(table, own.now.rows());
+        self.orders.changed(table);
         Ok(())
     }
 
@@ -1344,6 +1416,7 @@ impl Tables {
             table.now = table.configured.clone();
             table.changed = false;
         }
+        reset.orders.begin_again();
         reset
     }
 
@@ -1364,15 +1437,20 @@ impl Tables {
     }
 
     /// Takes over what another run of the model, further on, has been given by hand: the rows Reset
-    /// puts back, and the rows now of every table code hasn't changed.
-    pub(crate) fn adopt(&mut self, given: &Tables) {
-        for (own, given) in self.tables.iter_mut().zip(&given.tables) {
+    /// puts back, and the rows now of every table code hasn't changed. `deleted` are the rows deleted
+    /// by hand on its way there, in order: a Source working off such a table goes on at the order it
+    /// is at here.
+    pub(crate) fn adopt(&mut self, given: &Tables, deleted: &[(TableId, u32)]) {
+        for (id, (own, given)) in (0..).zip(self.tables.iter_mut().zip(&given.tables)) {
             own.configured = given.configured.clone();
             own.unsaved = given.unsaved;
             own.reset_to_default = given.reset_to_default;
             own.row_limit = given.row_limit;
-            if !own.changed {
+            if !own.changed && !Arc::ptr_eq(&own.now, &own.configured) {
                 own.now = own.configured.clone();
+                deleted.iter().filter(|(table, _)| *table == id).for_each(|&(table, row)| self.orders.deleted(table, row));
+                self.orders.replaced(id, own.now.rows());
+                self.orders.changed(id);
             }
         }
     }
@@ -1395,7 +1473,7 @@ impl Tables {
     /// About how many bytes a checkpoint holds of them: those of the tables code changed, since the
     /// others' rows are the model's.
     pub fn bytes(&self) -> usize {
-        self.tables.len() * size_of::<Table>() + self.tables.iter().filter(|table| !Arc::ptr_eq(&table.now, &table.configured)).map(|table| table.now.bytes()).sum::<usize>()
+        self.orders.bytes() + self.tables.len() * size_of::<Table>() + self.tables.iter().filter(|table| !Arc::ptr_eq(&table.now, &table.configured)).map(|table| table.now.bytes()).sum::<usize>()
     }
 }
 

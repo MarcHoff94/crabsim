@@ -598,7 +598,18 @@ impl SimulationRun {
     /// Reset, unlike code's. Before Init too. It schedules nothing. Refused, it changes nothing.
     pub fn edit_table(&mut self, table: crate::tables::TableId, edit: &crate::tables::TableEdit) -> Result<(), RunError> {
         let (tables, texts) = self.context.tables_mut().ok_or_else(|| RunError::TableEdit("the model has no tables".to_string()))?;
-        tables.edit(table, edit, texts).map_err(RunError::TableEdit)
+        tables.edit(table, edit, texts).map_err(RunError::TableEdit)?;
+        self.wake_sources();
+        Ok(())
+    }
+
+    /// Queues an event now for each Source whose order list changed while it waited for an order, to
+    /// look at it again (ADR 0044). Before Init none waits.
+    fn wake_sources(&mut self) {
+        let Some((tables, _)) = self.context.tables_mut() else { return };
+        for source in tables.orders().take_woken() {
+            self.push_event(self.time, EventType::OrderDue, source);
+        }
     }
 
     /// Makes every table's rows as they are now, those code changed too, what Reset puts back.
@@ -610,13 +621,15 @@ impl SimulationRun {
 
     /// Takes over the changes by hand that another run of the model, further on in the same way,
     /// was given to its tables: a live session going back keeps them. A cell may be the place of a
-    /// text that run added, and its texts are this run's with those added since.
-    pub(crate) fn adopt_tables(&mut self, tables: &crate::tables::Tables, texts: Option<&crate::attributes::Texts>) {
+    /// text that run added, and its texts are this run's with those added since. `deleted` are the
+    /// rows deleted by hand among those changes.
+    pub(crate) fn adopt_tables(&mut self, tables: &crate::tables::Tables, texts: Option<&crate::attributes::Texts>, deleted: &[(TableId, u32)]) {
         if let Some((own, own_texts)) = self.context.tables_mut() {
-            own.adopt(tables);
+            own.adopt(tables, deleted);
             if let (Some(own), Some(texts)) = (own_texts, texts) {
                 *own = texts.clone();
             }
+            self.wake_sources();
         }
     }
 
@@ -1213,6 +1226,7 @@ impl SimulationRun {
             attributes: self.context.values().map_or_else(Vec::new, crate::attributes::MuValues::report),
             object_attributes: self.context.object_values().map_or_else(Vec::new, crate::attributes::ObjectValues::report),
             tables: self.context.tables().map_or_else(Vec::new, crate::tables::Tables::report),
+            orders: self.context.tables().map_or_else(Vec::new, crate::tables::Tables::report_orders),
             added_texts: self.context.texts().map_or_else(Vec::new, crate::attributes::Texts::added),
             mu_classes: self.context.classes().map_or_else(Vec::new, |classes| classes.report(self.time)),
         }
@@ -1646,7 +1660,9 @@ impl HookRun<'_> {
     fn change_table(&mut self, change: impl FnOnce(&mut crate::tables::Tables, Option<&crate::attributes::Texts>) -> Result<(), String>) -> Result<(), Refusal> {
         self.allow(false)?;
         let (tables, texts) = self.run.context.tables_mut().ok_or_else(|| Refusal::new("the model has no tables"))?;
-        change(tables, texts.map(|texts| &*texts)).map_err(Refusal::new)
+        change(tables, texts.map(|texts| &*texts)).map_err(Refusal::new)?;
+        self.run.wake_sources();
+        Ok(())
     }
 
     /// The MUs on the carrier `mu`, in place order, each with its place (ADR 0036).

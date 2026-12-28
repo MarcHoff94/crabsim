@@ -684,6 +684,9 @@ impl FileRenaming<'_> {
             self.values(Some(side));
         }
         self.own_attributes(attributes);
+        if !self.class {
+            self.value(attributes.get_mut("orders"));
+        }
         if self.class {
             self.value(attributes.get_mut("mu_class"));
             self.value(attributes.get_mut("main").and_then(|main| main.get_mut("class")));

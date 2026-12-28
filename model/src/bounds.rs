@@ -189,7 +189,7 @@ impl<'a> Analysis<'a> {
         // A work plan's step can give a Station its own time for an MU (ADR 0026).
         let mut step_times: Vec<Vec<SimTime>> = vec![Vec::new(); count];
         for source in 0..count {
-            for step in model.work_plan_of(source).unwrap_or_default() {
+            for step in model.makes(source).into_iter().flat_map(|made| made.plan) {
                 if let (Some(time), Some(members)) = (step.process_time, model.destination_members(&step.at)) {
                     for member in members {
                         step_times[member].push(time);
@@ -912,7 +912,9 @@ fn throughput(most: u64, stretch: Stretch) -> f64 {
 /// a cross conveyor turned it, crosswise, booked at its middle.
 fn mu_spacing(model: &Model) -> f64 {
     let mut kinds = vec![model.resolve_class(crate::BUILT_IN_MU_CLASS).map(|class| crate::mu_kind(&class.attributes)).unwrap_or_default()];
-    kinds.extend((0..model.instances.len()).filter_map(|i| model.mu_kind_of(i)));
+    kinds.extend((0..model.instances.len()).flat_map(|i| model.makes(i)).map(|made| made.kind));
+    // Those code may order too.
+    kinds.extend(model.order_products().into_iter().filter_map(|class| Some(crate::mu_kind(&model.resolve_class(class)?.attributes))));
     let ways: Vec<(f64, f64)> = kinds.iter().flat_map(|kind| [(kind.length, kind.booking_point), (kind.width, 0.5)]).collect();
     let behind = ways.iter().map(|&(length, booked)| (1.0 - booked) * length).fold(f64::INFINITY, f64::min);
     let before = ways.iter().map(|&(length, booked)| booked * length).fold(f64::INFINITY, f64::min);

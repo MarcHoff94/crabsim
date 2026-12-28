@@ -53,6 +53,14 @@ impl ColumnsForm {
         }
     }
 
+    /// A new column last with this heading and type, as one giving an order's MUs an attribute.
+    pub fn add_called(&mut self, heading: &str, kind: &Type) {
+        self.add();
+        if let Some(row) = self.rows.last_mut() {
+            (row.heading, row.kind) = (heading.to_string(), kind.to_string());
+        }
+    }
+
     pub fn remove(&mut self, place: usize) {
         if place >= self.rows.len() {
             return;

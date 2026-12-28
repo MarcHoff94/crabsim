@@ -97,6 +97,7 @@ impl ClassShapes {
         let columns = match name {
             "Table" => Some(Columns::default()),
             "List" => Some(Columns::of_list(&Type::Float)),
+            crate::ORDER_LIST => Some(crate::orders::COLUMNS.clone()),
             _ => None,
         };
         ClassShapes { columns, own: HashMap::new() }

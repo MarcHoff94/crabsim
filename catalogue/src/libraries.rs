@@ -920,7 +920,7 @@ fn names(classes: &[LibraryClass]) -> String {
 
 /// The default library, `crabsim`: the built-in classes, read-only, versioned with crabsim.
 fn built_in(class: Option<&str>) -> Result<GetLibraryOutput, OperationError> {
-    let classes: Vec<LibraryClass> = crabsim_model::BUILT_IN_CLASSES.iter().map(|name| LibraryClass { name: name.to_string(), parent: String::new() }).collect();
+    let classes: Vec<LibraryClass> = crabsim_model::BUILT_IN_CLASSES.iter().map(|name| LibraryClass { name: name.to_string(), parent: crabsim_model::built_in_parent(name).unwrap_or_default().to_string() }).collect();
     if let Some(class) = class {
         if !crabsim_model::BUILT_IN_CLASSES.contains(&class) {
             return Err(OperationError::invalid_input(format!("`{class}` isn't a built-in class: they are {}", names(&classes))));

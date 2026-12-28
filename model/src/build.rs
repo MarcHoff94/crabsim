@@ -176,36 +176,48 @@ pub(crate) fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
     if let Some(steps) = built_in_mu.attributes.work_plan.as_deref() {
         description.set_built_in_work_plan(plan(steps));
     }
+    // A kind of its class for MUs made so. An MU class alike another in every value still has MUs of
+    // its own, which rules and expectations tell apart by their class: a kind of its own, or one of
+    // its class's alike.
+    let mut kind_of = |description: &mut ModelDescription, class: String, kind: crabsim::MuKind, steps: &[crate::WorkStep]| -> MuKindId {
+        let found = description.add_mu_kind_with_plan(kind, plan(steps));
+        let id = match mu_classes.get(found as usize) {
+            Some(named) if !named.is_empty() && *named != class => {
+                let alike = |known: usize| mu_classes[known] == class && description.mu_kinds()[known] == kind && description.plan(known as MuKindId) == plan(steps).as_slice();
+                match (0..mu_classes.len()).find(|&known| alike(known)) {
+                    Some(known) => known as MuKindId,
+                    None => description.add_separate_mu_kind(kind, plan(steps)),
+                }
+            }
+            _ => found,
+        };
+        if mu_classes.len() <= id as usize {
+            mu_classes.resize(id as usize + 1, String::new());
+        }
+        if mu_classes[id as usize].is_empty() {
+            mu_classes[id as usize] = class;
+        }
+        id
+    };
+    // Every class an order can be of, before the Sources' own, since a run makes an order's MUs of the
+    // first kind its class has.
+    for class in model.order_products() {
+        let values = model.resolve_class(class).expect("checked: an MU class's chain is sound").attributes;
+        kind_of(&mut description, class.to_string(), crate::mu_kind(&values), values.work_plan.as_deref().unwrap_or_default());
+    }
     for (index, _) in model.instances.iter().enumerate() {
         let resolved = model.resolve(index).expect("checked: every instance's chain of classes is sound");
         let id = index as u32;
         match resolved.built_in {
+            // It works off its orders, which come once the tables have.
+            "Source" if resolved.attributes.orders.is_some() => {}
             "Source" => {
                 let kind = model.mu_kind_of(index).expect("checked: a Source's MU class is an MU class");
                 let steps = model.work_plan_of(index).expect("checked: a Source's MU class is an MU class");
                 let class = resolved.attributes.mu_class.clone().unwrap_or_else(|| crate::BUILT_IN_MU_CLASS.to_string());
-                let found = description.add_mu_kind_with_plan(kind, plan(&steps));
-                // An MU class alike another in every value still has MUs of its own, which rules
-                // and expectations tell apart by their class: a kind of its own, or one of its
-                // class's alike.
-                let kind = match mu_classes.get(found as usize) {
-                    Some(named) if !named.is_empty() && *named != class => {
-                        let alike = |known: usize| mu_classes[known] == class && description.mu_kinds()[known] == kind && description.plan(known as crabsim::MuKindId) == plan(&steps).as_slice();
-                        match (0..mu_classes.len()).find(|&known| alike(known)) {
-                            Some(known) => known as crabsim::MuKindId,
-                            None => description.add_separate_mu_kind(kind, plan(&steps)),
-                        }
-                    }
-                    _ => found,
-                };
+                let kind = kind_of(&mut description, class, kind, &steps);
                 description.set_mu_kind(id, kind);
                 description.set_source_limit(id, resolved.attributes.limit.map(|limit| u32::try_from(limit).unwrap_or(u32::MAX)));
-                if mu_classes.len() <= kind as usize {
-                    mu_classes.resize(kind as usize + 1, String::new());
-                }
-                if mu_classes[kind as usize].is_empty() {
-                    mu_classes[kind as usize] = class;
-                }
             }
             "Station" | "IndexingTable" => {
                 if let Some(detour) = &resolved.attributes.detour {
@@ -334,8 +346,10 @@ fn carrying(
         };
         match resolved.built_in {
             "Source" => {
-                let class = model.source_mu_class(index).unwrap_or_else(|| crate::BUILT_IN_MU_CLASS.to_string());
-                let declared = model.mu_attributes_of(&class);
+                let declared = match &attributes.orders {
+                    Some(orders) => model.attributes_of_orders(orders),
+                    None => model.mu_attributes_of(attributes.mu_class.as_deref().unwrap_or(crate::BUILT_IN_MU_CLASS)),
+                };
                 let values = attributes.mu_values.iter().flat_map(|values| &values.attributes).filter_map(|(name, value)| {
                     let kind = declared.iter().find(|attribute| &attribute.name == name).map(|attribute| &attribute.kind)?;
                     let value = match value {
@@ -345,6 +359,10 @@ fn carrying(
                     Some((table.id(name)?, value))
                 });
                 description.set_source_values(id, values.collect());
+                if let Some(orders) = &attributes.orders {
+                    let list = tables[&TableSpot::Object(ids[orders.as_str()] as usize)];
+                    description.set_source_orders(id, Some(model.source_orders(orders, list, attributes.repeat_orders.unwrap_or(false), table)));
+                }
             }
             "AssemblyStation" => {
                 let main = attributes.main.as_ref().expect("checked: an Assembly station has its main");

@@ -436,15 +436,29 @@ impl Model {
     fn source_problems(&self, index: usize, resolved: &Resolved) -> Vec<Problem> {
         let mut problems = Vec::new();
         let Some(values) = &resolved.attributes.mu_values else { return problems };
-        let Some(class) = self.source_mu_class(index) else { return problems };
-        let declared = self.mu_attributes_of(&class);
         let (at, prefix) = self.pointer(index, resolved, Attribute::MuValues);
+        let (declared, what) = match (&resolved.attributes.orders, self.source_mu_class(index)) {
+            (Some(orders), _) => {
+                let given = [("length", values.length.is_some()), ("width", values.width.is_some()), ("booking_point", values.booking_point.is_some()), ("work_plan", values.work_plan.is_some())];
+                for (key, _) in given.into_iter().filter(|(_, given)| *given) {
+                    let message = format!("its MUs are its orders', each with the `{key}` of its class: leave it out here, or give the classes theirs");
+                    problems.push(self.problem(index, format!("{at}/{key}"), &prefix, message));
+                }
+                // A list that isn't one is a problem already.
+                if self.orders_of(index).is_none_or(|list| self.resolve(list).is_none_or(|list| self.order_columns(&list.attributes.table_columns(list.built_in), &AttributeTable::default()).is_err())) {
+                    return problems;
+                }
+                (self.attributes_of_orders(orders), "no MU class its orders can be of has an attribute".to_string())
+            }
+            (None, Some(class)) => (self.mu_attributes_of(&class), format!("MU class `{class}` has no attribute")),
+            (None, None) => return problems,
+        };
         for (name, value) in &values.attributes {
             let message = match (declared.iter().find(|attribute| &attribute.name == name), value) {
                 (None, _) => {
                     let own = ["length", "width", "booking_point", "work_plan"];
                     let guess = crate::suggest::did_you_mean(name, declared.iter().map(|attribute| attribute.name.as_str()).chain(own));
-                    format!("MU class `{class}` has no attribute `{name}`{guess}")
+                    format!("{what} `{name}`{guess}")
                 }
                 (Some(attribute), SourceMuValue::Sequence) if attribute.kind != Type::Int => {
                     format!("only an Int attribute counts {{\"from\": \"sequence\"}}, and `{name}` is {}", with_article(&attribute.kind))

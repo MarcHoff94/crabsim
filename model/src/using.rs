@@ -840,12 +840,13 @@ impl Model {
         // model, the MU class and the Source.
         let mut made: Vec<(&str, &str, String, usize)> = Vec::new();
         for source in 0..self.instances.len() {
-            let Some(class) = self.source_mu_class(source) else { continue };
-            let Some((chain, _)) = self.chain(&class) else { continue };
-            let mut versions: Vec<&str> = chain.iter().filter_map(|link| link.library.as_deref()).filter(|in_model| kept.contains(&plain_name(in_model))).collect();
-            versions.dedup();
-            for in_model in versions {
-                made.push((plain_name(in_model), in_model, class.clone(), source));
+            for class in self.makes(source).into_iter().map(|made| made.class) {
+                let Some((chain, _)) = self.chain(&class) else { continue };
+                let mut versions: Vec<&str> = chain.iter().filter_map(|link| link.library.as_deref()).filter(|in_model| kept.contains(&plain_name(in_model))).collect();
+                versions.dedup();
+                for in_model in versions {
+                    made.push((plain_name(in_model), in_model, class.clone(), source));
+                }
             }
         }
         let index: std::collections::HashMap<&str, usize> = self.instances.iter().enumerate().map(|(i, instance)| (instance.name.as_str(), i)).collect();

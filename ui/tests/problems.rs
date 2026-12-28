@@ -589,6 +589,8 @@ const VARIED: &str = r#"{"format_version":3,
   {"name":"Table","class":"IndexingTable","position":{"x":18,"y":5}},
   {"name":"Forge","class":"Press","position":{"x":18,"y":12},"attributes":{"times":[["Car","25s"]],"process_time":{"table":"Cycle times[this, mu.class]","default":"5s"}}},
   {"name":"Cycle times","class":"Table","position":{"x":0,"y":12},"attributes":{"columns":[{"name":"Part","type":"Class<MU>"},{"object":"Forge","type":"Time"},{"name":"Steps","type":"Table","columns":[{"name":"At","type":"Object"}],"row_index":"none"}],"rows":[["Car","50s",[["Work"]]]],"row_index":"Part","reset_to_default":false}},
+  {"name":"Second in","class":"Source","position":{"x":0,"y":5},"attributes":{"interval":"10","orders":"Orders","repeat_orders":true}},
+  {"name":"Orders","class":"Order list","position":{"x":8,"y":12},"attributes":{"rows":[["Car",20,null],["MU",5,"08:00:00"]]}},
   {"name":"Pauses","class":"List","position":{"x":4,"y":12},"attributes":{"value_type":"Time","rows":["30s"]}},
   {"name":"Out","class":"Drain","position":{"x":22,"y":0}}],
   "connections":[
@@ -598,7 +600,8 @@ const VARIED: &str = r#"{"format_version":3,
   {"from":"Cross","to":"Out","exit":2,"entrance":1,"from_side":"front"},
   {"from":"Work","to":"Store","exit":1,"entrance":1},
   {"from":"Store","to":"Table","exit":1,"entrance":1},
-  {"from":"Table","to":"Out","exit":1,"entrance":2}]}"#;
+  {"from":"Table","to":"Out","exit":1,"entrance":2},
+  {"from":"Second in","to":"Out","exit":1,"entrance":3}]}"#;
 
 #[test]
 fn whatever_is_wrong_with_a_file_the_window_draws_it() {
@@ -608,6 +611,7 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
     let mut workspace = Workspace::open(&folder.0);
     assert!(workspace.open_model("any.json"));
     assert_eq!(Opened::read(workspace.model(), "Cycle times").unwrap().rows.len(), 1, "whole, its tables are read");
+    assert_eq!(Opened::read(workspace.model(), "Orders").unwrap().orders.unwrap().sources, ["Second in"]);
     let all = broken_everywhere(&model);
     assert!(all.len() > 500, "{}", all.len());
     let mut flawed = 0;
@@ -641,6 +645,13 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
             }
             if let Some(attribute) = workspace.attributes(&object.name).ok().as_ref().and_then(|all| all.first()) {
                 crabsim_ui::attributes::Form::for_attribute(&attribute.attribute, attribute.value.as_ref(), &[], &workspace.names());
+            }
+            if workspace.class_of(&object.name) == Some("Source") {
+                let (names, attributes) = (workspace.names_of_instance(&object.name), workspace.attributes(&object.name).unwrap_or_default());
+                for attribute in ["orders", "mu_class", "limit", "repeat_orders", "mu_values"] {
+                    let value = attributes.iter().find(|view| view.attribute == attribute).and_then(|view| view.value.as_ref());
+                    let _ = crabsim_ui::attributes::Form::for_attribute(attribute, value, &[], &names).value();
+                }
             }
             if let Some(time) = workspace.attributes(&object.name).ok().and_then(|all| all.into_iter().find(|view| view.attribute == "process_time")) {
                 crabsim_ui::attributes::Form::for_attribute("process_time", time.value.as_ref(), &[], &workspace.names_of_instance(&object.name));

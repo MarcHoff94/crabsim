@@ -62,7 +62,9 @@ impl Model {
             }
             let resolved = self.resolve(i).expect("checked");
             if built_in[i] == "Source" {
-                self.mus_that_dont_fit(i, &successors, &built_in, &mut warn);
+                for made in self.makes(i) {
+                    self.mus_that_dont_fit(i, &made, &successors, &built_in, &mut warn);
+                }
             }
             if built_in[i] == "CrossConveyor" {
                 self.cross_conveyor_sides(i, &resolved, arrivals.as_ref().map(|arrivals| &arrivals[i]), &mut warn);
@@ -74,6 +76,8 @@ impl Model {
                     others.iter().try_fold(0.0, |sum, &other| {
                         let has = self.resolve(other).expect("checked").attributes;
                         let (time, at_once) = match built_in[other] {
+                            // An order list ends, or waits for its orders' starts.
+                            "Source" if has.orders.is_some() => (None, 1),
                             "Source" => (has.interval, 1),
                             // A Station with capacity works on that many at once. Its time by
                             // MU depends on which come, and by code on the function.
@@ -142,6 +146,7 @@ impl Model {
         }
         warnings.extend(self.overlap_warnings());
         warnings.extend(self.end_warnings());
+        warnings.extend(self.order_warnings().into_iter().map(|(pointer, name, message)| Problem { pointer, name: Some(name.to_string()), message }));
         warnings.extend(self.request_warnings());
         warnings.extend(self.scenario_warnings());
         warnings.extend(self.kept_version_warnings());
@@ -228,12 +233,13 @@ impl Model {
         // The last item is where it came from, which a cross conveyor reads its entry side from.
         let mut queue: VecDeque<(usize, usize, usize, Option<String>, bool, usize)> = VecDeque::new();
         for source in (0..count).filter(|&i| built_in[i] == "Source") {
-            let plan = self.work_plan_of(source).unwrap_or_default();
-            let id = plans.iter().position(|known| *known == plan).unwrap_or_else(|| {
-                plans.push(plan);
-                plans.len() - 1
-            });
-            queue.push_back((source, id, 0, None, false, usize::MAX));
+            for plan in self.makes(source).into_iter().map(|made| made.plan) {
+                let id = plans.iter().position(|known| *known == plan).unwrap_or_else(|| {
+                    plans.push(plan);
+                    plans.len() - 1
+                });
+                queue.push_back((source, id, 0, None, false, usize::MAX));
+            }
         }
         let mut seen: std::collections::HashSet<(usize, usize, usize, Option<String>, usize)> = std::collections::HashSet::new();
         let mut warned: std::collections::HashSet<(usize, String)> = std::collections::HashSet::new();
@@ -341,16 +347,15 @@ impl Model {
         }
     }
 
-    /// Warns about each conveyor the Source at `source` reaches, through objects without geometry
+    /// Warns, of the MUs `made` that the Source at `source` makes, about each conveyor it reaches, through objects without geometry
     /// and conveyors its MUs fit, whose width or length its MUs don't fit: the conveyor refuses
     /// them, and they wait for good. Also about one in whose tightest bend they stick out past its
     /// edge. An MU lies as it does there: crosswise, its width along the belt, after a cross
     /// conveyor turns it, until another turns it back or an object without geometry passes it on
     /// lengthwise, so the search follows each MU's way with how it lies, and a cross conveyor's
     /// side it comes in by.
-    fn mus_that_dont_fit(&self, source: usize, successors: &[Vec<usize>], built_in: &[&str], warn: &mut impl FnMut(String, &str, String)) {
-        let Some(kind) = self.mu_kind_of(source) else { return };
-        let class = || self.resolve(source).expect("checked").attributes.mu_class.unwrap_or_default();
+    fn mus_that_dont_fit(&self, source: usize, made: &crate::Made, successors: &[Vec<usize>], built_in: &[&str], warn: &mut impl FnMut(String, &str, String)) {
+        let (kind, class) = (&made.kind, &made.class);
         let side_between = |from: usize, to: usize| {
             let (from, to) = (&self.instances[from].name, &self.instances[to].name);
             self.connections.iter().find(|c| &c.from == from && &c.to == to).map(|c| (c.from_side, c.to_side))
@@ -380,7 +385,7 @@ impl Model {
                             &self.instances[source].name,
                             format!(
                                 "its MUs, of MU class `{}`{lying} are {along} m long and {across} m wide on their way, and cross conveyor `{name}`, {length} by {width} m, has no way across them from its {} side, where they come in, so it refuses them and they wait there for good",
-                                class(),
+                                class,
                                 entry.name()
                             ),
                         );
@@ -420,7 +425,7 @@ impl Model {
                             &self.instances[source].name,
                             format!(
                                 "its MUs, of MU class `{}`{lying} are {} by {} m, and in conveyor `{}`'s tightest bend, of radius {radius} m, their corners stick out {:.2} m past its edge, as it is {width} m wide",
-                                class(),
+                                class,
                                 kind.length,
                                 kind.width,
                                 self.instances[at].name,
@@ -437,7 +442,7 @@ impl Model {
                 warn(
                     format!("/instances/{source}"),
                     &self.instances[source].name,
-                    format!("its MUs, of MU class `{}`{lying} are {too}, which refuses them, so they wait there for good", class()),
+                    format!("its MUs, of MU class `{}`{lying} are {too}, which refuses them, so they wait there for good", class),
                 );
             }
         }

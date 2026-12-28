@@ -4,12 +4,13 @@
 //! types, so it is tested without a window. A table while the model runs is [`crate::run_tables`]'s,
 //! and its columns' fields are [`crate::table_columns`]'s.
 
+use crate::orders::{self, Orders};
 use crate::pick::{Entries, Entry};
 use crate::value_types;
 use crabsim::time::format_time_exact;
 use crabsim::SimTime;
 use crabsim_model::tables::{rows_json, Columns, Heading, TableColumn};
-use crabsim_model::{coerce, is_table, own_name, Attribute, Model, Origin, OwnValue, Type, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
+use crabsim_model::{coerce, is_table, own_name, Attribute, Model, Origin, OwnValue, Type, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, ORDER_LIST};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -44,10 +45,15 @@ pub struct Opened {
     pub columns_from: Option<Origin>,
     /// Whether a class of the user's own stands above it, which Restore goes back to.
     pub class_gives: bool,
+    /// Whether columns of its own can be taken back to ones above it, which an order list always has.
+    pub columns_above: bool,
     /// Whether Reset takes back what code did to its rows.
     pub reset_to_default: bool,
     /// The CSV file it remembers, which reading and writing one begin from.
     pub file: Option<String>,
+    /// What its columns say of the orders in it, for an order list that has them, and who works it
+    /// off ([`crate::orders`]).
+    pub orders: Option<Arc<Orders>>,
 }
 
 impl Opened {
@@ -73,6 +79,14 @@ impl Opened {
         // One of the user's own has its class's, but for the class that declares it.
         let declares = !table.instance && columns_from == Some(Origin::Class(table.owner.clone()));
         let class_gives = if own { !declares } else { above.is_some_and(|class| model.class(class).is_some()) };
+        let class = if table.instance { above } else { Some(table.owner.as_str()) };
+        let is_orders = !own && !nested && class.is_some_and(|class| model.is_order_list(class));
+        let orders = is_orders.then(|| Orders::of(&table.columns)).flatten().map(|orders| {
+            Arc::new(if table.instance { Orders { sources: orders::sources_of(model, &table.owner), of_class: false, ..orders } } else { orders })
+        });
+        // An order list has crabsim's columns until the model gives it others.
+        let given = model.class(ORDER_LIST).is_some_and(|class| class.attributes.columns.is_some());
+        let columns_from = columns_from.map(|from| if from == Origin::Class(ORDER_LIST.into()) && !given { Origin::BuiltIn } else { from });
         // What a class sets itself is set here, as on an instance.
         let here = |origin: Origin| if origin == Origin::Class(table.owner.clone()) && !table.instance { Origin::Instance } else { origin };
         Ok(Opened {
@@ -81,6 +95,8 @@ impl Opened {
             rows_from: here(table.origin.clone()),
             columns_from: columns_from.filter(|_| !nested).map(here),
             class_gives,
+            columns_above: class_gives || is_orders,
+            orders,
             reset_to_default,
             file: table.csv_file,
             owner: table.owner,

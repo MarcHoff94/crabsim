@@ -125,6 +125,29 @@ fn a_window_follows_its_instance_through_a_rename_and_the_removal_of_an_earlier_
     assert_eq!(windows.len(), 1, "the window of a removed instance closes");
 }
 
+/// Every model counts its streams alike, so another model's objects have the streams of windows
+/// left open, which showed whichever object that was.
+#[test]
+fn no_window_stays_open_on_another_models_object_with_the_same_stream() {
+    let folder = Folder::new();
+    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    user.call("write_model", json!({ "path": "other.json", "text": LINE.replace("Press", "Store") })).unwrap();
+    drop(user);
+    let mut workspace = open(&folder);
+    let view = ViewState::new(workspace.description());
+    let mut windows = Inspectors::default();
+    let press = view.objects()[id_of(&view, "Press") as usize].stream;
+    windows.open(press);
+
+    assert!(workspace.open_model("other.json"));
+    let view = ViewState::new(workspace.description());
+    assert_eq!(view.id_of_stream(press), Some(id_of(&view, "Store")), "the same stream, another object");
+    windows.another_model();
+    assert_eq!(windows.follow(&view), Vec::<u32>::new());
+    assert!(windows.is_empty());
+    assert_eq!(windows.take_raise(), None, "nothing is left to come forward");
+}
+
 #[test]
 fn a_window_reads_its_own_instances_values_once_until_told_to_forget_them() {
     let folder = Folder::new();
@@ -211,20 +234,6 @@ fn a_failure_profile_not_applied_stays_until_the_failures_themselves_change() {
     workspace.restore("Mill", "failures", false).unwrap();
     again(&mut workspace, &mut mill);
     assert_eq!(names(&mill), Vec::<String>::new());
-
-    // Another model's object with the same stream isn't given them.
-    mill.forms.get_mut("failures").unwrap().add_profile();
-    let view = ViewState::new(workspace.description());
-    let mut windows = Inspectors::default();
-    windows.open(12);
-    windows.follow(&view);
-    let window = windows.get_mut(12).unwrap();
-    window.read(&workspace, "Mill", "Station");
-    window.forms.get_mut("failures").unwrap().add_profile();
-    windows.forget_everything_typed();
-    let window = windows.get_mut(12).unwrap();
-    window.read(&workspace, "Mill", "Station");
-    assert_eq!(names(window), Vec::<String>::new());
 }
 
 /// What was typed for any attribute and not applied stays when another changes, and gives way to a

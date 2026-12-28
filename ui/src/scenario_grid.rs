@@ -19,9 +19,9 @@ use std::collections::HashMap;
 const ROW: f32 = 24.0;
 const HEAD: f32 = 26.0;
 /// How wide the names' column and the others are at least and at most, and the one that adds a column.
-const NAMES: (f32, f32) = (230.0, 420.0);
-const COLUMN: (f32, f32) = (96.0, 300.0);
-const ADD: f32 = 120.0;
+const NAMES: (f32, f32) = (150.0, 420.0);
+const COLUMN: (f32, f32) = (80.0, 300.0);
+const ADD: f32 = 90.0;
 /// How far in a line stands under its class, and the room its triangle has.
 const STEP: f32 = 18.0;
 const ARROW: f32 = 18.0;
@@ -66,15 +66,16 @@ pub fn buttons(row: &mut egui::Ui, scenario: &Scenario, selected: &[String], sta
     let words = if named.len() == 1 { "Use the selected object".to_string() } else { format!("Use the {} selected objects", named.len()) };
     if !named.is_empty() && row.button(words).on_hover_text("Adds a line for each object selected on the canvas. What you type next is for all of them").clicked() {
         let table = state.tables.entry(name.clone()).or_default();
-        table.add_lines(named);
-        after_a_line(row.ctx(), name, table);
+        add_lines(row.ctx(), name, table, named);
     }
 }
 
-/// A line was added: the keyboard goes to its first cell, or to what is to change where the table
-/// has no column yet.
-fn after_a_line(ctx: &egui::Context, scenario: &str, table: &mut Table) {
-    if table.columns().is_empty() {
+/// Adds lines. The keyboard goes to the cell of the first of them, or to what is to change where the
+/// table has no column yet.
+fn add_lines(ctx: &egui::Context, scenario: &str, table: &mut Table, named: Vec<Named>) {
+    let no_column = table.columns().is_empty();
+    table.add_lines(named);
+    if no_column {
         want_focus(ctx, &column_field(scenario));
     } else {
         table.wants_keyboard = true;
@@ -240,8 +241,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
         let field = PickField { value: "", shown: "", hint: "+ object or class", hover: "What the scenario changes. Type to narrow the list", width: names - 8.0, height: ROW - 2.0, focus: Some(&line_field(scenario)) };
         let picked = placed(ui, add, |ui| pick_in_a_row(ui, (id, "add a line"), &field, || facts.offered()));
         if let Some(entry) = picked.value {
-            table.add_lines([Facts::named(&entry)]);
-            after_a_line(ui.ctx(), scenario, table);
+            add_lines(ui.ctx(), scenario, table, vec![Facts::named(&entry)]);
         }
 
         // ---- The headings, over the lines ----
@@ -269,7 +269,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
         let picked = placed(ui, at, |ui| pick_in_a_row(ui, (id, "add a column"), &field, || table.columns_to_add(facts)));
         if let Some(what) = picked.value.and_then(|label| table.column_called(facts, &label)) {
             table.add_column(what.clone());
-            if table.lines().is_empty() {
+            if count == 0 {
                 want_focus(ui.ctx(), &line_field(scenario));
             } else {
                 table.begins = Some(what);

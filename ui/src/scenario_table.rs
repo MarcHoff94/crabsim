@@ -852,7 +852,18 @@ impl Table {
                 match to {
                     To::Value(value) => shows.changed = typed_value(value),
                     To::Model => shows.holds = as_in_the_model(&shows.in_model),
-                    To::Nothing => {}
+                    // What a share of comes out as is known once the model is read again.
+                    To::Nothing => {
+                        let above = worked.and_then(|worked| Some((worked, worked.above(&facts.nesting, named, what)?)));
+                        shows.holds = match above {
+                            None => shows.in_model.clone(),
+                            Some((worked, above)) => match worked.own(&above, what).collect::<Vec<_>>()[..] {
+                                [NewValue::Relative(_)] => String::new(),
+                                [value] => typed_value(value),
+                                _ => String::new(),
+                            },
+                        };
+                    }
                 }
             }
         }

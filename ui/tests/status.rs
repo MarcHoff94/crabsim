@@ -8,7 +8,7 @@
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_ui::layout_rules::Rules;
 use crabsim_ui::scenarios::ScenarioEdit;
-use crabsim_ui::status::{check_line, line_key, line_parts, mix_words, CheckSettings, LineChecks, LineEdit, NextButton, Row, RowPlace, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
+use crabsim_ui::status::{check_line, line_key, line_parts, mix_words, CheckSettings, LineChecks, LineEdit, NextButton, Row, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
 use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -511,11 +511,11 @@ fn what_is_typed_in_a_block_follows_its_scenario() {
     tab.want_line("b");
     let line = tab.new_line.clone().unwrap();
     assert_eq!((line.within.as_str(), line.scenarios.clone(), line.text.as_str()), ("b", vec!["a".to_string(), "b".to_string()], "Out.mus_in since start >= 1"));
-    tab.rows.insert(("b".to_string(), RowPlace::New), Default::default());
+    tab.tables.insert("b".to_string(), Default::default());
     tab.folded.insert("b".to_string());
     let edit = ScenarioEdit { name: "c ".to_string(), ..ScenarioEdit::default() };
     tab.done(&StatusAction::ChangeScenario { name: "b".to_string(), edit });
-    assert!(tab.rows.contains_key(&("c".to_string(), RowPlace::New)) && tab.folded.contains("c"));
+    assert!(tab.tables.contains_key("c") && tab.folded.contains("c"));
     let line = tab.new_line.clone().unwrap();
     assert_eq!((line.within.as_str(), line.scenarios), ("c", vec!["a".to_string(), "c".to_string()]));
     tab.done(&StatusAction::RemoveScenario("c".to_string()));

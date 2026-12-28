@@ -1231,6 +1231,25 @@ fn work_out_facts(ui: &mut Ui) {
     });
 }
 
+/// Reads away from the drawing thread who works off the order lists in the scenarios, while a list
+/// is shown and a scenario gives a Source another one.
+fn read_orders_in_scenarios(ui: &mut Ui) {
+    let of = ui.workspace.file_hash().map(str::to_string);
+    if ui.tables.in_scenarios.0 == of || !ui.tables.show_orders() {
+        return;
+    }
+    ui.tables.in_scenarios.0 = of.clone();
+    if !crabsim_ui::orders::InScenarios::any(ui.workspace.latest()) {
+        ui.tables.in_scenarios.1 = crabsim_ui::orders::InScenarios::default();
+        return;
+    }
+    read_behind(ui, |workspace| crabsim_ui::orders::InScenarios::of(workspace.latest()), move |ui, read| {
+        if ui.tables.in_scenarios.0 == of {
+            ui.tables.in_scenarios.1 = read;
+        }
+    });
+}
+
 /// Has the layout rules judged away from the drawing thread after each change of the model or the
 /// hall it stands in, or of what a rule being written reads. A hall being dragged is judged once it
 /// is let go.
@@ -3169,6 +3188,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
     }
     judge_layout_rules(&ctx, ui);
+    read_orders_in_scenarios(ui);
     // The macros, read again when their file changes.
     if let Some(file) = ui.workspace.macros_file() {
         let stamp = stamp_of(&file);
@@ -16707,8 +16727,8 @@ pub(crate) mod tests {
         // Every form open, with something typed that can't be right.
         state.want_scenario();
         state.want_line("With breakdowns");
-        let row = |objects: &str| crabsim_ui::scenarios::RowEdit { objects: objects.to_string(), ..Default::default() };
-        state.rows.insert(("With breakdowns".to_string(), crabsim_ui::status::RowPlace::New), row("Prass"));
+        let table = state.tables.entry("With breakdowns".to_string()).or_default();
+        table.refused = Some("Press, process_time: it can't be `quick`".to_string());
         let mut problems = Vec::new();
         let mut text = String::new();
         // The last one tall enough to draw all of it.
@@ -16733,7 +16753,9 @@ pub(crate) mod tests {
         assert!(text.contains("Run \"Without breakdowns\": it hasn't run as it is now"), "{text}");
         assert!(text.contains("1 day, 1 run") && text.contains("20 days after 4 h warm-up, average of 10 runs"), "{text}");
         assert!(text.contains("Run it 40 times") && text.contains("Use the selected object"), "{text}");
-        assert!(text.contains("1 station, 8s in the model"), "beside its row: {text}");
+        for words in ["changed here", "Station", "Press", "process_time", "+10%", "8.8s", "+ value", "+ object or class"] {
+            assert!(text.contains(words), "the scenario's table ({words}): {text}");
+        }
         assert!(text.contains("New scenario \"A bad month\"") && text.contains("judged once you accept the scenario"), "{text}");
         for words in ["Object or class", "Figure", "Expected", "Found", "at least 70%", "working_share", "at most 5%", "at least 300/h", "Edit as text"] {
             assert!(text.contains(words), "a table of expectations and the fields of one ({words}): {text}");
@@ -16746,6 +16768,103 @@ pub(crate) mod tests {
             .filter(|&glyph| !ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), glyph)))
             .collect();
         assert!(missing.is_empty(), "the font lacks {missing:?}");
+    }
+
+    /// Where this text is drawn, its middle: of several the last.
+    fn drawn_at(output: &egui::FullOutput, words: &str) -> Option<egui::Pos2> {
+        output.shapes.iter().rev().find_map(|clipped| match &clipped.shape {
+            egui::epaint::Shape::Text(shape) if shape.galley.text() == words && clipped.clip_rect.contains(shape.visual_bounding_rect().center()) => Some(shape.visual_bounding_rect().center()),
+            _ => None,
+        })
+    }
+
+    /// A scenario's table by the pointer and the keys: a click chooses a cell, typing opens it, Enter
+    /// saves it for every line chosen, a list offers what it can have besides, and Esc leaves only
+    /// the field.
+    #[test]
+    fn a_cell_of_a_scenarios_table_is_changed_with_the_pointer_and_the_keys() {
+        use crabsim_ui::scenario_table::{Change, Named, To};
+        let ctx = styled();
+        let status = Ok(waiting_status());
+        let model = waiting_model();
+        let mut state = StatusTab::new();
+        let frame = |events: Vec<egui::Event>, state: &mut StatusTab| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 3000.0))), events, ..Default::default() };
+            let mut asked = None;
+            let output = ctx.run_ui(input, |root| asked = status_frame(root, &status, &model, state));
+            (output, asked)
+        };
+        let press = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let click = |at: egui::Pos2, state: &mut StatusTab| {
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(vec![egui::Event::PointerMoved(at)], state);
+            frame(vec![button(true)], state);
+            frame(vec![button(false)], state);
+            frame(Vec::new(), state).0
+        };
+        let changed = |asked: Option<StatusAsk>| match asked {
+            Some(StatusAsk::Act(action)) => match *action {
+                StatusAction::ChangeTable { change: Change::Set { lines, what, to }, scenario } => (scenario, lines, what.label(), to),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let press_line = Named::Object("Press".to_string());
+        frame(Vec::new(), &mut state);
+        let at = drawn_at(&frame(Vec::new(), &mut state).0, "+10%").expect("the cell");
+        click(at, &mut state);
+        assert!(scenario_grid::has_keyboard(&ctx), "a click gives the table the keyboard");
+        // A letter opens the cell with it, and what is typed goes nowhere else.
+        frame(vec![egui::Event::Text("9".into())], &mut state);
+        frame(Vec::new(), &mut state);
+        frame(vec![egui::Event::Text("s".into())], &mut state);
+        assert_eq!(state.tables["With breakdowns"].typing.as_ref().map(|typing| typing.text.as_str()), Some("9s"));
+        let (_, asked) = frame(vec![press(egui::Key::Enter)], &mut state);
+        let (scenario, lines, what, to) = changed(asked);
+        assert_eq!((scenario.as_str(), lines, what.as_str()), ("With breakdowns", vec![press_line.clone()], "process_time"));
+        assert!(matches!(to, To::Value(_)));
+        let output = frame(Vec::new(), &mut state).0;
+        assert!(drawn_at(&output, "9s").is_some() && drawn_at(&output, "+10%").is_none(), "it shows at once: {}", drawn_text(&output));
+        // Enter opens it too, Esc leaves it as it was, and the table keeps the keyboard.
+        frame(vec![press(egui::Key::Enter)], &mut state);
+        frame(Vec::new(), &mut state);
+        assert!(state.tables["With breakdowns"].typing.is_some());
+        let (_, asked) = frame(vec![press(egui::Key::Escape)], &mut state);
+        assert!(asked.is_none(), "Esc leaves the field, not the tab: {asked:?}");
+        frame(Vec::new(), &mut state);
+        assert!(state.tables["With breakdowns"].typing.is_none() && scenario_grid::has_keyboard(&ctx));
+        // Enter twice changes nothing, and Delete empties it.
+        frame(vec![press(egui::Key::Enter)], &mut state);
+        frame(Vec::new(), &mut state);
+        assert!(frame(vec![press(egui::Key::Enter)], &mut state).1.is_none());
+        frame(Vec::new(), &mut state);
+        assert_eq!(changed(frame(vec![press(egui::Key::Delete)], &mut state).1).3, To::Nothing);
+        frame(Vec::new(), &mut state);
+
+        // Another object: chosen from the list, it gets a line and the keyboard.
+        let at = drawn_at(&frame(Vec::new(), &mut state).0, "+ object or class").expect("the last line");
+        click(at, &mut state);
+        frame(vec![egui::Event::Text("Sou".into())], &mut state);
+        frame(Vec::new(), &mut state);
+        frame(vec![press(egui::Key::Enter)], &mut state);
+        for _ in 0..3 {
+            frame(Vec::new(), &mut state);
+        }
+        let table = &state.tables["With breakdowns"];
+        assert!(table.place(&Named::Class("Source".to_string())).is_some(), "{:?}", table.lines());
+        assert!(scenario_grid::has_keyboard(&ctx), "its cell is next");
+        // And another attribute, whose cell opens at once for the line that has it.
+        let at = drawn_at(&frame(Vec::new(), &mut state).0, "+ value").expect("the last column");
+        click(at, &mut state);
+        frame(vec![egui::Event::Text("capac".into())], &mut state);
+        frame(Vec::new(), &mut state);
+        frame(vec![press(egui::Key::Enter)], &mut state);
+        for _ in 0..3 {
+            frame(Vec::new(), &mut state);
+        }
+        let table = &state.tables["With breakdowns"];
+        assert!(table.columns().iter().any(|what| what.label() == "capacity"), "{:?}", table.columns());
+        assert!(table.typing.is_some(), "its cell opens, of a line that has one: {:?} {:?}", table.at, table.refused);
     }
 
     /// The pencil turns a row into its fields, which write its line; Edit as text shows the line

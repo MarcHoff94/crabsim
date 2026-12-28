@@ -10,7 +10,7 @@ use bevy_egui::egui;
 use crabsim::TableId;
 use crabsim_model::tables::Columns;
 use crabsim_model::{Attribute, Model, Origin, OwnValue, Type};
-use crabsim_ui::orders::{self, Orders, Progress};
+use crabsim_ui::orders::{self, InScenarios, Orders, Progress};
 use crabsim_ui::pick::Entries;
 use crabsim_ui::run_tables::{inner, Run, Shown};
 use crabsim_ui::table_columns::{types_offered, ColumnsForm};
@@ -141,9 +141,16 @@ pub struct TableViews {
     raise: Option<u64>,
     /// The grid that had the keyboard last.
     keyboard: Option<egui::Id>,
+    /// Who works off the order lists in scenarios, with the hash of the file it was read from.
+    pub in_scenarios: (Option<String>, InScenarios),
 }
 
 impl TableViews {
+    /// Whether an order list is shown, or was.
+    pub fn show_orders(&self) -> bool {
+        self.views.values().any(|view| matches!(&view.opened, Some(Ok(opened)) if opened.orders.is_some()))
+    }
+
     /// Another model's tables are other tables.
     pub fn another_model(&mut self) {
         *self = TableViews { counted: self.counted, ..TableViews::default() };
@@ -283,7 +290,7 @@ pub fn section(ui: &mut egui::Ui, views: &mut TableViews, source: &Source, name:
             let names = Names::new(source.model(view.in_run.is_some()));
             let what = Drawn { name, opened: &opened, shown: &shown, names: &names, locked, source, in_run: view.in_run };
             if let Some(orders) = &opened.orders {
-                worked_off(ui, &mut view, &what, orders, &mut asked);
+                worked_off(ui, &mut view, &what, orders, &views.in_scenarios.1, &mut asked);
             }
             if opened.columns.columns.is_empty() {
                 no_columns(ui, views, &mut view, &what, &mut asked);
@@ -307,7 +314,7 @@ const SOURCES: usize = 5;
 
 /// Which Sources work off an order list, each a link to its window, and during a run the order each
 /// is at, a click on which selects it.
-fn worked_off(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, orders: &Orders, asked: &mut Vec<Ask>) {
+fn worked_off(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, orders: &Orders, in_scenarios: &InScenarios, asked: &mut Vec<Ask>) {
     if orders.of_class {
         return;
     }
@@ -343,24 +350,45 @@ fn worked_off(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, orders: &Or
             return;
         }
     }
-    ui.horizontal_wrapped(|row| {
-        let count = orders.sources.len();
-        if count == 0 {
+    let mut by = |ui: &mut egui::Ui, words: &str, sources: &[String]| {
+        ui.horizontal_wrapped(|row| {
+            row.label(words);
+            for source in sources.iter().take(SOURCES) {
+                source_link(row, source);
+            }
+            if sources.len() > SOURCES {
+                row.label(format!("and {} more", sources.len() - SOURCES));
+            }
+            if sources.len() > 1 {
+                row.label(egui::RichText::new("Each makes every order").weak());
+            }
+        });
+    };
+    // The run plays a scenario that gives Sources other lists than the model.
+    if let Some(playing) = what.source.workspace.playing()
+        && let Some(sources) = in_scenarios.in_one(&playing.name, what.name)
+    {
+        match sources {
+            [] => drop(ui.label(format!("In \"{}\" no Source works it off", playing.name))),
+            sources => by(ui, &format!("In \"{}\" worked off by", playing.name), sources),
+        }
+        return;
+    }
+    let others: Vec<(&str, &[String])> = in_scenarios.others(what.name).take(SOURCES).collect();
+    if !orders.sources.is_empty() {
+        by(ui, "Worked off by", &orders.sources);
+    } else if others.iter().all(|(_, sources)| sources.is_empty()) {
+        ui.horizontal_wrapped(|row| {
             row.label("No Source works it off yet: choose it in a Source's");
             row.label(egui::RichText::new("orders").strong());
-            return;
+        });
+    }
+    for (scenario, sources) in others {
+        match sources {
+            [] => drop(ui.label(format!("In \"{scenario}\" no Source works it off"))),
+            sources => by(ui, &format!("In \"{scenario}\" worked off by"), sources),
         }
-        row.label("Worked off by");
-        for source in orders.sources.iter().take(SOURCES) {
-            source_link(row, source);
-        }
-        if count > SOURCES {
-            row.label(format!("and {} more", count - SOURCES));
-        }
-        if count > 1 {
-            row.label(egui::RichText::new("Each makes every order").weak());
-        }
-    });
+    }
 }
 
 /// Whether the grid takes the keyboard now, once the click that opened its window has ended: a click

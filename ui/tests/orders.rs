@@ -9,7 +9,8 @@ use common::{FakeClock, Watched};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::{Origin, OwnValue, Type};
 use crabsim_ui::attributes::Form;
-use crabsim_ui::orders::{attributes_to_give, rows_at, sources_of, Orders, Progress};
+use crabsim_ui::scenario_table::Named;
+use crabsim_ui::orders::{attributes_to_give, rows_at, sources_of, InScenarios, Orders, Progress};
 use crabsim_ui::run_tables::Run;
 use crabsim_ui::tables::{cells_of, copy, paste, refused, row_with, Cell, Edit, Names, Opened, Row, Selection, TableChange};
 use crabsim_ui::view::ViewState;
@@ -302,13 +303,13 @@ fn a_source_is_given_a_new_order_list_in_one_step() {
     assert_eq!(from, ValueFrom::Class("Order gate".into()));
 }
 
-/// A row of a scenario doesn't offer a limit where orders say how many.
+/// A scenario's table doesn't offer a limit where orders say how many.
 #[test]
 fn a_scenario_offers_no_limit_for_a_source_with_orders() {
     let (_folder, workspace) = open("scenario");
     let facts = crabsim_ui::scenarios::Facts::new(workspace.latest(), None);
-    let offers = |objects: &str| facts.whats(&crabsim_ui::scenarios::RowEdit { objects: objects.into(), ..Default::default() }).iter().any(|what| what.label() == "limit");
-    assert!(!offers("In") && !offers("Gate") && offers("Second") && offers("In, Second"));
+    let offers = |names: &[&str]| facts.whats(&names.iter().map(|name| Named::Object(name.to_string())).collect::<Vec<_>>()).iter().any(|what| what.label() == "limit");
+    assert!(!offers(&["In"]) && !offers(&["Gate"]) && offers(&["Second"]) && offers(&["In", "Second"]));
 }
 
 // ---------- During a run ----------
@@ -408,4 +409,24 @@ fn a_long_list_in_a_large_model_keeps_the_window_smooth() {
     if !cfg!(debug_assertions) {
         assert!(open < 30.0 && frame < 0.5 && running < 1.0 && checked < 2.0 && fields < 60.0, "the drawing thread waits");
     }
+}
+
+/// A scenario can give a Source another list, and its MU class back for orders: who works a list off
+/// is said of the scenario then, not of the file.
+#[test]
+fn who_works_a_list_off_in_a_scenario_is_read_from_the_scenario() {
+    let mut plant = plant();
+    plant["scenarios"] = json!([
+        { "name": "Early shift", "length": "1h", "changes": [{ "objects": ["In", "Second"], "attribute": "orders", "value": "Early" }] },
+        { "name": "Slow", "length": "1h", "changes": [{ "objects": ["In"], "attribute": "interval", "value": "5s" }] }
+    ]);
+    let (_folder, workspace) = open_with("in-scenarios", &plant);
+    let model = workspace.latest();
+    assert!(InScenarios::any(model));
+    let read = InScenarios::of(model);
+    assert_eq!(read.in_one("Early shift", "Early").unwrap(), ["In", "Second"]);
+    assert_eq!(read.in_one("Early shift", "Orders").unwrap(), [""; 0], "nobody there");
+    assert_eq!(read.in_one("Early shift", "Weights"), None, "as in the model");
+    assert_eq!(read.in_one("Slow", "Orders"), None);
+    assert_eq!(read.others("Orders").count(), 1);
 }

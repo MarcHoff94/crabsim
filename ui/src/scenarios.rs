@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 // ---------- Its settings ----------
 
-/// A time as a person types it: `20d`, `8h`, `90s`, or as crabsim writes it otherwise.
+/// A time as a person types it: `20d`, `8h`, `90s`, `8.8s`, or as crabsim writes it otherwise.
 pub fn typed_time(time: SimTime) -> String {
     let millis = time.as_millis();
     for (unit, size) in [("d", 86_400_000), ("h", 3_600_000), ("min", 60_000), ("s", 1_000)] {
@@ -22,7 +22,8 @@ pub fn typed_time(time: SimTime) -> String {
             return format!("{}{unit}", millis / size);
         }
     }
-    if millis == 0 { "0s".to_string() } else { crabsim::time::format_time_exact(time) }
+    // Seconds and a part of one, while they are few enough to read as such.
+    if millis < 600_000 { format!("{}s", millis as f64 / 1_000.0) } else { crabsim::time::format_time_exact(time) }
 }
 
 /// A scenario's name and settings being written or changed, empty ones taking their default.

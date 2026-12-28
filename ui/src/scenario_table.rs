@@ -1098,7 +1098,7 @@ impl Table {
     pub fn begin_added(&mut self, scenario: &str, facts: &Facts) {
         let Some(what) = self.begins.take() else { return };
         let all: Vec<Named> = self.lines().iter().filter_map(Line::named).cloned().collect();
-        let chosen: Vec<Named> = self.chosen.iter().cloned().collect();
+        let chosen: Vec<Named> = self.chosen.to_vec();
         let has = |line: &Named| self.read_cell(scenario, facts, line, &what).is_some_and(|shows| shows.shut.is_none());
         let line = chosen.into_iter().chain(all).find(has);
         match (line, &mut self.at) {

@@ -462,12 +462,12 @@ fn any_order_of_changes_gives_what_the_lines_say() {
             cells.iter_mut().for_each(|(named, cell)| cell.0 &= changed.iter().any(|wider| wider != named && nesting.is_within(named, wider)));
             now.scenarios[0].changes = rows.clone();
             let run = now.in_scenario("A bad month").unwrap().unwrap_or_else(|problems| panic!("{problems:?}"));
-            for place in 0..5 {
+            for (place, &its_own) in in_model.iter().enumerate() {
                 let its = object(&base.instances[place].name);
                 let over: Vec<Named> = [its.clone()].into_iter().chain(nesting.classes(&its).iter().map(|name| class(name))).chain([Named::All]).collect();
-                let expected = over.iter().rev().fold(in_model[place], |holds, line| {
+                let expected = over.iter().rev().fold(its_own, |holds, line| {
                     let (as_model, value) = cells.get(line).copied().unwrap_or_default();
-                    let holds = if as_model { in_model[place] } else { holds };
+                    let holds = if as_model { its_own } else { holds };
                     value.map_or(holds, |(value, share)| if share { holds * value } else { value })
                 });
                 let has = run.model.resolve(place).unwrap().attributes.process_time.unwrap().as_secs_f64();

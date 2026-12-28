@@ -433,17 +433,16 @@ impl Scenario {
         self.run.over(Settings { length: SimTime::from_secs(86_400), warm_up: SimTime::ZERO, observations: if random { 10 } else { 1 } })
     }
 
-    /// Renames the instance, or with `class` the class, `from` to `to` in every row.
-    pub(crate) fn rename_object(&mut self, from: &str, to: &str, class: bool) {
+    /// Renames the class `from` to `to` in every row. A detour that names it does so only where
+    /// `no_instance` has the name, which it would name instead.
+    pub(crate) fn rename_class(&mut self, from: &str, to: &str, no_instance: bool) {
         for row in &mut self.changes {
-            let lists = if class { [&mut row.classes, &mut row.except.classes] } else { [&mut row.objects, &mut row.except.objects] };
-            for name in lists.into_iter().flatten().filter(|name| *name == from) {
+            for name in row.classes.iter_mut().chain(&mut row.except.classes).filter(|name| *name == from) {
                 *name = to.to_string();
             }
-            // Only instances are order lists to work off, while a detour may name a class too.
-            let names_it = !class || row.attribute == Changeable::Of(Attribute::Detour);
             if let NewValue::Object(name) = &mut row.value
-                && names_it
+                && row.attribute == Changeable::Of(Attribute::Detour)
+                && no_instance
                 && name == from
             {
                 *name = to.to_string();

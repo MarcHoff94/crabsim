@@ -413,8 +413,17 @@ fn an_agent_is_refused_every_way_to_a_changed_scenario_and_shown_the_request() {
     assert_eq!((&file["scenarios"][1]["changes"][1]["value"], &file["scenarios"][1]["changes"][2]["value"]), (&json!("Press 1"), &json!("Former")));
     let mut other = file.clone();
     other["scenarios"][1]["changes"][1]["value"] = json!("Press B");
-    let said = agent.call("write_model", json!({ "path": "line.json", "text": other.to_string(), "overwrite": true })).unwrap_err().message;
-    assert!(said.contains(&format!("changes the scenario `{WITH}`")), "{said}");
+    let refused = |file: &Value| {
+        let said = agent.call("write_model", json!({ "path": "line.json", "text": file.to_string(), "overwrite": true })).unwrap_err().message;
+        assert!(said.contains(&format!("changes the scenario `{WITH}`")), "{said}");
+    };
+    refused(&other);
+    // Nor can it put any object in the class's place in the very change that renames the class.
+    for object in file["instances"].as_array().unwrap() {
+        let mut swapped: Value = serde_json::from_str(&file.to_string().replace("Former", "Latter")).unwrap();
+        swapped["scenarios"][1]["changes"][2]["value"] = object["name"].clone();
+        refused(&swapped);
+    }
 }
 
 #[test]

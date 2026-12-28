@@ -703,7 +703,7 @@ pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<Str
         }),
         Attribute::StartingMus => attributes.starting_mus.map(|count| count.to_string()),
         Attribute::Limit => attributes.limit.map(|count| count.to_string()),
-        // One without says what it has instead, rather than nothing.
+        // One without says so, or nothing would stand beside the row.
         Attribute::Orders => Some(attributes.orders.clone().unwrap_or_else(|| "none".to_string())),
         Attribute::Detour => Some(attributes.detour.clone().unwrap_or_else(|| "none".to_string())),
         Attribute::Accumulating => yes(attributes.accumulating),

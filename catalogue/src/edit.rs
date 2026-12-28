@@ -108,7 +108,8 @@ pub struct ChangedValueInput {
     /// The failure profile meant, all of them by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// Fixed, such as "45s" or "94%", relative, such as "-10%", or "off" for `breakdowns`.
+    /// Fixed, such as "45s" or "94%", relative, such as "-10%", "off" for `breakdowns`, or for
+    /// `orders` and `detour` the name of another object.
     pub value: Value,
 }
 

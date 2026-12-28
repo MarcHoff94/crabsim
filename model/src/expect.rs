@@ -659,6 +659,12 @@ impl Check {
     /// The same line naming `to` where it named the instance `from`, or with `class` the class
     /// or MU class `from`, for a rename: its subject, and the classes or instances it lists.
     pub fn renamed(&self, from: &str, to: &str, class: bool) -> Option<Check> {
+        self.renamed_with(from, to, class, true)
+    }
+
+    /// The same, and without `places` a step isn't renamed, as for a class where an instance has the
+    /// name, which the step then names.
+    pub(crate) fn renamed_with(&self, from: &str, to: &str, class: bool, places: bool) -> Option<Check> {
         let mut check = self.clone();
         let mut changed = false;
         if self.named() == Some(from) && (self.aggregate != Aggregate::One) == class && !self.is_needed() {
@@ -683,7 +689,12 @@ impl Check {
         }
         if let Target::Names(names) = &mut check.target {
             // A step names a class or an instance; a class an MU class; an orientation neither.
-            if self.figure != Figure::Orientation && (class || self.figure != Figure::MuClass) {
+            let named = match self.figure {
+                Figure::Orientation => false,
+                Figure::MuClass => class,
+                _ => places,
+            };
+            if named {
                 for name in names.iter_mut().filter(|name| name.as_str() == from) {
                     *name = to.to_string();
                     changed = true;

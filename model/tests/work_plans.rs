@@ -2,7 +2,7 @@
 //! saving, problems, warnings and what a run of them does.
 
 use crabsim::{OccurrenceKind, Recording, SimTime};
-use crabsim_model::{load, DistributionStrategy, Model, WorkStep};
+use crabsim_model::{load, rename_in_file, DistributionStrategy, Model, Renamed, WorkStep};
 use serde_json::{json, Value};
 
 fn secs(s: u64) -> SimTime {
@@ -278,4 +278,71 @@ fn a_run_of_a_file_routes_by_destination() {
     let mus_in = |name: &str| run.state().objects[model.instances.iter().position(|i| i.name == name).unwrap()].statistics.mus_in;
     assert_eq!(mus_in("A"), 0, "every MU goes to B");
     assert!(mus_in("B") > 0);
+}
+
+/// Every place that names where MUs go, naming `Press`, which is a Station and also the class of
+/// another one.
+fn two_called_press() -> Value {
+    let text = file(
+        json!([
+            { "name": "Press", "parent": "Station" },
+            { "name": "Housing", "parent": "MU", "attributes": { "work_plan": [{ "at": "Press" }, { "at": "Out" }] } }
+        ]),
+        json!([
+            { "name": "In", "class": "Source", "attributes": {
+                "interval": "10", "mu_class": "Housing", "mu_values": { "work_plan": [{ "at": "Press" }, { "at": "Out" }] },
+                "distribution": { "rules": ["when destination = Press then to Mill", "when step != Press then to Mill"], "default": "round_robin" }
+            }, "successors": ["Mill"] },
+            { "name": "Mill", "class": "Press", "attributes": { "detour": "Press", "process_time": { "rules": ["when step = Press, Out then 30s"], "default": "20" } }, "successors": ["Turn"] },
+            { "name": "Turn", "class": "CrossConveyor", "attributes": { "exits": { "left": ["Press"] } }, "successors": ["Press"] },
+            { "name": "Press", "class": "Station", "successors": ["Out"] },
+            { "name": "Out", "class": "Drain" }
+        ]),
+    );
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    file["connections"][1]["to_side"] = json!("back");
+    file["connections"][2]["from_side"] = json!("left");
+    file["expectations"] = json!([{ "id": "steps", "text": "every Press.entering_mu.step in Press, Out" }]);
+    file
+}
+
+/// The places in it that name where MUs go.
+const PLACES: [&str; 6] = [
+    "/classes/1/attributes/work_plan/0/at",
+    "/instances/0/attributes/mu_values/work_plan/0/at",
+    "/instances/1/attributes/detour",
+    "/instances/2/attributes/exits/left/0",
+    "/connections/2/to",
+    "/instances/3/name",
+];
+
+#[test]
+fn a_place_naming_an_object_stays_when_a_class_of_its_name_is_renamed() {
+    let before = two_called_press();
+    let mut in_file = before.clone();
+    assert_eq!(rename_in_file(&mut in_file, Renamed::Class, "Press", "Puncher"), []);
+    for place in PLACES {
+        assert_eq!(in_file.pointer(place), Some(&json!("Press")), "{place}");
+    }
+    assert_eq!(in_file["instances"][0]["attributes"]["distribution"], before["instances"][0]["attributes"]["distribution"]);
+    assert_eq!(in_file["instances"][1]["attributes"]["process_time"], before["instances"][1]["attributes"]["process_time"]);
+    assert_eq!((&in_file["classes"][0]["name"], &in_file["instances"][1]["class"]), (&json!("Puncher"), &json!("Puncher")));
+    assert_eq!(in_file["expectations"][0]["text"], "every Puncher.entering_mu.step in Press, Out");
+
+    // The same in a model held in memory.
+    let mut in_memory = load(&before.to_string()).unwrap();
+    in_memory.rename_class("Press", "Puncher");
+    assert_eq!(in_memory, load(&in_file.to_string()).unwrap());
+
+    // Renaming the object takes every one of them along, and leaves the class.
+    let mut in_file = before;
+    assert_eq!(rename_in_file(&mut in_file, Renamed::Instance, "Press", "Puncher"), []);
+    for place in PLACES {
+        assert_eq!(in_file.pointer(place), Some(&json!("Puncher")), "{place}");
+    }
+    assert_eq!(in_file["instances"][0]["attributes"]["distribution"]["rules"], json!(["when destination = Puncher then to Mill", "when step != Puncher then to Mill"]));
+    assert_eq!(in_file["instances"][1]["attributes"]["process_time"]["rules"], json!(["when step = Puncher, Out then 30s"]));
+    assert_eq!((&in_file["classes"][0]["name"], &in_file["instances"][1]["class"]), (&json!("Press"), &json!("Press")));
+    assert_eq!(in_file["expectations"][0]["text"], "every Press.entering_mu.step in Puncher, Out");
+    load(&in_file.to_string()).unwrap();
 }

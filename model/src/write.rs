@@ -404,6 +404,9 @@ fn request(model: &Model, request: &crate::Request) -> Value {
     if let Some(import) = &request.import_library {
         fields.insert("import_library".into(), json!(import));
     }
+    if let Some(discard) = &request.discard_library_draft {
+        fields.insert("discard_library_draft".into(), json!({ "library": discard.library }));
+    }
     if request.state != crate::RequestState::default() {
         fields.insert("state".into(), json!(request.state.name()));
     }

@@ -133,7 +133,9 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     }
     editing.record(&edited);
     let model_change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording: wording.clone() };
-    let draft_change = crate::history::Change { before: crate::history::Before::Text(&draft_text), after: &new_draft, kind: crate::history::Kind::Change, wording: wording.clone() };
+    // Made again after one was thrown away, it follows on from there, so undoing goes back past both.
+    let draft_before = if made && crate::library_drafts::was_set_aside(catalogue, &relative) { "" } else { &draft_text };
+    let draft_change = crate::history::Change { before: crate::history::Before::Text(draft_before), after: &new_draft, kind: crate::history::Kind::Change, wording: wording.clone() };
     let mut others = vec![(draft_key, draft_change)];
     if new_moves != moves_text {
         others.push((moves_key, crate::history::Change { before: crate::history::Before::Text(&moves_text), after: &new_moves, kind: crate::history::Kind::Change, wording: wording.clone() }));
@@ -155,7 +157,7 @@ fn last_name(name: &str, renamed: &[(String, String)]) -> String {
 
 /// The classes of the libraries `draft` builds on, by their paths in it (`conveyors/Belt`), with
 /// their library and the built-in class at the root of their chains, as the model reads them.
-fn built_on(model: &Model, draft: &crabsim_model::Library) -> Vec<LibraryClass> {
+pub(crate) fn built_on(model: &Model, draft: &crabsim_model::Library) -> Vec<LibraryClass> {
     let mut classes = Vec::new();
     for (name, linked) in model.built_on_by(draft) {
         let version = linked.library.version;

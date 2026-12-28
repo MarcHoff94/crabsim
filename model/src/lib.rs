@@ -22,7 +22,7 @@ pub use code::{library_folder, library_wasm, model_code_folder, values_as_read, 
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
-pub use agree::{Answer, ClashAnswer, ClashChoice, Draft, Grant, ImportLibrary, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Standing, UseLibrary, WaitingFor};
+pub use agree::{Answer, ClashAnswer, ClashChoice, DiscardLibraryDraft, Draft, Grant, ImportLibrary, Line, LinePlace, Publish, Request, RequestState, RunSettings, Said, Settings, Standing, UseLibrary, WaitingFor};
 pub mod expect;
 mod form;
 mod figures;

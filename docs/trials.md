@@ -51,7 +51,7 @@ A trial is a real piece of modelling work done in crabsim's chat, with the sessi
 New-CrabsimTrial conveyor-line
 ```
 
-This makes a folder `crabsim-trials\<date>-conveyor-line` with an empty `models` folder and a `notes.md`, and opens the window on it. Press `t6` to open the chat and work as you would.
+This makes a folder `crabsim-trials\<date>-conveyor-line` with an empty `models` folder and a `notes.md`, and opens the window on it. Press `t9` to open the chat and work as you would.
 
 - The recording, `chat-<time>.acp`, is made by the window when the chat opens. You don't create it. If you never open the chat, there is none.
 - The agent is the one you chose in the chat. To use another, add `-Agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`.

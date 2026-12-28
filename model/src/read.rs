@@ -943,6 +943,9 @@ impl Reader {
         if let Some(value) = fields.get("import_library") {
             request.import_library = self.import_library(&format!("{pointer}/import_library"), value, name);
         }
+        if let Some(value) = fields.get("discard_library_draft") {
+            request.discard_library_draft = self.discard_library_draft(&format!("{pointer}/discard_library_draft"), value, name);
+        }
         match fields.get("thread") {
             None => {}
             Some(Value::Array(thread)) => {
@@ -1131,6 +1134,18 @@ impl Reader {
             Some(library) if crate::is_library_name(&library) => Some(crate::Grant { library }),
             _ => {
                 self.problem(pointer.to_string(), name, "a grant entry has `library`, a name of lowercase letters, digits and underscores");
+                None
+            }
+        }
+    }
+
+    /// Which library's draft a request asks the user to throw away.
+    fn discard_library_draft(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::DiscardLibraryDraft> {
+        let fields = self.object(value, pointer, name, "a discard_library_draft entry", &DISCARD_LIBRARY_DRAFT)?;
+        match fields.get("library").and_then(|value| self.text(value, &format!("{pointer}/library"), name)) {
+            Some(library) if crate::is_library_name(&library) => Some(crate::DiscardLibraryDraft { library }),
+            _ => {
+                self.problem(pointer.to_string(), name, "a discard_library_draft entry has `library`, a name of lowercase letters, digits and underscores");
                 None
             }
         }

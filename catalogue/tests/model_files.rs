@@ -308,6 +308,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("take_answers", json!({ "path": "line.json", "agent": "claude-code" })),
         ("get_library", json!({ "path": "line.json", "library": "crabsim" })),
         ("use_library", json!({ "path": "line.json", "library": "robots", "version": 1 })),
+        ("discard_library_draft", json!({ "path": "line.json", "library": "robots" })),
         ("list_libraries", json!({})),
         ("switch_operation", json!({ "operation": "list_libraries", "on": true })),
         ("list_mcp_servers", json!({})),

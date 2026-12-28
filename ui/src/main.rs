@@ -4087,6 +4087,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.paths = ui.paths.for_another_model();
         ui.status_tab.another_model();
         ui.runs.close_another_models(ui.workspace.opened());
+        ui.windows.another_model();
         ui.history_open.clear();
         ui.tree.opened.clear();
         ui.log_saved = None;
@@ -4155,7 +4156,6 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.several_again = true;
     if new_model {
         ui.several_names.clear();
-        ui.windows.forget_everything_typed();
         ui.windows_read = 0;
     } else {
         ui.windows.outdate();
@@ -5259,7 +5259,7 @@ fn installed_dialog(ctx: &egui::Context, ui: &mut Ui, list: Result<Vec<Installed
                 prose_in(modal, why, c32(pal().problem));
             }
             Ok(list) if list.is_empty() => {
-                modal.weak("None yet. Import one from a .crablib file, or publish one from a model.");
+                modal.weak("None yet. Import one from a .crablib file, or ask an agent to propose publishing one from a model.");
             }
             Ok(list) => {
                 egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(modal, |modal| {

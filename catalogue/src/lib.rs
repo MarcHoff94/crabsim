@@ -46,6 +46,7 @@ mod jobs;
 mod layout_rules;
 mod layouts;
 mod libraries;
+mod library_drafts;
 mod mcp_servers;
 mod mcp_trial;
 mod model_files;

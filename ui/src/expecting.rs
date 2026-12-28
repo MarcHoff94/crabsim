@@ -666,6 +666,16 @@ mod tests {
         assert_eq!(fields.line(), Ok("Out.throughput_per_hour since start >= 4100/d".into()));
     }
 
+    /// Picked by mistake, the count makes "at least 60" of a rate met by any long run.
+    #[test]
+    fn a_drain_s_throughput_per_hour_is_offered_above_its_count() {
+        let model = every_kind();
+        for subject in ["A Drain", "every Drain", "mean Drain"] {
+            let names: Vec<String> = offered(subject, &model).into_iter().map(|entry| entry.name).collect();
+            assert_eq!(names[..2], ["throughput_per_hour", "mus_in"], "{subject}");
+        }
+    }
+
     #[test]
     fn choosing_another_subject_or_figure_keeps_what_still_fits() {
         let model = every_kind();

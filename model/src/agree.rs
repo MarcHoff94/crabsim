@@ -180,6 +180,10 @@ pub struct Request {
     /// in the models folder, with its choice for each clash, which accepting the request does
     /// (ADR 0040, spec issue 339, PR A3).
     pub import_library: Option<ImportLibrary>,
+    /// The library whose draft, made for this model, the agent asks the user to throw away, the
+    /// model going back to the version the draft started from, which accepting the request does
+    /// (ADR 0040, issue 380).
+    pub discard_library_draft: Option<DiscardLibraryDraft>,
 }
 
 // Publishing a version of a library that every model may name, frozen once accepted: a module
@@ -268,6 +272,13 @@ impl ClashAnswer {
 // Plain comments, as `Publish`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Grant {
+    pub library: String,
+}
+
+// Throwing away the model's draft of a library (ADR 0040, issue 380), which only the user does.
+// Plain comments, as `Publish`'s.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct DiscardLibraryDraft {
     pub library: String,
 }
 

@@ -439,7 +439,7 @@ A library frozen as it was published, numbered 1, 2 and so on, which models pin 
 _Avoid_: Release, tag
 
 **Library draft**:
-The unpublished next version of a library that the user, or an agent for one model, is working on. A model using a draft runs normally, its results saying so; publishing it as a version is the user's step. An agent edits one only with the user's grant for its session, and a draft depends only on published versions.
+The unpublished next version of a library that the user, or an agent for one model, is working on. A model using a draft runs normally, its results saying so; publishing it as a version is the user's step. An agent edits one only with the user's grant for its session, and a draft depends only on published versions. The user can also throw one away, the model going back to the version it started from; an agent asks for that with a request.
 _Avoid_: Draft alone, draft line (a request's proposed line), drafts folder (an agent's files to load, `.crabsim/drafts/`)
 
 **Library dependency**:

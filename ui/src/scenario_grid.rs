@@ -277,7 +277,7 @@ fn grid(ui: &mut egui::Ui, scenario: &str, table: &mut Table, facts: &Facts) -> 
             let at = egui::Rect::from_min_size(egui::pos2(rect.left() + lefts[place], head), egui::vec2(wide[place], HEAD));
             grid_painter.vline(at.left(), at.y_range(), line_stroke);
             head_text(at.with_max_x(at.right() - CROSS), &labels[place]);
-            let kind = what.attribute.value_type().map(|kind| format!(": {kind}")).unwrap_or_default();
+            let kind = facts.value_type(what).map(|kind| format!(": {kind}")).unwrap_or_default();
             ui.interact(at.intersect(clip), id.with(("heading", place)), egui::Sense::hover()).on_hover_text(format!("{}{kind}", labels[place]));
             if cross(ui, &grid_painter, at, id.with(("take a column", place)), "Take this column out, with all that is changed in it. Undo brings it back") {
                 change = table.take_column(scenario, facts, what);
@@ -477,7 +477,7 @@ fn keys(ui: &egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, id: egu
 /// leaving it.
 fn cell_field(ui: &mut egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, cell: egui::Rect, grid: egui::Id) -> Option<Change> {
     let several = table.chosen().len();
-    let hint = table.at.as_ref().and_then(|at| at.what.as_ref()).map(What::hint).unwrap_or_default();
+    let hint = table.at.as_ref().and_then(|at| at.what.as_ref()).map(|what| facts.hint(what)).unwrap_or_default();
     let typing = table.typing.as_mut()?;
     // The key that began it isn't one for the field.
     if std::mem::take(&mut typing.waits) {
@@ -497,7 +497,7 @@ fn cell_field(ui: &mut egui::Ui, table: &mut Table, scenario: &str, facts: &Fact
     }
     let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
     let go = way_out(ui);
-    let hint = if typing.picked { "choose".to_string() } else { format!("such as {hint}") };
+    let hint = if typing.picked { "choose".to_string() } else { hint };
     let hint = if several > 1 { format!("{hint}, for {several} lines") } else { hint };
     let rect = egui::Rect::from_min_size(cell.min, egui::vec2(cell.width().max(FIELD), ROW));
     let edit = egui::TextEdit::singleline(&mut typing.text).id(id).margin(egui::Margin::symmetric(7, 2)).hint_text(hint).desired_width(rect.width()).min_size(rect.size()).vertical_align(egui::Align::Center).lock_focus(true);

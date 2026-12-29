@@ -5,11 +5,12 @@
 
 use crate::pick::{Entries, Entry};
 use crate::scenario_table::{Named, Nesting, Said, Worked};
+use crate::value_types;
 use crabsim::SimTime;
-use crabsim_model::scenario::{ChangedValue, Changeable, NewValue, Scenario};
-use crabsim_model::{Attribute, Attributes, Capacity, Model, OwnValue, Resolved};
+use crabsim_model::scenario::{takes_relative, ChangedValue, Changeable, NewValue, Scenario};
+use crabsim_model::{coerce, Attribute, Attributes, Capacity, Model, OwnValue, Resolved, Type, ValueType};
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 // ---------- Its settings ----------
@@ -108,8 +109,8 @@ impl What {
         (Changeable::ALL.iter().position(|known| *known == self.attribute).unwrap_or(usize::MAX), own, self.profile.as_deref())
     }
 
-    /// A value it could have, for its empty field.
-    pub fn hint(&self) -> &'static str {
+    /// A value one of crabsim's own could have, for its empty field.
+    fn hint(&self) -> &'static str {
         match self.attribute {
             Changeable::Breakdowns => "off",
             Changeable::Availability => "94%",
@@ -118,15 +119,12 @@ impl What {
             Changeable::Of(crabsim_model::Attribute::Speed | crabsim_model::Attribute::Gap) => "0.5 or -10%",
             Changeable::Of(crabsim_model::Attribute::Orders) => "an order list",
             Changeable::Of(crabsim_model::Attribute::Detour) => "an object or a class",
-            Changeable::Of(crabsim_model::Attribute::MuClass) => "an MU class",
-            Changeable::Own(_) => "a value",
             _ => "45s or -10%",
         }
     }
 
-    /// The value typed, or why it can't be this one's.
-    pub fn read(&self, typed: &str) -> Result<NewValue, String> {
-        let typed = typed.trim();
+    /// The value typed for one of crabsim's own, or why it can't be this one's.
+    fn read(&self, typed: &str) -> Result<NewValue, String> {
         let as_text = self.attribute.read(&json!(typed));
         if as_text.is_ok() {
             return as_text;
@@ -153,6 +151,10 @@ pub(crate) fn typed_value(value: &NewValue) -> String {
     match value {
         NewValue::Time(time) => typed_time(*time),
         NewValue::YesNo(yes) | NewValue::Own(OwnValue::Bool(yes)) => if *yes { "yes" } else { "no" }.to_string(),
+        NewValue::Own(OwnValue::Time(time)) => typed_time(*time),
+        NewValue::Own(OwnValue::Share(share)) => crabsim_model::types::share_written(*share),
+        // No text or no object, which would look like nothing said.
+        NewValue::Own(OwnValue::Text(text)) if text.is_empty() => "none".to_string(),
         value => value.text(),
     }
 }
@@ -177,6 +179,87 @@ pub fn row_json(row: &ChangedValue) -> Value {
     fields
 }
 
+/// An attribute of the user's own that a scenario can change.
+#[derive(Debug, Clone)]
+struct OwnType {
+    kind: Type,
+    /// What a value of it is picked from: an enum's words, or the objects it can name.
+    offers: Entries,
+}
+
+impl OwnType {
+    /// Each that `model` has, by name.
+    fn all_of<'m>(model: &'m Model) -> BTreeMap<String, OwnType> {
+        let mut known: Vec<(Type, Entries)> = Vec::new();
+        let mut offers = |kind: &Type| {
+            if let Some((_, offers)) = known.iter().find(|(known, _)| known == kind) {
+                return offers.clone();
+            }
+            let offers: Entries = Arc::new(match kind {
+                Type::Enum(name) => model.enum_words(name).unwrap_or_default().into_iter().map(|word| Entry::new(word, "")).collect(),
+                Type::Object(of) => {
+                    // Asked of each class once: its chain is walked for every object otherwise.
+                    let mut known: HashMap<&str, bool> = HashMap::new();
+                    let mut fits = |class: &'m str| *known.entry(class).or_insert_with(|| of.as_ref().is_none_or(|of| class == of || is_within(model, class, of)));
+                    model.instances.iter().filter(|instance| fits(&instance.class)).map(|instance| Entry::new(instance.name.clone(), crabsim_model::own_name(&instance.class))).collect()
+                }
+                _ => Vec::new(),
+            });
+            known.push((kind.clone(), offers.clone()));
+            offers
+        };
+        let typed = model.own_changeable().into_iter().filter_map(|own| {
+            let ValueType::Single(kind) = model.changed_type(&own)? else { return None };
+            let offers = offers(&kind);
+            Some((own.name().to_string(), OwnType { kind, offers }))
+        });
+        typed.collect()
+    }
+
+    /// The value typed, or why it can't be one of this type.
+    fn read(&self, name: &str, typed: &str) -> Result<NewValue, String> {
+        // Relative to each object's own value.
+        if typed.starts_with(['+', '-', '\u{2212}']) && typed.ends_with('%') && !self.is_text() {
+            return match &self.kind {
+                kind if takes_relative(kind) => RELATIVE.read(&json!(typed)),
+                kind => Err(format!("`{name}` takes a fixed value, such as {}, not one relative to each object's own", example(kind))),
+            };
+        }
+        let own = Changeable::Own(name.to_string());
+        match own.read(&value_types::read(&self.kind, typed)?)? {
+            NewValue::Own(value) => coerce(&value, &self.kind).map(NewValue::Own).ok_or_else(|| format!("`{name}` can't be {typed}")),
+            value => Ok(value),
+        }
+    }
+
+    /// Whether a value of it is words, which no percentage is.
+    fn is_text(&self) -> bool {
+        matches!(self.kind, Type::String | Type::Enum(_) | Type::Object(_))
+    }
+}
+
+/// Whether `class` derives from `of`.
+fn is_within(model: &Model, class: &str, of: &str) -> bool {
+    model.chain(class).is_some_and(|(chain, built_in)| built_in == of || chain.iter().any(|link| link.name == of))
+}
+
+/// A percentage reads the same for every attribute that takes one.
+const RELATIVE: Changeable = Changeable::Of(Attribute::ProcessTime);
+
+/// A value of this type, as one is typed.
+fn example(kind: &Type) -> &'static str {
+    match kind {
+        Type::Int => "10",
+        Type::Float => "1.5",
+        Type::Time => "45s",
+        Type::Length | Type::Speed => "0.5",
+        Type::Angle => "90",
+        Type::Share => "94%",
+        Type::Bool => "yes",
+        _ => "",
+    }
+}
+
 // ---------- What the model says ----------
 
 /// What the scenarios' tables are read with, worked out once for each version of the model: its
@@ -199,6 +282,10 @@ pub struct Facts {
     /// The order lists, and what a detour can go to.
     order_lists: Entries,
     detours: Entries,
+    /// What a Source can make.
+    mu_classes: Entries,
+    /// The attributes of the user's own a scenario can change, by name.
+    own: BTreeMap<String, OwnType>,
     /// What an expectation can be about.
     subjects: Entries,
     /// What each scenario changes, by its name.
@@ -282,7 +369,8 @@ impl Facts {
         let offered = std::iter::once(Entry::shown(format!("{CLASS}{ALL_OBJECTS}"), ALL_OBJECTS, "")).chain(of_classes).chain(of_objects).collect();
         let is_order_list = |place: &usize| values[*place].as_ref().is_some_and(|_| model.chain(&model.instances[*place].class).is_some_and(|(chain, _)| chain.iter().any(|link| link.name == crabsim_model::ORDER_LIST)));
         let order_lists = (0..objects.len()).filter(is_order_list).map(|place| Entry::new(objects[place].clone(), "")).collect();
-        Facts { of: of.map(str::to_string), nesting: Nesting::of(model), places, members, offered: Arc::new(offered), order_lists: Arc::new(order_lists), detours: Arc::new(detours), subjects, values, objects, tables: HashMap::new(), warned: false, outdated: false }
+        let mu_classes = Arc::new(model.mu_classes().into_iter().map(Entry::from).collect());
+        Facts { mu_classes, own: OwnType::all_of(model), of: of.map(str::to_string), nesting: Nesting::of(model), places, members, offered: Arc::new(offered), order_lists: Arc::new(order_lists), detours: Arc::new(detours), subjects, values, objects, tables: HashMap::new(), warned: false, outdated: false }
     }
 
     /// Whether it is of the model file with this hash.
@@ -323,9 +411,41 @@ impl Facts {
         self.places.get(object).and_then(|&place| self.values[place].as_ref()).is_some_and(|(built_in, _)| is_changeable(built_in))
     }
 
-    /// The objects or classes `what` can name.
-    pub(crate) fn nameable(&self, what: &What) -> Entries {
-        if what.attribute == Changeable::Of(Attribute::Orders) { self.order_lists.clone() } else { self.detours.clone() }
+    /// What a value of `what` is picked from: the objects or classes it can name, or an enum's words.
+    pub(crate) fn offers(&self, what: &What) -> Entries {
+        match &what.attribute {
+            Changeable::Of(Attribute::Orders) => self.order_lists.clone(),
+            Changeable::Of(Attribute::MuClass) => self.mu_classes.clone(),
+            Changeable::Own(name) => self.own.get(name).map(|own| own.offers.clone()).unwrap_or_default(),
+            _ => self.detours.clone(),
+        }
+    }
+
+    /// The type of the values `what` takes: `None` for an attribute the model hasn't.
+    pub fn value_type(&self, what: &What) -> Option<ValueType> {
+        match &what.attribute {
+            Changeable::Own(name) => self.own.get(name).map(|own| ValueType::Single(own.kind.clone())),
+            attribute => attribute.value_type(),
+        }
+    }
+
+    /// The value typed for `what`, read by its type, or why it can't be this one's.
+    pub fn read(&self, what: &What, typed: &str) -> Result<NewValue, String> {
+        let typed = typed.trim();
+        match &what.attribute {
+            Changeable::Own(name) => self.own.get(name).ok_or_else(|| format!("the model has no `{name}` to change"))?.read(name, typed),
+            _ => what.read(typed),
+        }
+    }
+
+    /// What stands in the empty field for a value of `what`.
+    pub fn hint(&self, what: &What) -> String {
+        let Changeable::Own(name) = &what.attribute else { return format!("such as {}", what.hint()) };
+        match self.own.get(name).map(|own| &own.kind) {
+            Some(kind) if takes_relative(kind) => format!("such as {} or -10%", example(kind)),
+            Some(Type::String) | None => "a text".to_string(),
+            Some(kind) => format!("such as {}", example(kind)),
+        }
     }
 
     /// What `scenario` changes: `None` while it isn't worked out yet.
@@ -356,7 +476,8 @@ impl Facts {
         let Some((built_in, attributes)) = &self.values[place] else { return false };
         // A Source's orders say how many MUs it makes, so it has no limit to change.
         let by_orders = what.attribute == Changeable::Of(Attribute::Limit) && attributes.orders.is_some();
-        let declares = |name: &String| attributes.own_attributes.iter().flatten().any(|own| own.name == *name);
+        // Of the user's own not one that holds rows, which no scenario changes.
+        let declares = |name: &String| self.own.contains_key(name) && attributes.own_attributes.iter().flatten().any(|own| own.name == *name);
         let has_it = if let Changeable::Own(name) = &what.attribute { declares(name) } else { what.attribute.applies_to(built_in) };
         has_it && !by_orders && (!what.attribute.about_breakdowns() || attributes.failures.iter().flatten().any(|failures| what.profile.as_ref().is_none_or(|profile| failures.name == *profile)))
     }
@@ -366,9 +487,7 @@ impl Facts {
     pub fn whats(&self, of: &[Named]) -> Vec<What> {
         let reached: BTreeSet<usize> = of.iter().flat_map(|named| self.reached(named)).collect();
         let mut whats = Vec::new();
-        // An MU class and the user's own attributes aren't offered yet, only shown where the file
-        // has them.
-        for attribute in Changeable::ALL.into_iter().filter(|attribute| *attribute != Changeable::Of(Attribute::MuClass)) {
+        for attribute in Changeable::ALL {
             let all = What::all_of(attribute.clone());
             if of.is_empty() || reached.iter().any(|&place| self.has(place, &all)) {
                 whats.push(all);
@@ -379,6 +498,9 @@ impl Facts {
                 whats.extend(profiles.into_iter().map(|profile| What { attribute: attribute.clone(), profile: Some(profile.clone()) }));
             }
         }
+        let declared: HashSet<&str> = reached.iter().filter_map(|&place| self.values[place].as_ref()?.1.own_attributes.as_ref()).flatten().map(|own| own.name.as_str()).collect();
+        let own = self.own.keys().filter(|name| of.is_empty() || declared.contains(name.as_str()));
+        whats.extend(own.map(|name| What::all_of(Changeable::Own(name.clone()))));
         whats
     }
 }
@@ -402,9 +524,13 @@ pub(crate) fn own_values(what: &What, attributes: &Attributes) -> Vec<Option<Str
         Changeable::Of(attribute) => *attribute,
         // As `with_own_values` gives them.
         Changeable::Own(name) => {
-            let value = attributes.own_attributes.iter().flatten().find(|own| own.name == *name).and_then(|own| own.default.clone());
-            let text = value.map(|value| typed_value(&NewValue::Own(value))).filter(|text| !text.is_empty());
-            return vec![Some(text.unwrap_or_else(|| "none".to_string()))];
+            let own = attributes.own_attributes.iter().flatten().find(|own| own.name == *name);
+            return vec![Some(match own.map(|own| (&own.kind, &own.default)) {
+                Some((Type::Table, _)) => "a table".to_string(),
+                Some((Type::List(_), _)) => "a list".to_string(),
+                Some((_, Some(value))) => typed_value(&NewValue::Own(value.clone())),
+                _ => "none".to_string(),
+            })];
         }
         about => {
             let meant = attributes.failures.iter().flatten().filter(|failures| what.profile.as_ref().is_none_or(|profile| failures.name == *profile));

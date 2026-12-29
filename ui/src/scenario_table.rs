@@ -1076,7 +1076,7 @@ impl Table {
         if own || above.iter().any(Option::is_some) {
             offered.push(Entry::shown(AS_MODEL, "as in the model", if self.chosen.len() == 1 { shows.in_model.as_str() } else { "each what it has" }));
         }
-        let kind = what.attribute.value_type();
+        let kind = facts.value_type(&what);
         let picked = match kind.as_ref().map(ValueType::single) {
             Some(None) => {
                 offered.push(Entry::new("off", "never breaks down"));
@@ -1086,8 +1086,8 @@ impl Table {
                 offered.extend([Entry::new("yes", ""), Entry::new("no", "")]);
                 true
             }
-            Some(Some(Type::Object(_))) => {
-                offered.extend(facts.nameable(&what).iter().cloned());
+            Some(Some(Type::Object(_) | Type::Class(_) | Type::Enum(_))) => {
+                offered.extend(facts.offers(&what).iter().cloned());
                 true
             }
             _ => false,
@@ -1132,7 +1132,7 @@ impl Table {
                 typing.wrong = Some(format!("Choose one from the list: {}{more}", names.join(", ")));
                 return None;
             }
-            typed => match what.read(typed) {
+            typed => match facts.read(&what, typed) {
                 Ok(value) => To::Value(value),
                 Err(why) => {
                     typing.wrong = Some(crate::status::capitalised(&why));

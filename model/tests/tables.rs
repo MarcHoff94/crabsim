@@ -588,6 +588,114 @@ fn a_table_notes_its_csv_file_and_reads_nothing_by_it() {
     assert!(found.iter().any(|problem| problem.starts_with("/instances/5/attributes/rows: ") && problem.contains("should be a list")), "{found:?}");
 }
 
+#[test]
+fn where_codes_files_go_is_inherited_and_built_into_the_run() {
+    use crabsim::CsvWrites::{Always, Never, PerRun};
+    let mut file = welding();
+    let mut attributes = file["instances"][TABLE]["attributes"].take();
+    attributes["csv_writes"] = json!("never");
+    attributes["csv_file"] = json!("times.csv");
+    file["classes"].as_array_mut().unwrap().push(json!({ "name": "Shared times", "parent": "Table", "attributes": attributes }));
+    file["instances"][TABLE]["class"] = json!("Shared times");
+    file["instances"][TABLE]["attributes"] = json!({});
+    file["classes"][3]["attributes"]["own_attributes"]["limits"]["csv_writes"] = json!("always");
+    let csv = |file: &Value, name: &str| {
+        let description = model(file).to_description();
+        let table = description.tables().iter().find(|table| table.name == name).unwrap_or_else(|| panic!("no table {name}"));
+        (table.csv.file.as_deref().map(str::to_string), table.csv.writes)
+    };
+    assert_eq!(csv(&file, "Cycle times"), (Some("times.csv".into()), Never));
+    assert_eq!([csv(&file, "Limits"), csv(&file, "Weld 2.times"), csv(&file, "Weld 2.limits")], [(None, PerRun), (None, PerRun), (None, Always)]);
+    // An instance with rows of its own has its class's setting, though not its file.
+    file["instances"][TABLE]["attributes"] = json!({ "rows": [["Frame", "45s", "50s"], ["Door", "1s", "1s"]] });
+    assert_eq!(csv(&file, "Cycle times"), (None, Never));
+    file["instances"][TABLE]["attributes"]["csv_writes"] = json!("per_run");
+    assert_eq!(csv(&file, "Cycle times"), (None, PerRun));
+    let saved = saved(&file);
+    assert_eq!((&saved["instances"][TABLE]["attributes"]["csv_writes"], &saved["classes"][3]["attributes"]["own_attributes"]["limits"]["csv_writes"]), (&json!("per_run"), &json!("always")));
+
+    file["instances"][TABLE]["attributes"]["csv_writes"] = json!("sometimes");
+    let found = one_problem(&file);
+    assert!(found.starts_with("/instances/5/attributes/csv_writes: ") && found.contains("per_run") && found.contains("never"), "{found}");
+    let mut file = welding();
+    file["classes"][3]["attributes"]["own_attributes"]["shift"]["csv_writes"] = json!("never");
+    assert_eq!(one_problem(&file), "/classes/3/attributes/own_attributes/shift/csv_writes: only a Table or a List has `csv_writes`, and this is an Int");
+    let mut file = welding();
+    file["instances"][2]["attributes"]["csv_writes"] = json!("never");
+    assert!(one_problem(&file).starts_with("/instances/2/attributes/csv_writes: "));
+}
+
+mod in_code {
+    use super::*;
+    use crabsim::{CodeFiles, CsvWrites, FileFound, ModelFiles};
+    use crabsim_guest::{hook, log, Object};
+    use crabsim_model::crabsim_code::{native::NativeModule, Library as CodeLibrary, LogLine, Options};
+    use std::sync::{Arc, Mutex};
+
+    hook! {
+        /// Reads new times and pauses, and writes both.
+        fn reads(_call: Call, times: Object, pauses: Object) {
+            let (times, pauses) = (times.table().unwrap(), pauses.table().unwrap().list());
+            match times.read_csv(None).and_then(|()| pauses.read_csv("pauses.csv")) {
+                Ok(()) => log!("{} rows, {} pauses", times.rows(), pauses.len()),
+                Err(why) => log!("{why}"),
+            }
+            times.write_csv("left.csv").unwrap();
+            pauses.write_csv(None).unwrap();
+        }
+    }
+
+    /// Files with these texts.
+    struct Files(&'static [(&'static str, &'static str)]);
+
+    impl ModelFiles for Files {
+        fn place(&self, name: &str) -> Result<Arc<str>, String> {
+            Ok(name.into())
+        }
+
+        fn read(&self, file: &str) -> Result<Option<FileFound>, String> {
+            Ok(self.0.iter().find(|(name, _)| *name == file).map(|(_, text)| FileFound { bytes: text.as_bytes().into(), modified: None }))
+        }
+    }
+
+    /// A model's code reads and writes its tables' files in the form a user's have, by the names and
+    /// words of the model, and says by its settings where they go.
+    #[test]
+    fn a_models_code_reads_and_writes_its_tables_files() {
+        let mut file = with_table(json!({ "csv_file": "times.csv", "csv_writes": "always" }));
+        file["instances"][TABLE + 1]["attributes"] = json!({ "value_type": "Time", "rows": ["11s"], "csv_file": "rests.csv" });
+        file["instances"][2]["attributes"]["on_entry"] = json!({ "code": { "function": "files.reads", "with": { "times": "Cycle times", "pauses": "Limits" } } });
+        let model = model(&file);
+        for (files, says, written) in [
+            (
+                &[("times.csv", "Weld 1;Weld 2;Part\n47,5;1min;Frame\n20;;Door\n;2min;Big frame\n"), ("pauses.csv", "1.5\n2min\n")][..],
+                "3 rows, 2 pauses",
+                ["\u{feff}Part,Weld 1,Weld 2\r\nFrame,00:00:47.500,00:01:00\r\nDoor,00:00:20,\r\nBig frame,,00:02:00\r\n", "\u{feff}00:00:01.500\r\n00:02:00\r\n"],
+            ),
+            (
+                &[("times.csv", "Part,Weld 1,Weld 2\nFrame,45s,\nDor,30s,\n")][..],
+                "times.csv, line 3, column `Part`: there is no class `Dor`: did you mean `Door`?",
+                ["\u{feff}Part,Weld 1,Weld 2\r\nFrame,00:00:45,00:00:50\r\nDoor,00:00:30,00:00:35\r\n", "\u{feff}00:00:11\r\n"],
+            ),
+        ] {
+            let mut library = CodeLibrary::new();
+            library.add_native(NativeModule::new("files").function(reads::SIGNATURE, reads)).unwrap();
+            let lines = Arc::new(Mutex::new(Vec::new()));
+            let sink = lines.clone();
+            let options = Options { log: Some(Arc::new(move |line: &LogLine| sink.lock().unwrap().push(line.message.clone()))), ..Options::default() };
+            let mut description = model.to_description_with_code(Arc::new(library), options).unwrap_or_else(|problems| panic!("{problems:#?}"));
+            description.set_files(CodeFiles::new(Arc::new(Files(files))));
+            let mut run = description.build(0);
+            run.init().unwrap();
+            run.advance_to(SimTime::from_secs(101)).unwrap();
+            assert_eq!(lines.lock().unwrap()[0], says);
+            let out = run.take_written_files();
+            let out: Vec<_> = out.iter().map(|file| (&*file.file, &*file.text, file.writes)).collect();
+            assert_eq!(out, [("left.csv", written[0], CsvWrites::Always), ("rests.csv", written[1], CsvWrites::PerRun)]);
+        }
+    }
+}
+
 // ---------- Libraries ----------
 
 /// A models folder of its own, gone with the value.

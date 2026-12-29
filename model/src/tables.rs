@@ -17,6 +17,7 @@ use crate::{Attributes, Model, OwnValue, Problem};
 use crabsim::time::format_time_exact;
 use crabsim::Type;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -109,6 +110,8 @@ pub(crate) fn columns_of(kind: &Type, inner: Option<&Columns>) -> Option<Columns
 pub struct OwnTable {
     /// A table's columns and row index; a list has none.
     pub columns: Columns,
+    /// As [`Attributes::csv_writes`].
+    pub csv_writes: Option<crate::CsvWrites>,
     /// As [`Attributes::reset_to_default`].
     pub reset_to_default: Option<bool>,
     /// As [`Attributes::row_limit`].
@@ -194,19 +197,21 @@ fn typed_rows(rows: &[Option<OwnValue>], columns: &Columns, list: bool) -> Arc<[
 }
 
 /// A CSV file's cell as a value of type `kind`: an empty one is none.
-fn from_text(text: &str, kind: &Type, decimal_comma: bool) -> Result<Option<OwnValue>, ()> {
+pub(crate) fn from_text(text: &str, kind: &Type, decimal_comma: bool) -> Result<Option<OwnValue>, ()> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(None);
     }
-    let number = |text: &str| if decimal_comma && !text.contains('.') { text.replacen(',', ".", 1) } else { text.to_string() };
+    let number = if decimal_comma && text.contains(',') && !text.contains('.') { Cow::Owned(text.replacen(',', ".", 1)) } else { Cow::Borrowed(text) };
     let value = match kind {
-        Type::Int | Type::Float => number(text).parse().map(OwnValue::Number).map_err(drop)?,
-        Type::Bool => OwnValue::Bool(text.to_ascii_lowercase().parse().map_err(drop)?),
-        Type::Time | Type::Length | Type::Speed | Type::Angle | Type::Share => OwnValue::Text(number(text)),
-        _ => OwnValue::Text(text.to_string()),
+        Type::Int | Type::Float => number.parse().ok().map(OwnValue::Number),
+        Type::Bool => text.to_ascii_lowercase().parse().ok().map(OwnValue::Bool),
+        Type::Time => crabsim::time::parse_time(&number).map(OwnValue::Time),
+        Type::Share => crate::types::number_in(kind, &number).map(OwnValue::Share),
+        Type::Length | Type::Speed | Type::Angle => crate::types::number_in(kind, &number).map(OwnValue::Number),
+        _ => Some(OwnValue::Text(text.to_string())),
     };
-    crate::coerce(&value, kind).map(Some).ok_or(())
+    value.filter(|value| value.fits(kind)).map(Some).ok_or(())
 }
 
 /// A cell as a CSV file has it, which `from_text` reads back.
@@ -226,32 +231,46 @@ const MOST_TOLD: usize = 20;
 
 /// The cells of a CSV file's `contents` as text, line by line, lines without any left out.
 pub fn cells_of_csv(contents: &[u8]) -> Result<Vec<Vec<String>>, String> {
-    Ok(crate::csv::read(contents)?.rows.into_iter().map(|(_, cells)| cells).collect())
+    let (mut lines, mut cells, mut rows) = (crate::csv::Lines::new(contents)?, Vec::new(), Vec::new());
+    while lines.next(&mut cells)?.is_some() {
+        rows.push(cells.drain(..).map(Cow::into_owned).collect());
+    }
+    Ok(rows)
 }
 
 /// Reads the rows of `columns` from a CSV file's `contents`: a table's first line has its columns'
 /// headings, in any order, and a list's values have no heading. Or everything wrong with it, each as
 /// said after the file's name: `, line 5: …`.
 pub fn rows_of_csv(contents: &[u8], columns: &Columns) -> Result<Arc<[Option<OwnValue>]>, Vec<String>> {
-    let list = columns.is_list();
-    let failed = |problem: String| Err(vec![problem]);
-    if holds_tables(columns) {
-        return failed(" can't hold a table whose cells are tables or lists".into());
+    let cells = read_cells(contents, columns, |place, text, decimal_comma| {
+        let kind = &columns.columns[place].kind;
+        from_text(text, kind, decimal_comma).map_err(|()| crate::types::not_a(kind, &json!(text.trim())))
+    })?;
+    if columns.is_list() {
+        return Ok(cells.into());
     }
-    let csv = match crate::csv::read(contents) {
-        Ok(csv) => csv,
-        Err(message) => return failed(format!(" {message}")),
-    };
+    let (rows, mut cells) = (cells.len() / columns.columns.len().max(1), cells.into_iter());
+    Ok((0..rows).map(|_| Some(OwnValue::List(cells.by_ref().take(columns.columns.len()).collect()))).collect())
+}
+
+/// Reads the cells of `columns` from a CSV file, one row after another, each by `read`, which is given
+/// its column's place, its text and whether a decimal comma is one, and says what is wrong with it.
+pub(crate) fn read_cells<C>(contents: &[u8], columns: &Columns, mut read: impl FnMut(usize, &str, bool) -> Result<C, String>) -> Result<Vec<C>, Vec<String>> {
+    let list = columns.is_list();
+    if holds_tables(columns) {
+        return Err(vec![" can't hold a table whose cells are tables or lists".into()]);
+    }
+    let failed = |problem: String| vec![format!(" {problem}")];
+    let mut lines = crate::csv::Lines::new(contents).map_err(failed)?;
+    let (decimal_comma, mut given) = (lines.decimal_comma(), Vec::new());
     let mut problems = Vec::new();
-    let mut lines = csv.rows.iter();
-    // Each column's place in the file.
-    let places: Vec<Option<usize>> = if list {
-        vec![Some(0)]
-    } else {
-        let Some((_, headings)) = lines.next() else {
-            return failed(" is empty: its first line has the columns' headings".into());
-        };
-        let headings: Vec<&str> = headings.iter().map(|heading| heading.trim()).collect();
+    // Each column's place in the file, and whether something stands above each place.
+    let (mut places, mut headed) = (vec![Some(0)], vec![true]);
+    if !list {
+        if lines.next(&mut given).map_err(failed)?.is_none() {
+            return Err(vec![" is empty: its first line has the columns' headings".into()]);
+        }
+        let headings: Vec<&str> = given.iter().map(|heading| heading.trim()).collect();
         for (place, heading) in headings.iter().enumerate().filter(|(_, heading)| !heading.is_empty()) {
             if !columns.columns.iter().any(|column| column.heading.text() == *heading) {
                 let guess = crate::suggest::did_you_mean(heading, columns.columns.iter().map(|column| column.heading.text()));
@@ -264,33 +283,33 @@ pub fn rows_of_csv(contents: &[u8], columns: &Columns) -> Result<Arc<[Option<Own
         for column in columns.columns.iter().filter(|column| place(column).is_none()) {
             problems.push(format!(", line 1: no column is headed `{}`, which the table has: the first line has the headings", column.heading.text()));
         }
-        columns.columns.iter().map(place).collect()
-    };
-    // A cell no column has is told of, never left out: `47,5` is two cells where commas part them.
-    let headed: Vec<bool> = if list { vec![true] } else { csv.rows[0].1.iter().map(|heading| !heading.trim().is_empty()).collect() };
-    let stray = |given: &[String]| given.iter().enumerate().position(|(place, cell)| !cell.trim().is_empty() && !headed.get(place).copied().unwrap_or(false)).map(|place| given[place].trim().to_string());
-    let (mut rows, mut wrong, mut strays) = (Vec::with_capacity(csv.rows.len()), 0, 0);
-    for (line, given) in lines {
-        if let Some(cell) = stray(given) {
+        places = columns.columns.iter().map(place).collect();
+        headed = headings.iter().map(|heading| !heading.is_empty()).collect();
+    }
+    let (mut cells, mut wrong, mut strays) = (Vec::new(), 0, 0);
+    while let Some(line) = lines.next(&mut given).map_err(failed)? {
+        // A cell no column has is told of, never left out: `47,5` is two cells where commas part them.
+        if let Some(cell) = given.iter().enumerate().find(|(place, cell)| !headed.get(*place).copied().unwrap_or(false) && !cell.trim().is_empty()).map(|(_, cell)| cell.trim()) {
             strays += 1;
             if strays <= MOST_TOLD {
                 let beside = if list { "a list has one value a line" } else { "no heading stands above it" };
-                let comma = if csv.decimal_comma { "" } else { ", and a number is written with a decimal point, such as `47.5`" };
+                let comma = if decimal_comma { "" } else { ", and a number is written with a decimal point, such as `47.5`" };
                 problems.push(format!(", line {line}: `{cell}` belongs to no column: {beside}{comma}"));
             }
         }
-        let mut cells = columns.columns.iter().zip(&places).map(|(column, place)| {
-            let text = place.and_then(|place| given.get(place)).map_or("", String::as_str);
-            from_text(text, &column.kind, csv.decimal_comma).unwrap_or_else(|()| {
-                wrong += 1;
-                if wrong <= MOST_TOLD {
-                    let of = if list { String::new() } else { format!(", column `{}`", column.heading.text()) };
-                    problems.push(format!(", line {line}{of}: {}", crate::types::not_a(&column.kind, &json!(text.trim()))));
+        for (column, place) in places.iter().enumerate() {
+            let text = place.and_then(|place| given.get(place)).map_or("", |text| &**text);
+            match read(column, text, decimal_comma) {
+                Ok(cell) => cells.push(cell),
+                Err(message) => {
+                    wrong += 1;
+                    if wrong <= MOST_TOLD {
+                        let of = if list { String::new() } else { format!(", column `{}`", columns.columns[column].heading.text()) };
+                        problems.push(format!(", line {line}{of}: {message}"));
+                    }
                 }
-                None
-            })
-        });
-        rows.push(if list { cells.next().flatten() } else { Some(OwnValue::List(cells.collect())) });
+            }
+        }
     }
     if wrong > MOST_TOLD {
         problems.push(format!(": {} more cells aren't of their columns' types", wrong - MOST_TOLD));
@@ -298,7 +317,7 @@ pub fn rows_of_csv(contents: &[u8], columns: &Columns) -> Result<Arc<[Option<Own
     if strays > MOST_TOLD {
         problems.push(format!(": {} more lines have cells that belong to no column", strays - MOST_TOLD));
     }
-    if problems.is_empty() { Ok(rows.into()) } else { Err(problems) }
+    if problems.is_empty() { Ok(cells) } else { Err(problems) }
 }
 
 fn holds_tables(columns: &Columns) -> bool {
@@ -966,6 +985,8 @@ pub(crate) struct Building<'m> {
     /// has its class's.
     known: HashMap<(usize, usize), Known>,
     pub tables: HashMap<TableSpot, crabsim::TableId>,
+    /// Every table's columns, those in cells too, for the CSV files code reads and writes.
+    pub columns: Vec<(crabsim::TableId, Columns)>,
 }
 
 impl<'m> Building<'m> {
@@ -988,7 +1009,7 @@ impl<'m> Building<'m> {
             names,
         };
         let texts = texts.iter().enumerate().map(|(id, text)| (text.as_str(), id as f64)).collect();
-        Building { model, classes: Arc::new(classes), class_ids, objects, texts, known: HashMap::new(), tables }
+        Building { model, classes: Arc::new(classes), class_ids, objects, texts, known: HashMap::new(), tables, columns: Vec::new() }
     }
 
     /// Gives every table that is an object its columns and rows, and adds those the attributes of
@@ -996,8 +1017,9 @@ impl<'m> Building<'m> {
     pub fn objects(&mut self, description: &mut crabsim::ModelDescription) {
         for index in 0..self.model.instances.len() {
             if let Some(&id) = self.tables.get(&TableSpot::Object(index)) {
-                let table = self.object(index, description);
+                let (table, columns) = self.object(index, description);
                 description.set_table(id, table);
+                self.columns.push((id, columns));
                 continue;
             }
             let resolved = self.model.resolve(index).expect("checked: every instance's chain of classes is sound");
@@ -1016,7 +1038,9 @@ impl<'m> Building<'m> {
             (OwnValue::List(rows), kind) => {
                 let columns = columns_of(kind, inner).expect("only a table or a list has rows");
                 let contents = self.contents(rows, &columns, matches!(kind, Type::List(_)), name, description);
-                f64::from(description.add_inner_table(description_of(name, contents)))
+                let id = description.add_inner_table(description_of(name, contents));
+                self.columns.push((id, columns));
+                f64::from(id)
             }
             (OwnValue::Bool(value), _) => f64::from(u8::from(*value)),
             (OwnValue::Time(time), _) => time.as_millis() as f64,
@@ -1075,15 +1099,17 @@ impl<'m> Building<'m> {
         crabsim::tables::Shape::new(columns.columns.iter().map(column).collect(), index, self.classes.clone()).unwrap_or_else(|problems| panic!("checked: the columns make a table: {problems:?}"))
     }
 
-    /// The table the instance at `index`, a Table or List, is.
-    fn object(&mut self, index: usize, description: &mut crabsim::ModelDescription) -> crabsim::TableDescription {
+    /// The table the instance at `index`, a Table or List, is, and its columns.
+    fn object(&mut self, index: usize, description: &mut crabsim::ModelDescription) -> (crabsim::TableDescription, Columns) {
         let resolved = self.model.resolve(index).expect("checked: every instance's chain of classes is sound");
         let instance = &self.model.instances[index];
         let (columns, list) = (resolved.attributes.table_columns(resolved.built_in), resolved.built_in == "List");
         let rows = resolved.attributes.rows.clone().unwrap_or_else(|| [].into());
         let class_rows = self.model.resolve_class(&instance.class).and_then(|class| class.attributes.rows);
-        let table = OwnTable { columns, reset_to_default: resolved.attributes.reset_to_default, row_limit: resolved.attributes.row_limit };
-        self.described(&instance.name, &rows, class_rows, &table, list, description)
+        let table = OwnTable { columns, csv_writes: resolved.attributes.csv_writes, reset_to_default: resolved.attributes.reset_to_default, row_limit: resolved.attributes.row_limit };
+        let mut described = self.described(&instance.name, &rows, class_rows, &table, list, description);
+        described.csv.file = resolved.attributes.csv_file.as_deref().map(Arc::from);
+        (described, table.columns)
     }
 
     /// Adds the table an attribute of the user's own of the instance at `index` holds.
@@ -1099,6 +1125,7 @@ impl<'m> Building<'m> {
         let table = OwnTable { columns, ..own.table.as_deref().cloned().unwrap_or_default() };
         let described = self.described(&format!("{}.{}", instance.name, own.name), rows, class_rows, &table, matches!(own.kind, Type::List(_)), description);
         let id = description.add_inner_table(described);
+        self.columns.push((id, table.columns));
         self.tables.insert(TableSpot::Own { object: index, attribute: own.name.clone() }, id);
     }
 
@@ -1114,6 +1141,7 @@ impl<'m> Building<'m> {
             class_rows,
             reset_to_default: table.reset_to_default.unwrap_or(true),
             row_limit: table.row_limit.map_or(crabsim::tables::ROW_LIMIT, |limit| u32::try_from(limit).unwrap_or(u32::MAX)),
+            csv: crabsim::TableCsv { file: None, writes: table.csv_writes.unwrap_or_default() },
             ..description_of(name, contents)
         }
     }

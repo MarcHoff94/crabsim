@@ -11,13 +11,7 @@ use crabsim::{DestinationId, FailureProfile, ModelDescription, MuKindId, PlanSte
 use std::collections::HashMap;
 
 pub(crate) fn build(model: &Model) -> ModelDescription {
-    build_naming_mu_kinds(model).0
-}
-
-/// The description, and the MU class each MU kind stands for, by its id, for code to read.
-pub(crate) fn build_naming_mu_kinds(model: &Model) -> (ModelDescription, Vec<String>) {
-    let (description, ids) = build_with_ids(model);
-    (description, ids.mu_classes)
+    build_with_ids(model).0
 }
 
 /// What building a model gave its names as ids, for what a run is told about it afterwards, such
@@ -33,7 +27,9 @@ pub(crate) struct Ids {
     /// The names given as destinations, in the order first given.
     order: Vec<String>,
     /// The classes tables' cells name, by their ids.
-    pub classes: Vec<String>,
+    pub classes: std::sync::Arc<crabsim::ClassTree>,
+    /// Every table's columns, for the CSV files code reads and writes.
+    pub tables: Vec<(crabsim::TableId, crate::Columns)>,
 }
 
 impl Ids {
@@ -265,12 +261,12 @@ pub(crate) fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
     let facts = crate::lookup::Facts::new(model);
     let table = facts.attributes();
     // Tables (ADR 0044), before the attributes holding one and the lines reading them.
-    let classes = if model.has_tables() {
+    let (classes, columns) = if model.has_tables() {
         let mut building = Building::new(model, &mu_classes, &ids, &table.texts, tables);
         building.objects(&mut description);
         tables = building.tables;
         description.set_classes(building.classes.clone());
-        building.classes
+        (building.classes, building.columns)
     } else {
         tables = HashMap::new();
         Default::default()
@@ -295,7 +291,7 @@ pub(crate) fn build_with_ids(model: &Model) -> (ModelDescription, Ids) {
     }
     let order = model.destination_names().into_iter().map(str::to_string).collect();
     let destinations = destinations.into_iter().map(|(name, id)| (name.to_string(), id)).collect();
-    (description, Ids { mu_classes, kinds, destinations, order, classes: classes.names.clone() })
+    (description, Ids { mu_classes, kinds, destinations, order, classes, tables: columns })
 }
 
 /// Attributes of the user's own (ADR 0044), carriers and joining (ADR 0036), once every Source's MU

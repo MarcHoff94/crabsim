@@ -657,6 +657,9 @@ pub(crate) fn attributes(attributes: &Attributes) -> Value {
     if let Some(file) = &attributes.csv_file {
         fields.insert("csv_file".into(), json!(file));
     }
+    if let Some(writes) = attributes.csv_writes {
+        fields.insert("csv_writes".into(), json!(crate::csv_writes_name(writes)));
+    }
     if let Some(reset) = attributes.reset_to_default {
         fields.insert("reset_to_default".into(), json!(reset));
     }
@@ -727,6 +730,9 @@ fn own_attributes(declared: &[crate::OwnAttribute]) -> Value {
                     }
                     if let Some(index) = &table.columns.row_index {
                         fields.insert("row_index".into(), json!(index));
+                    }
+                    if let Some(writes) = table.csv_writes {
+                        fields.insert("csv_writes".into(), json!(crate::csv_writes_name(writes)));
                     }
                     if let Some(reset) = table.reset_to_default {
                         fields.insert("reset_to_default".into(), json!(reset));

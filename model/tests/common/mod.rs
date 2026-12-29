@@ -200,7 +200,7 @@ pub fn valid_files() -> Vec<Value> {
             { "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "order": { "type": "Int", "default": 1 }, "colour": { "type": "Colour" } } } },
             { "name": "Parts/Frame", "parent": "Part" },
             { "name": "Welder", "parent": "Station", "attributes": { "own_attributes": {
-                "limits": { "type": "List<Time>", "reset_to_default": false, "default": ["30s", "45s"] },
+                "limits": { "type": "List<Time>", "csv_writes": "never", "reset_to_default": false, "default": ["30s", "45s"] },
                 "times": { "type": "Table", "columns": [{ "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }], "row_index": "Part", "row_limit": 20, "default": [["Part", "10s"], ["Parts/Frame", null]] }
             } } },
             { "name": "Tables/Orders", "parent": "Table", "attributes": { "columns": [{ "name": "Order", "type": "Int" }, { "class": "Part", "type": "Colour" }], "rows": [[1, "red"]] } }
@@ -215,7 +215,7 @@ pub fn valid_files() -> Vec<Value> {
             { "name": "Cycle times", "class": "Table", "position": { "x": 2, "y": 8 }, "attributes": {
                 "columns": [{ "name": "Part", "type": "Class<MU>" }, { "object": "Weld 1", "type": "Time" }, { "class": "Welder", "type": "Object<Welder>" },
                     { "name": "Steps", "type": "Table", "columns": [{ "name": "At", "type": "Object" }, { "name": "Colour", "type": "Colour" }], "row_index": "none" }, { "name": "Waits", "type": "List<Time>" }],
-                "row_index": "Part", "csv_file": "data/times.csv", "reset_to_default": false, "row_limit": 500, "description": "how long each part takes",
+                "row_index": "Part", "csv_file": "data/times.csv", "csv_writes": "always", "reset_to_default": false, "row_limit": 500, "description": "how long each part takes",
                 "rows": [["Part", "45s", "Weld 2", [["Weld 1", "red"], ["Out", null]], ["1min", null]], ["Parts/Frame", 50, null, null, []]] } },
             { "name": "Orders", "class": "Tables/Orders", "attributes": { "rows": [[1, "red"], [2, "light blue"]] } },
             { "name": "Limits", "class": "List", "attributes": { "value_type": "Time", "rows": ["11s", 12] } }

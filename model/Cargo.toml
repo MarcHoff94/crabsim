@@ -15,6 +15,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 schemars = "=1.2.3"
 
 [dev-dependencies]
+# Made-up files and tables, held against a plain reader and a plain loop.
+rand = "0.9.2"
 # Code written natively, for what functions give back and read (ADR 0044).
 crabsim-guest = { path = "../guest" }
 # Checks files against the generated schema. Without default features it has no network code.

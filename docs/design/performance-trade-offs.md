@@ -47,6 +47,20 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Fuel:** a search costs a call one instruction for eight cells, about what it takes, so code that searches 100,000 rows over and over ends after about 800 searches in one call. The functions there were before cost what they did.
 - **Decided by** Marcus, who asked for the search to be optimised and for lookups by index to stay as fast (round of 2026-12-25); how, by Claude.
 
+### A model's form for code's CSV files, and finding its rows (2026-12-29, ADR 0047, spec issue 447 F3)
+- **Chosen:** what code reads and writes goes straight between the file's text and the run's numbers (`CodeFilesForm`), rather than through the model's own value of each cell as `rows_of_csv` and `csv_of_rows` do. Both ways of reading share the reader of lines and of a cell's text, so they take the same files. A text without quotes, and every time, is read without an allocation.
+- **Measured** in the cloud container, 100,000 rows of 4 columns, one of them text (3.2 MB), best of 7, with `cargo test --release -p crabsim-model --lib how_long_codes_files_take -- --ignored --nocapture`:
+
+  | ms | for code | for a user or agent | before, for both |
+  |---|---|---|---|
+  | read | 22 | 30 | 65 |
+  | written | 21 | 101 | 170 |
+
+- **Finding and sorting a model's rows** (`rows_where`, `rows_in_order`) builds the engine's cells from the columns named alone, on every call, and keeps nothing between calls. On 100,000 rows a condition takes 1.5 ms on a column of numbers, 3.6 on two columns and 15 to 17 on one of texts, and sorting 4 to 6, or 53 by texts (`--test find how_long_a_long_table_takes`).
+- **Cost:** a second way to write a cell, held to the first by tests. For models without code or without tables: none, since the form is only made where both are there.
+- **Could be faster, not done:** keeping the cells built while a table stays as it is, for a search that is typed letter by letter.
+- **Decided by** Claude, building the spec.
+
 ### CSV files read and written by code (2026-12-28, ADR 0047, spec issue 447 F2)
 - **Chosen:** a file is read inside the event whose code asks for it first, and kept as its bytes until Reset, once for all the runs that share it. Every `read_csv` works out the rows from those bytes again. A write works out the file's text in the call, since only that says whether a CSV file can hold the rows, and the disk is written later by whoever advances the run.
 - **Measured** in the cloud container, in a throwaway program, 100,000 rows of 4 columns, one of them text (about 3 MB): the engine's own part of a read is 2.3 ms, checking each cell and indexing the rows, and of a write 0.3 ms. The rest is the form's: 13 ms and 22 ms for the simplest that would do, 65 ms and 170 ms with the model's `rows_of_csv` and `csv_of_rows` as they are, which make a value of each cell and read a written file again to check it.

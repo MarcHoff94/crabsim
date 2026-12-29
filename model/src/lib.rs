@@ -19,6 +19,7 @@ mod code;
 pub mod ends;
 pub use ends::EndFit;
 pub use code::{library_folder, library_wasm, model_code_folder, values_as_read, CodeUse, CODE_FOLDER, LIBRARIES, MODELS_CODE};
+mod code_files;
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};
 pub mod agree;
@@ -32,6 +33,7 @@ mod from_stages;
 pub use from_stages::InStage;
 pub use form::{fixed_form, fixed_layout_form, fixed_library_form, saved_with_folders};
 pub use expect::Expectation;
+mod find;
 pub mod hall;
 pub use hall::{Hall, Misfit};
 pub mod layout;
@@ -76,7 +78,7 @@ pub use types::{AttributeType, Enum, ValueType, Way, WrongType};
 mod warn;
 mod write;
 
-pub use crabsim::{Capacity, ExitStrategy, Side, StartMode};
+pub use crabsim::{Capacity, CsvWrites, ExitStrategy, Side, StartMode};
 pub use path::{Bend, DEFAULT_PATH, Direction, Segment, path_length};
 use crabsim::{Dimensions, ObjectKind, Position, SimTime};
 use serde::Serialize;
@@ -108,6 +110,21 @@ pub fn exit_strategy_name(strategy: ExitStrategy) -> &'static str {
 pub fn exit_strategy_from_name(name: &str) -> Option<ExitStrategy> {
     [ExitStrategy::FirstInFirstOut, ExitStrategy::LastInFirstOut].into_iter().find(|&strategy| exit_strategy_name(strategy) == name)
 }
+
+/// Where a table's files written by code go (ADR 0047), as a file names it.
+pub fn csv_writes_name(writes: CsvWrites) -> &'static str {
+    match writes {
+        CsvWrites::PerRun => "per_run",
+        CsvWrites::Always => "always",
+        CsvWrites::Never => "never",
+    }
+}
+
+pub fn csv_writes_from_name(name: &str) -> Option<CsvWrites> {
+    CSV_WRITES.into_iter().find(|&writes| csv_writes_name(writes) == name)
+}
+
+pub(crate) const CSV_WRITES: [CsvWrites; 3] = [CsvWrites::PerRun, CsvWrites::Always, CsvWrites::Never];
 
 /// A Station's start mode's name in a file.
 pub fn start_name(start: StartMode) -> &'static str {
@@ -524,9 +541,12 @@ pub struct Attributes {
     pub rows: Option<std::sync::Arc<[Option<OwnValue>]>>,
     /// The CSV file that belongs to a Table's or List's rows, a `.csv` in the models folder or by its
     /// full path, noted when that file's rows replace the table's. None by default. Only a note:
-    /// crabsim reads and writes a file when someone asks for it, never by this. Inherited with the
-    /// rows: something with rows of its own has none from its classes.
+    /// crabsim reads and writes a file when someone asks for it, never by this. Code that names no
+    /// file means this one. Inherited with the rows: something with rows of its own has none from its
+    /// classes.
     pub csv_file: Option<String>,
+    /// Where the CSV files go that code writes from a Table or List (ADR 0047). `per_run` by default.
+    pub csv_writes: Option<CsvWrites>,
     /// Whether Reset gives a Table or List the rows it has here back, or what code made of them
     /// stays. True by default.
     pub reset_to_default: Option<bool>,
@@ -639,8 +659,8 @@ pub fn coerce(value: &OwnValue, kind: &Type) -> Option<OwnValue> {
         (OwnValue::Text(text), Type::Time) => OwnValue::Time(crabsim::time::parse_time(text)?),
         (OwnValue::Number(seconds), Type::Time) if *seconds >= 0.0 && seconds.is_finite() => OwnValue::Time(SimTime::from_millis((seconds * 1000.0).round() as u64)),
         (OwnValue::Number(share), Type::Share) => OwnValue::Share(*share),
-        (OwnValue::Text(text), Type::Share) => OwnValue::Share(types::read_number(kind, &text.as_str().into())?),
-        (OwnValue::Text(text), Type::Length | Type::Speed | Type::Angle) => OwnValue::Number(types::read_number(kind, &text.as_str().into())?),
+        (OwnValue::Text(text), Type::Share) => OwnValue::Share(types::number_in(kind, text)?),
+        (OwnValue::Text(text), Type::Length | Type::Speed | Type::Angle) => OwnValue::Number(types::number_in(kind, text)?),
         (OwnValue::List(values), Type::List(of)) if !value.fits(kind) => {
             OwnValue::List(values.iter().map(|value| value.as_ref().map(|value| coerce(value, of)).map_or(Some(None), |value| value.map(Some))).collect::<Option<_>>()?)
         }
@@ -1017,6 +1037,7 @@ impl Attributes {
             Attribute::RowIndex => self.row_index.is_some(),
             Attribute::Rows => self.rows.is_some(),
             Attribute::CsvFile => self.csv_file.is_some(),
+            Attribute::CsvWrites => self.csv_writes.is_some(),
             Attribute::ResetToDefault => self.reset_to_default.is_some(),
             Attribute::RowLimit => self.row_limit.is_some(),
         }
@@ -1090,6 +1111,7 @@ impl Attributes {
             Attribute::RowIndex => self.row_index = from.row_index.clone(),
             Attribute::Rows => self.rows = from.rows.clone(),
             Attribute::CsvFile => self.csv_file = from.csv_file.clone(),
+            Attribute::CsvWrites => self.csv_writes = from.csv_writes,
             Attribute::ResetToDefault => self.reset_to_default = from.reset_to_default,
             Attribute::RowLimit => self.row_limit = from.row_limit,
         }
@@ -1154,12 +1176,13 @@ pub enum Attribute {
     RowIndex,
     Rows,
     CsvFile,
+    CsvWrites,
     ResetToDefault,
     RowLimit,
 }
 
 impl Attribute {
-    pub const ALL: [Attribute; 57] = [
+    pub const ALL: [Attribute; 58] = [
         Attribute::Interval,
         Attribute::ProcessTime,
         Attribute::Failures,
@@ -1215,6 +1238,7 @@ impl Attribute {
         Attribute::RowIndex,
         Attribute::Rows,
         Attribute::CsvFile,
+        Attribute::CsvWrites,
         Attribute::ResetToDefault,
         Attribute::RowLimit,
     ];
@@ -1277,6 +1301,7 @@ impl Attribute {
             Attribute::RowIndex => "row_index",
             Attribute::Rows => "rows",
             Attribute::CsvFile => "csv_file",
+            Attribute::CsvWrites => "csv_writes",
             Attribute::ResetToDefault => "reset_to_default",
             Attribute::RowLimit => "row_limit",
         }
@@ -1297,7 +1322,7 @@ impl Attribute {
                 )
                 | ("Source" | "Station" | "Buffer" | "Conveyor" | "CrossConveyor" | "IndexingTable" | "AssemblyStation" | "DisassemblyStation", Attribute::OnExit)
                 | ("AssemblyStation" | "DisassemblyStation", Attribute::ProcessTime | Attribute::LoadTime | Attribute::UnloadTime | Attribute::Distribution)
-                | ("Table" | "List", Attribute::Dimensions | Attribute::Description | Attribute::Rows | Attribute::CsvFile | Attribute::ResetToDefault | Attribute::RowLimit)
+                | ("Table" | "List", Attribute::Dimensions | Attribute::Description | Attribute::Rows | Attribute::CsvFile | Attribute::CsvWrites | Attribute::ResetToDefault | Attribute::RowLimit)
                 | ("Table", Attribute::Columns | Attribute::RowIndex)
                 | ("List", Attribute::ValueType)
                 | ("AssemblyStation", Attribute::Main | Attribute::Parts | Attribute::Start | Attribute::PartsTime)
@@ -2090,6 +2115,7 @@ impl Model {
             attributes.exit_strategy.get_or_insert(ExitStrategy::FirstInFirstOut);
         }
         if is_table(built_in) {
+            attributes.csv_writes.get_or_insert_default();
             attributes.reset_to_default.get_or_insert(true);
             attributes.row_limit.get_or_insert(u64::from(crabsim::tables::ROW_LIMIT));
         }

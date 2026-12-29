@@ -49,7 +49,7 @@ pub(crate) const INSTANCE: [&str; 5] = ["name", "class", "stream", "position", "
 pub(crate) const POSITION: [&str; 3] = ["x", "y", "z"];
 pub(crate) const CONNECTION: [&str; 7] = ["from", "to", "exit", "entrance", "description", "from_side", "to_side"];
 pub(crate) const CLASS: [&str; 3] = ["name", "parent", "attributes"];
-pub(crate) const ATTRIBUTES: [&str; 57] = [
+pub(crate) const ATTRIBUTES: [&str; 58] = [
     "interval",
     "process_time",
     "failures",
@@ -105,6 +105,7 @@ pub(crate) const ATTRIBUTES: [&str; 57] = [
     "row_index",
     "rows",
     "csv_file",
+    "csv_writes",
     "reset_to_default",
     "row_limit",
 ];
@@ -121,7 +122,7 @@ pub(crate) const FAILURES: [&str; 6] = ["name", "stream", "time_basis", "availab
 const TIME_PARAMETERS: [&str; 5] = ["min", "max", "mean", "std", "k"];
 pub(crate) const CARRIER: [&str; 3] = ["x", "y", "z"];
 /// An attribute of the user's own, all but the first and last of a table or list.
-pub(crate) const OWN_ATTRIBUTE: [&str; 6] = ["type", "columns", "row_index", "reset_to_default", "row_limit", "default"];
+pub(crate) const OWN_ATTRIBUTE: [&str; 7] = ["type", "columns", "row_index", "csv_writes", "reset_to_default", "row_limit", "default"];
 /// An Assembly station's main MU, by one of these.
 pub(crate) const CHOOSE: [&str; 2] = ["entrance", "class"];
 pub(crate) const PART: [&str; 5] = ["entrance", "class", "count", "process_time", "match"];

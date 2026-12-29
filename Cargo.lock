@@ -2787,6 +2787,7 @@ dependencies = [
  "crabsim-code",
  "crabsim-guest",
  "jsonschema",
+ "rand 0.9.3",
  "schemars",
  "serde",
  "serde_json",

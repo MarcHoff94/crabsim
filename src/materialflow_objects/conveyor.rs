@@ -1064,7 +1064,7 @@ impl Conveyor {
 			super::flows::record_exit(self, context, others, mu, takes, &offer, straight);
 		}
 		let Some(cross) = self.cross.as_deref() else { return };
-		let exit = if takes == 0 { cross.exit_at(side.opposite()) } else { choose_exit(self, others, takes, &offer, context.time) };
+		let exit = if takes == 0 { cross.exit_at(side.opposite()) } else { choose_exit(self, others, takes, &offer, context) };
 		self.cross.as_deref_mut().expect("a cross conveyor").decide(side, exit, crosswise);
 	}
 

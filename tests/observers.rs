@@ -8,7 +8,7 @@ use crabsim::random_numbers::Distribution;
 use crabsim::rules::StateName;
 use crabsim::{
     Breakpoint, CallKind, Capacity, EventType, FailureProfile, HookCall, HookError, HookRun, Hooks, ModelDescription, MuKind, ObjectHooks, Observed, Observer, Row,
-    RunError, SimTime, SimulationRun, Value,
+    Recording, RunError, SimTime, SimulationRun, Value,
 };
 
 fn secs(s: u64) -> SimTime {
@@ -279,6 +279,25 @@ fn an_intervention_changing_a_process_time_calls_as_the_run_goes_on() {
     run.set_process_time(mill, secs(8)).unwrap();
     run.advance_to(secs(6)).unwrap();
     assert_eq!(changes(&log), vec![(5, mill, Observed::ProcessTime, Value::Time(secs(4)), Value::Time(secs(8)))]);
+}
+
+#[test]
+fn what_code_does_in_a_call_between_two_events_happens_then() {
+    let (mut model, mill) = line();
+    model.set_hooks(Box::new(Code::new(move |call, run| {
+        if matches!(call.kind, CallKind::Changed { .. }) {
+            run.pause(mill, true).unwrap();
+        }
+    })));
+    observing(&mut model, mill, &[Observed::ProcessTime]);
+    let mut run = model.build(0);
+    run.set_recording(Recording::ALL);
+    run.init().unwrap();
+    run.advance_to(secs(5)).unwrap();
+    run.set_process_time(mill, secs(8)).unwrap();
+    let occurrences = run.advance_to(secs(6)).unwrap();
+    assert_eq!(occurrences.iter().map(|o| o.time).collect::<Vec<_>>(), [secs(5)], "{occurrences:?}");
+    assert_eq!(run.state().objects[mill as usize].statistics.time_paused, secs(1));
 }
 
 #[test]

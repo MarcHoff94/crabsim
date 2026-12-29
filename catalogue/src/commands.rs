@@ -1621,6 +1621,9 @@ pub struct RunCommandsOutput {
     /// next, which is to read get_status and propose a request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 impl Operation for RunCommands {
@@ -1666,7 +1669,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
                 MacroCommand::Keep { .. } => return Err(OperationError::invalid_input("keeping a macro is the user's own: ask the user to keep it")),
             }
             let problems = crate::libraries::load(catalogue, Some(&input.path), &text).err().map_or(0, |problems| problems.len());
-            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), not_renamed: Vec::new(), valid: problems == 0, problems, next: None });
+            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), not_renamed: Vec::new(), valid: problems == 0, problems, next: None, cant_be_undone: None });
         }
         Parsed::Sequence(_) => {
             return Err(OperationError::invalid_input("that macro also holds commands for the window, such as goto: run its model changes alone, or the macro in the window"));
@@ -1719,6 +1722,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
         valid: edited.problems.is_empty(),
         problems: edited.problems.len(),
         next: edited.next,
+        cant_be_undone: edited.cant_be_undone,
     })
 }
 

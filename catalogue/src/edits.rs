@@ -245,6 +245,9 @@ pub struct ChangeOutput {
     /// While nothing is agreed about the model and no request waits: what to do next.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 /// What a call of a change operation asks for.
@@ -361,6 +364,7 @@ impl ChangeOutput {
             scenario_problems: changed.scenario_problems.iter().map(crate::ModelProblem::from).collect(),
             layout_rules: changed.layout_rules,
             next: changed.next,
+            cant_be_undone: changed.cant_be_undone,
         }
     }
 }

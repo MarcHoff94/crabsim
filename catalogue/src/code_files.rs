@@ -97,8 +97,9 @@ impl CodeFile {
     }
 
     /// Whether the caller may change it: the model's claim decides, and for a draft's the grant
-    /// too (ADR 0040), the draft being made from the version the model uses if it has none.
-    fn may_change(&self, catalogue: &Catalogue, editing: &mut crate::editing::Editing) -> Result<(), OperationError> {
+    /// too (ADR 0040), the draft being made from the version the model uses if it has none. Why
+    /// undo can't take that back, if the history couldn't be written.
+    fn may_change(&self, catalogue: &Catalogue, editing: &mut crate::editing::Editing) -> Result<Option<String>, OperationError> {
         let model_key = crate::editing::key_of(catalogue, &self.model)?;
         match &self.draft {
             Some(library) => {
@@ -106,32 +107,34 @@ impl CodeFile {
                 let (relative, made) = crate::libraries::make_draft(catalogue, editing, &self.model, library)?;
                 // Made again after one that went, it is a step, so undoing goes back past it to that one.
                 if made && crate::library_drafts::follows_one_gone(catalogue, &relative) {
-                    crate::library_drafts::keep_library_file(catalogue, editing, &self.model, &relative, "", format!("draft library {library} again"))?;
+                    return crate::library_drafts::keep_library_file(catalogue, editing, &self.model, &relative, "", format!("draft library {library} again"));
                 }
-                Ok(())
+                Ok(None)
             }
-            None => editing.may_change(&model_key),
+            None => editing.may_change(&model_key).map(|()| None),
         }
     }
 
     fn read(&self) -> Option<String> {
         std::fs::read_to_string(&self.full).ok()
     }
+}
 
-    fn write(&self, text: &str) -> Result<(), OperationError> {
-        if let Some(parent) = self.full.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", parent.display())))?;
-        }
-        std::fs::write(&self.full, text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", self.key)))
-    }
+/// A change to a model's code that may be made.
+struct Changing {
+    editing: crate::editing::Editing,
+    /// The file's text until now, if it is there.
+    before: Option<String>,
+    /// Why undo can't take back what was done for it already.
+    cant_be_undone: Option<String>,
 }
 
 /// Before a change to a model's code: refused unless the caller may change the model, which its
 /// claim decides (spec issue 156: a model's claim covers its code), the file is as crabsim last
 /// saved it, and, with `expected_hash`, it is that version.
-fn before_code_change(catalogue: &Catalogue, code: &CodeFile, expected_hash: Option<&str>) -> Result<(crate::editing::Editing, Option<String>), OperationError> {
+fn before_code_change(catalogue: &Catalogue, code: &CodeFile, expected_hash: Option<&str>) -> Result<Changing, OperationError> {
     let mut editing = catalogue.editing()?;
-    code.may_change(catalogue, &mut editing)?;
+    let cant_be_undone = code.may_change(catalogue, &mut editing)?;
     let current = code.read();
     if let Some(text) = &current
         && !editing.recorded(&code.key, text)
@@ -148,7 +151,7 @@ fn before_code_change(catalogue: &Catalogue, code: &CodeFile, expected_hash: Opt
             return Err(OperationError::new(ErrorKind::Conflict, format!("`{}` isn't the version with the hash {expected} any more: it {what}. Read it again with get_code", code.key)));
         }
     }
-    Ok((editing, current))
+    Ok(Changing { editing, before: current, cant_be_undone })
 }
 
 /// Whether the caller may read the model's own code: the user, or the agent holding the model's
@@ -177,40 +180,55 @@ pub(crate) fn may_read_with(catalogue: &Catalogue, editing: &crate::editing::Edi
 }
 
 /// Saves `text` as the code file, kept in its history as `wording` when it was there before, and
-/// writes the module's `Cargo.toml` (and a `src/lib.rs` to start from) when it is new. Returns
-/// whether the module was new.
-fn save(catalogue: &Catalogue, code: &CodeFile, mut editing: crate::editing::Editing, before: Option<&str>, text: &str, wording: String, kind: Kind) -> Result<bool, OperationError> {
+/// writes the module's `Cargo.toml` (and a `src/lib.rs` to start from) when it is new, all of it or
+/// none.
+fn save(catalogue: &Catalogue, code: CodeFile, changing: Changing, text: &str, wording: String, kind: Kind) -> Result<CodeWritten, OperationError> {
+    let Changing { mut editing, before, mut cant_be_undone } = changing;
     if text.len() > SOURCE_FILE_MOST {
         return Err(OperationError::invalid_input(format!("a source file holds at most {} KB: split it into modules of the crate", SOURCE_FILE_MOST / 1024)));
     }
     let folder = code.crate_folder(catalogue)?;
     let manifest = folder.join("Cargo.toml");
     let new_module = !manifest.is_file();
+    let mut files = editing.files(catalogue);
+    let mut started = None;
     if new_module {
-        std::fs::create_dir_all(folder.join("src")).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", folder.display())))?;
-        std::fs::write(&manifest, rust::starting_manifest(&code.module)).map_err(|error| OperationError::run_error(format!("the module's Cargo.toml can't be written: {error}")))?;
-        let lib = folder.join("src/lib.rs");
-        if code.file != "src/lib.rs" && !lib.exists() {
-            let start = starting_lib(&code.module, &code.model);
-            std::fs::write(&lib, &start).map_err(|error| OperationError::run_error(format!("the module's src/lib.rs can't be written: {error}")))?;
-            editing.record_at(format!("{}/{}/src/lib.rs", code.folder, code.module), &start);
+        let crate_key = format!("{}/{}", code.folder, code.module);
+        if !folder.exists() {
+            files.made_folder(&crate_key, &folder);
+        }
+        files.write(&format!("{crate_key}/Cargo.toml"), &rust::starting_manifest(&code.module))?;
+        if code.file != "src/lib.rs" && !folder.join("src/lib.rs").exists() {
+            let (key, start) = (format!("{crate_key}/src/lib.rs"), starting_lib(&code.module, &code.model));
+            files.write(&key, &start)?;
+            started = Some((key, start));
         }
     }
     // A draft's library lists its code module (ADR 0040), a step of the model's history as every
     // change to the draft's `library.json` is, or the steps before it couldn't be undone. Undone,
     // it leaves the sources there, so the next write lists the module again.
-    if let Some(library) = &code.draft
-        && let Some(before) = crate::libraries::note_module(catalogue, &code.folder, &code.module)?
-    {
-        crate::library_drafts::keep_library_file(catalogue, &editing, &code.model, &code.folder, &before, format!("add the code module of library {library}"))?;
+    let listed = match &code.draft {
+        Some(library) => crate::libraries::note_module(catalogue, &mut files, &code.folder, &code.module)?.map(|before| (library, before)),
+        None => None,
+    };
+    files.write(&code.key, text)?;
+    files.keep();
+    if let Some((key, start)) = started {
+        editing.record_at(key, &start);
     }
-    code.write(text)?;
     editing.record_at(code.key.clone(), text);
-    match before {
-        Some(before) => crate::history::keep_at(catalogue, &editing, &code.key, Change { before: Before::Text(before), after: text, kind, wording }),
+    if let Some((library, before)) = listed {
+        let kept = crate::library_drafts::keep_library_file(catalogue, &editing, &code.model, &code.folder, &before, format!("add the code module of library {library}"))?;
+        cant_be_undone = cant_be_undone.or(kept);
+    }
+    match &before {
+        Some(before) => {
+            let kept = crate::history::keep_at(catalogue, &editing, &code.key, Change { before: Before::Text(before), after: text, kind, wording });
+            cant_be_undone = cant_be_undone.or(kept);
+        }
         None => crate::history::forget_at(catalogue, &code.key),
     }
-    Ok(new_module)
+    Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(text), new_module, cant_be_undone })
 }
 
 // --- write_code ---
@@ -243,6 +261,9 @@ pub struct CodeWritten {
     /// The module was new.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new_module: bool,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 impl Operation for WriteCode {
@@ -255,9 +276,8 @@ impl Operation for WriteCode {
 
     fn run(catalogue: &Catalogue, input: WriteCodeInput) -> Result<CodeWritten, OperationError> {
         let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file, input.library.as_deref())?;
-        let (editing, before) = before_code_change(catalogue, &code, input.expected_hash.as_deref())?;
-        let new_module = save(catalogue, &code, editing, before.as_deref(), &input.text, format!("write {}", input.file), Kind::Written)?;
-        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&input.text), new_module })
+        let changing = before_code_change(catalogue, &code, input.expected_hash.as_deref())?;
+        save(catalogue, code, changing, &input.text, format!("write {}", input.file), Kind::Written)
     }
 }
 
@@ -301,8 +321,8 @@ impl Operation for EditCode {
         if input.edits.is_empty() {
             return Err(OperationError::invalid_input("give at least one edit"));
         }
-        let (editing, before) = before_code_change(catalogue, &code, input.expected_hash.as_deref())?;
-        let Some(before) = before else {
+        let changing = before_code_change(catalogue, &code, input.expected_hash.as_deref())?;
+        let Some(before) = &changing.before else {
             return Err(OperationError::not_found(format!("there is no `{}`: write it with write_code", code.key)));
         };
         let mut text = before.clone();
@@ -315,8 +335,7 @@ impl Operation for EditCode {
         }
         let count = input.edits.len();
         let wording = format!("edit {} ({count} {})", input.file, if count == 1 { "change" } else { "changes" });
-        save(catalogue, &code, editing, Some(&before), &text, wording, Kind::Change)?;
-        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&text), new_module: false })
+        save(catalogue, code, changing, &text, wording, Kind::Change)
     }
 }
 
@@ -364,14 +383,15 @@ impl Operation for UndoCode {
             return Err(OperationError::invalid_input("`steps` is how many steps to take, 1 or more"));
         }
         let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file, input.library.as_deref())?;
-        let (mut editing, current) = before_code_change(catalogue, &code, None)?;
+        let Changing { mut editing, before: current, .. } = before_code_change(catalogue, &code, None)?;
         let Some(current) = current else {
             return Err(OperationError::not_found(format!("there is no `{}`", code.key)));
         };
         let (_, agent) = editing.author();
         let way = if input.redo { crate::history::Way::Redo } else { crate::history::Way::Undo };
-        let write = |text: &str| code.write(text);
-        let stepped = catalogue.with_history(|history| history.step(way, &code.key, steps as usize, agent.as_deref(), &current, |_| Ok(()), write, &crate::history::InModelsFolder::new(catalogue)))?;
+        let files = crate::history::InModelsFolder::new(catalogue, &editing, way);
+        let stepped = catalogue.with_history(|history| history.step(way, &code.key, steps as usize, agent.as_deref(), &current, |_| Ok(()), &files))?;
+        files.keep();
         editing.record_at(code.key.clone(), &stepped.text);
         Ok(CodeStepped { file: code.key, file_hash: crate::edit::hash(&stepped.text), stepped: stepped.entries.iter().map(|row| row.stepped_view(agent.as_deref())).collect(), stopped: stepped.stopped })
     }
@@ -402,30 +422,31 @@ impl Operation for AdoptCode {
     fn run(catalogue: &Catalogue, input: AdoptCodeInput) -> Result<CodeWritten, OperationError> {
         let code = CodeFile::new(catalogue, &input.path, &input.module, &input.file, input.library.as_deref())?;
         let mut editing = catalogue.editing()?;
-        code.may_change(catalogue, &mut editing)?;
+        let mut cant_be_undone = code.may_change(catalogue, &mut editing)?;
         let Some(text) = code.read() else {
             return Err(OperationError::not_found(format!("there is no `{}`", code.key)));
         };
         if !editing.recorded(&code.key, &text) {
             if let Some(hash) = editing.recorded_hash(&code.key) {
                 let change = Change { before: Before::Head(&hash), after: &text, kind: Kind::Adopted, wording: "adopted from outside crabsim".to_string() };
-                crate::history::keep_at(catalogue, &editing, &code.key, change);
+                cant_be_undone = cant_be_undone.or(crate::history::keep_at(catalogue, &editing, &code.key, change));
             }
             editing.record_at(code.key.clone(), &text);
         }
-        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&text), new_module: false })
+        Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(&text), new_module: false, cant_be_undone })
     }
 }
 
 /// Copies the model `from`'s own code folder to the model `to`'s, recording its source files as
-/// crabsim's own there, for copy_model. Nothing when it has none.
-pub(crate) fn copy_folder(catalogue: &Catalogue, editing: &mut crate::editing::Editing, from: &str, to: &str) -> Result<(), OperationError> {
+/// crabsim's own there, for copy_model, as part of a step saving `files`. Nothing when it has none.
+pub(crate) fn copy_folder(catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut crate::saving::Files<'_>, from: &str, to: &str) -> Result<(), OperationError> {
     let source = catalogue.folder().subfolder(&model_code_folder(from))?;
     if !source.is_dir() {
         return Ok(());
     }
     let target_key = model_code_folder(to);
     let target = catalogue.folder().subfolder(&target_key)?;
+    files.made_folder(&target_key, &target);
     let mut stack = vec![PathBuf::new()];
     while let Some(relative) = stack.pop() {
         let at = source.join(&relative);

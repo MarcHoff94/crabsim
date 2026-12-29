@@ -10,6 +10,7 @@
 
 use crate::error::OperationError;
 use crate::reading::ReadText;
+use crate::saving::Files;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{LibraryPlaces, Model, Problem, LIBRARIES_FOLDER, LIBRARY_FILE};
 use schemars::JsonSchema;
@@ -274,8 +275,9 @@ pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connecti
 }
 
 /// Adds `module` to the code modules the `library.json` of the draft in `folder` (relative to the
-/// models folder) lists, unless it does. The file's text before, if it changed.
-pub(crate) fn note_module(catalogue: &Catalogue, folder: &str, module: &str) -> Result<Option<String>, OperationError> {
+/// models folder) lists, unless it does, as part of a step saving `files`. The file's text before,
+/// if it changed.
+pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: &str, module: &str) -> Result<Option<String>, OperationError> {
     let file = catalogue.folder().subfolder(&format!("{folder}/{LIBRARY_FILE}"))?;
     let text = std::fs::read_to_string(&file).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be read: {error}")))?;
     let mut library = crabsim_model::load_library(&text).map_err(|_| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` has problems, so its code module can't be added")))?;
@@ -283,13 +285,14 @@ pub(crate) fn note_module(catalogue: &Catalogue, folder: &str, module: &str) -> 
         return Ok(None);
     }
     library.code.push(module.to_string());
-    std::fs::write(&file, library.save()).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be written: {error}")))?;
+    files.write(&format!("{folder}/{LIBRARY_FILE}"), &library.save())?;
     Ok(Some(text))
 }
 
 /// Copies the model at `from`'s library drafts as the model at `to`'s, each where `to` has none,
-/// as crabsim's own files: a copy of a model runs on the same drafts. The libraries copied.
-pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::Editing, from: &str, to: &str) -> Result<Vec<String>, OperationError> {
+/// as crabsim's own files, as part of a step saving `files`: a copy of a model runs on the same
+/// drafts. The libraries copied.
+pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>, from: &str, to: &str) -> Result<Vec<String>, OperationError> {
     let root = catalogue.folder().root();
     let mut copied = Vec::new();
     for (library, folder) in drafts_of(root, from) {
@@ -298,7 +301,8 @@ pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::E
         if target.exists() {
             continue;
         }
-        copy_folder(&folder, &target).map_err(|error| OperationError::run_error(format!("the draft `{relative}` can't be written: {error}")))?;
+        copy_folder(&folder, &target).map_err(|error| files.put_back(OperationError::run_error(format!("the draft `{relative}` can't be written: {error}"))))?;
+        files.made_folder(&relative, &target);
         record_sources(editing, &target, &relative);
         copied.push(library);
     }
@@ -869,6 +873,9 @@ pub struct UseLibraryOutput {
     /// The version the model used before, for an upgrade.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<u32>,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 /// The user's own way to what an agent asks for with a request's `use_library`.
@@ -885,7 +892,7 @@ impl Operation for UseLibrary {
 
     fn run(catalogue: &Catalogue, input: UseLibraryInput) -> Result<UseLibraryOutput, OperationError> {
         let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
-        let (file, text) = crate::model_files::read_file(catalogue, &input.path)?;
+        let (_, text) = crate::model_files::read_file(catalogue, &input.path)?;
         let mut model = load(catalogue, Some(&input.path), &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
         let before = model.library_version(&input.library);
         let was = model.clone();
@@ -893,15 +900,17 @@ impl Operation for UseLibrary {
         // An upgrade renames classes in the lines waiting requests propose too.
         crate::agreeing::note_changes(&was, &mut model, crabsim_model::agree::USER, &crate::editing::iso(editing.now()));
         let edited = model.save();
-        std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        let mut files = editing.files(catalogue);
+        files.write(&input.path, &edited)?;
+        files.keep();
         editing.record(&edited);
         let wording = match before {
             Some(before) => format!("upgrade the library {} from version {before} to {}", input.library, input.version),
             None => format!("use the library {} version {}", input.library, input.version),
         };
         let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
-        crate::history::keep(catalogue, &editing, &input.path, change);
-        Ok(UseLibraryOutput { path: input.path, file_hash: crate::edit::hash(&edited), library: input.library, version: input.version, before })
+        let cant_be_undone = crate::history::keep(catalogue, &editing, &input.path, change);
+        Ok(UseLibraryOutput { path: input.path, file_hash: crate::edit::hash(&edited), library: input.library, version: input.version, before, cant_be_undone })
     }
 }
 
@@ -1143,7 +1152,9 @@ pub(crate) fn read_in_now(catalogue: &Catalogue) -> Result<ReadIn, OperationErro
             still_called.extend(calls);
             continue;
         }
-        std::fs::write(&file, &saved).map_err(|error| OperationError::run_error(format!("`{path}` can't be written: {error}")))?;
+        let mut files = step.files(catalogue);
+        files.write(&path, &saved)?;
+        files.keep();
         step.record(&key, &saved);
         let named: Vec<String> = calls.iter().map(|module| format!("`{module}`")).collect();
         let wording = format!("name the shared module {} as a library, read in from code/ (ADR 0040)", named.join(", "));

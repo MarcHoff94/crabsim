@@ -328,6 +328,11 @@ impl Catalogue {
 }
 
 impl Editing {
+    /// The files of the step this call makes, saved together or not at all.
+    pub(crate) fn files<'a>(&self, catalogue: &'a Catalogue) -> crate::saving::Files<'a> {
+        crate::saving::Files::open(catalogue)
+    }
+
     fn state(&mut self) -> &mut State {
         self.held.changed = true;
         &mut self.held.state
@@ -874,6 +879,11 @@ impl CrabsimStep {
         Ok(CrabsimStep { held: Held::open(&catalogue.folder().crabsim_folder())?, now: now_ms() })
     }
 
+    /// The files of one step, saved together or not at all.
+    pub(crate) fn files<'a>(&self, catalogue: &'a Catalogue) -> crate::saving::Files<'a> {
+        crate::saving::Files::open(catalogue)
+    }
+
     /// Whether the file at `key` is as crabsim last saved it.
     pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
         self.held.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
@@ -967,6 +977,9 @@ pub struct AdoptModelOutput {
     /// Every problem in it, empty if it's valid. An invalid file is adopted too, so write_model
     /// can then fix it.
     pub problems: Vec<crate::ModelProblem>,
+    /// Why undo can't take the outside change back, if the change history couldn't be written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 impl Operation for AdoptModel {
@@ -997,19 +1010,22 @@ impl Operation for AdoptModel {
             }
         }
         editing.record(&text);
-        match &saved {
+        let cant_be_undone = match &saved {
             Some(saved) => {
                 let change = crate::history::Change { before: crate::history::Before::Head(saved), after: &text, kind: crate::history::Kind::Adopted, wording: "changed outside crabsim".to_string() };
-                crate::history::keep(catalogue, &editing, &input.path, change);
+                crate::history::keep(catalogue, &editing, &input.path, change)
             }
-            None => crate::history::forget(catalogue, &input.path),
-        }
+            None => {
+                crate::history::forget(catalogue, &input.path);
+                None
+            }
+        };
         let problems = match crate::layouts::is_layout_text(&text) {
             true => crate::layouts::look_through(catalogue, &text).0,
             false => crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect(),
         };
         let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
-        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash, problems })
+        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash, problems, cant_be_undone })
     }
 }
 

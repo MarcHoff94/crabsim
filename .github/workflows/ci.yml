@@ -35,6 +35,21 @@ jobs:
       - name: cargo test -p crabsim --features check-reports
         run: cargo test -p crabsim --features check-reports --no-fail-fast
 
+  # Swapping a file another program has open works differently on Windows, where crabsim is used
+  # (ADR 0048), so the tests of saving run there too.
+  saving-on-windows:
+    name: Saving on Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: A step saves every file or none
+        run: cargo test -p crabsim-catalogue --lib saving
+      - name: Files other programs have open
+        run: cargo test -p crabsim-catalogue --test saving -- --nocapture
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest

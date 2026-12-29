@@ -227,12 +227,10 @@ impl Runtime {
         for line in declared.lines().map(str::trim).filter(|line| !line.is_empty()) {
             let (version, text) = line.split_once('|').ok_or_else(|| format!("declares `{line}` without an interface version"))?;
             // `1` or, with additions since, `1.<addition>`: a module keeps working as crabsim adds.
-            let (major, minor) = version.trim().split_once('.').unwrap_or((version.trim(), "0"));
-            let minor = minor.parse::<u32>().ok().filter(|&minor| minor <= INTERFACE_ADDITION);
-            if major != INTERFACE_VERSION.to_string() || minor.is_none() {
+            let Some(minor) = addition_in(version).filter(|&minor| minor <= INTERFACE_ADDITION) else {
                 return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}.{INTERFACE_ADDITION}: build it again against this crabsim's crabsim-guest", version.trim()));
-            }
-            addition = addition.min(minor.unwrap_or(0));
+            };
+            addition = addition.min(minor);
             let signature = Signature::parse(text)?;
             if signatures.iter().any(|other| other.name == signature.name) {
                 return Err(format!("declares the function `{}` twice", signature.name));
@@ -286,6 +284,28 @@ impl Runtime {
         let lines = if self.debug { LineInfo::read(bytes, &format!("{EXPORT_PREFIX}{}", signatures[0].name)).map(Arc::new) } else { None };
         Ok(Compiled { engine: self.engine.clone(), pre, signatures, addition, mutable_globals: exported_mutable, has_initialize, module, lines })
     }
+}
+
+/// The additions in a declared interface version, `1.<addition>` or `1` for none, or `None` for
+/// another version than this crabsim's.
+fn addition_in(version: &str) -> Option<u32> {
+    let (major, minor) = version.trim().split_once('.').unwrap_or((version.trim(), "0"));
+    (major == INTERFACE_VERSION.to_string()).then(|| minor.parse().ok()).flatten()
+}
+
+/// The interface's additions the module in `bytes` was built with, as `Compiled::addition`, read
+/// from what it declares alone, without compiling it.
+pub(crate) fn addition_of(bytes: &[u8]) -> Option<u32> {
+    let mut declared = String::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        match payload.ok()? {
+            wasmparser::Payload::Version { encoding: wasmparser::Encoding::Component, .. } => return None,
+            wasmparser::Payload::CustomSection(section) if section.name() == FUNCTIONS_SECTION => declared.push_str(&String::from_utf8_lossy(section.data())),
+            _ => {}
+        }
+    }
+    let lines = declared.lines().map(str::trim).filter(|line| !line.is_empty());
+    lines.map(|line| addition_in(line.split_once('|')?.0)).collect::<Option<Vec<u32>>>()?.into_iter().min()
 }
 
 /// A module's instance for one run, its memory kept between calls.

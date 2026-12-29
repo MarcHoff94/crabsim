@@ -7,7 +7,8 @@
 //!
 //! Importing takes a `.crablib`, or a folder: an unzipped one, or one library version's folder
 //! whose dependencies are installed already. It installs into crabsim's home. A version installed
-//! already with the same files is passed over; one with other files is a clash, answered per
+//! already with the same files is passed over, however each was built, its module taken only where
+//! it was built with later additions to the code interface; one with other files is a clash, answered per
 //! version: keep both (the imported one becomes the library's next free version, and what the
 //! import brings that builds on it names that version), replace, or use the existing one. The
 //! models folder's own copies are never changed: a model keeps the version it was copied.
@@ -15,7 +16,7 @@
 //! request's `import_library`, its clashes answered, and the user's accepting it imports.
 
 use crate::error::OperationError;
-use crate::libraries::{draft_hash, installed_root, known_versions, places, BUILT_IN_LIBRARY};
+use crate::libraries::{frozen_hash, installed_root, known_versions, places, BUILT_IN_LIBRARY};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{ClashAnswer, ClashChoice, Library, LibraryPlaces, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 use schemars::JsonSchema;
@@ -280,7 +281,7 @@ fn checked(manifest: &Manifest, shown: &str) -> Result<Vec<String>, OperationErr
 pub enum Outcome {
     /// It wasn't installed: it is now.
     Added,
-    /// Installed already with the same files.
+    /// Installed already with the same files, however its code was built.
     Same,
     /// Installed already with other files, and not answered: choose `keep_both`, `replace` or
     /// `use_existing`.
@@ -311,7 +312,7 @@ pub(crate) fn plan(bundle: &Bundle, installed: &Path, places: &LibraryPlaces, cl
         let there = LibraryPlaces::version_folder(installed, &item.versioned.library, item.versioned.version);
         match there.join(LIBRARY_FILE).is_file() {
             false => None,
-            true => Some(draft_hash(&there) != draft_hash(&item.folder)),
+            true => Some(frozen_hash(&there, &item.versioned.library) != frozen_hash(&item.folder, &item.versioned.library)),
         }
     };
     for choice in clashes {
@@ -414,6 +415,24 @@ pub struct ImportOutput {
     pub warnings: Vec<String>,
 }
 
+/// Takes the built module of each version `planned` finds the same from `bundle` where the one
+/// `installed` has none or one built with fewer additions to the code interface, so what needs a
+/// newer build runs without Rust. Returns what it took, in words.
+fn take_newer_builds(bundle: &Bundle, planned: &[Imported], installed: &Path) -> Result<Vec<String>, OperationError> {
+    let mut taken = Vec::new();
+    for (item, _) in bundle.items.iter().zip(planned).filter(|(_, imported)| imported.outcome == Outcome::Same) {
+        let Versioned { library, version } = &item.versioned;
+        let module = format!("{library}.wasm");
+        let (theirs, ours) = (item.folder.join(&module), LibraryPlaces::version_folder(installed, library, *version).join(&module));
+        let built = |wasm: &Path| std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes));
+        if built(&theirs) > built(&ours) && built(&theirs) <= Some(crabsim_code::INTERFACE_ADDITION) {
+            crate::libraries::replace_file(&theirs, &ours).map_err(|error| OperationError::run_error(format!("library `{library}` version {version}'s code module can't be installed in crabsim's home: {error}")))?;
+            taken.push(format!("library `{library}` version {version} was installed already, and its code as built by a newer crabsim was taken from the import"));
+        }
+    }
+    Ok(taken)
+}
+
 /// Imports `source` into crabsim's home, as the user or an accepted request does: refused, saying
 /// why, as `open` and `plan` are; with a clash unanswered, imports nothing and says which.
 pub(crate) fn import_from(catalogue: &Catalogue, source: &Path, clashes: &[ClashChoice]) -> Result<ImportOutput, OperationError> {
@@ -422,10 +441,12 @@ pub(crate) fn import_from(catalogue: &Catalogue, source: &Path, clashes: &[Clash
     let bundle = open(source, &catalogue.folder().crabsim_folder(), &places)?;
     let planned = plan(&bundle, &installed, &places, clashes)?;
     let imported = !planned.iter().any(|imported| imported.outcome == Outcome::Clash);
+    let mut warnings = bundle.warnings.clone();
     if imported {
         install(&bundle, &planned, &installed)?;
+        warnings.extend(take_newer_builds(&bundle, &planned, &installed)?);
     }
-    Ok(ImportOutput { libraries: planned, imported, warnings: bundle.warnings.clone() })
+    Ok(ImportOutput { libraries: planned, imported, warnings })
 }
 
 /// Imports what an accepted request's `import_library` names, refused, the request waiting, if
@@ -525,7 +546,7 @@ pub struct ImportLibrary;
 
 impl Operation for ImportLibrary {
     const NAME: &'static str = "import_library";
-    const DESCRIPTION: &'static str = "For the user: installs the libraries of a `.crablib`, or of a folder, into crabsim (ADR 0040): each version not installed is added, one installed with the same files passed over. One installed with other files is a clash: answer each in `clashes`, `keep_both` (the imported one becomes the library's next free version), `replace` or `use_existing`; while one is unanswered, nothing is imported and `libraries` says which. Another crabsim version warns; a newer format is refused. Models keep their copies. An agent asks for it with a request's `import_library`.";
+    const DESCRIPTION: &'static str = "For the user: installs the libraries of a `.crablib`, or of a folder, into crabsim (ADR 0040): each version not installed is added, one installed with the same files, however built, passed over. One installed with other files is a clash: answer each in `clashes`, `keep_both` (the imported one becomes the library's next free version), `replace` or `use_existing`; while one is unanswered, nothing is imported and `libraries` says which. Another crabsim version warns; a newer format is refused. Models keep their copies. An agent asks for it with a request's `import_library`.";
     const EFFECT: Effect = Effect::Destructive;
     const AUDIENCE: Audience = Audience::User;
     type Input = ImportLibraryInput;

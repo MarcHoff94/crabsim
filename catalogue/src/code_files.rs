@@ -612,7 +612,6 @@ pub(crate) fn copy_sources(from: &std::path::Path, to: &std::path::Path) -> Resu
     Ok(())
 }
 
-/// Builds `library`'s `version` from its frozen sources into `code/lib/<library>/v<N>.wasm`.
 /// Builds library `library`'s `version` from its sources in `crate_folder` into `wasm`, called
 /// `key` in what it says: refused, saying where, if it doesn't build.
 pub(crate) fn build_library(toolchain: &rust::Toolchain, crate_folder: &std::path::Path, wasm: &std::path::Path, key: String, library: &str, version: u32) -> Result<(), OperationError> {
@@ -768,7 +767,7 @@ fn build_stale_drafts(catalogue: &Catalogue, model: &str) -> Result<(), Operatio
 
 /// Builds each version of a library `model` names, kept versions and those used in place of
 /// others too, whose sources are there but not its `.wasm`, such as one published while Rust
-/// wasn't installed.
+/// wasn't installed. Then builds again those built too long ago for what the model calls of them.
 fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
     let root = catalogue.folder().root();
     let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
@@ -794,7 +793,7 @@ fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationEr
         })
         .collect();
     if unbuilt.is_empty() {
-        return Ok(());
+        return build_older(catalogue, model, &read);
     }
     let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
         let names: Vec<String> = unbuilt.iter().map(|(library, version, ..)| format!("`{library}` version {version}")).collect();
@@ -802,6 +801,52 @@ fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationEr
     };
     for (library, version, sources, wasm, key) in unbuilt {
         build_library(&toolchain, &sources, &wasm, key, &library, version)?;
+    }
+    build_older(catalogue, model, &read)
+}
+
+/// Builds again, from its sources and keeping its number, the module of each library version (or
+/// draft) `model`, the model file `path`'s or a variant of it, names a function of where only a
+/// module built with a later addition to the code interface serves, such as an observer's (spec
+/// issue 339, question 3). Any other module stays as it was built, since it runs as it did: a
+/// module built again can read what an older one didn't, so what ran the older one is outdated.
+///
+/// A version's copies in the models folder and in crabsim's home are kept alike: one built later
+/// already serves the other, and what is built is written to both, where their sources are the
+/// same. Another models folder's copy is left alone, and takes the home's once it needs it.
+pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_model::Model) -> Result<(), OperationError> {
+    for (name, addition) in model.additions_needed() {
+        let Some(linked) = model.linked.iter().find(|linked| linked.name_in_model == name) else { continue };
+        let built = |wasm: &std::path::Path| std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes));
+        // One that isn't built yet, or isn't a module this crabsim reads, isn't an older one.
+        if built(&linked.wasm()).is_none_or(|built| built >= addition) {
+            continue;
+        }
+        let (library, version) = (linked.library.name.as_str(), linked.library.version);
+        let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
+        let sources = if phase_4 { linked.folder.join(format!("v{version}")) } else { linked.folder.join(library) };
+        let draft = crate::libraries::is_draft(catalogue, &linked.folder);
+        let copies: Vec<PathBuf> = if phase_4 || draft { Vec::new() } else { crate::libraries::other_copies(catalogue, library, version, &linked.folder) };
+        let wasm_in = |folder: &std::path::Path| folder.join(format!("{library}.wasm"));
+        let what = if draft { format!("`{path}`'s draft of `{library}`") } else { format!("library `{library}` version {version}") };
+        let write = |from: &std::path::Path, to: &std::path::Path| crate::libraries::replace_file(from, to).map_err(|error| OperationError::run_error(format!("{what}'s code module can't be written: {error}")));
+        // One built by a later crabsim than this doesn't load here: it is neither taken nor lost.
+        let loads = addition..=crabsim_code::INTERFACE_ADDITION;
+        if let Some(newer) = copies.iter().map(|folder| wasm_in(folder)).find(|wasm| built(wasm).is_some_and(|built| loads.contains(&built))) {
+            write(&newer, &linked.wasm())?;
+        } else {
+            let why = format!("{what} was built by an older crabsim, and `{path}` calls its code where only a newer build serves, such as an observer's");
+            if !sources.join("src").is_dir() {
+                return Err(OperationError::new(ErrorKind::InvalidModel, format!("{why}: it holds no sources to build it again from, so use another version of it, or don't call it there")));
+            }
+            let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
+                return Err(OperationError::new(ErrorKind::NotAllowed, format!("{why}. Rust isn't installed to build it again: call build_code, which asks the user to allow Rust")));
+            };
+            build_library(&toolchain, &sources, &linked.wasm(), catalogue.folder().name_of(&linked.wasm()), library, version)?;
+        }
+        for folder in copies.iter().filter(|folder| built(&wasm_in(folder)).is_none_or(|built| built < addition)) {
+            write(&linked.wasm(), &wasm_in(folder))?;
+        }
     }
     Ok(())
 }

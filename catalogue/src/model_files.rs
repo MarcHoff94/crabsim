@@ -2,7 +2,9 @@
 //! delete, and the format they're written in. They touch only `.json` files inside the folder,
 //! never `.crabsim`.
 
+use crate::checks::{Checker, OneChange, Purpose};
 use crate::error::{ErrorKind, ModelProblem, OperationError};
+use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
@@ -433,7 +435,7 @@ impl Operation for WriteModel {
 
     fn run(catalogue: &Catalogue, input: WriteModelInput) -> Result<WriteModelOutput, OperationError> {
         let file = catalogue.folder().model_file(&input.path)?;
-        let mut editing = crate::editing::before_change(catalogue, &input.path, input.expected_hash.as_deref())?;
+        let mut opened = crate::step::open(catalogue, &input.path, Purpose::Write, Opening { expected_hash: input.expected_hash.as_deref(), past_claims: false })?;
         if file.is_dir() {
             return Err(OperationError::invalid_input(format!("`{}` is a folder", input.path)));
         }
@@ -444,56 +446,38 @@ impl Operation for WriteModel {
             ));
         }
         let given = crate::drafts::one_of(catalogue, "text", input.text, input.file.as_deref(), Ok)?;
-        let before = std::fs::read_to_string(&file).ok();
-        if crate::layouts::is_layout_text(&given.value) || before.as_deref().is_some_and(crate::layouts::is_layout_text) {
+        let before = opened.before();
+        if crate::layouts::is_layout_text(&given.value) || before.is_some_and(crate::layouts::is_layout_text) {
             return Err(OperationError::invalid_input(format!("`{}` is a layout's, which set_layout makes and changes: write_model saves models", input.path)));
         }
-        let text = match &before {
+        let text = match before {
             Some(before) => keep_agreed(catalogue, &input.path, before, &given.value).unwrap_or_else(|| given.value.clone()),
             None => with_starting_scenarios(&given.value).unwrap_or_else(|| given.value.clone()),
         };
+        let checks = opened.checks(false);
+        let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+        // Read once it is needed: it takes a while on a large model.
+        let read_before = std::cell::LazyCell::new(|| before.map(read));
+        let values = |after: &crabsim_model::Model, new: Option<&serde_json::Value>| checks.values(|| read_before.as_ref(), || serde_json::from_str(before?).ok(), after, new, false, &OneChange);
         let (text, saved, problems) = match crate::libraries::load(catalogue, Some(&input.path), &text) {
             Ok(model) => {
-                let had = || before.as_deref().map(|text| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0);
-                crate::wrong_types::refuse_in_scenarios(had, &model, "this text")?;
+                values(&model, None)?;
                 (model.save(), Saved::Canonical, Vec::new())
             }
             Err(problems) => {
                 // Saved as given, but never with a new connection that can never be right
                 // (Marcus, 2026-12-22), nor a new value of the wrong type (ADR 0044).
-                let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-                let (read_before, now) = (before.as_deref().map(read), read(&text));
-                crate::edit::refuse_never_right(read_before.as_ref(), &now, "this text")?;
-                let wrong = |text: &str, read: &crabsim_model::Model| serde_json::from_str(text).map(|json| crate::wrong_types::wrong_values(&json, read)).unwrap_or_default();
-                let had = before.as_deref().zip(read_before.as_ref()).map(|(text, read)| wrong(text, read)).unwrap_or_default();
-                crate::wrong_types::refuse(&had, wrong(&text, &now), "this text")?;
-                crate::wrong_types::refuse_in_scenarios(|| read_before, &now, "this text")?;
+                values(&read(&text), Some(&serde_json::from_str(&text).unwrap_or_default()))?;
                 (text, Saved::AsGiven, problems.iter().map(ModelProblem::from).collect())
             }
         };
         let (problems, grouped) = if catalogue.source().is_user() || input.full { (problems, false) } else { crate::error::group_problems(problems) };
-        crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
-        let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+        checks.agreed(before, Some(&text), &OneChange)?;
         let model = read(&text);
-        if let Some(before) = before.as_deref().filter(|_| !catalogue.source().is_user()) {
-            crate::layout_rules::guard(catalogue, &input.path, &read(before), &model, |_| None)?;
-        }
-        let mut files = editing.files(catalogue);
-        files.write(&input.path, &text)?;
-        files.keep();
+        checks.layout_rules(|| read_before.as_ref(), &model, &OneChange)?;
+        let files = opened.files();
+        let cant_be_undone = opened.save(files, &text, (crate::history::Kind::Written, "written whole".to_string()), &[])?;
         given.written();
-        editing.record(&text);
-        let cant_be_undone = match &before {
-            Some(before) => {
-                let change = crate::history::Change { before: crate::history::Before::Text(before), after: &text, kind: crate::history::Kind::Written, wording: "written whole".to_string() };
-                crate::history::keep(catalogue, &editing, &input.path, change)
-            }
-            // A new file starts with no history, whatever was at its path before.
-            None => {
-                crate::history::forget(catalogue, &input.path);
-                None
-            }
-        };
         let next = crate::agreeing::next_step(catalogue, &model);
         let layout_rules = if problems.is_empty() { crate::layout_rules::not_met(catalogue, &model, &crate::edit::hash(&text)) } else { Vec::new() };
         Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), layout_rules, next, cant_be_undone })
@@ -686,7 +670,7 @@ impl Operation for DeleteModel {
     fn run(catalogue: &Catalogue, input: PathInput) -> Result<DeleteModelOutput, OperationError> {
         let (_, text) = read_file(catalogue, &input.path)?;
         let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
-        crate::agreeing::guard(catalogue, &input.path, Some(&text), None)?;
+        Checker { catalogue, path: &input.path, purpose: Purpose::Delete, for_user: false }.agreed(Some(&text), None, &OneChange)?;
         if crate::layouts::is_layout_text(&text) {
             crate::layouts::before_delete(catalogue, &input.path)?;
         }

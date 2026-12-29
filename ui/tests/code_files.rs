@@ -112,6 +112,8 @@ fn a_stored_run_lists_its_files_and_a_check_says_which_changed() {
     assert_eq!(outdated.what_changed(), "orders.csv has changed since");
     assert!(outdated.summary.ends_with("orders.csv has changed since") && !outdated.summary.contains('`'), "{}", outdated.summary);
     assert!(outdated.summary.contains(&check));
+    assert_eq!(outdated.verdict_text().0, "met, orders.csv has changed since");
+    assert_eq!(workspace.status().unwrap().next_words(), "Run \"Day\": orders.csv has changed since.");
 
     // A run that read files is read again while it shows, unlike others that ended.
     let mut tab = Runs::default();

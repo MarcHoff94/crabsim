@@ -1083,7 +1083,7 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
 
 /// The headings over the cells, which stay in view: each with its type, and the column rows are found
 /// by marked. A click on one offers to sort the rows by it.
-fn headings(ui: &mut egui::Ui, view: &TableView, what: &Drawn, seen: egui::Rect, left: f32, asked: &mut Vec<Ask>) {
+fn headings(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, seen: egui::Rect, left: f32, asked: &mut Vec<Ask>) {
     let head = egui::Rect::from_min_size(seen.min, egui::vec2(seen.width(), HEAD));
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(head));
     painter.rect_filled(head, 0.0, c32(pal().raised));
@@ -1116,6 +1116,8 @@ fn headings(ui: &mut egui::Ui, view: &TableView, what: &Drawn, seen: egui::Rect,
                 let button = menu.add_enabled(why.is_none(), egui::Button::new(words));
                 if button.on_hover_text("Puts the rows in this order for good, empty cells last. Undo brings back the order they had").on_disabled_hover_text(why.unwrap_or_default()).clicked() {
                     asked.push(Ask::Sort { table: what.name.to_string(), by: SortBy { column: place, descending } });
+                    // Ctrl+Z takes it back.
+                    view.wants_keyboard = true;
                 }
             }
         });
@@ -1966,6 +1968,8 @@ mod tests {
             let asked = std::mem::take(&mut hands.asked);
             assert!(matches!(&asked[..], [Ask::Sort { table, by }] if table == "Orders" && *by == SortBy { column: 1, descending }), "{}", asked.len());
             assert!(!hands.sees(words), "the menu closes");
+            hands.key(egui::Key::Z, egui::Modifiers::COMMAND);
+            assert!(matches!(std::mem::take(&mut hands.asked)[..], [Ask::Step { redo: false }]), "the cells have the keyboard");
         }
         hands.click("Steps");
         hands.click("Sort ascending");

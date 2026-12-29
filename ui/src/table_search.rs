@@ -53,7 +53,7 @@ enum Of {
 }
 
 impl Of {
-    fn of(shown: &Shown) -> Of {
+    fn held(shown: &Shown) -> Of {
         match shown {
             Shown::Model(rows) => Of::Model(rows.clone()),
             Shown::Run(_, contents) => Of::Run(contents.clone()),
@@ -135,7 +135,7 @@ impl Search {
         }
         let begun = Instant::now();
         if self.looking.is_none() && !self.done.as_ref().is_some_and(|(of, _)| of.is(shown)) {
-            self.looking = Some(Looking { of: Of::of(shown), next_row: 0, found: Vec::new() });
+            self.looking = Some(Looking { of: Of::held(shown), next_row: 0, found: Vec::new() });
         }
         if let Some(looking) = &mut self.looking {
             // The same table with the rows as they were when this look began.
@@ -144,7 +144,7 @@ impl Search {
                 (Of::Run(contents), Shown::Run(run, _)) => Shown::Run(*run, contents.clone()),
                 // A run began or ended.
                 (_, shown) => {
-                    *looking = Looking { of: Of::of(shown), next_row: 0, found: Vec::new() };
+                    *looking = Looking { of: Of::held(shown), next_row: 0, found: Vec::new() };
                     shown.clone()
                 }
             };

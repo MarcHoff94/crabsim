@@ -162,6 +162,11 @@ impl ScenarioBlock {
             (None, _) if !self.judges => say("no expectations yet", Tone::Quiet),
             (None, _) if self.run.is_none() => say("not run yet", Tone::Note),
             (None, _) => say("not run since a change", Tone::Note),
+            // The model being as it was, a change of it would be looked for in vain.
+            (Some(verdict), false) if !self.changed_files.is_empty() => {
+                let what = if self.changed_files.len() == 1 { self.what_changed() } else { format!("{} files have changed since", self.changed_files.len()) };
+                (format!("{}, {what}", verdict_words(verdict)), Tone::Quiet)
+            }
             (Some(verdict), false) => (format!("{} before a change", verdict_words(verdict)), Tone::Quiet),
             (Some("met"), true) if self.on_library_draft => say("met on a library draft", Tone::Note),
             (Some(verdict), true) => (verdict_words(verdict), verdict_tone(verdict)),
@@ -967,6 +972,7 @@ impl Status {
                 let why = step.scenarios.first().and_then(|name| self.scenario(name)?.problems.first()).cloned().unwrap_or_default();
                 format!("{scenarios} can't run: {}. Correct its changed values, or change the model so they fit.", why.trim_end_matches('.'))
             }
+            "check" if let [name] = &step.scenarios[..] && let Some(scenario) = self.scenario(name).filter(|scenario| !scenario.changed_files.is_empty()) => format!("Run {scenarios}: {}.", scenario.what_changed()),
             "check" if step.scenarios.len() == 1 => format!("Run {scenarios}: it hasn't run as it is now."),
             "check" => format!("Run {scenarios}: they haven't run as they are now."),
             "observe_more" => {

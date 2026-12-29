@@ -8111,7 +8111,7 @@ fn codes_files(window: &mut egui::Ui, ui: &mut Ui) {
     let failed = files.iter().filter(|written| written.why_not.is_some()).count();
     let mut open = false;
     window.horizontal_wrapped(|row| {
-        row.label(egui::RichText::new("Files this run's code wrote:").weak());
+        row.label(egui::RichText::new("Written by the model's code:").weak());
         for written in files.iter().take(FILES_NAMED) {
             match &written.why_not {
                 None => row.label(&*written.file).on_hover_text(format!("Last written at {}", format_time(written.time))),

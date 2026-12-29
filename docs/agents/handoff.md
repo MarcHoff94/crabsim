@@ -677,8 +677,9 @@ Built on 2026-12-29 on the owner's yes, ADR 0040 amended.
 - **Refused, the old module as it was:** `not_allowed` while Rust isn't installed (`build_code` asks for it), `invalid_model` where the sources don't build or there are none.
 - **What it outdates:** a check that ran the older module, by its hash (issue 464).
 - **Importing:** the same files with another build are `same`, no clash. The import's module is taken where the installed one was built with fewer additions, which `warnings` says.
-- **Known limits:** another model of the folder can be refused on the newer module where the old one let a mistake pass, such as a function on entry giving back an Answer. In an experiment where only a variant needs the newer build, the base runs the older module, as `code_modules` says. The window builds nothing for a run on its canvas, as for a version not built yet: checking a scenario or `build_code` does.
-- **Tests:** `catalogue/tests/library_rebuild.rs`.
+- **Known limits:** another model of the folder can be refused on the newer module where the old one let a mistake pass, such as a function on entry giving back an Answer. In an experiment where only a variant needs the newer build, the base runs the older module, as `code_modules` says.
+- **A run on the canvas** builds them too, and versions not built yet. The window runs a model without `start_run`, so it asks `Catalogue::libraries_to_build` when a model's code doesn't load and `build_libraries_to_run` once the user starts a run (`Workspace::build_to_run`), on a thread of its own. `Flaws::builds` keeps the run controls from being greyed, a strip says what is built and lets the user call the run off, and without Rust it asks for it there. A scenario adds nothing: its rows can't bring in code. The model's own modules aren't built by it: `Build` in the code window or a check does.
+- **Tests:** `catalogue/tests/library_rebuild.rs`, `ui/tests/building_to_run.rs`.
 
 ### Throwing a library draft away, and publishing one that was overtaken (issue 380)
 

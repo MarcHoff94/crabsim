@@ -23,6 +23,7 @@ use crate::pick::{Entries, Entry as Offered};
 use crate::view::{Change, Shape, DEFAULT_MEASURING_PERIOD};
 use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, ModulePublishing, RequestChoices};
 use crate::behind::{Answer, Behind};
+use crate::code_window::BuildRefused;
 use crate::playing::{known_as, Playing, Run};
 use crate::saving::Saving;
 use crate::scenarios::ScenarioEdit;
@@ -42,6 +43,7 @@ use crabsim_model::{built_in_parent, own_name, Attribute, Attributes, AttributeT
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -168,6 +170,33 @@ struct Loaded {
     description: ModelDescription,
     model: Model,
     flaws: Option<Flaws>,
+}
+
+/// The open model read again away from the drawing thread, once its code was built.
+pub(crate) struct ReadAgain {
+    loaded: Loaded,
+    read: Read,
+}
+
+/// What the code a run needs is built for, or was last.
+struct BuiltFor {
+    /// Which question it is, whose answer alone counts.
+    asked: u64,
+    path: String,
+    what: Vec<String>,
+    /// Rust is installed for it first.
+    installs_rust: bool,
+    going: bool,
+}
+
+/// Why code wasn't built, as the window says it.
+fn refused_to_build(error: crabsim_catalogue::OperationError) -> BuildRefused {
+    match error.kind {
+        ErrorKind::NotAllowed => BuildRefused::RustNotAllowed,
+        ErrorKind::Installing => BuildRefused::Said(format!("{}. Try again in a minute", error.message.split(": call build_code again").next().unwrap_or(&error.message))),
+        // What an agent is told to do about it is the user's to press again.
+        _ => BuildRefused::Said(error.message.trim_end_matches(". build_code tries again when called").to_string()),
+    }
 }
 
 /// What changed in the open model file since it was last read.
@@ -380,6 +409,8 @@ pub struct Workspace {
     /// The stamp of the open model's code its problems were read with (`code_stamp`), and when
     /// it was last looked at: building a module can mend a problem without the file changing.
     code_read: Option<(u64, std::time::Instant)>,
+    /// What the code a run needs was last built for.
+    built_for: Option<BuiltFor>,
     /// The lines the last rename couldn't be carried into, until the window says so.
     not_renamed: Vec<String>,
     /// What answered requests and drafts thrown away did to its libraries, until the window
@@ -442,6 +473,9 @@ pub enum Came {
     Status(Result<Status, String>),
     /// What a press on Run gave, and where the open model stands after it, or why it was refused.
     Ran(Result<(RunGiven, Status), String>),
+    /// The code a run needs is built and the model read again, waiting for `apply_pending`, or it
+    /// isn't, and why.
+    Built(Result<(), BuildRefused>),
     /// What is wrong with the open model, as `Workspace::validate` gives it.
     Validated(Result<Vec<Issue>, String>),
     /// What `Workspace::read_behind` read.
@@ -550,6 +584,7 @@ impl Workspace {
             model: Model::default(),
             flaws: None,
             code_read: None,
+            built_for: None,
             not_renamed: Vec::new(),
             libraries_changed: LibrariesChanged::default(),
             given_to_run: HashMap::new(),
@@ -734,6 +769,63 @@ impl Workspace {
         })
     }
 
+    // ---------- Building the code a run needs (issue 339, question 3) ----------
+
+    /// The library versions whose code a run of the open model builds first, in words: they aren't
+    /// built, or were by an older crabsim whose build doesn't serve what the model calls of them.
+    /// Until then nothing can run it (`build_to_run`), also in a scenario, whose rows add no code.
+    pub fn builds_first(&self) -> &[String] {
+        self.flaws.as_ref().map_or(&[], |flaws| &flaws.builds)
+    }
+
+    /// Builds them away from the drawing thread, with the Rust it installs first where the user
+    /// allowed it, and reads the model again. Answered by `Came::Built`, for the model open
+    /// then alone. Asked again while it builds, it goes on.
+    pub fn build_to_run(&mut self) {
+        let (Some(catalogue), Some(path)) = (self.catalogue.clone(), self.opened.clone()) else { return };
+        if self.building().is_some() {
+            return;
+        }
+        let mut desk = self.desk();
+        let asked = self.built_for.as_ref().map_or(0, |before| before.asked) + 1;
+        self.built_for = Some(BuiltFor { asked, path: path.clone(), what: self.builds_first().to_vec(), installs_rust: catalogue.build_installs_rust(), going: true });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = cancel.clone();
+        self.behind.ask_long(&catalogue, cancel, move |catalogue| {
+            let built = catalogue.build_libraries_to_run(&path, &desk.model, &|| cancelled.load(Ordering::Relaxed)).map_err(refused_to_build);
+            let read = |desk: &mut Workspace| desk.load(&path).ok_or_else(|| BuildRefused::Said("the model file can't be read any more".to_string()));
+            Answer::Built { asked, built: built.and_then(|()| read(&mut desk)).map(|(loaded, read)| Box::new(ReadAgain { loaded, read })) }
+        });
+    }
+
+    /// What is being built for a run of the open model, in words.
+    pub fn building(&self) -> Option<&[String]> {
+        self.built_for.as_ref().filter(|built| built.going && self.opened.as_ref() == Some(&built.path)).map(|built| built.what.as_slice())
+    }
+
+    /// Whether Rust is installed first for what is being built, which takes minutes.
+    pub fn installing_rust_to_build(&self) -> bool {
+        self.building().is_some() && self.built_for.as_ref().is_some_and(|built| built.installs_rust)
+    }
+
+    /// Takes the model read again once its code is built, to be used by `apply_pending`: what a run
+    /// can't start for is said otherwise.
+    fn take_built(&mut self, built: Result<Box<ReadAgain>, BuildRefused>) -> Result<(), BuildRefused> {
+        let ReadAgain { loaded, read } = *built?;
+        if self.pending.is_some() || self.being_saved() || self.read.as_ref().is_none_or(|known| known.hash != read.hash || known.drafts != read.drafts) {
+            // What was read is older than what the window has: its code is looked at anew.
+            self.code_read = self.code_read.map(|(_, at)| (0, at));
+            return Err(BuildRefused::Said("the model changed meanwhile. Start it again".to_string()));
+        }
+        let count = loaded.flaws.as_ref().map_or(0, |flaws| flaws.issues.len());
+        if let Some(entry) = self.models.iter_mut().find(|entry| self.opened.as_deref() == Some(&entry.path)) {
+            entry.problems = count;
+        }
+        self.read = Some(read);
+        self.pending = Some(loaded);
+        Ok(())
+    }
+
     /// How large the window draws an instance of `class`, from one the model has, or as
     /// a class of its kind starts.
     pub fn size_drawn(&self, class: &str) -> Dimensions {
@@ -907,6 +999,14 @@ impl Workspace {
                 Answer::Validated { asked, found } => {
                     if self.behind.validating.take_if(|validating| *validating == asked).is_some() {
                         came.push(Came::Validated(found.map(|found| self.issues_of(&found))));
+                    }
+                }
+                Answer::Built { asked, built } => {
+                    // One for a model not open any more starts nothing.
+                    let Some(built_for) = self.built_for.as_mut().filter(|built_for| built_for.asked == asked) else { continue };
+                    built_for.going = false;
+                    if self.opened.as_ref() == Some(&built_for.path) {
+                        came.push(Came::Built(self.take_built(built)));
                     }
                 }
                 Answer::Read(read) => came.push(Came::Read(read)),
@@ -1168,18 +1268,22 @@ impl Workspace {
         let not_json = !is_json(&read);
         // Folders never reach a run, so the description stays as it was when only they changed.
         // One with code is built again, since a module may have been rebuilt meanwhile.
+        let mut builds = Vec::new();
         let mut built = (self.opened.as_deref() == Some(path) && problems.is_empty() && !model.has_code()).then(|| self.built_already(&model)).flatten();
         if built.is_none() && problems.is_empty() {
             match model.to_description_in(&root, Some(path), crabsim_model::crabsim_code::Options::default()) {
                 Ok(description) => built = Some(description),
-                Err(found) => problems = found,
+                Err(found) => {
+                    builds = catalogue.libraries_to_build(path, &model);
+                    problems = found;
+                }
             }
         }
         let (mut description, flaws) = match built {
             Some(description) => (description, None),
             None => {
                 let sketch = model.sketch();
-                (sketch.description, Some(Flaws { not_json, ..Flaws::new(&problems, &model, sketch.placeholders, sketch.connections) }))
+                (sketch.description, Some(Flaws { not_json, builds, ..Flaws::new(&problems, &model, sketch.placeholders, sketch.connections) }))
             }
         };
         lay_out(&mut description);
@@ -1254,7 +1358,8 @@ impl Workspace {
     /// Whether the code of an open model with problems changed since it was last read, looked at
     /// once a second: a module built mends a problem without the model file changing.
     fn its_code_changed(&mut self) -> bool {
-        if self.latest_flaws().is_none() {
+        // What is built for a run is read with it (`build_to_run`).
+        if self.latest_flaws().is_none() || self.building().is_some() {
             self.code_read = None;
             return false;
         }
@@ -2087,7 +2192,7 @@ impl Workspace {
     /// since a build takes seconds and installing Rust minutes; `done` is given the answer for
     /// that module, or why it was refused. Refused at once while no model is open.
     pub fn build_code(&self, module: &str, done: impl FnOnce(Result<crate::code_window::Built, crate::code_window::BuildRefused>) + Send + 'static) -> Result<(), String> {
-        use crate::code_window::{BuildRefused, Built};
+        use crate::code_window::Built;
         let catalogue = self.catalogue.clone().ok_or("no models folder is open")?;
         let path = self.opened.clone().ok_or("no model file is open")?;
         let module = module.to_string();
@@ -2096,11 +2201,7 @@ impl Workspace {
             .spawn(move || {
                 let built = catalogue
                     .call("build_code", json!({ "path": path, "module": module }))
-                    .map_err(|error| match error.kind {
-                        ErrorKind::NotAllowed => BuildRefused::RustNotAllowed,
-                        ErrorKind::Installing => BuildRefused::Said(format!("{}. Build again in a minute", error.message.split(": call build_code again").next().unwrap_or(&error.message))),
-                        _ => BuildRefused::Said(error.message),
-                    })
+                    .map_err(refused_to_build)
                     .and_then(|answer| {
                         answer["modules"]
                             .as_array()

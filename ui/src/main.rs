@@ -441,6 +441,7 @@ fn main() {
             windows_read: 0,
             save_refused: false,
             released: std::collections::VecDeque::new(),
+            run_waits: None,
             closing: false,
             to_group: false,
             keep_changes: false,
@@ -1161,7 +1162,7 @@ fn run_scenarios(ui: &mut Ui, names: &[String]) {
 
 /// Takes in where the open model stands and what a press on Run gave, worked out away from the
 /// drawing thread.
-fn status_came(ui: &mut Ui, wall: Duration) {
+fn status_came(ui: &mut Ui, session: &Session, wall: Duration) {
     for came in ui.workspace.came() {
         let status = match came {
             Came::Status(status) => status,
@@ -1170,6 +1171,10 @@ fn status_came(ui: &mut Ui, wall: Duration) {
                 if ui.validation.is_some() {
                     ui.validation = Some(Validation::Found(found));
                 }
+                continue;
+            }
+            Came::Built(built) => {
+                code_built(ui, session, built, wall);
                 continue;
             }
             Came::Read(read) => {
@@ -1197,6 +1202,37 @@ fn status_came(ui: &mut Ui, wall: Duration) {
             ui.expected.settings.retain(|_, setting| !matches!(setting.saving, crabsim_ui::at_object::Saving::Saved(_)));
         }
         ui.status = Some((status, wall));
+    }
+}
+
+/// The code a run on the canvas needs was built, or not: the window uses the model as read again,
+/// and the run that waited for it goes on.
+fn code_built(ui: &mut Ui, session: &Session, built: Result<(), BuildRefused>, wall: Duration) {
+    let waits = ui.run_waits.take();
+    let why = match built {
+        Ok(()) => {
+            if !ui.view.reloads_now() {
+                ui.view.set_model_changed(ui.workspace.pending_runs_differently());
+                return;
+            }
+            ui.workspace.apply_pending();
+            replace_session(ui, session, false, wall);
+            if ui.workspace.builds_first().is_empty() {
+                // What else is wrong with the model is said as for any run.
+                ui.run_waits = waits.map(|(request, _)| (request, WaitsFor::Nothing));
+                return;
+            }
+            "the code built for it still isn't what the model calls".to_string()
+        }
+        Err(BuildRefused::RustNotAllowed) => {
+            ui.run_waits = waits.map(|(request, _)| (request, WaitsFor::Rust));
+            return;
+        }
+        Err(BuildRefused::Said(why)) => why,
+    };
+    ui.view.commanded(wall);
+    if waits.is_some() {
+        ui.build_error = Some(format!("The run didn't start: {why}"));
     }
 }
 
@@ -1392,6 +1428,8 @@ struct Ui {
     save_refused: bool,
     /// What was asked of the session while a change was being saved, for the next frames.
     released: std::collections::VecDeque<Request>,
+    /// A run asked for that waits for its libraries' code to be built.
+    run_waits: Option<(Request, WaitsFor)>,
     /// The main window closes once every change is saved.
     closing: bool,
     /// The lines waiting are one step of undo, whose group begins with the first of them.
@@ -3076,7 +3114,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     );
     let ui = &mut *ui;
     let wall = ui.clock.elapsed();
-    status_came(ui, wall);
+    status_came(ui, &session, wall);
     layout_windows::follow(ui);
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
     // dialog is open. Keys are taken before anything is drawn, so egui's own handling of Tab,
@@ -3283,8 +3321,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let break_hit = ui.view.break_hit();
     let error = ui.view.error().map(str::to_string);
     let mut rust_answer = None;
+    let building = ui.workspace.building().map(|what| what.join(" and "));
+    let run_wants_rust = ui.run_waits.as_ref().is_some_and(|(_, waits)| *waits == WaitsFor::Rust && !ui.workspace.builds_first().is_empty()).then(|| ui.workspace.builds_first().join(" and "));
+    let mut dont_run = false;
     let mut next_hook = false;
-    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed {
+    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() {
         let strip = egui::Panel::top("notices").frame(egui::Frame::new().fill(c32(pal().panel))).show(&mut root, |panel| {
             panel.spacing_mut().item_spacing.y = 0.0;
             if let Some(error) = &error {
@@ -3310,22 +3351,40 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                     row.colored_label(c32(pal().notice_text), marker.as_str());
                 });
             }
-            if let Some(agent) = &rust_wanted {
+            if let Some(what) = &building {
+                notice(panel, pal().notices.changed, |row| {
+                    row.horizontal_wrapped(|row| {
+                        spinner(row);
+                        let doing = if ui.workspace.installing_rust_to_build() { "Installing Rust, which takes a few minutes, to build" } else { "Building" };
+                        let waits = if ui.run_waits.is_some() { ". The run starts once it is built." } else { "." };
+                        row.colored_label(c32(pal().notice_text), format!("{doing} the code of {what}, which the model calls{waits}"));
+                        if ui.run_waits.is_some() {
+                            dont_run = row.button("Don't run").on_hover_text("The build goes on, and nothing starts after it").clicked();
+                        }
+                    });
+                });
+            }
+            let wish = match (&run_wants_rust, &rust_wanted) {
+                (Some(what), _) => Some((format!("The run needs the code of {what} built, and that needs"), "Install it, build the code and start the run", "Nothing is built or started")),
+                (None, Some(agent)) => Some((format!("{agent} wants to build code for a model, which needs"), "Install it when the agent next builds code in this models folder", "Hide this until crabsim starts again; the agent stays refused")),
+                (None, None) => None,
+            };
+            if let Some((who, here, not_now)) = wish {
                 notice(panel, pal().notices.rust, |row| {
                     row.horizontal_wrapped(|row| {
                         let words = format!(
-                            "{agent} wants to build code for a model, which needs Rust {} from static.rust-lang.org (about {} MB, checked by crabsim).",
+                            "{who} Rust {} from static.rust-lang.org (about {} MB, checked by crabsim).",
                             crabsim_catalogue::rust::RUST_VERSION,
                             crabsim_catalogue::rust::download_megabytes()
                         );
                         row.colored_label(c32(pal().notice_text), words);
-                        if row.button("Allow for this folder").on_hover_text("Install it when the agent next builds code in this models folder").clicked() {
+                        if row.button("Allow for this folder").on_hover_text(here).clicked() {
                             rust_answer = Some(Some(false));
                         }
                         if row.button("Allow for good").on_hover_text("Install it, and let every models folder build code with it").clicked() {
                             rust_answer = Some(Some(true));
                         }
-                        if row.button("Not now").on_hover_text("Hide this until crabsim starts again; the agent stays refused").clicked() {
+                        if row.button("Not now").on_hover_text(not_now).clicked() {
                             rust_answer = Some(None);
                         }
                     });
@@ -3343,10 +3402,17 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         Some(Some(for_good)) => {
             if let Err(error) = ui.workspace.allow_rust(for_good) {
                 ui.build_error = Some(format!("Allowing Rust didn't happen: {error}"));
+            } else if let Some((_, waits)) = ui.run_waits.as_mut().filter(|(_, waits)| *waits == WaitsFor::Rust) {
+                *waits = WaitsFor::Build;
+                ui.workspace.build_to_run();
             }
         }
+        Some(None) if run_wants_rust.is_some() => ui.run_waits = None,
         Some(None) => ui.workspace.rust_not_now(),
         None => {}
+    }
+    if dont_run {
+        ui.run_waits = None;
     }
     if next_hook {
         let sent = session.0.lock().expect("the session lock is never poisoned").next_hook();
@@ -3781,6 +3847,19 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
 
     let request = request.or(key_request);
+    // A run whose libraries have code to build waits for that, the window going on meanwhile.
+    let request = match request {
+        Some(Request::Play(_)) => {
+            ui.run_waits = None;
+            request
+        }
+        Some(request) if !ui.workspace.builds_first().is_empty() && !matches!(request, Request::Control(Control::Reset)) && uses_the_model(&request, ui.view.reloads_now()) => {
+            ui.run_waits = Some((request, WaitsFor::Build));
+            ui.workspace.build_to_run();
+            None
+        }
+        request => request.or_else(|| Some(ui.run_waits.take_if(|(_, waits)| *waits == WaitsFor::Nothing)?.0)),
+    };
     // Nothing runs a model with problems, however it was asked: a key, a command line or a macro.
     let request = match (request, ui.view.fix_first()) {
         (Some(Request::Control(_) | Request::GoTo(_) | Request::RaceTo(_) | Request::LocateStepBack), Some(why)) => {
@@ -4019,6 +4098,17 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     Ok(())
 }
 
+/// What a run asked for waits for, when libraries its model uses have code to build first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WaitsFor {
+    /// The build, away from the drawing thread.
+    Build,
+    /// The user, to allow the Rust that builds it.
+    Rust,
+    /// Nothing any more: it goes on in the next frame.
+    Nothing,
+}
+
 /// What the top bar asks the session for.
 enum Request {
     Control(Control),
@@ -4098,6 +4188,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     ui.log_while_racing = false;
     ui.performance_asked = false;
     if new_model {
+        ui.run_waits = None;
         ui.breakpoints.clear();
         ui.row_breaks.clear();
         ui.paths = ui.paths.for_another_model();
@@ -4120,6 +4211,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     }
     let mut view = ViewState::with_settings_of(ui.workspace.description(), &ui.view);
     view.set_cannot_play(ui.workspace.cannot_play());
+    view.set_builds_first(ui.workspace.builds_first());
     view.set_shapes(ui.workspace.shapes());
     if let Some(flaws) = ui.workspace.flaws() {
         view.set_flaws(flaws);
@@ -6651,7 +6743,11 @@ fn top_bar(
             // The run controls, from the right: Reset, step forward, Start or Halt, step back, Init.
             let mut control = |control: Control, response: egui::Response| {
                 let why_not = view.fix_first().unwrap_or_else(|| control_hint(control).to_string());
-                if response.on_hover_text(control_hint(control)).on_disabled_hover_text(why_not).clicked() {
+                let hint = match view.builds_first() {
+                    [] => control_hint(control).to_string(),
+                    builds => format!("{}. Builds the code of {} first", control_hint(control), builds.join(" and ")),
+                };
+                if response.on_hover_text(hint).on_disabled_hover_text(why_not).clicked() {
                     request = Some(Request::Control(control));
                 }
             };
@@ -14922,7 +15018,8 @@ fn bottom_dock(ctx: &egui::Context, root: &mut egui::Ui, ui: &mut Ui) -> (Option
                 work_out_facts(ui);
                 let names: Vec<String> = ui.workspace.model().instances.iter().map(|instance| instance.name.clone()).collect();
                 let status = ui.status.as_ref().map(|(status, _)| status);
-                ui.status_tab.problems = ui.workspace.problem_count();
+                // Checking a scenario builds what its run needs, as a run on the canvas does.
+                ui.status_tab.problems = if ui.workspace.flaws().is_some_and(|flaws| !flaws.builds.is_empty()) { 0 } else { ui.workspace.problem_count() };
                 let selected = selected_names(&ui.view);
                 let open = must_do::Open { path: ui.workspace.opened(), status, model: ui.workspace.latest(), hash: ui.workspace.file_hash(), names: &names, selected: &selected };
                 status_ask = status_in_dock(dock, open, &mut ui.status_tab);

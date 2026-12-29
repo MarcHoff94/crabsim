@@ -21,6 +21,8 @@ pub(crate) enum Answer {
     Ran { path: String, ran: Result<Value, String> },
     /// What `validate_model` found in question `asked`.
     Validated { asked: u64, found: Result<Value, String> },
+    /// The code a run on the canvas needs is built, with the model read again, or isn't.
+    Built { asked: u64, built: Result<Box<crate::workspace::ReadAgain>, crate::code_window::BuildRefused> },
     /// What `Workspace::read_behind` read.
     Read(crate::saving::Answer),
     /// What came of something asked about the MCP servers in Settings.

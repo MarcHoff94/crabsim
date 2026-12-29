@@ -47,3 +47,7 @@ What we knew before deciding:
 - **ADR 0029:** code still has no files of its own, but may ask crabsim to read or write a CSV file in the models folder.
 - **ADR 0043:** a check is current only while the files its code read are as they were.
 - **ADR 0044:** settles the functions and the files by code that it left open.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- Code reads and writes CSV files beside the crabsim file, which keeps the content last read.

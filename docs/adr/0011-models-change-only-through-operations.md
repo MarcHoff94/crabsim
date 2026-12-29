@@ -18,3 +18,7 @@ Only one editor can change a model file at a time. The user can take the editor 
 - **crabsim can't stop other programs writing a file.** A text editor, a harness's own file tools or `git checkout` still can. crabsim records each file's hash as it last wrote it, and refuses to change a file that differs, or that it has no record of, until it is adopted. Reads and runs still work, and say the file changed outside crabsim. The setup notes for each harness say how to deny its own file tools on the models folder.
 - **The cost:** each change loads, checks and saves the whole file, measured on the 6,006-object benchmark model when it's built. Nothing touches a simulation run or the per-event path.
 - **An agent waiting for the right polls** `claim_model`, as it polls `run_status`. Notifying it instead is an open question for later.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- What is changed through operations is a crabsim file, not a models folder. The models in it stay readable text, and a readable folder can be kept beside it for Git.

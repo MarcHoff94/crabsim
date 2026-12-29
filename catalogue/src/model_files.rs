@@ -2,7 +2,7 @@
 //! delete, and the format they're written in. They touch only `.json` files inside the folder,
 //! never `.crabsim`.
 
-use crate::checks::{Checker, OneChange, Purpose};
+use crate::checks::{OneChange, Purpose};
 use crate::error::{ErrorKind, ModelProblem, OperationError};
 use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
@@ -475,8 +475,7 @@ impl Operation for WriteModel {
         checks.agreed(before, Some(&text), &OneChange)?;
         let model = read(&text);
         checks.layout_rules(|| read_before.as_ref(), &model, &OneChange)?;
-        let files = opened.files();
-        let cant_be_undone = opened.save(files, &text, (crate::history::Kind::Written, "written whole".to_string()), &[])?;
+        let cant_be_undone = opened.save(&text, (crate::history::Kind::Written, "written whole".to_string()), &[])?;
         given.written();
         let next = crate::agreeing::next_step(catalogue, &model);
         let layout_rules = if problems.is_empty() { crate::layout_rules::not_met(catalogue, &model, &crate::edit::hash(&text)) } else { Vec::new() };
@@ -612,37 +611,29 @@ impl Operation for CopyModel {
     type Output = CopyModelOutput;
 
     fn run(catalogue: &Catalogue, input: CopyModelInput) -> Result<CopyModelOutput, OperationError> {
-        catalogue.folder().model_file(&input.to)?;
-        let copy = crate::editing::key_of(catalogue, &input.to)?;
         // Held until the copy is recorded, so nobody claims its path meanwhile.
-        let mut editing = catalogue.editing()?;
-        editing.may_make(&copy)?;
+        let mut opened = crate::step::make(catalogue, &input.to)?;
         let (_, text) = read_file(catalogue, &input.from)?;
         if crate::layouts::is_layout_text(&text) {
             crate::layouts::before_copy(catalogue, &input.to)?;
         }
-        let mut files = editing.files(catalogue);
-        files.create(&input.to, &text)?;
+        opened.files.create(&input.to, &text)?;
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
         let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
         let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
-        let readable = crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let readable = crate::code_files::may_read_with(catalogue, &opened.editing, &input.from).is_ok();
         let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
         if code_copied {
-            crate::code_files::copy_folder(catalogue, &mut editing, &mut files, &input.from, &input.to)?;
+            crate::code_files::copy_folder(catalogue, &mut opened.editing, &mut opened.files, &input.from, &input.to)?;
         }
         // So are its library drafts, which the same people read.
-        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut editing, &mut files, &input.from, &input.to)? } else { Vec::new() };
-        files.keep();
-        // A copy of a file crabsim saved is crabsim's own too. A copy of one changed outside isn't,
-        // so the outside change can't slip in through it.
-        let recorded = editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
-        if recorded {
-            editing.record_made(&copy, &text);
-        }
-        crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
-        crate::history::forget(catalogue, &input.to);
-        Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied, drafts_copied })
+        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut opened.editing, &mut opened.files, &input.from, &input.to)? } else { Vec::new() };
+        // A copy of a file crabsim saved is crabsim's own too, one of a file changed outside isn't.
+        let changed_outside = !opened.editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
+        let copy = crate::editing::key_of(catalogue, &input.to)?;
+        opened.made(&text, changed_outside);
+        crate::answers::keep_as_given(&mut opened.editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
+        Ok(CopyModelOutput { path: input.to, changed_outside, code_copied, drafts_copied })
     }
 }
 
@@ -668,19 +659,13 @@ impl Operation for DeleteModel {
     type Output = DeleteModelOutput;
 
     fn run(catalogue: &Catalogue, input: PathInput) -> Result<DeleteModelOutput, OperationError> {
-        let (_, text) = read_file(catalogue, &input.path)?;
-        let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
-        Checker { catalogue, path: &input.path, purpose: Purpose::Delete, for_user: false }.agreed(Some(&text), None, &OneChange)?;
-        if crate::layouts::is_layout_text(&text) {
+        let mut opened = crate::step::open(catalogue, &input.path, Purpose::Delete, Opening::default())?;
+        let text = opened.text()?;
+        opened.checks(false).agreed(Some(text), None, &OneChange)?;
+        if crate::layouts::is_layout_text(text) {
             crate::layouts::before_delete(catalogue, &input.path)?;
         }
-        let mut files = editing.files(catalogue);
-        files.remove(&input.path)?;
-        let drafts = crate::library_drafts::set_all_aside(catalogue, &mut files, &input.path)?;
-        files.keep();
-        editing.forget();
-        crate::history::forget(catalogue, &input.path);
-        crate::library_drafts::forget_all(catalogue, &input.path, &drafts);
+        let drafts = opened.delete()?;
         Ok(DeleteModelOutput { deleted: input.path, drafts })
     }
 }

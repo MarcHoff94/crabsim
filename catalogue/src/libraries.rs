@@ -8,6 +8,8 @@
 //! a folder zipped or kept in git carries what its models and stored runs need. A model, a person
 //! and an agent see only the libraries the model uses.
 
+use crate::checks::Purpose;
+use crate::step::Opening;
 use crate::error::OperationError;
 use crate::reading::ReadText;
 use crate::saving::Files;
@@ -125,9 +127,10 @@ pub fn drafts_of(root: &Path, model: &str) -> Vec<(String, PathBuf)> {
 /// The model at `path`'s draft of `library`, made if it has none (ADR 0040): a copy of the version
 /// the model uses, its `library.json`, its code module's sources and its built module, the
 /// sources recorded as crabsim's own so the code operations change them. A phase 4 code library
-/// is drafted in a version's shape: a `library.json` holding only its module. Returns the draft's
-/// folder, relative to the models folder, and whether it was made now.
-pub(crate) fn make_draft(catalogue: &Catalogue, editing: &mut crate::editing::Editing, path: &str, library: &str) -> Result<(String, bool), OperationError> {
+/// is drafted in a version's shape: a `library.json` holding only its module. Made as part of a
+/// step saving `files`. Returns the draft's folder, relative to the models folder, and whether it
+/// was made now.
+pub(crate) fn make_draft(catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>, path: &str, library: &str) -> Result<(String, bool), OperationError> {
     let relative = draft_folder(path, library);
     let target = catalogue.folder().subfolder(&relative)?;
     if target.join(LIBRARY_FILE).is_file() {
@@ -139,25 +142,21 @@ pub(crate) fn make_draft(catalogue: &Catalogue, editing: &mut crate::editing::Ed
         return Err(OperationError::invalid_input(format!("`{path}` uses no library `{library}`, so it has no draft of it: a draft starts from a version the model uses")));
     };
     let version = linked.library.version;
-    let made = |error: std::io::Error| OperationError::run_error(format!("the draft of `{library}` can't be made in `{relative}`: {error}"));
-    if linked.folder.join(LIBRARY_FILE).is_file() {
-        copy_folder(&linked.folder, &target).map_err(made)?;
-    } else {
+    files.make_draft(&relative, |draft| {
+        if linked.folder.join(LIBRARY_FILE).is_file() {
+            return copy_tree(&linked.folder, draft);
+        }
         // Phase 4's `code/lib/<name>/`: sources in `v<N>/`, the module `v<N>.wasm`.
-        let partial = target.with_file_name(format!(".{}.partial", target.file_name().and_then(|name| name.to_str()).unwrap_or("draft")));
-        let _ = std::fs::remove_dir_all(&partial);
         let sources = linked.folder.join(format!("v{version}"));
         if sources.is_dir() {
-            copy_tree(&sources, &partial.join(library)).map_err(made)?;
+            copy_tree(&sources, &draft.join(library))?;
         }
-        std::fs::create_dir_all(&partial).map_err(made)?;
         let wasm = linked.wasm();
         if wasm.is_file() {
-            std::fs::copy(&wasm, partial.join(format!("{library}.wasm"))).map_err(made)?;
+            std::fs::copy(&wasm, draft.join(format!("{library}.wasm")))?;
         }
-        std::fs::write(partial.join(LIBRARY_FILE), linked.library.save()).map_err(made)?;
-        std::fs::rename(&partial, &target).map_err(made)?;
-    }
+        std::fs::write(draft.join(LIBRARY_FILE), linked.library.save())
+    })?;
     record_sources(editing, &target.join(library), &format!("{relative}/{library}"));
     Ok((relative, true))
 }
@@ -276,8 +275,8 @@ pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connecti
 
 /// Adds `module` to the code modules the `library.json` of the draft in `folder` (relative to the
 /// models folder) lists, unless it does, as part of a step saving `files`. The file's text before,
-/// if it changed.
-pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: &str, module: &str) -> Result<Option<String>, OperationError> {
+/// if it changed, and its text now.
+pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: &str, module: &str) -> Result<Option<(String, String)>, OperationError> {
     let file = catalogue.folder().subfolder(&format!("{folder}/{LIBRARY_FILE}"))?;
     let text = std::fs::read_to_string(&file).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be read: {error}")))?;
     let mut library = crabsim_model::load_library(&text).map_err(|_| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` has problems, so its code module can't be added")))?;
@@ -285,8 +284,9 @@ pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: 
         return Ok(None);
     }
     library.code.push(module.to_string());
-    files.write(&format!("{folder}/{LIBRARY_FILE}"), &library.save())?;
-    Ok(Some(text))
+    let now = library.save();
+    files.write(&format!("{folder}/{LIBRARY_FILE}"), &now)?;
+    Ok(Some((text, now)))
 }
 
 /// Copies the model at `from`'s library drafts as the model at `to`'s, each where `to` has none,
@@ -298,24 +298,24 @@ pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::E
     for (library, folder) in drafts_of(root, from) {
         let relative = draft_folder(to, &library);
         let target = catalogue.folder().subfolder(&relative)?;
-        if target.exists() {
+        if target.join(LIBRARY_FILE).is_file() {
             continue;
         }
-        copy_folder(&folder, &target).map_err(|error| files.put_back(OperationError::run_error(format!("the draft `{relative}` can't be written: {error}"))))?;
-        files.made_folder(&relative, &target);
+        files.make_draft(&relative, |copy| copy_tree(&folder, copy))?;
         record_sources(editing, &target, &relative);
         copied.push(library);
     }
     Ok(copied)
 }
 
-/// Records each text file under `folder`, but `target/`, as crabsim's own at `key`.
+/// Records each text file under `folder`, but `target/` and the drafts of models in a folder
+/// called as the one `folder` is of, as crabsim's own at `key`.
 pub(crate) fn record_sources(editing: &mut crate::editing::Editing, folder: &Path, key: &str) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if path.is_dir() {
-            if name != "target" {
+            if name != "target" && !crate::library_drafts::holds_a_draft(&path) {
                 record_sources(editing, &path, &format!("{key}/{name}"));
             }
         } else if let Ok(text) = std::fs::read_to_string(&path) {
@@ -676,7 +676,7 @@ pub(crate) fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::rename(&partial, to)
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -684,11 +684,12 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         if name == "target" {
             continue;
         }
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &to.join(&name))?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), to.join(&name))?;
+        // What a link leads to is copied.
+        let path = entry.path();
+        if path.is_dir() {
+            copy_tree(&path, &to.join(&name))?;
+        } else if path.is_file() {
+            std::fs::copy(&path, to.join(&name))?;
         }
     }
     Ok(())
@@ -891,25 +892,19 @@ impl Operation for UseLibrary {
     type Output = UseLibraryOutput;
 
     fn run(catalogue: &Catalogue, input: UseLibraryInput) -> Result<UseLibraryOutput, OperationError> {
-        let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
-        let (_, text) = crate::model_files::read_file(catalogue, &input.path)?;
-        let mut model = load(catalogue, Some(&input.path), &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
+        let mut opened = crate::step::open(catalogue, &input.path, Purpose::Answer, Opening::default())?;
+        let mut model = load(catalogue, Some(&input.path), opened.text()?).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
         let before = model.library_version(&input.library);
         let was = model.clone();
         start_using(catalogue, &input.path, &mut model, &crabsim_model::UseLibrary { library: input.library.clone(), version: input.version, versions: input.versions }, "")?;
         // An upgrade renames classes in the lines waiting requests propose too.
-        crate::agreeing::note_changes(&was, &mut model, crabsim_model::agree::USER, &crate::editing::iso(editing.now()));
+        crate::agreeing::note_changes(&was, &mut model, crabsim_model::agree::USER, &crate::editing::iso(opened.editing.now()));
         let edited = model.save();
-        let mut files = editing.files(catalogue);
-        files.write(&input.path, &edited)?;
-        files.keep();
-        editing.record(&edited);
         let wording = match before {
             Some(before) => format!("upgrade the library {} from version {before} to {}", input.library, input.version),
             None => format!("use the library {} version {}", input.library, input.version),
         };
-        let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
-        let cant_be_undone = crate::history::keep(catalogue, &editing, &input.path, change);
+        let cant_be_undone = opened.save(&edited, (crate::history::Kind::Change, wording), &[])?;
         Ok(UseLibraryOutput { path: input.path, file_hash: crate::edit::hash(&edited), library: input.library, version: input.version, before, cant_be_undone })
     }
 }

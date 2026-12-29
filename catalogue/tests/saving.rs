@@ -157,12 +157,11 @@ mod on_windows {
                 let refused = setup.err(operation, input);
                 let took = since.elapsed();
                 println!("shares {shares}, {operation}, {took:?}: {refused}");
-                // Undoing and deleting look at the file once before they open it.
-                if shares != 0 || operation == "move_instances" {
-                    let message = refused["message"].as_str().unwrap();
-                    assert!(message.contains("another program has it open") && message.ends_with(&format!("Nothing was {nothing}")), "{message}");
-                    assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(3), "{took:?}");
-                }
+                let message = refused["message"].as_str().unwrap();
+                // One that can't even be read is refused before the step is known.
+                let nothing = if shares == 0 { "changed" } else { nothing };
+                assert!(message.contains("another program has it open") && message.ends_with(&format!("Nothing was {nothing}")), "{message}");
+                assert!(took >= Duration::from_secs(1) && took < Duration::from_secs(3), "{took:?}");
             }
             drop(held);
             assert_eq!(setup.folder.read("line.json"), before);

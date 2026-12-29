@@ -8,7 +8,8 @@
 //! agent move the goalposts.
 
 use crate::error::{ErrorKind, OperationError};
-use crate::model_files::read_file;
+use crate::checks::Purpose;
+use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::agree::USER;
 use crabsim_model::expect::{Check, CheckSubject};
@@ -685,12 +686,10 @@ impl Operation for AnswerRequest {
             return Err(OperationError::invalid_input(format!("`{}` is only for the user, through the UI or the CLI: ask your user to answer the request", Self::NAME)));
         }
         // The agent holding the file waits for the answer, so it needn't be taken from it.
-        let (mut editing, _) = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
-        let (_, text) = read_file(catalogue, &input.path)?;
-        let mut files = editing.files(catalogue);
+        let mut opened = crate::step::open(catalogue, &input.path, Purpose::Answer, Opening { expected_hash: input.expected_hash.as_deref(), past_claims: true })?;
         // A file with problems is answered too (spec issue 353): the answer changes its requests
         // and expectations, which must read, and the rest stays as it is.
-        let start = crate::edit::start_of(catalogue, &input.path, &text, "answer_request")?;
+        let start = crate::edit::start_of(catalogue, &input.path, opened.text()?, "answer_request")?;
         if let Some(problem) = start.problems.iter().find(|problem| ["/requests", "/expectations", "/scenarios"].iter().any(|part| problem.pointer.starts_with(part))) {
             let mut error = OperationError::invalid_model(&format!("`{}`", input.path), &start.problems);
             error.message = format!("{}, among them in its requests, expectations or scenarios ({}), so its requests can't be answered: fix it first", error.message, problem.pointer);
@@ -698,7 +697,7 @@ impl Operation for AnswerRequest {
         }
         let with_problems = !start.problems.is_empty();
         let mut model = start.read.clone();
-        choose(&mut model, &input, &crate::editing::iso(editing.now()))?;
+        choose(&mut model, &input, &crate::editing::iso(opened.editing.now()))?;
         let scenarios_before: Vec<Scenario> = model.scenarios.clone();
         let agreed_before: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
         // Accepting a request to publish publishes before the file is saved, so a version that can't
@@ -708,7 +707,7 @@ impl Operation for AnswerRequest {
         let grant = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| Some((request.grant.clone()?, request.agent.clone()?)));
         let import = model.request(&input.request).filter(|request| request.state == RequestState::Waiting).and_then(|request| request.import_library.clone());
         let discard = model.request(&input.request).filter(|request| request.state == RequestState::Waiting && input.answer == Answer::Accept).and_then(|request| request.discard_library_draft.clone());
-        model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(editing.now())).map_err(OperationError::invalid_input)?;
+        model.answer(&input.request, input.answer, input.comment.as_deref(), &crate::editing::iso(opened.editing.now())).map_err(OperationError::invalid_input)?;
         // Using a library, or publishing the model's draft of one, rewrites the model, which
         // needs it valid: the request stays waiting.
         let rewrites = input.answer == Answer::Accept && (use_library.is_some() || publish.as_ref().is_some_and(|publish| publish.module.is_none()));
@@ -731,16 +730,13 @@ impl Operation for AnswerRequest {
         let granted = match (&grant, input.answer) {
             (Some((grant, agent)), Answer::Accept) => {
                 let key = crate::editing::key_of(catalogue, &input.path)?;
-                if !editing.grant(&key, agent, &grant.library) {
+                if !opened.editing.grant(&key, agent, &grant.library) {
                     return Err(OperationError::invalid_input(format!(
                         "no agent of `{agent}` holds `{}`'s claim now, and a grant lasts only while it does: decline the request, and the agent asks again once it holds the model",
                         input.path
                     )));
                 }
-                let (draft, made) = crate::libraries::make_draft(catalogue, &mut editing, &input.path, &grant.library)?;
-                if made {
-                    files.made_folder(&draft, &catalogue.folder().subfolder(&draft)?);
-                }
+                let (draft, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, &mut opened.files, &input.path, &grant.library)?;
                 if made && crate::library_drafts::follows_one_gone(catalogue, &draft) {
                     draft_made = crate::library_drafts::kept_texts(catalogue, &draft)?.into_iter().next();
                 }
@@ -755,7 +751,7 @@ impl Operation for AnswerRequest {
         // Both can rename classes in the lines other waiting requests propose, which their agents
         // hear of.
         if rewrites {
-            note_changes(&start.read, &mut model, USER, &crate::editing::iso(editing.now()));
+            note_changes(&start.read, &mut model, USER, &crate::editing::iso(opened.editing.now()));
         }
         // Importing installs into crabsim's home and leaves the model as it is (spec issue 339, PR A3).
         let imported = match (&import, input.answer) {
@@ -781,13 +777,13 @@ impl Operation for AnswerRequest {
         // Throwing a draft away starts from the answered file, with problems or without: a draft that
         // can't be read is one of them.
         let edited = match &discard {
-            Some(discard) => crate::library_drafts::text_without_draft(catalogue, &input.path, &edited, &discard.library, Self::NAME, &crate::editing::iso(editing.now())).map_err(|mut error| {
+            Some(discard) => crate::library_drafts::text_without_draft(catalogue, &input.path, &edited, &discard.library, Self::NAME, &crate::editing::iso(opened.editing.now())).map_err(|mut error| {
                 error.message.push_str(crate::libraries::STAYS_WAITING);
                 error
             })?,
             None => edited,
         };
-        let (before_hash, after_hash) = (crate::edit::hash(&text), crate::edit::hash(&edited));
+        let file_hash = crate::edit::hash(&edited);
         let comment = input.comment.as_deref().map(str::trim).filter(|comment| !comment.is_empty());
         let wording = match (input.answer, comment) {
             (Answer::Accept, _) => format!("accept the request {}", input.request),
@@ -797,35 +793,34 @@ impl Operation for AnswerRequest {
         let wording = crate::edit::shortened(&wording, 1);
         // The draft thrown away, or published, goes with the same step.
         let from_draft = published.as_ref().filter(|published| published.from_draft).map(|published| published.library.clone());
-        let cant_be_undone = match discard.as_ref().map(|discard| discard.library.clone()).or(from_draft) {
-            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut editing, files, &input.path, &library, (&text, &edited), (crate::history::Kind::Answer, wording)).inspect_err(|_| {
-                if let Some(published) = &published {
-                    crate::libraries::take_back(catalogue, &published.library, published.version);
-                }
-            })?,
-            None => {
-                files.write(&input.path, &edited)?;
-                files.keep();
-                editing.record(&edited);
-                let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording: wording.clone() };
-                let others: Vec<(String, crate::history::Change<'_>)> = draft_made
-                    .iter()
-                    .map(|(key, made)| (key.clone(), crate::history::Change { before: crate::history::Before::Text(""), after: made, kind: crate::history::Kind::Answer, wording: wording.clone() }))
-                    .collect();
-                crate::history::keep_together(catalogue, &editing, &input.path, change, &others)
-            }
-        };
         // Using a library, publishing the model's draft of one, which moves the model to the new
         // version, or throwing one away rewrites the model, so it is a change the agent reads
         // (ADR 0040).
-        if discard.is_none() && library_used.is_none() && !published.as_ref().is_some_and(|published| published.from_draft) {
-            editing.carry_claim(&before_hash, &after_hash);
+        if discard.is_some() || library_used.is_some() || from_draft.is_some() {
+            opened.rewritten();
         }
+        let what = (crate::history::Kind::Answer, wording);
+        let saved = match discard.as_ref().map(|discard| discard.library.clone()).or(from_draft) {
+            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut opened, &input.path, &library, &edited, what),
+            None => {
+                let (kind, wording) = &what;
+                let others: Vec<(String, crate::history::Change<'_>)> = draft_made
+                    .iter()
+                    .map(|(key, made)| (key.clone(), crate::history::Change { before: crate::history::Before::Text(""), after: made, kind: *kind, wording: wording.clone() }))
+                    .collect();
+                opened.save(&edited, what.clone(), &others)
+            }
+        };
+        let cant_be_undone = saved.inspect_err(|_| {
+            if let Some(published) = &published {
+                crate::libraries::take_back(catalogue, &published.library, published.version);
+            }
+        })?;
         let agreed_now: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();
         let request = model.request(&input.request).expect("answered");
         Ok(AnswerRequestOutput {
             path: input.path,
-            file_hash: after_hash,
+            file_hash,
             request: input.request.clone(),
             state: request.state,
             agreed: request.lines().map(|line| line.id.clone()).filter(|id| request.state == RequestState::Accepted && agreed_now.contains(id)).collect(),

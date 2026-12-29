@@ -11,8 +11,9 @@
 //! window or command that took it, each known by its process lock (see `process.rs`), so a holder
 //! whose process ended is noticed the next time anyone looks.
 
-use crate::checks::{Checker, OneChange, Purpose};
+use crate::checks::{OneChange, Purpose};
 use crate::error::{ErrorKind, OperationError};
+use crate::step::Opening;
 use crate::{entry, process, Catalogue, Effect, Entry, Operation, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -329,11 +330,6 @@ impl Catalogue {
 }
 
 impl Editing {
-    /// The files of the step this call makes, saved together or not at all.
-    pub(crate) fn files<'a>(&self, catalogue: &'a Catalogue) -> crate::saving::Files<'a> {
-        crate::saving::Files::open(catalogue)
-    }
-
     fn state(&mut self) -> &mut State {
         self.held.changed = true;
         &mut self.held.state
@@ -644,16 +640,11 @@ fn current_hash(catalogue: &Catalogue, path: &str) -> Result<Option<String>, Ope
 }
 
 /// Before an operation changes the model file at `path`: refused unless the caller may change it
-/// now. The returned state is held until the change is written, so two changes can't both go
-/// through.
-pub(crate) fn before_change(catalogue: &Catalogue, path: &str, expected_hash: Option<&str>) -> Result<Editing, OperationError> {
-    before_change_with(catalogue, path, expected_hash, false).map(|(editing, _)| editing)
-}
-
-/// As `before_change`, `past_claims` letting the user's change through an agent's claim, which
-/// the agent keeps, as a take-over does: for the user accepting what the agent waits for. The
-/// file's text with it, `None` if it isn't there.
-pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_hash: Option<&str>, past_claims: bool) -> Result<(Editing, Option<String>), OperationError> {
+/// now. `past_claims` lets the user's change through an agent's claim, which the agent keeps, as a
+/// take-over does: for the user accepting what the agent waits for. The returned state is held
+/// until the change is written, so two changes can't both go through. The file's text with it,
+/// `None` if it isn't there.
+pub(crate) fn before_change(catalogue: &Catalogue, path: &str, expected_hash: Option<&str>, past_claims: bool) -> Result<(Editing, Option<String>), OperationError> {
     let key = key(catalogue, path)?;
     let mut editing = catalogue.editing()?;
     editing.take_over |= past_claims && catalogue.source().is_user();
@@ -710,11 +701,21 @@ pub(crate) fn note_read(catalogue: &Catalogue, path: &str, text: &str) {
 }
 
 /// Before an operation that changes who owns a file's content but not the content, such as
-/// adopting it: only the editor rules.
-pub(crate) fn before_adopt(catalogue: &Catalogue, path: &str) -> Result<Editing, OperationError> {
+/// adopting it: only the editor rules. The file's text with it, `None` if it isn't there.
+pub(crate) fn before_adopt(catalogue: &Catalogue, path: &str) -> Result<(Editing, Option<String>), OperationError> {
     let key = key(catalogue, path)?;
     let mut editing = catalogue.editing()?;
     editing.may_change(&key)?;
+    let text = crate::saving::read(path, &catalogue.folder().model_file(path)?)?;
+    editing.key = Some(key);
+    Ok((editing, text))
+}
+
+/// Before an operation makes a file at `path`, where there is none, such as a copy.
+pub(crate) fn before_making(catalogue: &Catalogue, path: &str) -> Result<Editing, OperationError> {
+    let key = key(catalogue, path)?;
+    let mut editing = catalogue.editing()?;
+    editing.may_make(&key)?;
     editing.key = Some(key);
     Ok(editing)
 }
@@ -799,15 +800,6 @@ impl Editing {
         if agents.is_empty() {
             self.state().seen.remove(key);
         }
-    }
-
-    /// Records the file just made at `key` with `text` as crabsim's own, and, for an agent holding
-    /// the path, as its own last change.
-    pub(crate) fn record_made(&mut self, key: &str, text: &str) {
-        if let Some(claim) = self.claim_mut(key) {
-            claim.sees(Some(crate::edit::hash(text)));
-        }
-        self.record_at(key.to_string(), text);
     }
 
     /// Records `text` as crabsim's own at `key`, such as a copy of a file crabsim saved.
@@ -993,15 +985,13 @@ impl Operation for AdoptModel {
     type Output = AdoptModelOutput;
 
     fn run(catalogue: &Catalogue, input: PathInput) -> Result<AdoptModelOutput, OperationError> {
-        let mut editing = before_adopt(catalogue, &input.path)?;
-        let (_, text) = crate::model_files::read_file(catalogue, &input.path)?;
-        // What crabsim last saved, which the history ends at, is what an undo goes back to.
-        let saved = editing.recorded_hash(&key(catalogue, &input.path)?);
+        let mut opened = crate::step::open(catalogue, &input.path, Purpose::Adopt, Opening::default())?;
+        let text = opened.text()?.to_string();
         // An agent adopting a file holds it to what crabsim last saved of it: what the user agreed
         // there can't come in, or go, from outside.
         if !catalogue.source().is_user() {
-            let before = saved.as_deref().and_then(|hash| crate::history::text_with(catalogue, &input.path, hash));
-            let checks = Checker { catalogue, path: &input.path, purpose: Purpose::Adopt, for_user: false };
+            let before = opened.saved_hash().and_then(|hash| crate::history::text_with(catalogue, &input.path, &hash));
+            let checks = opened.checks(false);
             checks.agreed(before.as_deref(), Some(&text), &OneChange)?;
             // Nor a connection that can never be right (Marcus, 2026-12-22). The user adopts the
             // file as it is, to mend it in crabsim.
@@ -1010,17 +1000,7 @@ impl Operation for AdoptModel {
             checks.values(|| before.as_ref(), || None, &now, Some(&serde_json::Value::Null), false, &OneChange)?;
             checks.layout_rules(|| before.as_ref(), &now, &OneChange)?;
         }
-        editing.record(&text);
-        let cant_be_undone = match &saved {
-            Some(saved) => {
-                let change = crate::history::Change { before: crate::history::Before::Head(saved), after: &text, kind: crate::history::Kind::Adopted, wording: "changed outside crabsim".to_string() };
-                crate::history::keep(catalogue, &editing, &input.path, change)
-            }
-            None => {
-                crate::history::forget(catalogue, &input.path);
-                None
-            }
-        };
+        let cant_be_undone = opened.adopt("changed outside crabsim")?;
         let problems = match crate::layouts::is_layout_text(&text) {
             true => crate::layouts::look_through(catalogue, &text).0,
             false => crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect(),

@@ -1,14 +1,13 @@
-//! A model's user code (ADR 0029): the code modules its hooks name, loaded from the models
-//! folder's `code/` folder, checked against what each function declares, and built into the
+//! A model's user code (ADR 0029): the code modules its hooks name, loaded from the project's
+//! `code/` folder (`TreeFolder`, ADR 0049), checked against what each function declares, and built into the
 //! engine's hooks.
 
-use crate::{CodeCall, DistributionStrategy, Model, Problem, escape};
+use crate::{CodeCall, DistributionStrategy, Model, Problem, TreeFolder, escape};
 use crabsim::hooks::{Hook, ObjectHooks, Triggers};
 use crabsim::{ModelDescription, TriggerPoint, Type};
 use crabsim_code::{BindProblem, Binding, Code, Gives, Library, Options, Signature};
 use crate::observe::{self, Observes};
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The folder of a models folder that holds its code modules.
@@ -118,31 +117,45 @@ pub fn values_as_read(library: &Library, function: &str, with: &serde_json::Map<
 
 /// Where a model's code modules are (`Model::code_files`), for what the model's file doesn't say of
 /// the functions it calls.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CodeFiles {
-    /// The model's own code folder, if its place in the models folder is known.
-    own: Option<PathBuf>,
+    /// The model's own code folder, if its path in the project is known.
+    own: Option<TreeFolder>,
     /// The folder of the modules every model shares.
-    shared: PathBuf,
-    /// The modules of the libraries it uses, by their names in the model.
-    libraries: HashMap<String, PathBuf>,
+    shared: TreeFolder,
+    /// The modules of the libraries it uses, by their names in the model, each the folder it is in
+    /// and its file there.
+    libraries: HashMap<String, (TreeFolder, String)>,
 }
 
 impl CodeFiles {
     /// The folder a module that is no library's is in: the model's own where it has it.
-    fn folder_of(&self, module: &str) -> &Path {
-        self.own.as_deref().filter(|own| own.join(format!("{module}.wasm")).is_file()).unwrap_or(&self.shared)
+    fn folder_of(&self, module: &str) -> &TreeFolder {
+        self.own.as_ref().filter(|own| own.has_file(&format!("{module}.wasm"))).unwrap_or(&self.shared)
     }
 
     /// The functions a module declares, read without compiling it. `None` if it isn't there or can't
     /// be read.
     pub(crate) fn declared_by(&self, module: &str) -> Option<Vec<Signature>> {
-        let file = match self.libraries.get(module) {
-            Some(file) => file.clone(),
-            None => self.folder_of(module).join(format!("{module}.wasm")),
+        let bytes = match self.libraries.get(module) {
+            Some((folder, file)) => folder.read(file),
+            None => self.folder_of(module).read(&format!("{module}.wasm")),
         };
-        Library::declared_functions(&std::fs::read(file).ok()?).ok()
+        Library::declared_functions(&bytes.ok()?).ok()
     }
+}
+
+/// Loads `<name>.wasm` from a folder of code modules, a project's `code/` or a model's own, unless
+/// `library` has it already.
+pub fn load_module(library: &mut Library, folder: &TreeFolder, name: &str) -> Result<(), String> {
+    if library.module(name).is_some() {
+        return Ok(());
+    }
+    let bytes = folder.read(&format!("{name}.wasm")).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => format!("there is no code module `{name}`: no file code/{name}.wasm"),
+        _ => format!("code/{name}.wasm can't be read: {error}"),
+    })?;
+    library.load_wasm(name, &bytes)
 }
 
 /// A call of code in the file, where it is and whose it is.
@@ -219,60 +232,61 @@ impl Model {
         calls
     }
 
-    /// Where its code modules are, `model` being its path in the models folder: each where
+    /// Where its code modules are, `model` being its path in `project`: each where
     /// [`Model::load_code`] loads it from.
-    pub fn code_files(&self, models_folder: &Path, model: Option<&str>) -> CodeFiles {
-        let mut libraries: HashMap<String, PathBuf> = self.libraries.iter().map(|(name, version)| (name.clone(), models_folder.join(library_wasm(name, *version)))).collect();
-        libraries.extend(self.linked.iter().map(|linked| (linked.name_in_model.clone(), linked.wasm())));
-        CodeFiles { own: model.map(|model| models_folder.join(model_code_folder(model))), shared: models_folder.join(CODE_FOLDER), libraries }
+    pub fn code_files(&self, project: impl Into<TreeFolder>, model: Option<&str>) -> CodeFiles {
+        let project = project.into();
+        let mut libraries: HashMap<String, (TreeFolder, String)> = self.libraries.iter().map(|(name, version)| (name.clone(), (project.clone(), library_wasm(name, *version)))).collect();
+        libraries.extend(self.linked.iter().map(|linked| (linked.name_in_model.clone(), (linked.files.clone(), linked.wasm_file()))));
+        CodeFiles { own: model.map(|model| project.folder(&model_code_folder(model))), shared: project.folder(CODE_FOLDER), libraries }
     }
 
     /// Loads the code modules the hooks name, with a problem where each one that can't be loaded
     /// is first named: a library the model names from its version in `code/lib/` (a problem at
     /// `/libraries/<name>` if that version isn't there, or the model's own code has a module of
     /// that name), else from the model's own code folder (`model_code_folder`) when `model`, its
-    /// path in the models folder, is given and the module is there, else from `code/`, shared by
-    /// every model.
-    pub fn load_code(&self, models_folder: &Path, model: Option<&str>) -> (Library, Vec<Problem>) {
-        let files = self.code_files(models_folder, model);
+    /// path in `project`, is given and the module is there, else from `code/`, shared by every
+    /// model.
+    pub fn load_code(&self, project: impl Into<TreeFolder>, model: Option<&str>) -> (Library, Vec<Problem>) {
+        let project = project.into();
+        let files = self.code_files(&project, model);
         let mut library = Library::new();
         let mut problems = Vec::new();
         // The libraries the model names at their versions, and with libraries linked (ADR 0040)
         // the ones they build on and kept versions, each the module named like it in the model,
-        // `conveyors@3` for a kept version.
-        let mut wanted: Vec<(String, u32, Option<PathBuf>, String)> =
-            self.libraries.iter().map(|(name, version)| (name.clone(), *version, None, name.clone())).collect();
+        // `conveyors@3` for a kept version. Whether each is linked, and the entry that brings it.
+        let mut wanted: Vec<(String, u32, bool, String)> = self.libraries.iter().map(|(name, version)| (name.clone(), *version, false, name.clone())).collect();
         for linked in &self.linked {
             let name = &linked.name_in_model;
             let brought_by = self.brought_by(name);
             match wanted.iter_mut().find(|(library, ..)| library == name) {
-                Some(entry) => entry.2 = Some(linked.wasm()),
-                None => wanted.push((name.clone(), linked.library.version, Some(linked.wasm()), brought_by)),
+                Some(entry) => entry.2 = true,
+                None => wanted.push((name.clone(), linked.library.version, true, brought_by)),
             }
             if linked.library.code.is_empty() {
                 wanted.retain(|(library, ..)| library != name);
             }
         }
-        for (name, version, wasm, brought_by) in &wanted {
+        for (name, version, linked, brought_by) in &wanted {
             let pointer = format!("/libraries/{}", escape(brought_by));
             if let Some(own) = &files.own
-                && (own.join(format!("{name}.wasm")).is_file() || own.join(name).is_dir())
+                && (own.has_file(&format!("{name}.wasm")) || own.has_folder(name))
             {
                 problems.push(Problem { pointer, name: None, message: format!("the model's own code has a module `{name}` too, so `{name}.…` would be ambiguous: rename one") });
                 continue;
             }
-            let path = wasm.clone().unwrap_or_else(|| models_folder.join(library_wasm(name, *version)));
-            match std::fs::read(&path) {
+            let (folder, file) = &files.libraries[name];
+            match folder.read(file) {
                 Ok(bytes) => {
                     if let Err(message) = library.load_wasm(name, &bytes) {
                         problems.push(Problem { pointer, name: None, message });
                     }
                 }
                 Err(_) => {
-                    let message = if wasm.is_none() && models_folder.join(library_folder(name)).join(format!("v{version}")).is_dir() {
+                    let message = if !linked && project.has_folder(&format!("{}/v{version}", library_folder(name))) {
                         format!("library `{name}` version {version} isn't built yet: building the model's code builds it")
-                    } else if wasm.is_some() {
-                        format!("library `{name}` version {version} has no built code module at {}", path.display())
+                    } else if *linked {
+                        format!("library `{name}` version {version} has no built code module at {}", folder.place_of(file).display())
                     } else {
                         format!("there is no library `{name}` version {version} in {}", library_folder(name))
                     };
@@ -285,7 +299,7 @@ impl Model {
             if self.library_version(&module).is_some() || self.linked.iter().any(|linked| linked.name_in_model == module) {
                 continue;
             }
-            if let Err(message) = library.load_from(files.folder_of(&module), &module) {
+            if let Err(message) = load_module(&mut library, files.folder_of(&module), &module) {
                 let named = calls.iter().find(|named| named.call.function.split_once('.').is_some_and(|(m, _)| m == module)).expect("a module is named");
                 problems.push(Problem { pointer: format!("{}/function", named.pointer), name: named.name.clone(), message });
             }
@@ -437,8 +451,8 @@ impl Model {
 
     /// The model built with its code, loaded as `load_code` does: every problem with the code, or
     /// the description.
-    pub fn to_description_in(&self, models_folder: &Path, model: Option<&str>, options: Options) -> Result<ModelDescription, Vec<Problem>> {
-        let (library, problems) = self.load_code(models_folder, model);
+    pub fn to_description_in(&self, project: impl Into<TreeFolder>, model: Option<&str>, options: Options) -> Result<ModelDescription, Vec<Problem>> {
+        let (library, problems) = self.load_code(project, model);
         if !problems.is_empty() {
             return Err(problems);
         }

@@ -9,7 +9,7 @@
 //! are metres too, and its [`LayoutUse`] says where the layout lies in them
 //! ([`LayoutUse::in_model`]). Every turn is counter-clockwise, as an object's rotation is.
 
-use crate::{Hall, Model, Problem};
+use crate::{Hall, Model, Problem, TreeFolder};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -326,12 +326,13 @@ impl Layout {
         problems
     }
 
-    /// What is probably a mistake in the layout's place in the models folder `models`: a drawing
-    /// whose file isn't there, or pillars outside the hall.
-    pub fn warnings(&self, models: &Path) -> Vec<Problem> {
-        let missing = |drawing: &&Drawing| !drawing_path(models, &drawing.file).is_file();
+    /// What is probably a mistake in the layout's place in `project`: a drawing whose file isn't
+    /// there, or pillars outside the hall.
+    pub fn warnings(&self, project: impl Into<TreeFolder>) -> Vec<Problem> {
+        let drawings_folder = project.into().folder(&format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}"));
+        let missing = |drawing: &&Drawing| !drawings_folder.has_file(&drawing.file);
         let there = |drawing: &Drawing| {
-            let files = files_ending(&models.join(LAYOUTS_FOLDER).join(DRAWINGS_FOLDER), "dxf");
+            let files = drawings_folder.files_ending("dxf");
             crate::suggest::did_you_mean(&drawing.file, files.iter().map(String::as_str))
         };
         let drawings = self.drawings.iter().enumerate().filter(|(_, drawing)| missing(drawing));
@@ -346,17 +347,6 @@ impl Layout {
     }
 }
 
-/// The files of a folder with this extension, sorted. None when it can't be listed.
-fn files_ending(folder: &Path, extension: &str) -> Vec<String> {
-    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut files: Vec<String> = entries
-        .filter(|entry| Path::new(&entry.file_name()).extension().is_some_and(|end| end.eq_ignore_ascii_case(extension)))
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    files.sort();
-    files
-}
-
 impl Model {
     /// What can be wrong with the model's `layout` on its own; whether there is such a layout is
     /// for [`Model::layout_warnings`].
@@ -365,19 +355,18 @@ impl Model {
         message.map(|message| Problem { pointer: "/layout/name".into(), name: None, message }).into_iter().collect()
     }
 
-    /// The layout the model stands in, read from the models folder `models`: `None` when it names
-    /// none, and a warning when there is none by its name or it can't be used. The model runs
+    /// The layout the model stands in, read from `project`: `None` when it names none, and a warning when there is none by its name or it can't be used. The model runs
     /// without it, since a run never reads a layout.
-    pub fn layout_in(&self, models: &Path) -> Result<Option<Layout>, Problem> {
+    pub fn layout_in(&self, project: impl Into<TreeFolder>) -> Result<Option<Layout>, Problem> {
         let Some(LayoutUse { name, .. }) = &self.layout else { return Ok(None) };
         let file = format!("{LAYOUTS_FOLDER}/{name}.json");
-        let path = layout_path(models, name);
-        let layout = if !path.is_file() {
-            let names = files_ending(&models.join(LAYOUTS_FOLDER), "json");
+        let project = project.into();
+        let layout = if !project.has_file(&file) {
+            let names = project.folder(LAYOUTS_FOLDER).files_ending("json");
             let guess = crate::suggest::did_you_mean(name, names.iter().filter_map(|file| Path::new(file).file_stem()?.to_str()));
             Err(format!("there is no layout `{name}`, a file `{file}` in the models folder, so the model stands in none{guess}"))
         } else {
-            match std::fs::read_to_string(&path) {
+            match project.read_text(&file) {
                 Err(error) => Err(format!("`{file}` can't be read, so the model stands in no layout: {error}")),
                 Ok(text) => load_layout(&text).map_err(|problems| {
                     let more = if problems.len() > 1 { format!(", and {} more", problems.len() - 1) } else { String::new() };
@@ -388,13 +377,13 @@ impl Model {
         layout.map(Some).map_err(|message| Problem { pointer: "/layout/name".into(), name: None, message })
     }
 
-    /// What is probably a mistake in how the model stands in its layout, looked up in the models
-    /// folder `models`: the layout can't be used ([`Model::layout_in`]), or objects don't fit in
+    /// What is probably a mistake in how the model stands in its layout, looked up in
+    /// `project`: the layout can't be used ([`Model::layout_in`]), or objects don't fit in
     /// its hall ([`Model::misfits`]). For a model without problems. These aren't among
-    /// [`Model::warnings`], which knows no folder.
-    pub fn layout_warnings(&self, models: &Path) -> Vec<Problem> {
+    /// [`Model::warnings`], which knows no project.
+    pub fn layout_warnings(&self, project: impl Into<TreeFolder>) -> Vec<Problem> {
         let Some(stands) = &self.layout else { return Vec::new() };
-        match self.layout_in(models) {
+        match self.layout_in(project) {
             Err(warning) => vec![warning],
             Ok(layout) => {
                 let hall = layout.unwrap_or_default().hall;

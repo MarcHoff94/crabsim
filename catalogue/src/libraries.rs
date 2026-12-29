@@ -47,7 +47,7 @@ pub(crate) fn places_for(catalogue: &Catalogue, path: Option<&str>) -> LibraryPl
 /// `places` with the drafts the model at `path` has, if any.
 fn with_drafts(mut places: LibraryPlaces, path: Option<&str>) -> LibraryPlaces {
     if let Some(path) = path {
-        for (library, folder) in drafts_of(&places.models_folder, path) {
+        for (library, folder) in drafts_of(&places.project.place(), path) {
             places = places.and_draft(library, folder);
         }
     }
@@ -397,8 +397,8 @@ pub(crate) fn meetings_words(meetings: &[crabsim_model::VersionsMeeting], how: &
 /// The versions of `name` in `places`, the models folder's copies and those installed, each
 /// once, in order.
 pub(crate) fn installed_versions(places: &LibraryPlaces, name: &str) -> Vec<u32> {
-    let mut versions: Vec<u32> = std::iter::once(places.models_folder.join(LIBRARIES_FOLDER))
-        .chain(places.installed.iter().cloned())
+    let mut versions: Vec<u32> = std::iter::once(places.project.place_of(LIBRARIES_FOLDER))
+        .chain(places.installed.iter().map(crabsim_model::TreeFolder::place))
         .filter_map(|root| std::fs::read_dir(root.join(name)).ok())
         .flat_map(|entries| entries.flatten())
         .filter(|entry| entry.path().join(LIBRARY_FILE).is_file())
@@ -413,7 +413,7 @@ pub(crate) fn installed_versions(places: &LibraryPlaces, name: &str) -> Vec<u32>
 /// `code/lib/`, each once, in order. A new version takes the next number after them.
 pub(crate) fn known_versions(places: &LibraryPlaces, name: &str) -> Vec<u32> {
     let mut versions = installed_versions(places, name);
-    versions.extend(crate::code_files::library_versions(&places.models_folder, name));
+    versions.extend(crate::code_files::library_versions(&places.project.place(), name));
     versions.sort_unstable();
     versions.dedup();
     versions
@@ -468,7 +468,7 @@ fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, v
     let mut library = installed_versions(&places, name)
         .last()
         .and_then(|newest| places.find(name, *newest))
-        .and_then(|folder| std::fs::read_to_string(folder.join(LIBRARY_FILE)).ok())
+        .and_then(|folder| folder.read_text(LIBRARY_FILE).ok())
         .and_then(|text| crabsim_model::load_library(&text).ok())
         .unwrap_or_else(|| crabsim_model::Library { name: name.to_string(), ..crabsim_model::Library::default() });
     library.version = version;
@@ -636,7 +636,7 @@ fn copy_with_dependencies(catalogue: &Catalogue, name: &str, version: u32, copie
         return Ok(());
     }
     let places = places(catalogue);
-    let Some(found) = places.find(name, version) else {
+    let Some(found) = places.find(name, version).map(|folder| folder.place()) else {
         return Err(OperationError::invalid_input(format!("library `{name}` version {version} isn't installed: crabsim looked in the models folder's {LIBRARIES_FOLDER}/ and {}", installed_root(catalogue.home()).display())));
     };
     let target = LibraryPlaces::version_folder(&catalogue.folder().root().join(LIBRARIES_FOLDER), name, version);
@@ -948,8 +948,8 @@ impl Operation for ListLibraries {
 /// The libraries installed in crabsim's home or copied into the models folder, by name.
 pub(crate) fn installed_libraries(catalogue: &Catalogue) -> Vec<ListedLibrary> {
     let places = places(catalogue);
-    let mut names: Vec<String> = std::iter::once(places.models_folder.join(LIBRARIES_FOLDER))
-        .chain(places.installed.iter().cloned())
+    let mut names: Vec<String> = std::iter::once(places.project.place_of(LIBRARIES_FOLDER))
+        .chain(places.installed.iter().map(crabsim_model::TreeFolder::place))
         .filter_map(|root| std::fs::read_dir(root).ok())
         .flat_map(|entries| entries.flatten())
         .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
@@ -964,7 +964,7 @@ pub(crate) fn installed_libraries(catalogue: &Catalogue) -> Vec<ListedLibrary> {
             let latest = *versions.last()?;
             let description = places
                 .find(&library, latest)
-                .and_then(|folder| std::fs::read_to_string(folder.join(LIBRARY_FILE)).ok())
+                .and_then(|folder| folder.read_text(LIBRARY_FILE).ok())
                 .and_then(|text| crabsim_model::load_library(&text).ok())
                 .and_then(|read| read.description)
                 .and_then(|description| description.lines().next().map(str::to_string))

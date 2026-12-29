@@ -675,6 +675,10 @@ pub struct LibraryFile {
     /// Its version, a whole number from 1, frozen once published.
     #[schemars(range(min = 1))]
     pub version: u32,
+    /// What tells the library from another of the same name, given by crabsim and the same in every
+    /// version. A library published before ids has none.
+    #[schemars(extend("pattern" = r"^[0-9a-f]{32}$"))]
+    pub id: Option<String>,
     /// What the library is for.
     pub description: Option<String>,
     /// The crabsim version that published it.

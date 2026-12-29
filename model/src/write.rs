@@ -92,6 +92,9 @@ pub(crate) fn write_library(library: &crate::Library) -> String {
     file.insert("format_version".into(), json!(crate::LIBRARY_FORMAT_VERSION));
     file.insert("name".into(), json!(library.name));
     file.insert("version".into(), json!(library.version));
+    if let Some(id) = &library.id {
+        file.insert("id".into(), json!(id));
+    }
     if let Some(description) = &library.description {
         file.insert("description".into(), json!(description));
     }

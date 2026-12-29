@@ -122,7 +122,7 @@ The Layout panel's Hall section (`ui/window/src/window/hall_section.rs`, spec is
 
 What depends on the folder is a warning, never a problem, since neither stops a run:
 
-- **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the models folder, which `Model::warnings` doesn't know. `Model::layout_in` gives the layout itself, or this warning.
+- **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the project the layout is in (a `TreeFolder`, such as a models folder), which `Model::warnings` doesn't know. `Model::layout_in` gives the layout itself, or this warning.
 - **An object that doesn't fit in the hall:** `Model::layout_warnings` too, at the object.
 - **Pillars outside the hall's outline:** `Layout::warnings`, at the entry in `pillars`.
 - **A drawing whose DXF isn't there:** `Layout::warnings`, at the drawing's `file`.

@@ -725,7 +725,7 @@ fn unbuilt(catalogue: &Catalogue, path: &str, read: &crabsim_model::Model) -> Ve
     read.named_library_versions()
         .into_iter()
         .filter(|(library, version)| places.draft(library, *version).is_none())
-        .filter_map(|(library, version)| match places.find(&library, version) {
+        .filter_map(|(library, version)| match places.find(&library, version).map(|folder| folder.place()) {
             Some(folder) => {
                 let (sources, wasm) = (folder.join(&library), folder.join(format!("{library}.wasm")));
                 let key = format!("{}/{library}.wasm", folder.strip_prefix(root).unwrap_or(&folder).display()).replace('\\', "/");

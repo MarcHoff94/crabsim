@@ -185,7 +185,7 @@ fn a_draft_is_read_in_place_of_the_version_it_started_from() {
     let model = load_with_libraries(&line().to_string(), &places).unwrap();
     assert_eq!(model.class("robots/Welding/Robot cell").unwrap().attributes.process_time, Some(SimTime::from_secs(30)));
     assert_eq!(model.library_of("robots/Welding/Robot cell").unwrap().folder, folder.0.join("drafts/robots"));
-    assert_eq!(places.draft("robots", 2), Some(folder.0.join("drafts/robots").as_path()));
+    assert_eq!(places.draft("robots", 2), Some(&folder.0.join("drafts/robots").into()));
 
     // A draft of another version, or not there, is passed over.
     assert_eq!(places.draft("robots", 1), None);

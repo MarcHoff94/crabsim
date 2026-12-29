@@ -206,7 +206,7 @@ fn a_file_with_problems_is_searched_as_far_as_its_cells_are_read() {
     let rows = &mut file["instances"][0]["attributes"]["rows"];
     rows[1][4] = json!("Gone");
     rows[2][2] = json!("soon");
-    let (model, problems) = load_with_libraries_what_can_be_read(&file.to_string(), &LibraryPlaces::new("."));
+    let (model, problems) = load_with_libraries_what_can_be_read(&file.to_string(), &LibraryPlaces::new(std::path::Path::new(".")));
     assert_eq!(problems.len(), 2, "{problems:#?}");
     let table = model.open_table("Orders").unwrap();
     assert_eq!(model.rows_where(&table, "For = Gone"), Ok(vec![1]), "a name of nothing is what a cell holds");

@@ -10,6 +10,7 @@ A **library** (ADR 0040) is a named, versioned tree of folders holding classes, 
   "format_version": 2,
   "name": "robots",
   "version": 2,
+  "id": "3f0c9a1e5b7d42868e1f6c0b9d2a7e54",
   "description": "Welding robots and their cells",
   "crabsim": "0.1.0",
   "libraries": { "conveyors": 3 },
@@ -27,6 +28,7 @@ A **library** (ADR 0040) is a named, versioned tree of folders holding classes, 
 - `format_version` is required, and is 2. Version 1, before enums and shares written as `"97%"` (ADR 0044), is read too, and a version saved from it is version 2. Any other is refused.
 - `name` is required: lowercase letters, digits and `_`, starting with a letter, at most 64 characters, as a code module is named. A model names the library by it and puts it before the library's classes' paths: `robots/Welding/Robot cell`.
 - `version` is required, a whole number from 1. A published version is frozen.
+- `id` is optional: what tells the library from another of the same name (ADR 0049), 32 hexadecimal digits in lowercase, the same in every version. crabsim gives it, and nobody writes one by hand. Nothing gives or reads ids yet: spec issue 478, PR F9 does. An older crabsim refuses a file that has one.
 - `description` is optional. `crabsim` is the crabsim version that published it, given when it is published.
 - `libraries` is optional: the libraries it builds on, each with the version it uses, as a model file's `libraries`. It can't name itself. Its classes derive from theirs by path, `conveyors/Pallet`, and its hooks call their functions.
 - `enums` is optional: the enums it defines, as a model file's (see "Types" in `model-file.md`). Its own classes name them plainly, `Weld`, and models and libraries using it `robots/Weld`.

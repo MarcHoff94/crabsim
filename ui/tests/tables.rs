@@ -699,7 +699,7 @@ fn a_long_table_keeps_the_window_smooth() {
     let mut model = line();
     let instances = model["instances"].as_array_mut().unwrap();
     instances.extend((0..3_000).map(|at| json!({ "name": format!("Press {at}"), "class": "Station", "position": { "x": at * 3, "y": 60 } })));
-    let rows: Vec<Value> = (0..ROWS).map(|row| json!([row, "Frame", "50s", "a note"])).collect();
+    let rows: Vec<Value> = (0..ROWS).map(|row| json!([row, if row % 3 == 0 { "Door" } else { "Frame" }, "50s", format!("note {}", row * 7919 % 1000)])).collect();
     instances.push(table("Long", "Table", json!({ "columns": [{ "name": "Order", "type": "Int" }, { "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }, { "name": "Note", "type": "String" }], "rows": rows })));
     let (_folder, mut workspace) = open_with("long", &model, None);
     let least = |what: &mut dyn FnMut()| {
@@ -736,14 +736,17 @@ fn a_long_table_keeps_the_window_smooth() {
     // A search looks for some milliseconds a frame: how long until all is looked through, and the
     // longest frame meanwhile. `s` is in every time, `zzz` nowhere.
     let mut searched = Vec::new();
-    for text in ["s", "99999", "zzz"] {
+    let watched = run(&workspace, 1);
+    let in_run = Run { model: workspace.model(), texts: workspace.attribute_table(), state: watched.view.full_state().unwrap() };
+    let as_run = Shown::Run(in_run, in_run.table(in_run.find("Long").unwrap()).unwrap().rows.clone());
+    for (text, rows) in [("s", &rows), ("99999", &rows), ("zzz", &rows), ("zzz in the run", &as_run)] {
         let mut search = Search::new(at(0, 0));
         search.text = text.into();
         search.typed();
         let (mut frames, mut longest, begun) = (0, 0.0f64, Instant::now());
         while frames == 0 || search.is_looking() {
             let from = Instant::now();
-            search.go_on(&table, &rows, A_FRAME);
+            search.go_on(&table, rows, A_FRAME);
             longest = longest.max(from.elapsed().as_secs_f64() * 1e3);
             frames += 1;
         }

@@ -677,6 +677,7 @@ pub fn editor_command(command: Option<&str>, file: &Path, line: usize) -> Result
 
 /// How the operating system opens a file, or a folder, with the program it has for it.
 pub fn system_opener(path: String) -> (String, Vec<String>) {
+    let path = plain_path(&path);
     if cfg!(target_os = "windows") {
         // `start`'s first quoted word is a title, so an empty one comes before the file.
         ("cmd".to_string(), vec!["/C".to_string(), "start".to_string(), String::new(), path])
@@ -684,6 +685,14 @@ pub fn system_opener(path: String) -> (String, Vec<String>) {
         ("open".to_string(), vec![path])
     } else {
         ("xdg-open".to_string(), vec![path])
+    }
+}
+
+/// A path as people write it: Windows' `start` knows none in the form it gives a folder looked up.
+pub fn plain_path(path: &str) -> String {
+    match path.strip_prefix(r"\\?\UNC\") {
+        Some(shared) => format!(r"\\{shared}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(path).to_string(),
     }
 }
 

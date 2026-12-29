@@ -16,6 +16,14 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Finding, sorting and code's files in the window (2026-12-29, ADR 0047, spec issue 447 F5)
+- **Chosen:** a search looks through a table's cells on the drawing thread, for at most 4 ms a frame (`A_FRAME`), rather than on a thread of its own. A run's cells are read from its state, which a thread would need a copy of, and the cells in view are marked at once either way. The price is up to 4 ms on each of the few frames it takes.
+- **Sorting** is worked out on a thread, shown as soon as it is known and saved behind it, as a cell typed is. The order is worked out a second time when it is saved, on the rows as they are then, so that nobody's change in between is lost.
+- **Files code writes** go to the disk on a thread of their own, only the newest content of a file that waits. A run waits for them on the drawing thread before it starts, as it may read them: usually nothing, at worst one file of up to 256 MB.
+- **A stored run's results** are read behind the drawing thread, and again every 3 s while a run that read files shows, since only looking at the files tells that they changed.
+- **Measured** in the cloud container on a table of 100,000 rows and 4 columns in a model of 3,000 Stations (`ui/tests/tables.rs`, `long_table`): a text found or not in 6 frames of 4 ms, 23 ms in all, in a run's rows 28 ms; sorted by a number in 3 ms and by a text in 8 ms (53 ms where every row has another text, F3), shown in 2 ms. Handing over a file of 2 MB takes 0.06 ms of a frame. **In the real window**, under software rendering, with that model open: the slowest frame 23 ms while typing a search and going through matches, 35 ms when the sorted rows are taken in, 45 ms when they are undone, against 5 to 9 ms with nothing going on.
+- **Decided by** ADR 0047 (Marcus, 2026-12-25: neither may cause a noticeable delay). How it is spread out is Claude's choice.
+
 ### Files that code read are kept with the run, and looked at with every status (2026-12-29, ADR 0047, spec issue 447 F4)
 - **Chosen:** a run keeps the content of each file its code read, once for each content, so that get_decisions and the debugger see what the run saw. And a scenario's check goes outdated by a changed file, which every reading of the status finds out by the file's size and time, rather than by watching the folder. The ADR's choice, Marcus, 2026-12-25.
 - **It costs** nothing in a model without code and nothing per event. **Measured** in the cloud container, release build, a line whose code reads 100,000 orders (900 KB) before Init, 10 observations of 8 hours each, against the same model without code, and against a file of 100 orders:

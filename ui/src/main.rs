@@ -8106,7 +8106,7 @@ enum Chosen {
 /// The files the last run's code wrote, over the Log's lines, with why one couldn't be: code goes on
 /// without knowing, since the run is computed ahead of shown time (spec issue 447).
 fn codes_files(window: &mut egui::Ui, ui: &mut Ui) {
-    let Some(folder) = ui.workspace.models_folder().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| folder.display().to_string()) else { return };
+    let Some(folder) = ui.workspace.models_folder().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| crabsim_ui::code_window::plain_path(&folder.display().to_string())) else { return };
     let files = ui.code_writes.files();
     let failed = files.iter().filter(|written| written.why_not.is_some()).count();
     let mut open = false;
@@ -11130,7 +11130,7 @@ fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
 fn open_folder(ui: &mut Ui, folder: &str) {
     let (program, words) = crabsim_ui::code_window::system_opener(folder.to_string());
     if let Err(error) = start_program(&program, &words) {
-        ui.build_error = Some(format!("{error}. The folder is {folder}"));
+        ui.build_error = Some(format!("{error}. The folder is {}", crabsim_ui::code_window::plain_path(folder)));
     }
 }
 
@@ -14437,7 +14437,7 @@ fn stored_files(ui: &mut egui::Ui, files: &crabsim_ui::stored::Files, open: &mut
     ui.horizontal(|row| {
         row.label(egui::RichText::new("Files").strong()).on_hover_text("The CSV files the model's code read and wrote");
         if let Some(folder) = &files.folder
-            && row.small_button("Open folder").on_hover_text(format!("Where each observation's files are: {folder}")).clicked()
+            && row.small_button("Open folder").on_hover_text(format!("Where each observation's files are: {}", crabsim_ui::code_window::plain_path(folder))).clicked()
         {
             *open = Some(folder.clone());
         }

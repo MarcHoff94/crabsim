@@ -112,7 +112,7 @@ fn hooks_are_checked_against_their_code_where_they_are_written() {
     file["instances"][3]["attributes"]["on_exit"] = json!({ "code": { "function": "sorting.by_class" } });
     let model = load(&file.to_string()).unwrap();
     assert_eq!(model.code_modules(), ["routing", "sorting"]);
-    let (library, problems) = model.load_code(&folder("checked"), None);
+    let (library, problems) = model.load_code(folder("checked"), None);
     assert_eq!(messages(&problems), ["/instances/3/attributes/on_exit/code/function \"Right\": there is no code module `sorting`: no file code/sorting.wasm"]);
     assert_eq!(
         messages(&model.code_problems(&library)),

@@ -1387,7 +1387,7 @@ fn read_model(path: &PathBuf, opts: &SingleRun, log: Option<CodeLog>) -> Result<
             let _ = writeln!(log.lock().expect("the log isn't poisoned"), "{line}");
         }));
     }
-    let mut description = model.to_description_in(&folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
+    let mut description = model.to_description_in(folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
     // Its code reads CSV files beside it, as it finds its modules there (ADR 0047).
     if model.has_code() {
         description.set_files(crabsim_catalogue::code_files(&folder_of(path)).map_err(|error| vec![format!("its folder can't be read: {error}")])?);
@@ -1398,7 +1398,7 @@ fn read_model(path: &PathBuf, opts: &SingleRun, log: Option<CodeLog>) -> Result<
 /// The code modules the model at `path` names, with their hashes, for the record of what ran.
 fn model_code(path: &std::path::Path) -> Vec<(String, String)> {
     let Some(model) = std::fs::read_to_string(path).ok().and_then(|text| crabsim_model::load_with_libraries(&text, &library_places(path)).ok()) else { return Vec::new() };
-    let (library, _) = model.load_code(&folder_of(path), file_name_of(path).as_deref());
+    let (library, _) = model.load_code(folder_of(path), file_name_of(path).as_deref());
     library.modules().iter().map(|module| (module.name().to_string(), module.hash().to_string())).collect()
 }
 

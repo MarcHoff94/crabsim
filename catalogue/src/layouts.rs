@@ -12,7 +12,8 @@
 //! stands in a layout, parsing only those that say `"layout"`; `set_layout` reads the layout
 //! alone, so dragging a drawing never waits for the models.
 
-use crate::checks::{Checker, OneChange, Purpose};
+use crate::checks::{OneChange, Purpose};
+use crate::step::Opening;
 use crate::error::{ErrorKind, ModelProblem, OperationError, GROUP_NAMES};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::layout::{drawing_file_problem, layout_name_problem, DRAWINGS_FOLDER};
@@ -457,10 +458,9 @@ impl Operation for SetLayout {
                 })?);
             }
         }
-        let file = catalogue.folder().model_file(&path)?;
-        let mut editing = crate::editing::before_change(catalogue, &path, input.expected_hash.as_deref())?;
-        let before = std::fs::read_to_string(&file).ok();
-        let text = match &before {
+        let mut opened = crate::step::open(catalogue, &path, Purpose::Layout, Opening { expected_hash: input.expected_hash.as_deref(), past_claims: false })?;
+        let created = opened.before().is_none();
+        let text = match opened.before() {
             Some(before) => match load_layout(before) {
                 Ok(layout) => layout.save(),
                 Err(problems) => return Err(OperationError::invalid_model(&format!("the layout `{path}`"), &problems)),
@@ -475,31 +475,17 @@ impl Operation for SetLayout {
             coming.check()?;
             coming.keep_agreed(catalogue)?;
         }
-        Checker { catalogue, path: &path, purpose: Purpose::Layout, for_user: false }.agreed(before.as_deref(), Some(&edited), &OneChange)?;
-        let mut files = editing.files(catalogue);
+        opened.checks(false).agreed(opened.before(), Some(&edited), &OneChange)?;
         for coming in &coming {
-            files.place(&coming.key, &coming.copy)?;
+            opened.files.place(&coming.key, &coming.copy)?;
         }
-        files.write(&path, &edited)?;
-        files.keep();
+        let words = words(&input);
+        let cant_be_undone = opened.save(&edited, (crate::history::Kind::Change, crate::edit::shortened(&words.join("; "), words.len())), &[])?;
         for draft in coming.iter().filter_map(|coming| coming.draft.as_ref()) {
             let _ = std::fs::remove_file(draft);
         }
-        editing.record(&edited);
-        let cant_be_undone = match &before {
-            Some(before) => {
-                let words = words(&input);
-                let change = crate::history::Change { before: crate::history::Before::Text(before), after: &edited, kind: crate::history::Kind::Change, wording: crate::edit::shortened(&words.join("; "), words.len()) };
-                crate::history::keep(catalogue, &editing, &path, change)
-            }
-            // A new file starts with no history, whatever was at its path before.
-            None => {
-                crate::history::forget(catalogue, &path);
-                None
-            }
-        };
         let (_, warnings) = look_through(catalogue, &edited);
-        Ok(SetLayoutOutput { file_hash: crate::edit::hash(&edited), created: before.is_none(), warnings, path, cant_be_undone })
+        Ok(SetLayoutOutput { file_hash: crate::edit::hash(&edited), created, warnings, path, cant_be_undone })
     }
 }
 

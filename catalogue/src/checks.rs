@@ -26,6 +26,13 @@ pub(crate) enum Purpose {
     Layout,
     /// A model or layout file is deleted.
     Delete,
+    /// The user answers a request, has the model use a library version or throws its draft of one
+    /// away. Using a library and publishing a draft need the model they give valid besides.
+    Answer,
+    /// A file of a model's own code or of a draft's is written, stepped or adopted.
+    Code,
+    /// A model or layout file is copied to where there is none.
+    Copy,
 }
 
 /// Who a check holds.
@@ -63,6 +70,8 @@ impl Purpose {
             Purpose::Adopt => (Agents, Agents, Agents, Nobody, Nobody),
             Purpose::Step => (Agents, Agents, Nobody, Nobody, Nobody),
             Purpose::Layout | Purpose::Delete => (Agents, Nobody, Nobody, Nobody, Nobody),
+            // Only the user answers, and a copy has nothing agreed to lose.
+            Purpose::Answer | Purpose::Code | Purpose::Copy => (Nobody, Nobody, Nobody, Nobody, Nobody),
         };
         Checks { agreed, layout_rules, never_right, wrong_types, in_scenarios }
     }
@@ -76,6 +85,9 @@ impl Purpose {
             Purpose::Step => "this step",
             Purpose::Layout => "this layout",
             Purpose::Delete => "deleting it",
+            Purpose::Answer => "this answer",
+            Purpose::Code => "this code",
+            Purpose::Copy => "this copy",
         }
     }
 }
@@ -156,6 +168,18 @@ impl Checker<'_> {
         }
         let Some(before) = before() else { return Ok(()) };
         crate::layout_rules::guard(self.catalogue, self.path, before, after, |breaks| blame.first(breaks))
+    }
+
+    /// The checks of a step of undo or redo, from the text of the file `before` to the one `after`.
+    /// The model is read with its library drafts as they are: they are put back after it.
+    pub(crate) fn step(&self, before: &str, after: &str) -> Result<(), OperationError> {
+        self.agreed(Some(before), Some(after), &OneChange)?;
+        if !self.holds(self.purpose.checks().layout_rules) {
+            return Ok(());
+        }
+        let read = |text: &str| crate::libraries::load_what_can_be_read(self.catalogue, Some(self.path), text).0;
+        let before = read(before);
+        self.layout_rules(|| Some(&before), &read(after), &OneChange)
     }
 
     /// Refuses what the user agreed being touched, by the texts of the file: `None` for no file.

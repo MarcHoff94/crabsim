@@ -86,7 +86,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("add_scenario", json!({ "path": path, "name": "Slow" }), true),
         ("set_scenario", json!({ "path": path, "name": "Slow", "length": "2d" }), true),
         ("remove_scenario", json!({ "path": path, "name": "Slow" }), true),
-        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
+        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("set_expectation", json!({ "path": path, "id": "e1", "text": "Out.throughput_per_hour since start >= 2/h" }), true),
         ("remove_expectations", json!({ "path": path, "ids": ["e1"] }), true),
         ("set_enums", json!({ "path": path, "enums": [{ "name": "Colour", "words": ["red", "blue"] }] }), true),
@@ -96,7 +96,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("set_cells", json!({ "path": path, "table": "Times", "cells": [{ "column": "Time", "row": "#2", "value": "25s" }] }), true),
         ("sort_rows", json!({ "path": path, "table": "Times", "by": ["Time"] }), true),
         ("remove_rows", json!({ "path": path, "table": "Times", "rows": ["#1"] }), true),
-        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
+        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("revise_request", json!({ "path": path, "id": "r1", "reason": "a faster line, soon" }), true),
         ("add_draft", json!({ "path": path, "request": "r1", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h", "scenarios": ["Without breakdowns"] } }), true),
         ("set_draft", json!({ "path": path, "request": "r1", "id": "d2", "draft": { "text": "Out.throughput_per_hour since start >= 3/h" } }), true),
@@ -346,7 +346,7 @@ fn copying_a_librarys_class_names_the_classes_it_also_copied() {
 #[test]
 fn the_expectations_operations_are_an_agents_only_when_given() {
     let place = Place::new("edits-given");
-    let input = json!({ "path": "line.json", "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["With breakdowns"] }] });
+    let input = json!({ "path": "line.json", "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h/h", "scenarios": ["With breakdowns"] }] });
     let refused = place.agent.call("add_expectations", input.clone()).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
     assert!(refused.message.contains("add_request"), "the refusal shows the request instead: {refused}");
@@ -413,6 +413,32 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
         .collect();
     let (middle, fastest) = median(times);
     println!("the same, written whole by write_model: median {middle:?} of 7, fastest {fastest:?}");
+
+    // What else saves it: each call's time, and the fastest.
+    let mut rest: std::collections::BTreeMap<&str, Vec<std::time::Duration>> = Default::default();
+    let mut timed = |who: &Catalogue, what: &'static str, name: &str, input: Value| {
+        let start = std::time::Instant::now();
+        who.call(name, input).unwrap_or_else(|error| panic!("{what}: {error}"));
+        rest.entry(what).or_default().push(start.elapsed());
+    };
+    let path = || json!({ "path": "large.json" });
+    for n in 0..7 {
+        place.ok("claim_model", json!({ "path": "large.json", "goal": "timing", "doing": "timing" }));
+        place.ok("set_instance_values", json!({ "path": "large.json", "values": [{ "name": "Copy 200: Station 2", "attribute": "process_time", "value": format!("0:{}", 20 + n) }] }));
+        timed(&place.agent, "an agent's undo_model", "undo_model", path());
+        place.ok("add_request", json!({ "path": "large.json", "reason": "timing", "drafts": [{ "text": "Copy 1: Drain.throughput_per_hour since start >= 1/h", "scenarios": ["With breakdowns"] }] }));
+        timed(&user, "answer_request", "answer_request", json!({ "path": "large.json", "request": format!("r{}", n + 1), "answer": "decline", "comment": "timing" }));
+        let text = place.folder.read("large.json").replacen("429 copies", &format!("{n}: 429 copies"), 1);
+        place.folder.write("large.json", &text);
+        timed(&place.agent, "an agent's adopt_model", "adopt_model", path());
+        place.ok("release_model", path());
+        timed(&user, "copy_model", "copy_model", json!({ "from": "large.json", "to": "copy.json" }));
+        timed(&user, "delete_model", "delete_model", json!({ "path": "copy.json" }));
+    }
+    for (what, times) in rest {
+        let (middle, fastest) = median(times);
+        println!("the same, {what}: median {middle:?} of 7, fastest {fastest:?}");
+    }
 
     let (line, what) = match std::env::var("CRABSIM_BATTERY_LINE") {
         Ok(path) => (std::fs::read_to_string(path).unwrap(), "the battery line"),

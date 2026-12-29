@@ -26,15 +26,11 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let mut opened = crate::step::open(catalogue, path, Purpose::Change, Opening { expected_hash: target.expected_hash, past_claims: false })?;
     opened.editing.may_change_draft(&crate::editing::key_of(catalogue, path)?, library)?;
     opened.text()?;
-    let (relative, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, path, library)?;
+    // A draft made for a call that is refused goes again: nothing was changed.
+    let (relative, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, &mut opened.files, path, library)?;
     let folder = catalogue.folder().subfolder(&relative)?;
     let draft_file = folder.join(LIBRARY_FILE);
     let draft_key = format!("{relative}/{LIBRARY_FILE}");
-    // A draft made for a call that is refused goes again: nothing was changed.
-    let mut files = opened.files();
-    if made {
-        files.made_folder(&relative, &folder);
-    }
     let draft_text = std::fs::read_to_string(&draft_file).map_err(|error| OperationError::run_error(format!("`{draft_key}` can't be read: {error}")))?;
     let draft = crabsim_model::load_library(&draft_text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{draft_key}`"), &problems))?;
     let draft_json: Value = serde_json::from_str(&draft_text).map_err(|error| OperationError::run_error(format!("`{draft_key}` isn't JSON: {error}")))?;
@@ -58,10 +54,10 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let new_moves = crate::libraries::draft_moves_text(&moves);
 
     // The model is read with the draft as it would be, so the draft is written first, and goes
-    // back with `files` if the change is refused.
-    files.write(&draft_key, &new_draft)?;
+    // back with `opened` if the change is refused.
+    opened.files.write(&draft_key, &new_draft)?;
     if new_moves != moves_text {
-        if new_moves.is_empty() { files.remove(&moves_key)? } else { files.write(&moves_key, &new_moves)? }
+        if new_moves.is_empty() { opened.files.remove(&moves_key)? } else { opened.files.write(&moves_key, &new_moves)? }
     }
     let model_text = model_json.to_string();
     let loaded = crate::libraries::load(catalogue, Some(path), &model_text);
@@ -107,7 +103,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     if new_moves != moves_text {
         others.push((moves_key, crate::history::Change { before: crate::history::Before::Text(&moves_text), after: &new_moves, kind: crate::history::Kind::Change, wording: wording.clone() }));
     }
-    let cant_be_undone = opened.save(files, &edited, (crate::history::Kind::Change, wording.clone()), &others)?;
+    let cant_be_undone = opened.save(&edited, (crate::history::Kind::Change, wording.clone()), &others)?;
 
     // What went, by the names the model knows: the draft's classes with the library in front.
     let in_model = |name: String| format!("{library}{PATH_SEPARATOR}{name}");

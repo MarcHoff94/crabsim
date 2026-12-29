@@ -296,3 +296,68 @@ fn a_copy_of_a_model_takes_its_library_drafts_along() {
     let library = ok(&agent, "get_library", json!({ "path": "variant.json", "library": "conveyors" }));
     assert_eq!(library["draft"], "libraries/conveyors/drafts/variant", "{library}");
 }
+
+/// The draft of `line/night.json` is inside the folder of `line.json`'s.
+#[test]
+fn a_model_in_a_folder_called_as_another_keeps_its_draft_whatever_happens_to_the_others() {
+    let place = Place::new("nested");
+    let user = place.open(Source::Cli);
+    let drafts = "libraries/conveyors/drafts";
+    let set = |path: &str, time: &str| json!({ "path": path, "library": "conveyors", "values": [{ "name": "Belt", "attribute": "process_time", "value": time }] });
+    ok(&user, "copy_model", json!({ "from": "line.json", "to": "line/night.json" }));
+    ok(&user, "set_class_values", set("line/night.json", "00:00:07"));
+    let night = place.folder.read(&format!("{drafts}/line/night/library.json"));
+    let is_night = || assert_eq!(place.folder.read(&format!("{drafts}/line/night/library.json")), night);
+
+    // Refused, then made, undone, redone, thrown away and brought back.
+    refused(&user, "set_class_values", json!({ "path": "line.json", "library": "conveyors", "values": [{ "name": "Lift", "attribute": "process_time", "value": "5" }] }));
+    is_night();
+    assert!(!place.folder.join(drafts).join("line/library.json").exists());
+    ok(&user, "set_class_values", set("line.json", "00:00:05"));
+    is_night();
+    ok(&user, "undo_model", json!({ "path": "line.json" }));
+    ok(&user, "redo_model", json!({ "path": "line.json" }));
+    ok(&user, "discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }));
+    is_night();
+    ok(&user, "undo_model", json!({ "path": "line.json" }));
+    assert!(place.folder.read(&format!("{drafts}/line/library.json")).contains("00:00:05"));
+    is_night();
+    // A copy takes line.json's draft along, into a folder holding another model's too.
+    ok(&user, "copy_model", json!({ "from": "line/night.json", "to": "spare/night.json" }));
+    assert_eq!(ok(&user, "copy_model", json!({ "from": "line.json", "to": "spare.json" }))["drafts_copied"], json!(["conveyors"]));
+    ok(&user, "delete_model", json!({ "path": "line.json" }));
+    is_night();
+}
+
+#[test]
+fn a_code_change_that_is_refused_leaves_no_draft_behind() {
+    let place = Place::new("refused-code");
+    let user = place.open(Source::Cli);
+    let code = |rest: Value| {
+        let mut input = json!({ "path": "line.json", "library": "conveyors", "module": "conveyors", "file": "src/lib.rs" });
+        input.as_object_mut().unwrap().extend(rest.as_object().unwrap().clone());
+        input
+    };
+    let draft = "libraries/conveyors/drafts/line";
+    let history = || ok(&user, "get_history", json!({ "path": "line.json" }));
+    let none = |history_was: &Value| {
+        refused(&user, "edit_code", code(json!({ "edits": [{ "old": "a", "new": "b" }] })));
+        refused(&user, "write_code", code(json!({ "text": LIB, "expected_hash": "0000" })));
+        refused(&user, "undo_code", code(json!({})));
+        refused(&user, "adopt_code", code(json!({})));
+        assert!(!place.folder.join(draft).exists());
+        assert_eq!(history(), *history_was);
+    };
+    none(&history());
+    // Nor one made again after the last was thrown away, nor its step in the model's history.
+    ok(&user, "write_code", code(json!({ "text": LIB })));
+    ok(&user, "discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }));
+    none(&history());
+    // Made again it is a step of its own, before the one that lists the module.
+    ok(&user, "write_code", code(json!({ "text": LIB })));
+    let entries = history();
+    let said: Vec<&str> = entries["entries"].as_array().unwrap().iter().take(3).map(|entry| entry["what"].as_str().unwrap()).collect();
+    assert_eq!(said, ["add the code module of library conveyors", "draft library conveyors again", "throw away the draft of library conveyors"]);
+    ok(&user, "undo_model", json!({ "path": "line.json", "steps": 3 }));
+    assert!(place.folder.join(draft).join("library.json").is_file());
+}

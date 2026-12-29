@@ -700,12 +700,15 @@ Built on 2026-12-28 in the catalogue, the model crate and the chat's words, then
 - **Budget:** unchanged, the new entry paid for by shorter words in `add_request` and `delete_model`.
 - **Tests:** `catalogue/tests/library_classes.rs`.
 
-### One module saves every file with an undo history (spec issue 475, PRs S1 and S2)
+### One module saves every file with an undo history (spec issue 475)
 
-Built on 2026-12-29: the writing, `catalogue/src/saving.rs` (ADR 0048), then opening and checking, `step.rs` and `checks.rs`, used by the change operations, library drafts and `write_model`. The remaining operations (S3) follow.
+Built on 2026-12-29: the writing, `catalogue/src/saving.rs` (ADR 0048), then opening and checking, `step.rs` and `checks.rs`, for the change operations, library drafts and `write_model` (S2), and then for adopting, undo and redo, answers, using, publishing and throwing away libraries, layouts, deleting, copying and code files (S3). All built.
 - **All of a step or none:** everything that writes a model, a library draft, a layout, a drawing or code goes through `Files`. The change history's own put-back of PR 470 went into it.
 - **The table of checks** (`Purpose::checks`) is the spec's, tried cell by cell in `catalogue/tests/checks.rs`. Two things follow from one order for all: a change with faults of several kinds may name another of them first than before, and a file that is there but can't be read is refused rather than taken for missing.
 - **On Windows** renaming over a file another program has open fails with error 32, or 5 when it shares reading and writing, and works when it shares deleting. crabsim tries for a second, then refuses. Measured by GitHub's Windows machine on every PR.
+- **A library draft made for a step goes with it** (S3): a refused code change leaves none behind, as a refused class change didn't before, and a failed answer takes back the version it published, also one made from a model's own module.
+- **Drafts beside each other** (S3): `line/night.json`'s draft lies inside the folder of `line.json`'s, which kept `line.json` from getting one. It gets one now, and copying either takes only its own.
+- **Not done:** the same nesting of `code/models/`: `copy_model` doesn't copy a model's code where the folder is there already (`code_copied` false), and copies the code of models in a folder called as the model along.
 - **`cant_be_undone`** in an answer says that a change was saved but the history couldn't keep it. The window says so at the canvas's foot.
 - **The window never waits for a held file:** adopting, taking and releasing a model, a new model and a duplicate are saved behind the drawing thread as every change is, and a model clicked while something is saved opens once it is (`Ui::opens_next`). An agent's own `crabsim-mcp` retrying holds the edit state's lock for up to a second, which the window's reading of who holds what can still wait for.
 - **Later:** the owner settled on 2026-12-29 that a model becomes one SQLite file, not specified or built yet. `saving.rs` is the part it replaces.

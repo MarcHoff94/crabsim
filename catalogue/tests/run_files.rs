@@ -69,18 +69,18 @@ fn touch(setup: &Setup, file: &str, seconds: u64) {
 #[test]
 fn an_experiments_observations_share_what_is_read_and_write_files_of_their_own() {
     let setup = milling("files-experiment");
-    let id = run(&setup, json!({ "observations": 4 }));
-    assert_eq!(stored(&setup, &format!("SELECT value FROM statistics WHERE run = '{id}' AND object = 'Out' AND statistic = 'mus_in'")), json!([[3.0], [3.0], [3.0], [3.0]]), "the file's orders");
+    let id = run(&setup, json!({ "observations": 20 }));
+    assert_eq!(stored(&setup, &format!("SELECT value FROM statistics WHERE run = '{id}' AND object = 'Out' AND statistic = 'mus_in'")), json!(vec![[3.0]; 20]), "the file's orders");
     assert!(!left(&setup), "the real file is an experiment's only with `always`");
-    let written: Vec<String> = (1..=4).map(|k| setup.folder.read(&format!(".crabsim/files/{id}/{k}/left.csv"))).collect();
+    let written: Vec<String> = (1..=20).map(|k| setup.folder.read(&format!(".crabsim/files/{id}/{k}/left.csv"))).collect();
     assert!(written.iter().all(|text| text.starts_with("\u{feff}Number,Chance\r\n1,") && text.lines().count() == 4), "{written:?}");
-    assert!((1..4).all(|k| written[k] != written[0]), "each its own: {written:?}");
+    assert!((1..20).all(|k| written[k] != written[0]), "each its own: {written:?}");
 
     let results = setup.ok("run_results", json!({ "run": id }));
     assert_eq!(results["files_read"], json!([{ "file": "orders.csv", "changed_since": false }]));
-    assert_eq!(results["files_written"], json!([{ "file": "left.csv", "observations": 4 }]));
+    assert_eq!(results["files_written"], json!([{ "file": "left.csv", "observations": 20 }]));
     let folder = results["files_folder"].as_str().unwrap();
-    assert!(Path::new(folder).join("4/left.csv").is_file(), "{folder}");
+    assert!(Path::new(folder).join("20/left.csv").is_file(), "{folder}");
     assert_eq!(results.get("more_files"), None);
 
     // The content is kept once, whoever read it, and an experiment's variants write beside it.

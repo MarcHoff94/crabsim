@@ -12,14 +12,28 @@ use std::time::{Duration, SystemTime};
 
 const THREE_FRAMES: &str = "Product,Count,Start\nFrame,3,\n";
 
+/// The module `orders`, built once.
+fn module() -> &'static [u8] {
+    static MODULE: OnceLock<Vec<u8>> = OnceLock::new();
+    MODULE.get_or_init(|| std::fs::read(crabsim_code::testing::build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/modules/orders"), "orders")).unwrap())
+}
+
+/// The same module built otherwise: with a section of its own that says nothing.
+fn module_again() -> Vec<u8> {
+    [module(), &[0, 3, 1, b'x', 7]].concat()
+}
+
+fn put(setup: &Setup, file: &str, bytes: &[u8]) {
+    let file = setup.folder.join(file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, bytes).unwrap();
+}
+
 /// In -> Mill -> Out, whose Source works off Orders, read from orders.csv before Init, and whose Drain
 /// writes each MU into left.csv, one row of a random number for each, with an agreed expectation.
 fn milling(name: &str) -> Setup {
-    static MODULE: OnceLock<Vec<u8>> = OnceLock::new();
-    let module = MODULE.get_or_init(|| std::fs::read(crabsim_code::testing::build(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/modules/orders"), "orders")).unwrap());
     let setup = Setup::new(name);
-    std::fs::create_dir_all(setup.folder.join("code")).unwrap();
-    std::fs::write(setup.folder.join("code/orders.wasm"), module).unwrap();
+    put(&setup, "code/orders.wasm", module());
     let text = json!({
         "format_version": 5,
         "classes": [{ "name": "Frame", "parent": "MU" }, { "name": "Door", "parent": "MU" }],
@@ -300,5 +314,94 @@ fn code_uses_only_csv_files_inside_the_models_folder() {
     }
     for file in names {
         assert_eq!(read(file)["files_read"], json!([{ "file": "orders.csv", "changed_since": false }]), "{file}");
+    }
+}
+
+/// Checks the scenario on the module at `wasm`, puts another there and the first back, and checks it
+/// again on the other.
+fn follows(setup: &Setup, wasm: &str) {
+    let first = check(setup);
+    assert_eq!(day(setup), (true, format!("met by {first}"), Value::Null), "{wasm}");
+    put(setup, wasm, &module_again());
+    assert_eq!(day(setup), (false, format!("met by {first}, `{wasm}` has changed since"), json!([wasm])));
+    let status = setup.ok("get_status", json!({ "path": "line.json" }));
+    assert_eq!((&status["next_step"]["kind"], &status["next_step"]["scenarios"]), (&json!("check"), &json!(["Day"])), "{status}");
+    put(setup, wasm, module());
+    assert!(day(setup).0, "the same code again");
+
+    put(setup, wasm, &module_again());
+    let second = check(setup);
+    assert_ne!(second, first, "{wasm} is checked again");
+    assert_eq!(day(setup), (true, format!("met by {second}"), Value::Null));
+}
+
+#[test]
+fn a_check_is_outdated_while_a_code_module_it_ran_is_another() {
+    // Every model's module.
+    follows(&milling("module-shared"), "code/orders.wasm");
+    // The model's own, which comes ahead of it once there is one.
+    let setup = milling("module-own");
+    let shared = check(&setup);
+    let own = "code/models/line/orders.wasm";
+    put(&setup, own, &module_again());
+    assert_eq!(day(&setup), (false, format!("met by {shared}, `{own}` has changed since"), json!([own])));
+    put(&setup, own, module());
+    assert!(day(&setup).0, "the same code from another place");
+    std::fs::remove_file(setup.folder.join("code/orders.wasm")).unwrap();
+    follows(&setup, own);
+    // None at all, which can't run.
+    std::fs::remove_file(setup.folder.join(own)).unwrap();
+    assert!(!day(&setup).0);
+}
+
+#[test]
+fn a_check_is_outdated_by_an_own_module_edited_and_not_built_yet() {
+    let setup = milling("module-edited");
+    put(&setup, "code/models/line/orders.wasm", module());
+    let first = check(&setup);
+    setup.ok("write_code", json!({ "path": "line.json", "module": "orders", "file": "src/lib.rs", "text": "fn a() {}\n" }));
+    // Later than the module, whatever the disk's clock.
+    touch(&setup, "code/models/line/orders/src/lib.rs", 100);
+    let folder = "code/models/line/orders";
+    assert_eq!(day(&setup), (false, format!("met by {first}, `{folder}` has changed since"), json!([folder])));
+    // Built to the same as before, it is what the check ran.
+    touch(&setup, "code/models/line/orders.wasm", 200);
+    assert_eq!(day(&setup), (true, format!("met by {first}"), Value::Null));
+}
+
+#[test]
+fn a_check_is_outdated_by_a_librarys_module_and_by_a_drafts() {
+    // In a version's folder, and as libraries were before they had one (ADR 0040).
+    for (name, folder, wasm) in [("module-library", Some("libraries/orders/v1"), "libraries/orders/v1/orders.wasm"), ("module-older-library", None, "code/lib/orders/v1.wasm")] {
+        let setup = milling(name);
+        std::fs::remove_file(setup.folder.join("code/orders.wasm")).unwrap();
+        let library = json!({ "format_version": 1, "name": "orders", "version": 1, "code": ["orders"] });
+        if let Some(folder) = folder {
+            setup.folder.write(&format!("{folder}/library.json"), &library.to_string());
+        }
+        put(&setup, wasm, module());
+        let mut model: Value = serde_json::from_str(&setup.folder.read("line.json")).unwrap();
+        model["libraries"] = json!({ "orders": 1 });
+        setup.folder.write("line.json", &model.to_string());
+        setup.ok("adopt_model", json!({ "path": "line.json" }));
+        follows(&setup, wasm);
+        if folder.is_none() {
+            continue;
+        }
+
+        // The model's draft of it, which any change of its files outdates, its sources' too.
+        let draft = "libraries/orders/drafts/line";
+        setup.folder.write(&format!("{draft}/library.json"), &library.to_string());
+        put(&setup, &format!("{draft}/orders.wasm"), module());
+        let on_draft = check(&setup);
+        assert!(day(&setup).0);
+        put(&setup, &format!("{draft}/orders.wasm"), &module_again());
+        let (current, summary, files) = day(&setup);
+        assert!(!current && summary.starts_with(&format!("met on a library draft by {on_draft}, ")), "{summary}");
+        assert_eq!(files, json!([format!("{draft}/orders.wasm")]));
+        put(&setup, &format!("{draft}/orders.wasm"), module());
+        assert!(day(&setup).0);
+        setup.folder.write(&format!("{draft}/orders/src/lib.rs"), "fn a() {}\n");
+        assert!(!day(&setup).0);
     }
 }

@@ -9,7 +9,7 @@
 //!   `always` the experiment's first run's first observation writes the file itself.
 //! - **What has changed since.** `changed_since` compares the files a stored run read with those there
 //!   are now by size and time, and by hash only where one differs, which makes a scenario's check
-//!   outdated.
+//!   outdated. `changed_modules` does the same for the code modules it ran (issue 464).
 
 use crate::error::OperationError;
 use crate::folder::ModelsFolder;
@@ -351,6 +351,25 @@ impl Stored {
 /// The files `run` read that aren't as they were, by name.
 pub(crate) fn changed_since(connection: &Connection, folder: &ModelsFolder, run: &str) -> rusqlite::Result<Vec<String>> {
     Ok(stored(connection, run)?.into_iter().filter(|file| file.has_changed(folder)).map(|file| file.file).collect())
+}
+
+/// The code modules `run` ran, of the model file `path`, whose `model` it is, that a run now wouldn't
+/// find as they were: each by its `.wasm`, or by the folder of its sources where the model's own were
+/// edited and not built yet, which the next run does. A run from before runs kept them has none.
+pub(crate) fn changed_modules(connection: &Connection, folder: &ModelsFolder, run: &str, path: &str, model: &crabsim_model::Model) -> rusqlite::Result<Vec<String>> {
+    let mut statement = connection.prepare("SELECT module, hash FROM code_modules WHERE run = ?1 ORDER BY module")?;
+    let ran = statement.query_map([run], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    let changed = |(module, hash): (String, String)| {
+        let place = crate::code::module_place(folder.root(), path, model, &module);
+        if place.from != crate::code::ModuleFrom::Library
+            && let Some(sources) = crate::code::own_unbuilt(folder.root(), path, &module)
+        {
+            return Some(folder.name_of(&sources));
+        }
+        let now = std::fs::metadata(&place.wasm).and_then(|about| hash_of(&place.wasm, about.len(), about.modified().ok()));
+        (now.ok().as_ref() != Some(&hash)).then(|| folder.name_of(&place.wasm))
+    };
+    Ok(ran.into_iter().filter_map(changed).collect())
 }
 
 /// `orders.csv` has changed since, or how many have.

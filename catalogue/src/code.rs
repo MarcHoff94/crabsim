@@ -9,7 +9,7 @@ use crabsim_model::CODE_FOLDER;
 use rusqlite::{params, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<GetCode>(), entry::<GetPerformance>()]
@@ -290,6 +290,50 @@ fn describe_library(root: &Path, library: &UsedLibrary) -> CodeModule {
         described.problem = Some(format!("not built yet: building the code of a model using it builds it ({place})"));
     }
     described
+}
+
+/// Whose code module it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModuleFrom {
+    /// A version of a library, or the model's draft of one.
+    Library,
+    /// The model's own, in `code/models/<model>/`.
+    Own,
+    /// Every model's, in `code/`.
+    Shared,
+}
+
+/// Where a code module of a model is.
+pub(crate) struct ModulePlace {
+    pub wasm: PathBuf,
+    /// Its crate's folder, if its sources are there.
+    pub sources: PathBuf,
+    pub from: ModuleFrom,
+}
+
+/// Where the module `name` of the model file `path` in the models folder `root` is loaded from, as
+/// `Model::load_code` finds it. A library's module is named as the model names the library,
+/// `conveyors@3` for a kept version (ADR 0040).
+pub(crate) fn module_place(root: &Path, path: &str, model: &crabsim_model::Model, name: &str) -> ModulePlace {
+    let in_folder = |folder: PathBuf, from| ModulePlace { wasm: folder.join(format!("{name}.wasm")), sources: folder.join(name), from };
+    if let Some(linked) = model.linked.iter().find(|linked| linked.name_in_model == name) {
+        let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
+        let sources = if phase_4 { linked.folder.join(format!("v{}", linked.library.version)) } else { linked.folder.join(&linked.library.name) };
+        return ModulePlace { wasm: linked.wasm(), sources, from: ModuleFrom::Library };
+    }
+    if let Some(version) = model.library_version(name) {
+        return ModulePlace { wasm: root.join(crabsim_model::library_wasm(name, version)), sources: root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), from: ModuleFrom::Library };
+    }
+    let own = in_folder(root.join(crabsim_model::model_code_folder(path)), ModuleFrom::Own);
+    if own.wasm.is_file() { own } else { in_folder(root.join(crabsim_model::CODE_FOLDER), ModuleFrom::Shared) }
+}
+
+/// The model's own module `name`, whose sources a run would build first, as they are newer than
+/// what is built or nothing is: their folder.
+pub(crate) fn own_unbuilt(root: &Path, path: &str, name: &str) -> Option<PathBuf> {
+    let folder = root.join(crabsim_model::model_code_folder(path));
+    let sources = folder.join(name);
+    (sources.join("Cargo.toml").is_file() && crate::rust::stale(&sources, &folder.join(format!("{name}.wasm")))).then_some(sources)
 }
 
 /// A parameter as `get_code` and `build_code` give it, its type by its name (ADR 0044): `n: Int`,

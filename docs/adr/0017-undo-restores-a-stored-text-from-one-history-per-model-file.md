@@ -26,3 +26,7 @@ We decided it on 2026-11-13 in a design round (spec issue 107), after building i
 ## Amended on 2026-12-29 (ADR 0048)
 
 - A change whose step can't be kept in the history stays saved, as above, and crabsim now says so: the step can't be undone.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- The undo history moves into the crabsim file. Its limits stay.

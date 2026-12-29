@@ -26,3 +26,7 @@ We changed it after the owner tried the Editing tab with a real agent on 2026-11
 - An agent that only wants one change makes three calls: claim, change, release. That is the price of being visible.
 - Agents can still undo each other's work one after another. Seeing who works on what is the user's tool against that. An edit log, which would show it afterwards, is a possible later feature.
 - `.crabsim/editing.json` files written before this are read with their queues dropped.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- Agents claim a model inside a crabsim file. Claims work as before.

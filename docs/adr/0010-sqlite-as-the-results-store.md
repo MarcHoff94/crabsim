@@ -16,3 +16,7 @@ Every simulation run started through the operation catalogue writes its results 
 - **Queries can't change the store or hang a front-end:** `query_results` runs one `SELECT` on a read-only connection with no attached databases, capped at 1,000 rows and 5 seconds.
 - **The store holds what a run needs to be reproduced:** the canonical model text and its SHA-256, the seed, length, warm-up, number of observations and crabsim's version. The Init state and everything after it follow from those, so they aren't stored.
 - **Results stay readable in any SQLite tool,** such as DB Browser for SQLite or the `sqlite3` shell, before crabsim's own results views exist.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- Results move from `.crabsim/results.sqlite` into the crabsim file, still SQLite with the same tables.

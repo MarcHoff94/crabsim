@@ -16,6 +16,29 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A crabsim file on Windows: a trial before it is built (2026-12-29, ADR 0049, spec issue 478 F1)
+- **Asked:** whether one SQLite file with models, history and results saves a change within 50 ms on Windows, or the build stops. Measured by a throwaway program, `trials/crabsim-file` at commit 7276600, twice in each place on GitHub's Windows Server 2025 machines and once on the owner's PC (Windows 11, SSD, virus scanner on), beside 500 MB of results, with the history full at its 50 MB. The numbers leave out checking the model and writing it as JSON, which cost the same either way.
+- **One save of a 3.4 MB model,** median in ms, until it is moved into the file, `today` being the model's file swapped in and the history's database (ADR 0048):
+
+| Way | Owner's PC | Fast disk | with the virus scanner on | Network share, on the same machine | Slow cloud disk | Cloud container |
+|---|---|---|---|---|---|---|
+| Today | 33 | 35, 64 | 50, 36 | 50, 55 | 108, 125 | 13 |
+| Log (WAL), the text as it is in the file and in the history | 48 | 58, 77 | 56, 55 | 68, 76 | 187, 289 | 16 |
+| The same, the history compressed | 34 | 35, 48 | 31, 35 | 46, 45 | 139, 205 | 14 |
+| **Log, the text kept once and compressed** | **10** | **6, 9** | **5, 7** | 10, 7 | 51, 60 | 6 |
+| Older journal, the text as it is | 31 | 30, 41 | 26, 35 | 47, 43 | 232, 304 | 9 |
+| Older journal, kept once and compressed | 10 | 6, 9 | 5, 7 | 12, 8 | 46, 68 | 6 |
+
+  A 2.3 MB model takes about two thirds of it, a small one 1 ms, and 20 to 40 ms on the slow disk, whose every flush takes 4 to 8 ms. Compressing 3.4 MB takes 4 to 6 ms, reading it back 4 to 7 ms. The trial's text shrinks to 317 kB, the 3.4 MB network model to 40 kB.
+- **Flushing only when the log is moved in** (`synchronous = NORMAL`) gains nothing over a save's whole time.
+- **Everything at once,** window, agent, a run and back-to-back queries over every result as four programs, fast disk, log with compressed texts. A small model's run: the window's save 7 to 9 ms, 95% under 40 ms, the longest 50 to 96 ms. A run that stores 78,000 figures an observation, as 6,000 objects do: 95% 0.4 to 0.7 s and at most 1.1 s, since one file has one writer. With 2,000 figures a transaction, 3 ms between them and a waiting program asking every millisecond: 95% 60 to 120 ms, at most 0.3 s, the observation taking twice as long to store. With results in a file of their own: 95% 20 to 55 ms, at most 0.2 s. On the slow disk all of it can take seconds. On the owner's PC 95% took under 15 ms, 515 ms, 49 ms and 17 ms in the same order. Reading a model took 3 to 7 ms on the fast disk and the PC, at most 0.3 s.
+- **While queries follow one another without a gap,** the log can't be started afresh and grew to between 0.2 and 1.2 GB in 12 s of the large run. It went once a program that may write closed the file last; after one that may only read, as `query_results` does today, `-wal` and `-shm` stay beside the file.
+- **On a network drive** the log isn't an option: one of two rounds ended in an I/O error (`SQLITE_IOERR_IN_PAGE`), on one machine. With the older journal every save and every read waits for a query, 2 to 8 s in the trial.
+- **Opening** 500 MB takes 70 to 130 ms from the fast disk, once 460 ms, and 4 to 15 ms again; the safety copy of the models 30 to 70 ms, once 126 ms. Checking the whole file (`quick_check`) takes 9 to 14 s there and up to 92 s on the slow disk, so it isn't for every opening. A compacted copy takes 2 to 4 s.
+- **Killed in the middle of a save** 2,700 times on Windows, no save was torn or lost and every file opened. A copy made with Explorer's means while crabsim saves twice a second was damaged up to 3 times in 40, with either journal, so "Save a copy" goes through SQLite.
+- **In OneDrive's folder** on the owner's PC, 172 saves in 4 minutes in a 64 MB file: none refused, median 13 ms, longest 48 ms, no second copy made. Whether OneDrive was uploading meanwhile wasn't seen, nor was a network drive on another computer tried.
+- **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. **The owner decides** (asked 2026-12-29).
+
 ### Model files are written beside and swapped in, and flushed first (2026-12-29, ADR 0048, spec issue 475 PR S1)
 - **Chosen:** each file of a step is written in `.crabsim/saving/`, flushed to the disk and renamed over the old one, which a hard link keeps until the whole step is saved. Chosen over writing in place, which could leave a file cut short. Nothing changes on the per-event path or in a run.
 - **Cost,** `the_change_operations_on_6006_objects_and_a_line_built_in_five_calls` (`catalogue/tests/edits.rs`, release, cloud container), `master` against this change, medians of four alternating rounds: on 6,006 objects (2.3 MB) an agent's change of one value 355 → 353 ms, the user's 217 → 216 ms, a whole write 234 → 232 ms, all within the noise. An undo, which loads nothing, 5.5 → 6.0 ms. The demo built in five calls 6.6 → 7.7 ms, about 0.2 ms a save. A computer's own disk may take longer to flush than the container's, a few milliseconds a file; not measured.

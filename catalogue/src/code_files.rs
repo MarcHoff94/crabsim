@@ -761,14 +761,18 @@ fn build_stale_drafts(catalogue: &Catalogue, model: &str) -> Result<(), Operatio
 /// others too, whose sources are there but not its `.wasm`, such as one published while Rust
 /// wasn't installed. Then builds again those built too long ago for what the model calls of them.
 fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
-    let root = catalogue.folder().root();
     let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
     let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(model), &text);
-    let places = crate::libraries::places_for(catalogue, Some(model));
-    // A version's sources, `.wasm` and key: a version folder's own module (ADR 0040), or phase
-    // 4's in `code/lib/`. A draft in a version's place is built with the model's own code.
-    let unbuilt: Vec<(String, u32, PathBuf, PathBuf, String)> = read
-        .named_library_versions()
+    build_libraries_of(catalogue, model, &read)
+}
+
+/// The library versions `read`, the model file `path`'s, names whose sources are there but not
+/// their `.wasm`: each one's sources, `.wasm` and key, a version folder's own module (ADR 0040) or
+/// phase 4's in `code/lib/`. A draft in a version's place is built with the model's own code.
+fn unbuilt(catalogue: &Catalogue, path: &str, read: &crabsim_model::Model) -> Vec<(String, u32, PathBuf, PathBuf, String)> {
+    let root = catalogue.folder().root();
+    let places = crate::libraries::places_for(catalogue, Some(path));
+    read.named_library_versions()
         .into_iter()
         .filter(|(library, version)| places.draft(library, *version).is_none())
         .filter_map(|(library, version)| match places.find(&library, version) {
@@ -783,9 +787,14 @@ fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationEr
                 (sources.is_dir() && !root.join(&key).is_file()).then(|| (library, version, sources, root.join(&key), key))
             }
         })
-        .collect();
+        .collect()
+}
+
+/// `build_libraries` for `read`, the model file `path`'s.
+fn build_libraries_of(catalogue: &Catalogue, path: &str, read: &crabsim_model::Model) -> Result<(), OperationError> {
+    let unbuilt = unbuilt(catalogue, path, read);
     if unbuilt.is_empty() {
-        return build_older(catalogue, model, &read);
+        return build_older(catalogue, path, read);
     }
     let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
         let names: Vec<String> = unbuilt.iter().map(|(library, version, ..)| format!("`{library}` version {version}")).collect();
@@ -794,7 +803,22 @@ fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationEr
     for (library, version, sources, wasm, key) in unbuilt {
         build_library(&toolchain, &sources, &wasm, key, &library, version)?;
     }
-    build_older(catalogue, model, &read)
+    build_older(catalogue, path, read)
+}
+
+/// The additions to the code interface the module `wasm` was built with, if it is there and one
+/// this crabsim reads.
+fn built_with(wasm: &std::path::Path) -> Option<u32> {
+    std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes))
+}
+
+/// The library versions and drafts `model` calls where only a module built later than theirs
+/// serves, each with the addition to the code interface it needs. One that isn't built yet, or
+/// isn't a module this crabsim reads, isn't an older one.
+fn older(model: &crabsim_model::Model) -> Vec<(&crabsim_model::LinkedLibrary, u32)> {
+    let linked = |name: &str| model.linked.iter().find(|linked| linked.name_in_model == name);
+    let needed = model.additions_needed().into_iter().filter_map(|(name, addition)| Some((linked(&name)?, addition)));
+    needed.filter(|(linked, addition)| built_with(&linked.wasm()).is_some_and(|built| built < *addition)).collect()
 }
 
 /// Builds again, from its sources and keeping its number, the module of each library version (or
@@ -807,13 +831,7 @@ fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationEr
 /// already serves the other, and what is built is written to both, where their sources are the
 /// same. Another models folder's copy is left alone, and takes the home's once it needs it.
 pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_model::Model) -> Result<(), OperationError> {
-    for (name, addition) in model.additions_needed() {
-        let Some(linked) = model.linked.iter().find(|linked| linked.name_in_model == name) else { continue };
-        let built = |wasm: &std::path::Path| std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes));
-        // One that isn't built yet, or isn't a module this crabsim reads, isn't an older one.
-        if built(&linked.wasm()).is_none_or(|built| built >= addition) {
-            continue;
-        }
+    for (linked, addition) in older(model) {
         let (library, version) = (linked.library.name.as_str(), linked.library.version);
         let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
         let sources = if phase_4 { linked.folder.join(format!("v{version}")) } else { linked.folder.join(library) };
@@ -824,7 +842,7 @@ pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_mod
         let write = |from: &std::path::Path, to: &std::path::Path| crate::libraries::replace_file(from, to).map_err(|error| OperationError::run_error(format!("{what}'s code module can't be written: {error}")));
         // One built by a later crabsim than this doesn't load here: it is neither taken nor lost.
         let loads = addition..=crabsim_code::INTERFACE_ADDITION;
-        if let Some(newer) = copies.iter().map(|folder| wasm_in(folder)).find(|wasm| built(wasm).is_some_and(|built| loads.contains(&built))) {
+        if let Some(newer) = copies.iter().map(|folder| wasm_in(folder)).find(|wasm| built_with(wasm).is_some_and(|built| loads.contains(&built))) {
             write(&newer, &linked.wasm())?;
         } else {
             let why = format!("{what} was built by an older crabsim, and `{path}` calls its code where only a newer build serves, such as an observer's");
@@ -836,7 +854,7 @@ pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_mod
             };
             build_library(&toolchain, &sources, &linked.wasm(), catalogue.folder().name_of(&linked.wasm()), library, version)?;
         }
-        for folder in copies.iter().filter(|folder| built(&wasm_in(folder)).is_none_or(|built| built < addition)) {
+        for folder in copies.iter().filter(|folder| built_with(&wasm_in(folder)).is_none_or(|built| built < addition)) {
             write(&linked.wasm(), &wasm_in(folder))?;
         }
     }
@@ -980,6 +998,40 @@ impl Operation for AllowRust {
 }
 
 impl Catalogue {
+    /// The library versions whose code a run of `model`, the model file `path`'s, builds first:
+    /// those not built yet and those built too long ago for what it calls of them, in words. For the window, whose canvas runs a model without `start_run`.
+    pub fn libraries_to_build(&self, path: &str, model: &crabsim_model::Model) -> Vec<String> {
+        let unbuilt = unbuilt(self, path, model).into_iter().map(|(library, version, ..)| (library, version, false));
+        let older = older(model).into_iter().map(|(linked, _)| (linked.library.name.clone(), linked.library.version, crate::libraries::is_draft(self, &linked.folder)));
+        let words = |(library, version, draft)| if draft { format!("the draft of library {library}") } else { format!("library {library} version {version}") };
+        unbuilt.chain(older).map(words).collect()
+    }
+
+    /// Builds them as `start_run` does before a run, and unlike it installs Rust first where that is
+    /// needed and the user allowed it, waiting until it is there. The model's own modules and
+    /// drafts changed since they were built aren't built. Takes from seconds to minutes; an install
+    /// goes on without this call once `cancelled`. Refused with `NotAllowed` while Rust is needed
+    /// and not allowed.
+    pub fn build_libraries_to_run(&self, path: &str, model: &crabsim_model::Model, cancelled: &dyn Fn() -> bool) -> Result<(), OperationError> {
+        match build_libraries_of(self, path, model) {
+            Err(error) if error.kind == ErrorKind::NotAllowed && rust::allowed(self.home(), &self.folder().crabsim_folder()) => {
+                while let Err(error) = toolchain(self, cancelled) {
+                    if error.kind != ErrorKind::Installing {
+                        return Err(error);
+                    }
+                }
+                build_libraries_of(self, path, model)
+            }
+            built => built,
+        }
+    }
+
+    /// Whether a build would install Rust first, which takes minutes: the user allowed it, and it
+    /// isn't there.
+    pub fn build_installs_rust(&self) -> bool {
+        rust::Toolchain::installed(self.home()).is_none() && rust::allowed(self.home(), &self.folder().crabsim_folder())
+    }
+
     /// The agent that asked for Rust, while it isn't installed and the user hasn't allowed it,
     /// for the window's card.
     pub fn rust_wanted(&self) -> Option<String> {

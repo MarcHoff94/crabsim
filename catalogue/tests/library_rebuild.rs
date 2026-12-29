@@ -260,6 +260,44 @@ fn without_rust_it_says_what_to_do_and_takes_a_newer_build_there_is() {
     assert_eq!(place.additions(), (now, now));
 }
 
+/// Every download fails.
+struct NothingServed;
+
+impl crabsim_catalogue::rust::Fetch for NothingServed {
+    fn fetch(&self, _: &str, _: &mut dyn std::io::Write, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<(), String> {
+        Err("not found".to_string())
+    }
+}
+
+/// What the window builds before it runs a model on its canvas, without `start_run`.
+#[test]
+fn the_window_asks_what_a_run_builds_first_and_has_it_built() {
+    let place = Place::new("rebuild-window", true);
+    let user = place.open();
+    write(&user, "passing.json", &passing());
+    run(&user, "passing.json");
+    write(&user, "observing.json", &observing());
+    let read = |path: &str| user.read_text(path, &place.folder.read(path)).model.clone();
+    assert!(user.libraries_to_build("passing.json", &read("passing.json")).is_empty());
+    let model = read("observing.json");
+    assert_eq!(user.libraries_to_build("observing.json", &model), ["library routing version 1"]);
+    let error = user.build_libraries_to_run("observing.json", &model, &|| false).unwrap_err();
+    assert_eq!(error.to_json()["kind"], "not_allowed");
+    assert_eq!(user.rust_wanted(), None, "the window asks the user itself");
+    assert!(!user.build_installs_rust());
+    // Once the user allowed it, Rust is installed first.
+    ok(&user, "allow_rust", json!({ "for_good": false }));
+    assert!(user.build_installs_rust());
+    user.set_fetch(std::sync::Arc::new(NothingServed));
+    let error = user.build_libraries_to_run("observing.json", &model, &|| false).unwrap_err();
+    assert!(error.message.contains("installing Rust"), "{error}");
+    std::fs::write(place.home.join(&format!("{HOME_COPY}/routing.wasm")), built_now()).unwrap();
+    user.build_libraries_to_run("observing.json", &model, &|| false).unwrap();
+    assert!(user.libraries_to_build("observing.json", &model).is_empty());
+    let now = crabsim_code::INTERFACE_ADDITION;
+    assert_eq!(place.additions(), (now, now));
+}
+
 #[test]
 fn a_version_kept_beside_another_is_known_by_its_own_name() {
     let place = Place::new("rebuild-kept", false);

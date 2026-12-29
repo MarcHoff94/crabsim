@@ -100,12 +100,16 @@ pub struct Flaws {
     pub connections: Vec<SketchedConnection>,
     /// The file isn't JSON, so nothing of the model can be read or drawn.
     pub not_json: bool,
+    /// The library versions a run of it builds first, in words, for a model that is wrong only in
+    /// its code: they weren't built yet, or too long ago for what it calls of them. Whether that
+    /// mends it shows once they are built.
+    pub builds: Vec<String>,
 }
 
 impl Flaws {
     pub fn new(problems: &[Problem], model: &Model, placeholders: Vec<Placeholder>, connections: Vec<SketchedConnection>) -> Flaws {
         let issues = problems.iter().map(|problem| Issue::new(false, &problem.pointer, problem.name.as_deref(), &problem.message, model)).collect();
-        Flaws { issues, placeholders, connections, not_json: false }
+        Flaws { issues, placeholders, connections, not_json: false, builds: Vec::new() }
     }
 
     /// The problems about the instance `id` itself, not about its connections.

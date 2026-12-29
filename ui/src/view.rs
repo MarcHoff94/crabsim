@@ -329,6 +329,8 @@ pub struct ViewState {
     problems: usize,
     /// Why the scenario chosen can't run, which stops it as a model's problems do.
     cannot_play: Option<String>,
+    /// What a run builds first (`Workspace::builds_first`), so it isn't kept from starting.
+    builds_first: Vec<String>,
     /// The objects and connections those are about.
     problem_marks: Vec<ProblemMark>,
     /// The objects whose class can't be worked out, drawn as an outline, and why.
@@ -864,6 +866,7 @@ impl ViewState {
             longest_failure_time: model.longest_failure_time(),
             problems: 0,
             cannot_play: None,
+            builds_first: Vec::new(),
             problem_marks: Vec::new(),
             placeholders: Vec::new(),
             animate: true,
@@ -933,6 +936,9 @@ impl ViewState {
     /// Why nothing runs, such as "Fix the model's 3 problems to run it", for a model with
     /// problems, or a scenario chosen that can't run.
     pub fn fix_first(&self) -> Option<String> {
+        if !self.builds_first.is_empty() {
+            return None;
+        }
         if self.problems > 0 {
             return Some(crate::flaws::fix_first(self.problems, "run"));
         }
@@ -942,6 +948,15 @@ impl ViewState {
     /// Says why the scenario chosen can't run (`Workspace::cannot_play`), if it can't.
     pub fn set_cannot_play(&mut self, why: Option<String>) {
         self.cannot_play = why;
+    }
+
+    /// The library versions a run builds first, in words.
+    pub fn builds_first(&self) -> &[String] {
+        &self.builds_first
+    }
+
+    pub fn set_builds_first(&mut self, builds: &[String]) {
+        self.builds_first = builds.to_vec();
     }
 
     /// The last full state of the run, after Init, which `results` is worked out from.

@@ -675,8 +675,8 @@ pub fn editor_command(command: Option<&str>, file: &Path, line: usize) -> Result
     Ok((program, words))
 }
 
-/// How the operating system opens a file with the program it has for it.
-fn system_opener(path: String) -> (String, Vec<String>) {
+/// How the operating system opens a file, or a folder, with the program it has for it.
+pub fn system_opener(path: String) -> (String, Vec<String>) {
     if cfg!(target_os = "windows") {
         // `start`'s first quoted word is a title, so an empty one comes before the file.
         ("cmd".to_string(), vec!["/C".to_string(), "start".to_string(), String::new(), path])

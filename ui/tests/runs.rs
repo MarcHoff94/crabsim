@@ -181,12 +181,18 @@ fn a_runs_results_show_its_settings_verdicts_and_every_objects_figures_and_are_k
     let mut tab = Runs { rows: Some(Ok(rows)), ..Runs::default() };
     tab.show(Shown::Run(alone.id.clone()));
     assert!(tab.wants_reading());
-    tab.read_run(Ok(run));
+    let question = tab.ask(&alone.id).unwrap();
+    assert_eq!(tab.ask(&alone.id), None, "one question at a time");
+    tab.read_run(question, Ok(run.clone()));
     tab.close();
     tab.show(Shown::Run(alone.id.clone()));
     assert!(!tab.wants_reading(), "a run that ended is kept");
     tab.forget_kept(&alone.id);
     assert!(tab.wants_reading(), "relabelled or forgotten, it is read again");
+    let late = tab.ask(&alone.id).unwrap();
+    tab.forget_kept(&alone.id);
+    tab.read_run(late, Ok(run));
+    assert!(tab.unread() && tab.kept.is_empty(), "an answer from before it was relabelled doesn't count");
 
     // The list shows the open model's runs, found by a search.
     assert_eq!(tab.visible(Some("line.json")).len(), 2);

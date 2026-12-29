@@ -1719,18 +1719,12 @@ impl Workspace {
     /// `find_bottleneck` for what comes close to the bottleneck. `ended` is how many of its
     /// observations the list counted as ended.
     pub fn run_results(&self, run: &str, ended: u64) -> Result<crate::stored::StoredRun, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let deciding = catalogue.call("run_results", json!({ "run": run })).map_err(|error| error.to_string())?;
-        let every = catalogue.call("run_results", json!({ "run": run, "classes": crate::stored::EVERY_OBJECT })).map_err(|error| error.to_string())?;
-        let ranked = catalogue.call("find_bottleneck", json!({ "run": run })).map_err(|error| error.to_string())?;
-        Ok(crate::stored::StoredRun::from_answers(&deciding, &every, &ranked, ended))
+        crate::stored::StoredRun::read(self.catalogue.as_ref().ok_or("no models folder is open")?, run, ended)
     }
 
     /// What each line a run judged is about, by line id, from `run_results`, for the verdict badges.
     pub fn judged(&self, run: &str) -> Result<std::collections::HashMap<String, crate::badges::Judged>, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        let answer = catalogue.call("run_results", json!({ "run": run })).map_err(|error| error.to_string())?;
-        Ok(crate::badges::judged_of(&answer))
+        crate::badges::read_judged(self.catalogue.as_ref().ok_or("no models folder is open")?, run)
     }
 
     /// Labels a run, or takes its label off with `None`, through `label_run`.
@@ -2809,7 +2803,14 @@ impl Workspace {
                             missing += left_out;
                             edit
                         }
-                        None => edit.clone(),
+                        // Rows sorted go by the rows there are, which someone else may have changed.
+                        None => match &edit.sorted {
+                            Some(was) => match crate::tables::sorted(self.latest(), table, &rows, was.by).map_err(Refusal::Invalid)? {
+                                Some(edit) => edit,
+                                None => continue,
+                            },
+                            None => edit.clone(),
+                        },
                     };
                     calls.extend(edit.calls(table, &opened, &rows));
                     rows = edit.made(&rows, width);
@@ -3177,7 +3178,15 @@ impl Workspace {
     /// problems is never run, nor is a scenario with some, so its session is on an empty one.
     pub fn session<C: Clock>(&self, clock: C) -> LiveSession {
         let runs = self.flaws.is_none() && self.cannot_play().is_none();
-        let model = if runs { self.description().clone() } else { ModelDescription::new() };
+        let mut model = if runs { self.description().clone() } else { ModelDescription::new() };
+        // What its code reads and writes are files of the folder, each read once until a Reset.
+        // Without them, as with a folder that is gone, code that asks for one is refused with the reason.
+        if runs
+            && self.model.has_code()
+            && let Some(Ok(files)) = self.models_folder().map(crabsim_catalogue::code_files)
+        {
+            model.set_files(files);
+        }
         let warm_up = self.playing.as_ref().and_then(|playing| playing.run.as_ref().ok()).map(|run| run.warm_up());
         let (seed, period) = (self.seed, self.measuring_period);
         LiveSession::new(
@@ -3189,6 +3198,11 @@ impl Workspace {
             },
             clock,
         )
+    }
+
+    /// The folder of the model files, where the files that code names are.
+    pub fn models_folder(&self) -> Option<&Path> {
+        Some(self.catalogue.as_ref()?.folder().root())
     }
 
     /// The catalogue on the folder, for what the window asks of it.

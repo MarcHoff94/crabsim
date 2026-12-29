@@ -25,6 +25,12 @@ pub struct Judged {
 }
 
 /// Every line's subject in a run's results, by the line's id.
+pub fn read_judged(catalogue: &crabsim_catalogue::Catalogue, run: &str) -> Result<HashMap<String, Judged>, String> {
+    let answer = catalogue.call("run_results", serde_json::json!({ "run": run })).map_err(|error| error.to_string())?;
+    Ok(judged_of(&answer))
+}
+
+/// The same from the answer.
 pub fn judged_of(answer: &Value) -> HashMap<String, Judged> {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
     answer["expectations"]

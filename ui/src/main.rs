@@ -59,6 +59,8 @@ use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Openin
 use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
 use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
 use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
+use crabsim_ui::code_writes::CodeWrites;
+use crabsim_ui::stored::StoredRun;
 use crabsim_ui::at_object::{About, What};
 use crabsim_ui::attributes::{BetweenKind, Form, GivenBy, RepairKind};
 use crabsim_ui::table_lookup::LookupForm;
@@ -478,6 +480,7 @@ fn main() {
             validate_again: false,
             servers: crabsim_ui::mcp_servers::McpServers::default(),
             tables: table_window::TableViews::default(),
+            code_writes: CodeWrites::default(),
             layouts: crabsim_ui::layouts::Layouts::default(),
             out_of_place: crabsim_ui::hall::OutOfPlace::default(),
             layouts_drawn: 0,
@@ -1482,6 +1485,8 @@ struct Ui {
     servers: crabsim_ui::mcp_servers::McpServers,
     /// What the grids of tables keep, and the windows of tables that are attributes or lie in cells.
     tables: table_window::TableViews,
+    /// The files the last run's code wrote, and writing them (spec issue 447).
+    code_writes: CodeWrites,
     /// The windows open on the canvas in the order opened, for the window bar (issue 336).
     window_bar: WindowBar,
     /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
@@ -2097,6 +2102,8 @@ fn close_windows(mut commands: Commands, mut ui: ResMut<Ui>, mut requests: Messa
         // The rest of a macro waits for an answer, as before it was closed.
         ui.closing = false;
     } else if !ui.workspace.saving() && ui.pending_lines.is_empty() {
+        write_codes_files(&mut ui);
+        ui.code_writes.finish();
         for window in &primary {
             commands.entity(window).despawn();
         }
@@ -2424,6 +2431,21 @@ fn drain_session(session: Res<Session>, mut ui: ResMut<Ui>) {
     let session = session.0.lock().expect("the session lock is never poisoned");
     for output in session.outputs().try_iter() {
         ui.view.observe(&output, wall);
+    }
+    drop(session);
+    write_codes_files(&mut ui);
+}
+
+/// Has the files that code wrote by now written away from the drawing thread, and says which
+/// couldn't be.
+fn write_codes_files(ui: &mut Ui) {
+    let written = ui.view.take_written();
+    if let Some(folder) = ui.workspace.models_folder() {
+        ui.code_writes.give(folder, written, ui.waker.clone());
+    }
+    for failed in ui.code_writes.take_in() {
+        let why = failed.why_not.unwrap_or_default();
+        ui.build_error = Some(format!("The model's code couldn't write {}: {why}", failed.file));
     }
 }
 
@@ -3165,17 +3187,17 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         if due || ui.runs.rows.is_none() {
             ui.runs.rows = Some(ui.workspace.runs());
         }
-        let unread = match &ui.runs.shown {
-            Some(Shown::Run(_)) => ui.runs.run.is_none(),
-            Some(Shown::Experiment(_)) => ui.runs.table.is_none(),
-            None => false,
-        };
-        if unread || (due && ui.runs.wants_reading()) {
+        if ui.runs.unread() || (due && ui.runs.wants_reading()) {
             match ui.runs.shown.clone() {
                 Some(Shown::Run(id)) => {
+                    // Away from the drawing thread, as every file its code read is looked at.
                     let ended = ui.runs.ended_of(&id);
-                    let read = ui.workspace.run_results(&id, ended);
-                    ui.runs.read_run(read);
+                    if let Some(question) = ui.runs.ask(&id) {
+                        ui.workspace.read_results_behind(move |catalogue| {
+                            let read = StoredRun::read(catalogue, &id, ended);
+                            Box::new(Then(Box::new(move |ui: &mut Ui| ui.runs.read_run(question, read))))
+                        });
+                    }
                 }
                 Some(Shown::Experiment(id)) => ui.runs.table = Some(ui.workspace.experiment_table(&id)),
                 None => {}
@@ -3206,8 +3228,14 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             && let Some((Ok(status), _)) = &ui.status
         {
             for run in ui.verdicts.unread(&status.expectations) {
-                let judged = ui.workspace.judged(&run).unwrap_or_default();
-                ui.verdicts.judged.insert(run, judged);
+                // Empty until it comes, so that it is asked for once.
+                ui.verdicts.judged.insert(run.clone(), HashMap::new());
+                ui.workspace.read_results_behind(move |catalogue| {
+                    let judged = crabsim_ui::badges::read_judged(catalogue, &run).unwrap_or_default();
+                    Box::new(Then(Box::new(move |ui: &mut Ui| {
+                        ui.verdicts.judged.insert(run, judged);
+                    })))
+                });
             }
         }
         // Worked out for longer than a glance, the tab says that what it shows may be older.
@@ -3909,6 +3937,9 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     };
     if let Some(request) = request {
         let locating = matches!(request, Request::LocateStepBack);
+        if !matches!(request, Request::Control(Control::Reset)) && uses_the_model(&request, ui.view.reloads_now()) {
+            ui.code_writes.another_run();
+        }
         let session = session.0.lock().expect("the session lock is never poisoned");
         let sent = match request {
             // A step forward from before Init does Init, and nothing else.
@@ -4099,6 +4130,8 @@ fn say_unread(ui: &mut Ui) {
 /// time mode and end time. A new model is fitted into the canvas, and the same one keeps the view
 /// where it was.
 fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Duration) {
+    // What the run wrote last goes with its view otherwise.
+    write_codes_files(ui);
     ui.model_generation += 1;
     // A new session keeps no log lines while racing until told again.
     ui.log_while_racing = false;
@@ -4119,6 +4152,7 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
         ui.status = None;
         ui.expected.another_model();
         ui.tables.another_model();
+        ui.code_writes.another_model();
         ui.csv = csv_dialog::CsvAsk::default();
     } else if ui.status.is_some() {
         ui.workspace.ask_status();
@@ -8069,11 +8103,50 @@ enum Chosen {
 }
 
 
+/// The files the last run's code wrote, over the Log's lines, with why one couldn't be: code goes on
+/// without knowing, since the run is computed ahead of shown time (spec issue 447).
+fn codes_files(window: &mut egui::Ui, ui: &mut Ui) {
+    let Some(folder) = ui.workspace.models_folder().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| folder.display().to_string()) else { return };
+    let files = ui.code_writes.files();
+    let failed = files.iter().filter(|written| written.why_not.is_some()).count();
+    let mut open = false;
+    window.horizontal_wrapped(|row| {
+        row.label(egui::RichText::new("Files this run's code wrote:").weak());
+        for written in files.iter().take(FILES_NAMED) {
+            match &written.why_not {
+                None => row.label(&*written.file).on_hover_text(format!("Last written at {}", format_time(written.time))),
+                Some(why) => row.colored_label(c32(pal().problem), format!("{} (not written)", written.file)).on_hover_text(why),
+            };
+        }
+        if files.len() > FILES_NAMED {
+            row.label(egui::RichText::new(format!("and {} more", files.len() - FILES_NAMED)).weak());
+        }
+        open = row.small_button("Open folder").on_hover_text(format!("Opens the models folder: {folder}")).clicked();
+    });
+    // Why, readable without the pointer.
+    for written in files.iter().filter(|written| written.why_not.is_some()).take(FAILURES_NAMED) {
+        let why = written.why_not.as_deref().unwrap_or_default();
+        window.add(egui::Label::new(egui::RichText::new(format!("{} at {}: {why}", written.file, format_time(written.time))).color(c32(pal().problem))).wrap());
+    }
+    if failed > FAILURES_NAMED {
+        window.colored_label(c32(pal().problem), format!("and {} more that couldn't be written", failed - FAILURES_NAMED));
+    }
+    window.separator();
+    if open {
+        open_folder(ui, &folder);
+    }
+}
+
+/// How many of a run's files the Log names, and how many of those that failed with the reason.
+const FILES_NAMED: usize = 12;
+const FAILURES_NAMED: usize = 3;
+
 /// The dock's Log tab (spec issue 156, PR 4, docked by spec issue 297, PR 4): the lines the
 /// model's code logs up to shown time, following it, and the next few computed ahead of it greyed
 /// (`ViewState::log_listed`), each with its time, object and function, and the Performance window's button. A click on a line's object selects
 /// it, a double-click opens its window.
 fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
+    codes_files(window, ui);
     let mut chosen = None;
     let view = &ui.view;
     let workspace = &ui.workspace;
@@ -11046,19 +11119,31 @@ fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
     let path = ui.workspace.code_path(key).ok_or("the file's place isn't known: open its model first")?;
     let line = ui.code.windows.get(key).and_then(|window| window.marked).map_or(1, |line| line + 1);
     let (program, words) = crabsim_ui::code_window::editor_command(ui.code.editor.as_deref(), &path, line)?;
-    let mut command = std::process::Command::new(&program);
-    command.args(&words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    start_program(&program, &words).map_err(|error| format!("{error}. Set the editor command in Settings"))?;
+    Ok(match &ui.code.editor {
+        Some(_) => format!("Opened in {program}"),
+        None => "Opened with your system's program for it".to_string(),
+    })
+}
+
+/// Opens `folder` in the system's file manager, saying why it can't on the banner.
+fn open_folder(ui: &mut Ui, folder: &str) {
+    let (program, words) = crabsim_ui::code_window::system_opener(folder.to_string());
+    if let Err(error) = start_program(&program, &words) {
+        ui.build_error = Some(format!("{error}. The folder is {folder}"));
+    }
+}
+
+fn start_program(program: &str, words: &[String]) -> Result<(), String> {
+    let mut command = std::process::Command::new(program);
+    command.args(words).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         // `cmd /C start` without a console window of its own flashing up.
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    command.spawn().map_err(|error| format!("{program} couldn't be started: {error}. Set the editor command in Settings"))?;
-    Ok(match &ui.code.editor {
-        Some(_) => format!("Opened in {program}"),
-        None => "Opened with your system's program for it".to_string(),
-    })
+    command.spawn().map(|_| ()).map_err(|error| format!("{program} couldn't be started: {error}"))
 }
 
 /// Starts building `module` of the open model's own code, the answer coming back to
@@ -14090,6 +14175,8 @@ fn request_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::RequestCard
 
 /// What the user did in the Runs tab.
 enum RunsAsk {
+    /// Opens a folder in the system's file manager.
+    Folder(String),
     /// Shows a run's results or an experiment's table on the right.
     Show(Shown),
     /// Labels a run, or takes its label off.
@@ -14178,8 +14265,12 @@ fn runs_tab(panel: &mut egui::Ui, runs: &mut Runs, model: Option<&str>, hash: Op
                         right.colored_label(c32(pal().problem), error);
                     }
                     Some(Ok(run)) => {
-                        if let Some(chosen) = stored_run_view(right, run, runs.older(&id, hash), objects) {
+                        let mut folder = None;
+                        if let Some(chosen) = stored_run_view(right, run, runs.older(&id, hash), objects, &mut folder) {
                             asked = Some(RunsAsk::Object(chosen));
+                        }
+                        if let Some(folder) = folder {
+                            asked = Some(RunsAsk::Folder(folder));
                         }
                     }
                 },
@@ -14340,11 +14431,49 @@ fn stored_verdict_mark(verdict: &str) -> (&'static str, egui::Color32) {
     }
 }
 
+/// The CSV files a stored run's code read and wrote (spec issue 447): one read that changed since
+/// says so, and `open` gets the folder to show.
+fn stored_files(ui: &mut egui::Ui, files: &crabsim_ui::stored::Files, open: &mut Option<String>) {
+    ui.horizontal(|row| {
+        row.label(egui::RichText::new("Files").strong()).on_hover_text("The CSV files the model's code read and wrote");
+        if let Some(folder) = &files.folder
+            && row.small_button("Open folder").on_hover_text(format!("Where each observation's files are: {folder}")).clicked()
+        {
+            *open = Some(folder.clone());
+        }
+    });
+    for read in &files.read {
+        ui.horizontal_wrapped(|row| {
+            row.label(egui::RichText::new("read").weak());
+            row.label(&read.file);
+            if let Some(why) = &read.why_not {
+                row.colored_label(c32(pal().note), why);
+            }
+            if read.changed_since {
+                row.colored_label(c32(pal().note), "changed since").on_hover_text("The file holds something else than this run read: run it again for figures on what it holds now");
+            }
+        });
+    }
+    for written in &files.written {
+        ui.horizontal_wrapped(|row| {
+            row.label(egui::RichText::new("wrote").weak());
+            row.label(&written.file);
+            row.label(egui::RichText::new(written.words()).weak());
+        });
+        for (observation, why) in &written.failed {
+            ui.add(egui::Label::new(egui::RichText::new(format!("Observation {observation} couldn't write it: {why}")).color(c32(pal().problem))).wrap());
+        }
+    }
+    if files.more > 0 {
+        ui.label(egui::RichText::new(format!("and {} more", files.more)).weak());
+    }
+}
+
 /// A stored run's results, laid out as the Results tab lays out the live session's: its settings,
 /// how far it got, failed observations, verdicts, gridlocks, the likely bottleneck and a table per
 /// kind of object, `older` when it ran an earlier version of the open model. A name of the open
 /// model's objects selects it on a click and opens its window on a double-click.
-fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older: bool, objects: &HashMap<String, u32>) -> Option<Chosen> {
+fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older: bool, objects: &HashMap<String, u32>, folder: &mut Option<String>) -> Option<Chosen> {
     let mut chosen = None;
     let pick = |ui: &mut egui::Ui, name: &str, chosen: &mut Option<Chosen>| match objects.get(name) {
         Some(&id) => {
@@ -14418,6 +14547,11 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
         });
     }
     if !run.findings.is_empty() {
+        ui.add_space(8.0);
+    }
+
+    if !run.files.is_empty() {
+        stored_files(ui, &run.files, folder);
         ui.add_space(8.0);
     }
 
@@ -14529,6 +14663,10 @@ fn experiment_table(panel: &mut egui::Ui, table: &Table) -> Option<String> {
 fn runs_asked(ui: &mut Ui, asked: RunsAsk) -> Option<Chosen> {
     let done = match asked {
         RunsAsk::Object(chosen) => return Some(chosen),
+        RunsAsk::Folder(folder) => {
+            open_folder(ui, &folder);
+            return None;
+        }
         RunsAsk::Show(shown) => {
             ui.runs.show(shown);
             ui.runs_read = None;
@@ -15118,7 +15256,7 @@ pub(crate) mod tests {
         egui::Panel::left("left panel").exact_size(LeftPanel::MOST).show(root, |panel| panel.label("line.json"));
     }
 
-    fn styled() -> egui::Context {
+    pub(crate) fn styled() -> egui::Context {
         let ctx = egui::Context::default();
         super::style_context(&ctx, super::Theme::Dark);
         ctx

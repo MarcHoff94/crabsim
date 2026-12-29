@@ -22,7 +22,7 @@ pub type Row = Option<OwnValue>;
 pub type Rows = Arc<[Row]>;
 
 /// Where a cell is, counted from 0. A list's values are in column 0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Cell {
     pub row: usize,
     pub column: usize,
@@ -292,10 +292,46 @@ pub fn read(kind: &Type, typed: &str, names: &Names) -> Result<Row, String> {
 
 // ---------- Changing rows ----------
 
-/// A change to a table's rows by hand, one gesture: cells set, then rows taken out, then rows put
-/// in before a place of what is left.
+/// Which column rows are sorted by, and which way (ADR 0047).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortBy {
+    pub column: usize,
+    pub descending: bool,
+}
+
+impl SortBy {
+    /// As `sort_rows` takes it, a list's values having no column to name.
+    fn written(self, list: bool) -> Vec<String> {
+        match (list, self.descending) {
+            (true, false) => Vec::new(),
+            (true, true) => vec!["descending".into()],
+            (false, false) => vec![format!("#{}", self.column + 1)],
+            (false, true) => vec![format!("#{} descending", self.column + 1)],
+        }
+    }
+}
+
+/// Rows sorted: by what, and the place each row had before.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sorted {
+    pub by: SortBy,
+    pub places: Arc<[usize]>,
+}
+
+/// The edit that sorts `rows` of the table called `name`, none where they are in that order. Takes
+/// up to 50 ms for 100,000 rows, so it is worked out away from the drawing thread.
+pub fn sorted(model: &Model, name: &str, rows: &Rows, by: SortBy) -> Result<Option<Edit>, String> {
+    let mut table = model.open_table(name)?;
+    table.rows = rows.clone();
+    let places = model.rows_in_order(&table, &by.written(table.is_list()))?;
+    Ok((!places.is_sorted()).then(|| Edit { sorted: Some(Sorted { by, places: places.into() }), ..Edit::default() }))
+}
+
+/// A change to a table's rows by hand, one gesture: the rows sorted, or cells set, then rows taken
+/// out, then rows put in before a place of what is left.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Edit {
+    pub sorted: Option<Sorted>,
     pub set: Vec<(Cell, Row)>,
     /// In order.
     pub remove: Vec<usize>,
@@ -308,17 +344,20 @@ impl Edit {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.set.is_empty() && self.remove.is_empty() && self.add.as_ref().is_none_or(|(_, rows)| rows.is_empty())
+        self.sorted.is_none() && self.set.is_empty() && self.remove.is_empty() && self.add.as_ref().is_none_or(|(_, rows)| rows.is_empty())
     }
 
     /// Whether it only sets cells, so that every row stays where it is.
     pub fn only_sets(&self) -> bool {
-        !self.set.is_empty() && self.remove.is_empty() && self.add.is_none()
+        !self.set.is_empty() && self.sorted.is_none() && self.remove.is_empty() && self.add.is_none()
     }
 
     /// The rows after it, of a table of `width` columns, or a list with none.
     pub fn made(&self, rows: &[Row], width: Option<usize>) -> Rows {
-        let mut rows = rows.to_vec();
+        let mut rows = match &self.sorted {
+            Some(sorted) if sorted.places.len() == rows.len() => sorted.places.iter().map(|&place| rows[place].clone()).collect(),
+            _ => rows.to_vec(),
+        };
         // A row's cells at once, however many of them are set.
         let mut by_row: BTreeMap<usize, Vec<(usize, &Row)>> = BTreeMap::new();
         for (at, value) in &self.set {
@@ -383,7 +422,7 @@ impl Edit {
         remove.sort_unstable();
         // A run takes new rows last.
         let add = self.add.as_ref().map(|(_, rows)| (now.len() - remove.len(), rows.clone()));
-        (Edit { set, remove, add }, left_out.len())
+        (Edit { set, remove, add, ..Edit::default() }, left_out.len())
     }
 
     /// As calls of the catalogue's operations on the table called `name`, whose rows are `rows`
@@ -391,6 +430,9 @@ impl Edit {
     /// names them, where those find the same row.
     pub fn calls(&self, name: &str, table: &Opened, rows: &[Row]) -> Vec<(&'static str, Value)> {
         let mut calls = Vec::new();
+        if let Some(sorted) = &self.sorted {
+            calls.push(("sort_rows", json!({ "table": name, "by": sorted.by.written(table.is_list()) })));
+        }
         let few = self.set.len() <= NAMED;
         if !self.set.is_empty() {
             let index = table.columns.index().filter(|_| !table.is_list() && few);

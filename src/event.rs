@@ -316,9 +316,9 @@ impl EventContext {
         }
     }
 
-    /// Forgets the counts' averages and maxima, as statistics start afresh.
-    pub(crate) fn clear_classes(&mut self) {
-        let time = self.time;
+    /// Forgets the counts' averages and maxima, as statistics start afresh at `time`: the run's
+    /// clock, which may be past the last event, whose time the context has.
+    pub(crate) fn clear_classes(&mut self, time: SimTime) {
         if let Some(classes) = self.expectations.as_mut().and_then(|extras| extras.classes.as_mut()) {
             classes.clear(time);
         }

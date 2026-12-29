@@ -903,6 +903,37 @@ fn a_run_counts_the_mus_of_each_class_carried_ones_too_and_how_long_carriers_go_
 }
 
 #[test]
+fn class_averages_begin_when_statistics_do_also_between_two_events() {
+    // An MU comes every 100 s and is worked on for 40 s, the next one waiting in the Source: from
+    // 190 s on there is one MU until 200 s and two until 240 s.
+    let build = |warm_up: Option<u64>| {
+        let mut model = ModelDescription::new();
+        let source = model.add_source(secs(100));
+        let station = model.add_station(secs(40), never_fails());
+        let drain = model.add_drain();
+        model.connect(source, station);
+        model.connect(station, drain);
+        let mut run = model.build(0);
+        run.count_mu_classes(vec![vec![0]]);
+        run.set_warm_up(warm_up.map(secs));
+        run.init().unwrap();
+        run
+    };
+    let expected = (1.0 * 10.0 + 2.0 * 30.0) / 40.0;
+
+    let mut cleared = build(None);
+    cleared.advance_to(secs(190)).unwrap();
+    cleared.clear_statistics();
+    assert_eq!(cleared.state().mu_classes[0].mean_mus, 1.0, "nothing measured yet");
+    cleared.advance_to(secs(230)).unwrap();
+    assert_eq!(cleared.state().mu_classes[0].mean_mus, expected);
+
+    let mut warmed_up = build(Some(190));
+    warmed_up.advance_to(secs(230)).unwrap();
+    assert_eq!(warmed_up.state().mu_classes[0].mean_mus, expected);
+}
+
+#[test]
 fn a_drain_deleting_a_carrier_counts_its_whole_load_gone() {
     let l = pallet_loop(1, 2, UnloadCount::All);
     let mut model = l.model;

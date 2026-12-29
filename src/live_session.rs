@@ -710,6 +710,9 @@ enum AfterReplay {
     ReportState,
     /// The session carries on from the target, as with breakpoints changed.
     Carry,
+    /// A race the run was computed too far ahead for: the session halts at the target, where
+    /// advancing stops.
+    Arrive,
 }
 
 fn apply_action(run: &mut SimulationRun, action: &Action) {
@@ -1253,8 +1256,13 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     }
 
     /// Begins racing from what has been computed: the buffer is already in the run, so shown time
-    /// moves up to the run, finishing the instant it is in, and nothing more is recorded.
+    /// moves up to the run, finishing the instant it is in, and nothing more is recorded. A run
+    /// computed past where advancing stops is replayed to there instead, since it can't go back.
     fn begin_race(&mut self) {
+        if let Some(stop) = self.stop_at().filter(|&stop| self.run.time() > stop) {
+            self.abandon_future_and_replay_to(stop.max(self.shown), AfterReplay::Arrive);
+            return;
+        }
         self.buffer.clear();
         self.waiting_since = None;
         if let Some(at) = self.stopped.as_ref().and_then(Stopped::due_at) {
@@ -1265,7 +1273,6 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             return;
         }
         let to = self.shown.max(self.run.time());
-        let to = self.stop_at().map_or(to, |stop| to.min(stop.max(self.shown)));
         self.run.give_every_write(false);
         if let Err(failure) = self.run.advance_to(to) {
             self.shown = self.run.time();
@@ -1527,8 +1534,34 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }) == Some(true)
     }
 
+    /// Sends what is left of the instant shown time stands at, for a replay to its end, which
+    /// records nothing. Shown time can stand at an instant not computed yet or not to its end: when
+    /// computing is behind, halted at a breakpoint, or as an intervention waits to be handled.
+    fn finish_shown_instant(&mut self) {
+        let goes_on = matches!(self.stopped, None | Some(Stopped::AtBreak | Stopped::Break { .. }));
+        if goes_on && self.run.time() <= self.shown {
+            self.run.set_breakpoints(Vec::new());
+            // An error comes again in the replay, which reports it.
+            let occurrences = self.run.advance_to(self.shown).unwrap_or_else(|failure| failure.occurrences);
+            self.buffer_occurrences(occurrences);
+        }
+        let mut left = Vec::new();
+        let mut decided = Vec::new();
+        while self.buffer.front().is_some_and(|instant| instant.time <= self.shown) {
+            let instant = self.buffer.pop_front().expect("checked above");
+            left.extend(instant.occurrences);
+            decided.extend(instant.decisions);
+        }
+        if !left.is_empty() {
+            self.observe_occurrences(left, decided);
+        }
+    }
+
     /// Drops what going back abandons, and starts replaying from the nearest earlier checkpoint.
     fn abandon_future_and_replay_to(&mut self, to: SimTime, then: AfterReplay) {
+        if to == self.shown {
+            self.finish_shown_instant();
+        }
         self.send_files_up_to_shown_time();
         self.drop_waiting_files();
         self.log.retain(|&(at, _)| at <= to);
@@ -1595,7 +1628,9 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         self.run = run;
         self.apply_breakpoints();
         self.shown = target;
-        self.shown_reported = target;
+        if !matches!(then, AfterReplay::Arrive) {
+            self.shown_reported = target;
+        }
         if let AfterReplay::GoBack(_) = then {
             // From here on they are written again as shown time passes them again.
             self.files_sent = self.run.writes_made();
@@ -1619,6 +1654,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                     self.pace = Some(Pace { wall: self.clock.elapsed(), simulation: target });
                 }
             }
+            AfterReplay::Arrive => self.arrive(target),
             AfterReplay::Intervene(action) => {
                 // Only here is it known what a table's rows are at shown time, so only here can a
                 // change of one be refused.
@@ -1986,9 +2022,13 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     /// Sends the files code wrote whose writes shown time has got to (ADR 0047). While racing the
     /// run keeps the newest of each until the race ends, and while replaying it isn't at shown time.
     fn send_due_files(&mut self) {
-        if self.racing() || self.replay.is_some() {
-            return;
+        if !self.racing() && self.replay.is_none() {
+            self.send_files_shown();
         }
+    }
+
+    /// Sends the files whose writes shown time has got to, keeping the others.
+    fn send_files_shown(&mut self) {
         for written in self.unsent_files() {
             self.waiting_bytes += written.text.len();
             self.waiting_files.push_back(written);
@@ -2004,13 +2044,13 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     /// Sends what is due and what a race still going on wrote, before the run goes back or begins
     /// again.
     fn send_files_up_to_shown_time(&mut self) {
-        if self.racing() && self.replay.is_none() {
-            // A race stands at shown time.
+        if self.racing() && self.replay.is_none() && self.run.time() <= self.shown {
+            // A race stands at shown time, once it has begun.
             let mut written: Vec<_> = self.waiting_files.drain(..).collect();
             written.extend(self.unsent_files());
             self.send_files(written);
-        } else {
-            self.send_due_files();
+        } else if self.replay.is_none() {
+            self.send_files_shown();
         }
     }
 
@@ -2242,5 +2282,33 @@ mod tests {
                 "the 100s of waiting must not count: target {target:?}, waited at {next:?}"
             );
         });
+    }
+
+    #[test]
+    fn an_instant_shown_time_reached_before_it_was_computed_is_sent_when_the_user_intervenes() {
+        let settings = SessionSettings { buffer_instants: 1, ..SessionSettings::default() };
+        let (_commands, inbox) = channel();
+        let (observer, outputs) = sync_channel(1_000_000);
+        let mut outbox = Outbox { observer, unsent: VecDeque::new() };
+        let clock = FakeClock::default();
+        let mut session = SessionThread::new(busy_line(), clock.clone(), inbox, &mut outbox, settings);
+        session.start();
+        *clock.0.lock().unwrap() = Duration::from_secs(1_000_000);
+        session.release();
+        let shown = session.shown;
+        assert_eq!(session.run.next_event_time(), Some(shown), "shown time waits at an instant not yet done");
+        session.intervene(Action::Pause(1));
+        finish_replay_by_hand(&mut session);
+        session.compute_some();
+        session.release();
+
+        let mut direct = busy_line();
+        direct.set_recording(SHOWN);
+        let mut expected = direct.init().unwrap();
+        expected.extend(direct.advance_to(shown).unwrap());
+        let sent = outputs.try_iter().filter_map(|output| if let SessionOutput::Occurrences(new) = output { Some(new) } else { None }).flatten();
+        let sent: Vec<_> = sent.filter(|o| o.time <= shown).collect();
+        assert_eq!(sent[..expected.len()], expected[..], "everything up to shown time");
+        assert_eq!(sent.len(), expected.len() + 1, "and the pause");
     }
 }

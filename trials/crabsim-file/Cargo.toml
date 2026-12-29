@@ -1,0 +1,17 @@
+[package]
+name = "crabsim-file-trial"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway: what a crabsim file costs on Windows (spec issue 478, F1)"
+
+# A workspace of its own, so it never becomes part of crabsim.
+[workspace]
+
+[dependencies]
+# As crabsim-catalogue has it.
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+flate2 = "1"
+
+[profile.release]
+debug = false

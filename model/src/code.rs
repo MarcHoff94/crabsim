@@ -7,7 +7,7 @@ use crabsim::hooks::{Hook, ObjectHooks, Triggers};
 use crabsim::{ModelDescription, TriggerPoint, Type};
 use crabsim_code::{BindProblem, Binding, Code, Gives, Library, Options, Signature};
 use crate::observe::{self, Observes};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -61,6 +61,15 @@ impl CodeUse {
             CodeUse::OnEntry | CodeUse::OnExit | CodeUse::OnChange | CodeUse::Lifecycle => Gives::Nothing,
             CodeUse::Distribution => Gives::Answer,
             CodeUse::ProcessTime => Gives::Value(Type::Time),
+        }
+    }
+
+    /// The addition to the code interface a module must be built with to serve this use, if any.
+    pub fn addition_needed(self) -> Option<u32> {
+        match self {
+            CodeUse::OnChange => Some(crabsim_code::OBSERVERS_ADDITION),
+            CodeUse::ProcessTime => Some(crabsim_code::GIVES_ADDITION),
+            CodeUse::OnEntry | CodeUse::OnExit | CodeUse::Lifecycle | CodeUse::Distribution => None,
         }
     }
 
@@ -165,6 +174,22 @@ impl Model {
             }
         }
         modules
+    }
+
+    /// The code modules whose functions the model names where only one built with a later addition
+    /// to the code interface serves, each with the addition it needs: an observer's (ADR 0038) and
+    /// a process time's (ADR 0044). `code_problems` refuses one built before. Whether the module has
+    /// the function isn't asked.
+    pub fn additions_needed(&self) -> BTreeMap<String, u32> {
+        let mut needed = BTreeMap::new();
+        for named in self.code_calls() {
+            let Some(addition) = named.used.addition_needed() else { continue };
+            if let Some((module, _)) = named.call.function.split_once('.') {
+                let most = needed.entry(module.to_string()).or_insert(addition);
+                *most = addition.max(*most);
+            }
+        }
+        needed
     }
 
     /// Every call of code where it is written, on classes, instances and the model, in file order.

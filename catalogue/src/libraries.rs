@@ -195,6 +195,39 @@ pub(crate) fn is_draft(catalogue: &Catalogue, folder: &Path) -> bool {
 /// A hash of every file in the draft `folder` but `target/`: its `library.json`, sources and built
 /// module, by path and content, so a run knows whether the draft changed since.
 pub(crate) fn draft_hash(folder: &Path) -> String {
+    hash_of_files(folder, &[])
+}
+
+/// A hash of what the version of library `name` in `folder` is, however it was built: every file
+/// but its built module and the `Cargo.toml` and `Cargo.lock` crabsim writes at a build. A module
+/// without sources is all there is of its code, so it counts.
+pub(crate) fn frozen_hash(folder: &Path, name: &str) -> String {
+    let mut but = vec![format!("{name}/Cargo.toml"), format!("{name}/Cargo.lock")];
+    if folder.join(name).join("src").is_dir() {
+        but.push(format!("{name}.wasm"));
+    }
+    hash_of_files(folder, &but)
+}
+
+/// The other folders holding `version` of library `name`, among the models folder's copy and the
+/// one installed in crabsim's home, whose sources are those in `folder`.
+pub(crate) fn other_copies(catalogue: &Catalogue, name: &str, version: u32, folder: &Path) -> Vec<PathBuf> {
+    [catalogue.folder().root().join(LIBRARIES_FOLDER), installed_root(catalogue.home())]
+        .iter()
+        .map(|root| LibraryPlaces::version_folder(root, name, version))
+        .filter(|copy| copy != folder && copy.join(LIBRARY_FILE).is_file() && frozen_hash(copy, name) == frozen_hash(folder, name))
+        .collect()
+}
+
+/// Copies the file `from` over `to`, written beside it first, so `to` is never half there.
+pub(crate) fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let partial = to.with_extension("partial");
+    std::fs::copy(from, &partial)?;
+    std::fs::rename(&partial, to)
+}
+
+/// A hash of every file in `folder` but `target/` and those in `but`, by path and content.
+fn hash_of_files(folder: &Path, but: &[String]) -> String {
     use sha2::{Digest, Sha256};
     fn files(folder: &Path, relative: &str, found: &mut Vec<(String, PathBuf)>) {
         for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
@@ -212,6 +245,7 @@ pub(crate) fn draft_hash(folder: &Path) -> String {
     }
     let mut found = Vec::new();
     files(folder, "", &mut found);
+    found.retain(|(name, _)| !but.contains(name));
     found.sort();
     let mut hasher = Sha256::new();
     for (name, path) in found {

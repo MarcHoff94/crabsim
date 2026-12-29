@@ -289,8 +289,13 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Cost:** one extra write of the draft (a few KB) per call and one more on a refusal; the model is read once as for any change. A step of undo costs one more small query. Not measured; nothing on the per-event path.
 - **Decided by** Claude, building #353's E6.
 
+### A library's older module is found by what it declares (2026-12-29, ADR 0040, spec issue 339 question 3)
+- **Chosen:** before a run, each library module whose functions the model names as an observer's or for a process time is read for the interface it was built with (`Library::addition_of`), from its declarations alone, rather than by compiling it, which loading does right after. Copies of a version are compared, by hashing their files, only once one is found too old.
+- **Cost:** 19 µs for a module of 62 KB in the cloud container, in a build without optimisation, against 79 ms to load it there. A model without such calls to a library reads nothing more. Building one again takes seconds, once. Nothing on the per-event path.
+- **Decided by** Claude, on the owner's yes to building versions again.
+
 ### Library imports compare whole folders, and a change with problems is read once more (2026-12-22, ADR 0040 and 0041, spec issues 339 PR A3 and 353 PR E4)
-- **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`draft_hash`), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
+- **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`frozen_hash`, what a build writes left out since issue 339's question 3), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
 - **Cost:** an import reads every file of each version twice (a library's sources and built module, tens to hundreds of KB). The extra read happens only on a call whose result has problems, and costs about what the call's own check of the result costs. Neither was measured, and neither is on the per-event path.
 - **Decided by** Claude: the first building #339's A3, the second for Marcus's rule that no one may give a Drain a successor.
 

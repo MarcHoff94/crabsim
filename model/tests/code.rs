@@ -458,6 +458,7 @@ fn a_module_built_before_observers_cant_be_an_observers() {
     let mut file = every_nth();
     file["instances"][2]["attributes"]["on_change"] = json!({ "failed": { "function": "routing.watch" } });
     let model = load(&file.to_string()).unwrap();
+    assert_eq!(model.additions_needed(), [("routing".to_string(), 2)].into());
     let problems = model.to_description_in(&folder, None, Options::default()).err().expect("refused");
     assert_eq!(
         messages(&problems),
@@ -466,7 +467,14 @@ fn a_module_built_before_observers_cant_be_an_observers() {
     // Its other hooks run as ever.
     let mut file = every_nth();
     file["instances"][2]["attributes"]["on_entry"] = json!({ "code": { "function": "routing.pass" } });
-    assert!(load(&file.to_string()).unwrap().to_description_in(&folder, None, Options::default()).is_ok());
+    let model = load(&file.to_string()).unwrap();
+    assert!(model.additions_needed().is_empty());
+    assert!(model.to_description_in(&folder, None, Options::default()).is_ok());
+    // A process time needs a later one still, on a class as on an instance.
+    file["instances"][2]["attributes"]["on_change"] = json!({ "failed": { "function": "routing.watch" } });
+    file["classes"] = json!([{ "name": "Timed", "parent": "Station", "attributes": { "process_time": { "code": { "function": "routing.own_time" }, "default": "5" } } }]);
+    let model = load(&file.to_string()).unwrap();
+    assert_eq!(model.additions_needed(), [("routing".to_string(), 3)].into());
 }
 
 #[test]

@@ -892,6 +892,8 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     // Each library version it uses is kept in the models folder, so the run can be read back
     // and run again after the version leaves crabsim's home (ADR 0040).
     crate::libraries::keep_in_folder(catalogue, &model)?;
+    // A variant or a scenario may call a library's code where the model file doesn't.
+    crate::code_files::build_older(catalogue, path, &model)?;
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(what, &problems);
     let (library, problems) = model.load_code(catalogue.folder().root(), Some(path));

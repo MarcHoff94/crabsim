@@ -578,6 +578,20 @@ fn racing_sends_only_the_newest_of_a_file_when_it_ends() {
 }
 
 #[test]
+fn a_race_to_a_time_the_run_is_past_sends_what_was_written_by_then() {
+    let live = Live::new();
+    live.session.start().unwrap();
+    live.at(25);
+    assert_eq!(live.written(), [wrote(20, 3)]);
+    live.session.halt().unwrap();
+    live.session.set_animation(false).unwrap();
+    live.session.go_to(secs(55)).unwrap();
+    assert_eq!(live.written(), [wrote(50, 6)], "none of what the run wrote after that");
+    live.session.go_to(secs(95)).unwrap();
+    assert_eq!(live.written(), [wrote(90, 10)]);
+}
+
+#[test]
 fn reset_writes_what_the_code_leaves_at_shown_time() {
     let live = Live::new();
     live.session.start().unwrap();

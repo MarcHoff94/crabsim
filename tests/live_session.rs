@@ -2909,3 +2909,189 @@ fn the_picture_keeps_each_mus_decisions_while_it_is_in_the_run() {
     watched.look();
     assert!(later.iter().all(|&mu| watched.picture.decisions_of(mu).is_empty()), "Reset drops every one");
 }
+
+// ---------- What shown time has reached, and what lies past where a race stops ----------
+
+/// A session halted at 1,000 s with animation off, its run computed hours past that.
+fn halted_with_the_run_far_ahead() -> Watched {
+    let mut watched = Watched::new(line_with_random_failures);
+    watched.session.start().unwrap();
+    watched.at(1_000);
+    watched.look();
+    watched.session.halt().unwrap();
+    watched.look();
+    watched.session.set_animation(false).unwrap();
+    watched
+}
+
+#[test]
+fn without_animation_going_to_a_time_already_computed_past_lands_there() {
+    for to in [1_003, 1_021, 5_000] {
+        let mut watched = halted_with_the_run_far_ahead();
+        watched.session.go_to(secs(to)).unwrap();
+        let seen = watched.look();
+        assert_eq!(seen.errors, vec![]);
+        assert_eq!(seen.statuses, vec![SessionStatus::Advancing, SessionStatus::Halted]);
+        assert_eq!(watched.shown, secs(to));
+        let expected = headless_at(line_with_random_failures, secs(to));
+        assert_eq!(watched.state.clone(), Some(expected.clone()), "the state sent on landing is the one there");
+        assert_eq!(watched.state_now(), expected);
+
+        watched.session.go_to(secs(60_000)).unwrap();
+        watched.look();
+        assert_eq!(watched.state_now(), headless_at(line_with_random_failures, secs(60_000)), "and it races on from there");
+    }
+}
+
+#[test]
+fn without_animation_a_run_stops_at_an_end_time_already_computed_past() {
+    let mut watched = halted_with_the_run_far_ahead();
+    watched.session.set_end_time(Some(secs(1_015))).unwrap();
+    watched.session.start().unwrap();
+    let seen = watched.look();
+    assert_eq!(seen.errors, vec![]);
+    assert_eq!(seen.statuses, vec![SessionStatus::Advancing, SessionStatus::ReachedEnd]);
+    assert_eq!(watched.state.clone(), Some(headless_at(line_with_random_failures, secs(1_015))));
+}
+
+#[test]
+fn turning_animation_off_on_the_way_to_a_time_lands_there() {
+    let mut watched = Watched::new(line_with_random_failures);
+    watched.session.go_to(secs(1_015)).unwrap();
+    watched.at(500);
+    watched.look();
+    watched.session.set_animation(false).unwrap();
+    watched.look();
+    assert_eq!(watched.state.clone(), Some(headless_at(line_with_random_failures, secs(1_015))));
+
+    // With the goal given only once the run is far ahead.
+    let mut watched = Watched::new(line_with_random_failures);
+    watched.session.start().unwrap();
+    watched.at(500);
+    watched.look();
+    watched.session.go_to(secs(1_015)).unwrap();
+    watched.look();
+    watched.session.set_animation(false).unwrap();
+    watched.look();
+    assert_eq!(watched.state.clone(), Some(headless_at(line_with_random_failures, secs(1_015))));
+}
+
+#[test]
+fn without_animation_an_error_computed_past_the_time_gone_to_isnt_reported_there() {
+    let mut watched = Watched::new(fails_at_25);
+    watched.session.start().unwrap();
+    watched.at(12);
+    watched.look();
+    watched.session.halt().unwrap();
+    watched.session.set_animation(false).unwrap();
+    watched.session.go_to(secs(20)).unwrap();
+    let seen = watched.look();
+    assert_eq!(seen.errors, vec![]);
+    assert_eq!((watched.shown, seen.statuses.last()), (secs(20), Some(&SessionStatus::Halted)));
+    watched.session.start().unwrap();
+    let seen = watched.look();
+    assert_eq!((watched.shown, seen.errors.len()), (secs(25), 1), "it comes when the run gets there");
+}
+
+/// Code that says in the log which MU called it.
+#[derive(Clone)]
+struct LogsEachCall;
+
+impl crabsim::Hooks for LogsEachCall {
+    fn call(&mut self, call: &crabsim::HookCall, run: &mut crabsim::simulation_run::HookRun<'_>) -> Result<Option<crabsim::Decision>, crabsim::HookError> {
+        run.log(None, "logs", &format!("{:?}", call.kind));
+        Ok(None)
+    }
+    fn clear(&mut self) {}
+    fn clone_hooks(&self) -> Box<dyn crabsim::Hooks> {
+        Box::new(self.clone())
+    }
+}
+
+/// Two lines (objects 0 and 1, 2 and 3) moving an MU every 10 s at the same instants, with code at
+/// each Drain, and a third line apart from them (4 and 5).
+fn two_lines_at_the_same_instants() -> SimulationRun {
+    let mut model = ModelDescription::new();
+    for _ in 0..2 {
+        let source = model.add_source(secs(10));
+        let drain = model.add_drain();
+        model.connect(source, drain);
+        model.set_object_hooks(drain, crabsim::ObjectHooks { on_entry: Some(crabsim::Hook::new(0)), ..crabsim::ObjectHooks::default() });
+    }
+    let source = model.add_source(secs(100_000));
+    let drain = model.add_drain();
+    model.connect(source, drain);
+    model.set_hooks(Box::new(LogsEachCall));
+    model.build(0)
+}
+
+/// Every occurrence and log line a session sent, in order.
+fn everything_sent(watched: &mut Watched) -> (Vec<Occurrence>, Vec<String>) {
+    watched.settle();
+    let (mut occurrences, mut lines) = (Vec::new(), Vec::new());
+    for output in watched.session.outputs().try_iter() {
+        match output {
+            SessionOutput::Occurrences(new) => occurrences.extend(new.into_iter().filter(|o| !matches!(o.kind, OccurrenceKind::Decided { .. }))),
+            SessionOutput::LogLines(new) => lines.extend(new.into_iter().map(|line| format!("{} {}", line.time, line.message))),
+            SessionOutput::FutureDropped(to) => assert_eq!(to, secs(20)),
+            SessionOutput::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    }
+    (occurrences, lines)
+}
+
+/// The occurrences and log lines at 20 s of a session that halts there at the first line's code,
+/// where `then` is done, before it goes on.
+fn at_20s_with_a_breakpoint_there(then: impl FnOnce(&LiveSession)) -> (Vec<OccurrenceKind>, Vec<String>) {
+    let mut watched = Watched::new(two_lines_at_the_same_instants);
+    watched.session.set_breakpoints(vec![crabsim::Breakpoint { object: Some(1), nth: Some(2), ..Default::default() }]).unwrap();
+    watched.session.start().unwrap();
+    watched.at(45);
+    let (mut occurrences, mut lines) = everything_sent(&mut watched);
+    assert_eq!(occurrences.last().unwrap().time, secs(20), "halted at the breakpoint");
+    then(&watched.session);
+    watched.session.set_breakpoints(Vec::new()).unwrap();
+    // Nothing past 20 s is computed, so every line is sent once.
+    watched.session.set_end_time(Some(secs(21))).unwrap();
+    watched.session.start().unwrap();
+    watched.at(80);
+    let (more, more_lines) = everything_sent(&mut watched);
+    occurrences.extend(more);
+    lines.extend(more_lines);
+    lines.retain(|line| line.starts_with(&secs(20).to_string()));
+    (occurrences.into_iter().filter(|o| o.time == secs(20)).map(|o| o.kind).collect(), lines)
+}
+
+#[test]
+fn intervening_at_a_breakpoint_loses_nothing_of_its_instant() {
+    let (undisturbed, lines) = at_20s_with_a_breakpoint_there(|_| {});
+    assert_eq!((undisturbed.len(), lines.len()), (6, 2), "each line moves an MU, with a line in the log");
+
+    let paused = |object_id| OccurrenceKind::InterruptionBegan { object_id, cause: Interruption::Paused, profile: None };
+    let (kinds, logged) = at_20s_with_a_breakpoint_there(|session| session.pause(5).unwrap());
+    assert_eq!(kinds, [undisturbed.clone(), vec![paused(5)]].concat(), "the pause comes after everything of its instant");
+    assert_eq!(logged, lines);
+
+    let (kinds, logged) = at_20s_with_a_breakpoint_there(|session| {
+        session.pause(5).unwrap();
+        session.pause(4).unwrap();
+    });
+    assert_eq!(kinds, [undisturbed.clone(), vec![paused(5), paused(4)]].concat(), "and so does each of two");
+    assert_eq!(logged, lines);
+
+    let (_, logged) = at_20s_with_a_breakpoint_there(|session| session.go_to(secs(20)).unwrap());
+    assert_eq!(logged, lines, "going to the time halted at keeps its log lines, too");
+}
+
+#[test]
+fn two_interventions_given_at_once_are_both_seen() {
+    let mut watched = Watched::new(two_lines_at_the_same_instants);
+    watched.session.start().unwrap();
+    watched.at(45);
+    watched.look();
+    watched.session.pause(1).unwrap();
+    watched.session.pause(3).unwrap();
+    let began: Vec<_> = watched.look().occurrences.into_iter().filter(|o| matches!(o.kind, OccurrenceKind::InterruptionBegan { .. })).collect();
+    assert_eq!(began.len(), 2, "{began:?}");
+}

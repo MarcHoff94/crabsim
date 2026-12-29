@@ -49,6 +49,7 @@ pub mod runs;
 pub mod saving;
 pub mod scenario_table;
 pub mod scenarios;
+pub mod several;
 pub mod shared_libraries;
 pub mod status;
 pub mod stored;

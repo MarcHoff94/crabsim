@@ -82,6 +82,7 @@ use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowP
 use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
 use crabsim_model::{folder_of, own_name, MeetingChoice, NoKind};
 use crabsim_ui::libraries::{self, Editing, RowKind, Whose};
+use crabsim_ui::several::Several;
 use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, ModulePublishing, Offer, RequestChoices};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::flaws::{placeholder_label, why_placeholder, Issue};
@@ -469,13 +470,8 @@ fn main() {
             asking: None,
             confirm_removal: None,
             class_window: None,
-            several: (Vec::new(), Vec::new()),
+            several: Several::default(),
             build_error: None,
-            several_forms: HashMap::new(),
-            several_folds: Folds::default(),
-            several_again: false,
-            several_names: Vec::new(),
-            several_unapplied: Unapplied::default(),
             validation: None,
             validate_again: false,
             servers: crabsim_ui::mcp_servers::McpServers::default(),
@@ -1464,19 +1460,8 @@ struct Ui {
     expected: Expected,
     /// Why a building change was refused, to show once the frame's other commands are done.
     build_error: Option<String>,
-    /// The objects selected together, and the values they share, each with a value only where
-    /// all of them have the same one.
-    several: (Vec<u32>, Vec<AttributeView>),
-    /// The fields for the values several selected objects share.
-    several_forms: HashMap<String, Form>,
-    /// Which groups of the values several selected objects share are open.
-    several_folds: Folds,
-    /// Whether to read their values again though they are the same ones, as after the model changed.
-    several_again: bool,
-    /// The names of the several selected their values were read for, which keep what was typed.
-    several_names: Vec<String>,
-    /// What was typed for them and not applied, held while their values are read again.
-    several_unapplied: Unapplied,
+    /// The objects selected together: the values they share and the fields for them.
+    several: Several,
     /// What Validate found in the open model, shown until closed.
     validation: Option<Validation>,
     /// The Validate window looks again once every change is saved.
@@ -2126,6 +2111,10 @@ const STATUS_READ_CHECKING: Duration = Duration::from_millis(500);
 
 /// How long reading it may take before the tab says so.
 const STATUS_BEHIND: Duration = Duration::from_millis(700);
+
+/// How long the values several selected objects share are read before their window says so, those
+/// of the objects selected before showing until then.
+const SEVERAL_BEHIND: Duration = Duration::from_millis(200);
 
 /// What the Results tab's Stations are sorted by, most first, or model order.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3094,20 +3083,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // Space or Enter never sees them, and its Ctrl zoom of the whole window is off: Ctrl + and -
     // zoom the canvas.
     ctx.options_mut(|options| options.zoom_with_keyboard = false);
-    let dialog_open = question_shown(&ctx)
-        || ui.asking.is_some()
-        || ui.library_dialog.is_some()
-        || ui.csv.is_open()
-        || ui.confirm_macro.is_some()
-        || ui.confirm_removal.is_some()
-        || ui.confirm_building.is_some()
-        || ui.new_model.is_some()
-        || ui.duplicating.is_some()
-        || ui.confirm_line.is_some()
-        || ui.confirm_undo.is_some()
-        || ui.layouts.adding.is_some()
-        || ui.layouts.naming.is_some()
-        || ui.layouts.deleting.is_some();
+    let dialog_open = a_dialog_is_open(&ctx, ui);
     // Esc in a field only gives the keyboard back to the canvas: egui has already taken it from
     // the field, so the canvas mustn't read that Esc as unselecting too.
     let left_a_field = ui.field_had_keyboard && ctx.input(|input| input.key_pressed(egui::Key::Escape));
@@ -3383,29 +3359,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let mut editors_action = None;
     let mut history_clicked = None;
     let mut several_asked = None;
-    // The values shared by several selected objects, read again when the selection changes.
-    let several: Vec<u32> = ui.view.selection().to_vec();
-    if several.len() > 1 && (ui.several.0 != several || ui.several_again) {
-        let selected: Vec<String> = several.iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
-        let shared = shared_values(&ui.workspace, &selected);
-        let names = selected.first().map_or_else(|| ui.workspace.names(), |first| ui.workspace.names_of_instance(first));
-        let typed = std::mem::take(&mut ui.several_forms);
-        ui.several_forms = shared.iter().map(|view| {
-            let form = Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &names);
-            (view.attribute.clone(), if view.value.is_none() { form.differing() } else { form })
-        }).collect();
-        // The same ones read again, as after a value was applied to all of them, keep the rest.
-        if ui.several_names == selected {
-            ui.several_unapplied.hold(std::mem::take(&mut ui.several.1), typed);
-            ui.several_unapplied.give_back(&shared, &mut ui.several_forms);
-        } else {
-            ui.several_folds = ui.several_folds.for_others();
-            ui.several_unapplied = Unapplied::default();
-            ui.several_names = selected;
-        }
-        ui.several_again = false;
-        ui.several = (several.clone(), shared);
-    }
+    read_several(ui);
     read_class_window(ui);
     read_object_windows(ui);
     let mut connection_asked = None;
@@ -3556,15 +3510,12 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     }
     if ui.view.selection().len() > 1 {
         let names: Vec<String> = ui.view.selection().iter().map(|&id| ui.view.objects()[id as usize].name.clone()).collect();
-        // They share values only when they share a built-in class, which names the groups.
-        let first = ui.view.selection().first().and_then(|&id| ui.workspace.model().instances.get(id as usize)).map(|instance| instance.class.clone());
-        let built_in = first.and_then(|class| ui.workspace.built_in_of(&class)).unwrap_or("Station");
         let mut open = true;
         let id = egui::Id::new("selection window");
         let window = egui::Window::new("Selected objects").id(id).default_pos(at).default_width(WINDOW_WIDTH);
         above_the_bar(&ctx, window, id, canvas_with_bar(ui)).open(&mut open).show(&ctx, |window| {
             egui::ScrollArea::vertical().show(window, |window| {
-                several_asked = several_view(window, &names, &ui.several, &mut ui.several_forms, (built_in, &mut ui.several_folds), &mut ui.several_unapplied, editable);
+                several_asked = several_view(window, &names, &mut ui.several, editable);
             });
         });
         if !open {
@@ -3658,13 +3609,14 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.view.commanded(wall);
         build(ui, building);
     }
-    // Delete removes what is selected, unless a field is being typed in or a dialog is open.
-    let dialog_open = question_shown(&ctx) || ui.asking.is_some() || ui.library_dialog.is_some() || ui.csv.is_open() || ui.confirm_removal.is_some() || ui.confirm_building.is_some() || ui.new_model.is_some() || ui.duplicating.is_some() || ui.layouts.alone().is_some();
+    // Delete removes what is selected, unless a field is being typed in, a dialog is open or a
+    // layout is shown alone, over which nothing selected is in sight.
+    let held = a_dialog_is_open(&ctx, ui) || ui.layouts.alone().is_some();
     // While the hall's pillars and areas are moved, it is the one chosen of them.
     if ui.layouts.hall_is_held() && !question_shown(&ctx) && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && !scenario_grid::has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         remove_from_the_hall(ui);
         ui.view.commanded(wall);
-    } else if !dialog_open && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && !scenario_grid::has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
+    } else if !held && !ctx.text_edit_focused() && !ui.tables.has_keyboard(&ctx) && !scenario_grid::has_keyboard(&ctx) && ctx.input(|input| input.key_pressed(egui::Key::Delete)) {
         delete_what_is_selected(ui);
         ui.view.commanded(wall);
     }
@@ -4218,11 +4170,11 @@ fn replace_session(ui: &mut Ui, session: &Session, new_model: bool, wall: Durati
     }
     draw_unsaved_moves(ui);
     ui.pending = None;
-    ui.several_again = true;
     if new_model {
-        ui.several_names.clear();
+        ui.several.another_model();
         ui.windows_read = 0;
     } else {
+        ui.several.outdate();
         ui.windows.outdate();
     }
     ui.seed_text = ui.workspace.seed().to_string();
@@ -4478,39 +4430,12 @@ enum SeveralAsk {
     Set(String, serde_json::Value),
 }
 
-/// The attributes several instances share, which they have when they come from one built-in class,
-/// and those of one's own that each of them has: each with a value only where all of them have the
-/// same one. None when their built-in classes differ.
-fn shared_values(workspace: &Workspace, names: &[String]) -> Vec<AttributeView> {
-    let all: Vec<Vec<AttributeView>> = names.iter().filter_map(|name| workspace.attributes(name).ok()).collect();
-    let Some(first) = all.first() else { return Vec::new() };
-    let built_in = |view: &&AttributeView| crabsim_ui::groups::is_built_in(&view.attribute);
-    let built_in_names = |views: &[AttributeView]| views.iter().filter(built_in).map(|view| view.attribute.clone()).collect::<Vec<_>>();
-    let kind = built_in_names(first);
-    if all.len() != names.len() || all.iter().any(|views| !views.iter().filter(built_in).map(|view| &view.attribute).eq(kind.iter())) {
-        return Vec::new();
-    }
-    let shared = first.iter().enumerate().filter_map(|(place, view)| {
-        let mut alike = true;
-        for views in &all {
-            // At the same place in most, and only those of one's own can be elsewhere or missing.
-            let same = views.get(place).filter(|other| other.attribute == view.attribute).or_else(|| views.iter().find(|other| other.attribute == view.attribute))?;
-            alike &= same.value == view.value;
-        }
-        Some(AttributeView { attribute: view.attribute.clone(), value: if alike { view.value.clone() } else { None }, from: view.from.clone() })
-    });
-    shared.collect()
-}
-
 /// Several selected objects: their names, Remove, Make a class from them, and the values they
 /// share, any of which can be set on all of them at once.
 fn several_view(
     ui: &mut egui::Ui,
     names: &[String],
-    several: &(Vec<u32>, Vec<AttributeView>),
-    forms: &mut HashMap<String, Form>,
-    grouping: (&str, &mut Folds),
-    unapplied: &mut Unapplied,
+    several: &mut Several,
     editable: bool,
 ) -> Option<SeveralAsk> {
     let mut asked = None;
@@ -4537,7 +4462,23 @@ fn several_view(
     ui.add_space(8.0);
     ui.separator();
     ui.label(egui::RichText::new("Values they share").strong());
-    if several.1.is_empty() {
+    let waited = several.waited();
+    if waited.is_some_and(|waited| waited >= SEVERAL_BEHIND) {
+        ui.label(egui::RichText::new("Reading their values…").weak());
+        return asked;
+    }
+    if let Some(waited) = waited {
+        ui.ctx().request_repaint_after(SEVERAL_BEHIND.saturating_sub(waited));
+    }
+    let crabsim_ui::several::Drawn { built_in, values, current, forms, folds, unapplied } = several.drawn();
+    let Some(values) = values else { return asked };
+    if !current {
+        // Those of the objects selected before keep their place for the frames that reading takes,
+        // looking as they did and taking nothing, so that nothing blinks.
+        ui.visuals_mut().disabled_alpha = 1.0;
+        ui.disable();
+    }
+    if values.is_empty() {
         ui.label(egui::RichText::new("They're of different kinds, so they share no values.").weak());
         return asked;
     }
@@ -4546,13 +4487,17 @@ fn several_view(
         return asked;
     }
     ui.label(egui::RichText::new("Empty where they differ. A value applied is set on every one of them.").weak());
-    let (built_in, folds) = grouping;
-    for (group, views) in crabsim_ui::groups::grouped(&several.1, built_in) {
-        if views.is_empty() {
-            continue;
-        }
+    let mut groups = crabsim_ui::groups::grouped(values, built_in);
+    groups.retain(|(_, views)| !views.is_empty());
+    step_through_groups(ui, &groups, folds);
+    for (group, views) in groups {
         let open = folds.is_open(group);
-        if group_header(ui, group, built_in, &views, open, 0, "several ").clicked() {
+        let header = group_header(ui, group, built_in, &views, open, 0, "several ");
+        if folds.take_focus(group) {
+            header.request_focus();
+            header.scroll_to_me(Some(egui::Align::Center));
+        }
+        if header.clicked() {
             folds.toggle(group);
         }
         if !open {
@@ -6320,7 +6265,7 @@ fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>)
             }
             ui.select_name = select;
             if let Building::SetAttributeOnAll { attribute, .. } = &building {
-                ui.several_unapplied.applied(attribute);
+                ui.several.unapplied.applied(attribute);
             }
             let missed = ui.workspace.take_not_renamed();
             if !missed.is_empty() {
@@ -8040,6 +7985,29 @@ fn question_shown(ctx: &egui::Context) -> bool {
     ctx.memory(|memory| memory.top_modal_layer().is_some())
 }
 
+/// Whether a dialog has the keys: one drawn in the frame before, whichever it is
+/// (`question_shown`), or one asked for since, which is drawn later in this frame. A new dialog
+/// kept in `Ui` belongs here, or keys reach the canvas in the frame it is asked for.
+fn a_dialog_is_open(ctx: &egui::Context, ui: &Ui) -> bool {
+    question_shown(ctx)
+        || ui.asking.is_some()
+        || ui.library_dialog.is_some()
+        || ui.csv.is_open()
+        || ui.confirm_macro.is_some()
+        || ui.confirm_removal.is_some()
+        || ui.confirm_building.is_some()
+        || ui.confirm_line.is_some()
+        || ui.confirm_undo.is_some()
+        || ui.confirm_reset.is_some()
+        || ui.confirm_take.is_some()
+        || ui.confirm_move.is_some()
+        || ui.new_model.is_some()
+        || ui.duplicating.is_some()
+        || ui.layouts.adding.is_some()
+        || ui.layouts.naming.is_some()
+        || ui.layouts.deleting.is_some()
+}
+
 /// A dialog's answers as a row of buttons, the one marked drawn selected: the first to start
 /// with, so Enter confirms. The arrow keys move the mark and Enter presses it, as does a click.
 /// Escape closes the dialog as cancelled, as egui's modals do. Returns the answer pressed, by
@@ -9581,6 +9549,21 @@ fn orders_buttons(ui: &mut egui::Ui, view: &AttributeView, adds: bool) -> Option
     asked
 }
 
+/// Ctrl+Down folds the group open and opens the next, Ctrl+Up the one before, while the keyboard
+/// is in this window.
+fn step_through_groups(ui: &egui::Ui, groups: &[(Group, Vec<&AttributeView>)], folds: &mut Folds) {
+    let here = ui.layer_id();
+    let keyboard_here = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|focused| focused.layer_id == here);
+    if !keyboard_here {
+        return;
+    }
+    let (down, up) = ui.input_mut(|input| (input.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowDown), input.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowUp)));
+    if down || up {
+        let present: Vec<Group> = groups.iter().map(|(group, _)| *group).collect();
+        folds.step(&present, up);
+    }
+}
+
 /// Every attribute of the selected instance, its value and where it comes from, in groups by what
 /// they are about (`crabsim_ui::groups`), each folded until opened, its header saying what is set
 /// in it. Before Init or after Reset each can be changed, saved to the model file, and each set on
@@ -9613,17 +9596,7 @@ fn attributes_section(
     let (built_in, folds) = grouping;
     let (mut refused, unapplied) = gone_wrong;
     let groups = crabsim_ui::groups::grouped(attributes, built_in);
-    let present: Vec<Group> = groups.iter().map(|(group, _)| *group).collect();
-    // Ctrl+Down folds the group open and opens the next, Ctrl+Up the one before, while the keyboard
-    // is in this window.
-    let here = ui.layer_id();
-    let keyboard_here = ui.ctx().memory(|memory| memory.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|focused| focused.layer_id == here);
-    if keyboard_here {
-        let (down, up) = ui.input_mut(|input| (input.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowDown), input.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowUp)));
-        if down || up {
-            folds.step(&present, up);
-        }
-    }
+    step_through_groups(ui, &groups, folds);
     // Going to a field, by Enter or `e`, opens its group.
     let wanted: Option<String> = ui.data(|data| data.get_temp::<(String, f64)>(egui::Id::new("focus wanted"))).map(|(key, _)| key);
     if let Some(wanted) = wanted
@@ -10159,6 +10132,15 @@ fn selected_targets(ui: &Ui) -> Option<Vec<String>> {
         Some(Ok(values)) => Some(names(values)),
         _ => ui.workspace.class_attributes(class).ok().as_deref().map(names),
     }
+}
+
+/// Reads the values that several selected objects share, again whenever others are selected or the
+/// model changed, away from the drawing thread: every one's are read for them, which took 120 ms
+/// for 1,000 Stations.
+fn read_several(ui: &mut Ui) {
+    let Some(question) = ui.several.follow(ui.view.selection(), |id| ui.view.objects()[id as usize].name.clone()) else { return };
+    let number = question.number;
+    read_behind(ui, move |workspace| question.read(workspace), move |ui, read| ui.several.came(number, read));
 }
 
 /// Reads the class window's values and fields, again whenever the model changed, away from the
@@ -17548,6 +17530,178 @@ pub(crate) mod tests {
         }
         said("a class's window made", made);
         said("a class's window drawn", frames);
+        // The Selected objects window with ever more objects of the commonest kind in it, every
+        // group open.
+        let kind_of = |id: u32| workspace.built_in_of(&workspace.model().instances[id as usize].class).map(str::to_string);
+        let mut kinds: HashMap<Option<String>, Vec<u32>> = HashMap::new();
+        for id in 0..objects.len() as u32 {
+            kinds.entry(kind_of(id)).or_default().push(id);
+        }
+        let alike = kinds.into_values().max_by_key(Vec::len).unwrap();
+        for count in [10, 50, 1000].map(|count| alike.len().min(count)) {
+            let mut several = Several::default();
+            let selection: Vec<u32> = alike[..count].to_vec();
+            let started = std::time::Instant::now();
+            let question = several.follow(&selection, |id| objects[id as usize].clone()).unwrap();
+            let number = question.number;
+            workspace.read_behind(move |workspace| Box::new(question.read(workspace)));
+            println!("{count} selected: the reading handed over in {:.2} ms", ms(started));
+            let read = loop {
+                if let Some(Came::Read(read)) = workspace.came().pop() {
+                    break read.downcast::<Option<crabsim_ui::several::SharedValues>>().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            println!("{count} selected: their values came after {:.2} ms", ms(started));
+            several.came(number, *read);
+            assert!(!several.drawn().values.unwrap().is_empty());
+            for group in Group::ALL {
+                several.folds.open(group);
+            }
+            let ctx = styled();
+            let mut frames = Vec::new();
+            for frame in 0..12 {
+                let started = std::time::Instant::now();
+                let names: Vec<String> = selection.iter().map(|&id| objects[id as usize].clone()).collect();
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 900.0));
+                let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |root| {
+                    egui::CentralPanel::default().show(root, |panel| {
+                        egui::ScrollArea::vertical().show(panel, |inside| several_view(inside, &names, &mut several, true));
+                    });
+                });
+                frames.push((ms(started), format!("frame {frame}")));
+            }
+            println!("{count} selected: the first frame {:.2} ms", frames[0].0);
+            said("the Selected objects window drawn", frames);
+        }
+    }
+
+    /// The Selected objects window over a model of its own, with a pointer and a keyboard.
+    struct Selected {
+        ctx: egui::Context,
+        time: f64,
+        workspace: Workspace,
+        several: Several,
+        selection: Vec<u32>,
+        asked: Vec<SeveralAsk>,
+        drawn: Vec<(String, egui::Rect)>,
+        folder: std::path::PathBuf,
+    }
+
+    impl Drop for Selected {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Selected {
+        fn new(name: &str) -> Selected {
+            let folder = std::env::temp_dir().join(format!("crabsim-ui-selected-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let station = |name: &str, x: u32| serde_json::json!({ "name": name, "class": "Station", "position": { "x": x, "y": 0 }, "attributes": { "process_time": "0:45" } });
+            let text = serde_json::json!({ "format_version": 5, "instances": [station("Mill", 0), station("Press", 5), station("Saw", 10)], "connections": [] }).to_string();
+            std::fs::write(folder.join("line.json"), text).unwrap();
+            let mut workspace = Workspace::open(&folder);
+            assert!(workspace.open_model("line.json"));
+            Selected { ctx: styled(), time: 0.0, workspace, several: Several::default(), selection: Vec::new(), asked: Vec::new(), drawn: Vec::new(), folder }
+        }
+
+        /// Selects these, what is read for them not having come yet.
+        fn select(&mut self, selection: &[u32]) -> crabsim_ui::several::Question {
+            self.selection = selection.to_vec();
+            self.several.follow(selection, |id| self.workspace.model().instances[id as usize].name.clone()).unwrap()
+        }
+
+        fn read(&mut self, question: crabsim_ui::several::Question) {
+            self.several.came(question.number, question.read(&self.workspace));
+            for _ in 0..3 {
+                self.frame(Vec::new());
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.02;
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 900.0));
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+            let names: Vec<String> = self.selection.iter().map(|&id| self.workspace.model().instances[id as usize].name.clone()).collect();
+            let (several, asked) = (&mut self.several, &mut self.asked);
+            let output = self.ctx.clone().run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |panel| asked.extend(several_view(panel, &names, several, true)));
+            });
+            let text = |clipped: &egui::epaint::ClippedShape| match &clipped.shape {
+                egui::epaint::Shape::Text(shape) => Some((shape.galley.text().to_string(), shape.galley.rect.translate(shape.pos.to_vec2()))),
+                _ => None,
+            };
+            self.drawn = output.shapes.iter().filter_map(text).collect();
+        }
+
+        fn click(&mut self, words: &str) {
+            let at = self.drawn.iter().find(|(drawn, _)| drawn.contains(words)).unwrap_or_else(|| panic!("no {words:?} in {:?}", self.drawn)).1.left_center() + egui::vec2(4.0, 0.0);
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![]] {
+                self.frame(events);
+            }
+        }
+
+        fn press(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+            self.frame(Vec::new());
+        }
+
+        fn open(&self) -> Vec<Group> {
+            Group::ALL.iter().copied().filter(|&group| self.several.folds.is_open(group)).collect()
+        }
+    }
+
+    /// Ctrl+Down and Ctrl+Up go through the groups of the Selected objects window as in an
+    /// object's.
+    #[test]
+    fn ctrl_down_steps_through_the_groups_of_several_objects() {
+        let mut window = Selected::new("steps");
+        let question = window.select(&[0, 1]);
+        window.read(question);
+        window.press(egui::Key::ArrowDown, egui::Modifiers::COMMAND);
+        assert_eq!(window.open(), [], "the keyboard isn't in the window");
+        window.click(Group::Work.title("Station"));
+        assert_eq!(window.open(), [Group::Work]);
+        window.click("00:00:45");
+        assert!(window.ctx.memory(|memory| memory.focused().is_some()));
+        window.press(egui::Key::ArrowDown, egui::Modifiers::COMMAND);
+        let next = window.open();
+        assert!(next.len() == 1 && next != [Group::Work], "{next:?}");
+        assert!(window.ctx.memory(|memory| memory.focused().is_some()), "the header has the keyboard, so the next press counts too");
+        window.press(egui::Key::ArrowUp, egui::Modifiers::COMMAND);
+        assert_eq!(window.open(), [Group::Work]);
+    }
+
+    /// While the values of the objects selected now are read, those of the ones before keep their
+    /// place and take nothing, or a value meant for some would go to others.
+    #[test]
+    fn values_of_the_objects_selected_before_take_nothing() {
+        let mut window = Selected::new("before");
+        let question = window.select(&[0, 1]);
+        window.read(question);
+        window.click(Group::Work.title("Station"));
+        let before: Vec<_> = window.drawn.iter().filter(|(words, _)| words.contains("00:00:45")).cloned().collect();
+        assert!(!before.is_empty());
+        let question = window.select(&[0, 1, 2]);
+        window.frame(Vec::new());
+        let now: Vec<_> = window.drawn.iter().filter(|(words, _)| words.contains("00:00:45")).cloned().collect();
+        assert_eq!(before, now, "nothing moves");
+        window.click(Group::Work.title("Station"));
+        assert_eq!(window.open(), [Group::Work], "a click does nothing yet");
+        window.click("00:00:45");
+        window.frame(vec![egui::Event::Text("9".to_string())]);
+        assert!(window.asked.is_empty() && window.several.forms["process_time"].parts[0].text == "00:00:45");
+        std::thread::sleep(super::SEVERAL_BEHIND);
+        window.frame(Vec::new());
+        assert!(window.drawn.iter().any(|(words, _)| words.starts_with("Reading their values")));
+        window.read(question);
+        window.click(Group::Work.title("Station"));
+        assert_eq!(window.open(), []);
     }
 
     /// Every attribute's fields, with values in all their rows, in a window as narrow as one

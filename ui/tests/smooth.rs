@@ -223,3 +223,46 @@ fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
         assert!(cells < read / 5.0 && still < read / 50.0 && opens < read, "the drawing thread does work that belongs beside it");
     }
 }
+
+/// Selecting objects of a large model hands the reading of their values over, whichever number of
+/// them: each one's are read, since the window shows what they share.
+#[test]
+fn selecting_a_thousand_objects_costs_the_drawing_thread_a_frame_at_most() {
+    use crabsim_ui::several::Several;
+    let instances: Vec<Value> = (0..3000).map(|at| json!({ "name": format!("Station {}", at + 1), "class": "Station", "position": { "x": (at % 60) * 3, "y": (at / 60) * 3 } })).collect();
+    let folder = std::env::temp_dir().join(format!("crabsim-ui-smooth-several-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let text = json!({ "format_version": 5, "instances": instances, "connections": [] }).to_string();
+    let user = Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap();
+    user.call("write_model", json!({ "path": "line.json", "text": text })).unwrap();
+    drop(user);
+    let mut workspace = Workspace::open(&folder);
+    assert!(workspace.open_model("line.json"));
+    let (mut handed_over, mut taken_in, mut whole) = (f64::MAX, f64::MAX, f64::MAX);
+    for _ in 0..3 {
+        let mut several = Several::default();
+        let selection: Vec<u32> = (0..1000).collect();
+        let from = Instant::now();
+        let question = several.follow(&selection, |id| workspace.model().instances[id as usize].name.clone()).unwrap();
+        let number = question.number;
+        workspace.read_behind(move |workspace| Box::new(question.read(workspace)));
+        handed_over = handed_over.min(from.elapsed().as_secs_f64() * 1000.0);
+        let read = loop {
+            if let Some(crabsim_ui::workspace::Came::Read(read)) = workspace.came().pop() {
+                break read.downcast::<Option<crabsim_ui::several::SharedValues>>().unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        let taking = Instant::now();
+        several.came(number, *read);
+        taken_in = taken_in.min(taking.elapsed().as_secs_f64() * 1000.0);
+        whole = whole.min(from.elapsed().as_secs_f64() * 1000.0);
+        assert!(several.drawn().values.is_some_and(|values| !values.is_empty()));
+    }
+    println!("the values 1,000 Stations of 3,000 share show after {whole:.0} ms, of which the drawing thread hands the reading over in {handed_over:.1} ms and takes it in in {taken_in:.2} ms");
+    if !cfg!(debug_assertions) {
+        assert!(handed_over < whole / 4.0 && taken_in < whole / 4.0, "the drawing thread does work that belongs beside it");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}

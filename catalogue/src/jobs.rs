@@ -5,6 +5,7 @@
 use crate::error::OperationError;
 use crate::model_files::read_file;
 use crate::results::figures;
+use crate::run_files::{Noted, Put, SharedFiles};
 use crate::store::Store;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::{format_time_exact, parse_time};
@@ -115,6 +116,12 @@ struct Plan {
     expectation_ids: Vec<String>,
     /// What every observation watches for the expectations' limits on which MUs an object takes.
     watches: crabsim_model::expect::EntryWatches,
+    /// The files its code reads and writes, its experiment's.
+    files: Arc<SharedFiles>,
+    /// Those read that the store has as this run's, each noted once whichever observation read it.
+    files_noted: Mutex<Vec<Arc<str>>>,
+    /// Whether its first observation may write a file itself: not a variant's.
+    is_base: bool,
 }
 
 /// A hook function's figures in one observation, for the `performance` table.
@@ -395,6 +402,9 @@ pub(crate) struct Outcome {
     pub log: crabsim_model::crabsim_code::KeptLog,
     /// The gridlocks at its end, each with when it began (spec issue 253).
     pub gridlocks: Vec<crabsim::findings::Gridlock>,
+    /// The files its code read that the run hasn't noted yet, and where those it wrote went.
+    pub files_read: Vec<Noted>,
+    pub files_written: Vec<Put>,
 }
 
 /// Runs observation `k` of `plan` from Init to its end, in chunks, reporting progress and
@@ -470,7 +480,10 @@ fn observe(shared: &Shared, plan: &Plan, k: u32) -> Option<Outcome> {
         gridlocks = crabsim::findings::gridlocks(&state);
         crabsim::findings::when_began(&plan.model, seed, plan.deterministic, plan.warm_up, plan.warm_up + plan.length, &mut gridlocks);
     }
-    Some(Outcome { seed, events: run.events_processed(), wall, error, state, observed, simulated: run.time(), code, log, gridlocks })
+    // An observation that ended in an error read and wrote until then.
+    let files_written = plan.files.write(&plan.id, k, plan.is_base && k == 1, run.take_written_files());
+    let files_read = crate::run_files::to_note(&plan.files, run.files_read(), &plan.files_noted);
+    Some(Outcome { seed, events: run.events_processed(), wall, error, state, observed, simulated: run.time(), code, log, gridlocks, files_read, files_written })
 }
 
 /// Advances `run` to `until` in chunks, asking `reached` after each whether to go on. `Ok(false)`
@@ -531,6 +544,7 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
         ])?;
     }
     drop(insert_performance);
+    crate::run_files::record(&transaction, &plan.id, k, &outcome.files_read, &outcome.files_written)?;
     if plan.code_log {
         let mut insert_line = transaction.prepare("INSERT INTO log_lines (run, observation, time_s, object, function, module_hash, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
         for line in &outcome.log.lines {
@@ -609,7 +623,9 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
             }
         }
     }
-    transaction.commit()
+    transaction.commit()?;
+    plan.files_noted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(outcome.files_read.iter().map(Noted::file));
+    Ok(())
 }
 
 fn finish_in_store(shared: &Shared, id: &str, state: RunState) {
@@ -923,6 +939,8 @@ pub(crate) struct Launch {
     /// A quick run, started without the mark that validate_model found the model valid (spec
     /// issue 353, PR E5): never a scenario's check.
     pub quick: bool,
+    /// The files its code reads and writes, one for every run of an experiment.
+    pub files: Arc<SharedFiles>,
 }
 
 /// Records a run of a prepared model in the store and queues its observations, giving its id.
@@ -989,9 +1007,14 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
     drop(store);
     let id = format!("run-{number}");
     let expectations = if launch.scenario.is_some() { model.bound_expectations() } else { Vec::new() };
+    let mut description = prepared.description.clone();
+    description.set_files(launch.files.files.clone());
     let plan = Plan {
         id: id.clone(),
-        model: prepared.description.clone(),
+        model: description,
+        files: launch.files,
+        files_noted: Mutex::default(),
+        is_base: launch.variant.is_none(),
         objects,
         seed: launch.seed,
         length: launch.length,
@@ -1091,6 +1114,7 @@ impl Operation for StartRun {
         // (ADR 0043). A quick run starts none.
         let checks = if input.deterministic || input.quick { Vec::new() } else { crate::scenarios::run_by_themselves(catalogue, &input.model, &prepared)? };
         let ready = inside.as_ref().unwrap_or(&prepared);
+        let files = SharedFiles::new(catalogue.folder());
         let launch = Launch {
             seed: input.seed,
             length,
@@ -1104,6 +1128,7 @@ impl Operation for StartRun {
             experiment: None,
             variant: None,
             quick: input.quick,
+            files: files.clone(),
         };
         let id = launch_run(catalogue, &input.model, ready, launch)?;
         let mut runs = Vec::new();
@@ -1126,6 +1151,7 @@ impl Operation for StartRun {
                     experiment: Some(id.clone()),
                     variant: Some(changes.to_string()),
                     quick: input.quick,
+                    files: files.clone(),
                 };
                 runs.push(VariantRun { label: variant.label.clone(), run: launch_run(catalogue, &input.model, ready, launch)? });
             }

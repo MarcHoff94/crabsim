@@ -94,6 +94,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("add_instances", json!({ "path": path, "instances": [{ "name": "Times", "class": "Table", "attributes": { "columns": [{ "name": "Part", "type": "String" }, { "name": "Time", "type": "Time" }] } }] }), true),
         ("add_rows", json!({ "path": path, "table": "Times", "rows": [["Frame", "45s"], ["Lid", "20s"]] }), true),
         ("set_cells", json!({ "path": path, "table": "Times", "cells": [{ "column": "Time", "row": "#2", "value": "25s" }] }), true),
+        ("sort_rows", json!({ "path": path, "table": "Times", "by": ["Time"] }), true),
         ("remove_rows", json!({ "path": path, "table": "Times", "rows": ["#1"] }), true),
         ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("revise_request", json!({ "path": path, "id": "r1", "reason": "a faster line, soon" }), true),

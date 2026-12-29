@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 17;
+const TABLES_VERSION: i64 = 18;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -165,6 +165,30 @@ CREATE TABLE IF NOT EXISTS findings (
     began_s REAL
 );
 CREATE INDEX IF NOT EXISTS findings_by_run ON findings (run);
+CREATE TABLE IF NOT EXISTS files_read (
+    run TEXT NOT NULL,
+    file TEXT NOT NULL,
+    hash TEXT,
+    size INTEGER,
+    modified_ns INTEGER,
+    error TEXT,
+    PRIMARY KEY (run, file)
+);
+CREATE INDEX IF NOT EXISTS files_read_by_hash ON files_read (hash);
+CREATE TABLE IF NOT EXISTS file_contents (
+    hash TEXT PRIMARY KEY,
+    content BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS files_written (
+    run TEXT NOT NULL,
+    observation INTEGER NOT NULL,
+    file TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    time_s REAL NOT NULL,
+    error TEXT
+);
+CREATE INDEX IF NOT EXISTS files_written_by_run ON files_written (run);
 ";
 
 /// The file in the models folder's `.crabsim` describing the results store's tables, columns and
@@ -362,7 +386,8 @@ impl Store {
                     Ok(ValueRef::Integer(n)) => Value::from(n),
                     Ok(ValueRef::Real(x)) => Value::from(x),
                     Ok(ValueRef::Text(text)) => Value::from(String::from_utf8_lossy(text).into_owned()),
-                    Ok(ValueRef::Blob(bytes)) => Value::from(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+                    // What a file held, which may be megabytes.
+                    Ok(ValueRef::Blob(bytes)) => Value::from(format!("{} bytes, read with CAST(… AS TEXT)", bytes.len())),
                 })
                 .collect();
             out.push(values);

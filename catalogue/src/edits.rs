@@ -8,7 +8,7 @@
 use crate::drafts::Given;
 use crate::edit::{change_file, AlsoRemoved, Change, ChangeTarget, ChangedValueInput, Changed, DraftInput, ScenarioDraftInput, ScenarioInput, NotRenamedOutput, Position, PublishInput, Target, ImportLibraryInput, UseLibraryInput};
 use crate::layouts::PlanPoint;
-use crate::tables::{AddRows, RemoveRows, SetCells};
+use crate::tables::{AddRows, RemoveRows, SetCells, SortRows};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation, OperationError};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
@@ -81,6 +81,7 @@ change_operations!(
     SetCells,
     AddRows,
     RemoveRows,
+    SortRows,
     SetStream,
 );
 

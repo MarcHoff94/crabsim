@@ -840,7 +840,7 @@ pub(crate) fn write_if_different(directory: &Path, name: &str, text: &str) -> st
 
 /// A path as people and agents write it: on Windows, without the `\\?\` that canonicalising the
 /// models folder puts before it, which other programs' file tools may not read.
-fn plain(path: PathBuf) -> PathBuf {
+pub(crate) fn plain(path: PathBuf) -> PathBuf {
     let plain = match path.to_string_lossy().strip_prefix(r"\\?\") {
         Some(rest) if rest.starts_with(r"UNC\") => Some(format!(r"\\{}", &rest[4..])),
         Some(rest) => Some(rest.to_string()),

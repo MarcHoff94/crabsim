@@ -16,6 +16,18 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Files that code read are kept with the run, and looked at with every status (2026-12-29, ADR 0047, spec issue 447 F4)
+- **Chosen:** a run keeps the content of each file its code read, once for each content, so that get_decisions and the debugger see what the run saw. And a scenario's check goes outdated by a changed file, which every reading of the status finds out by the file's size and time, rather than by watching the folder. The ADR's choice, Marcus, 2026-12-25.
+- **It costs** nothing in a model without code and nothing per event. **Measured** in the cloud container, release build, a line whose code reads 100,000 orders (900 KB) before Init, 10 observations of 8 hours each, against the same model without code, and against a file of 100 orders:
+
+  | | without code | 100 orders | 100,000 orders |
+  |---|---|---|---|
+  | checking the scenario, the module compiled among it | 24 ms | 95 ms | 143 ms |
+  | get_status | 0.80 ms | 0.90 ms | 0.89 ms |
+  | get_status the first time after the file was saved again as it was | 0.86 ms | 0.95 ms | 1.8 ms |
+- Reading the content again happens only where size or time differ, once for each new size and time. Hashing 900 KB takes about 0.9 ms of the 1.8.
+- **Not done:** compressing the contents in the store. A run on another content of a file keeps another copy, as long as the run is kept.
+
 ### Searching a table (2026-12-28, ADR 0047, spec issue 447 F1)
 - **Chosen:** a search goes through the column's cells, 64 rows at a time without a branch among them, rather than keeping an index on further columns, which would find in a few ns but make every change dearer. It is written in safe Rust that the compiler turns into instructions on two cells at once, the processor's oldest, rather than by hand for newer ones.
 - **Two conditions** are compared in one pass over both columns that keeps nothing, after the first alone has shown that a block could match, and an equality goes first. Which rows of a block match is worked out only for blocks that have one. The first version kept a mask of matching rows for every block and was slower than a plain loop: 107 µs instead of 83 for 100,000 rows. Two columns had to be written four rows side by side: folded over one row at a time, the compiler leaves them one by one, four times as slow.

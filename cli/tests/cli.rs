@@ -706,6 +706,44 @@ fn a_model_with_code_runs_with_its_module_and_logs_to_the_file_asked_for() {
 }
 
 #[test]
+fn a_run_by_itself_writes_the_files_its_code_names_and_an_experiment_ones_of_its_own() {
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-code-files");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("code")).unwrap();
+    let module = crabsim_code::testing::build(&crabsim_code::testing::repository().join("catalogue/tests/modules/orders"), "orders");
+    std::fs::copy(module, folder.join("code/orders.wasm")).unwrap();
+    let model = serde_json::json!({
+        "format_version": 5,
+        "classes": [{ "name": "Frame", "parent": "MU" }],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "60", "orders": "Orders" } },
+            { "name": "Out", "class": "Drain", "attributes": { "on_entry": { "code": { "function": "orders.write", "with": { "done": "Done", "file": "left.csv" } } } } },
+            { "name": "Orders", "class": "Order list", "attributes": { "csv_file": "orders.csv" } },
+            { "name": "Done", "class": "Table", "attributes": { "columns": [{ "name": "Number", "type": "Int" }, { "name": "Chance", "type": "Float" }] } }
+        ],
+        "connections": [{ "from": "In", "to": "Out", "exit": 1, "entrance": 1 }],
+        "hooks": { "before_init": { "code": { "function": "orders.read", "with": { "orders": "Orders", "file": "" } } } }
+    });
+    std::fs::write(folder.join("line.json"), model.to_string()).unwrap();
+    std::fs::write(folder.join("orders.csv"), "Product,Count,Start\nFrame,3,\n").unwrap();
+
+    let models = folder.to_str().unwrap();
+    let printed = ok(&["run", "--models", models, "--model", "line.json", "--length", "1h", "--observations", "2"]);
+    assert!(printed.contains("Its code read orders.csv\n2 observations wrote left.csv, each its own in "), "{printed}");
+    assert!(!folder.join("left.csv").exists());
+
+    let printed = ok(&["--model", folder.join("line.json").to_str().unwrap(), "--length", "1h"]);
+    assert!(printed.contains("\nIts code wrote left.csv\n"), "{printed}");
+    assert_eq!(std::fs::read_to_string(folder.join("left.csv")).unwrap().lines().count(), 4, "a heading and a row for each MU");
+
+    // One it can't write, here for being a folder, it names, and the run stands.
+    std::fs::remove_file(folder.join("left.csv")).unwrap();
+    std::fs::create_dir(folder.join("left.csv")).unwrap();
+    let output = crabsim(&["--model", folder.join("line.json").to_str().unwrap(), "--length", "1h"]);
+    assert!(output.status.success() && stderr(&output).contains("left.csv") && !stdout(&output).contains("Its code wrote"), "{output:?}");
+}
+
+#[test]
 fn a_model_whose_module_is_missing_says_so_and_runs_nothing() {
     let folder = folder_with_code("missing");
     std::fs::remove_file(folder.join("code/routing.wasm")).unwrap();

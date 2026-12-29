@@ -1,0 +1,14 @@
+# Code that reads orders from a CSV file and writes one, for the catalogue's tests of runs' files.
+[package]
+name = "orders"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+crabsim-guest = { path = "../../../../guest" }
+
+[workspace]

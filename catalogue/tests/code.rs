@@ -250,11 +250,11 @@ fn a_store_of_the_tenth_version_gains_the_tables_for_code() {
     drop(setup.catalogue);
     {
         let store = rusqlite::Connection::open(setup.folder.join(".crabsim/results.sqlite")).unwrap();
-        store.execute_batch("DROP TABLE code_modules; DROP TABLE performance; DROP TABLE log_lines; PRAGMA user_version = 10;").unwrap();
+        store.execute_batch("DROP TABLE code_modules; DROP TABLE performance; DROP TABLE log_lines; DROP TABLE files_read; DROP TABLE file_contents; DROP TABLE files_written; PRAGMA user_version = 10;").unwrap();
     }
     let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&setup.folder.path, crabsim_catalogue::Source::Mcp)).unwrap();
     let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 17);
+    assert_eq!(version["rows"][0][0], 18);
     // A run from before has no figures of its own.
     let performance = catalogue.call("get_performance", json!({ "run": run })).unwrap();
     assert_eq!(performance["observations"], 0, "{performance}");

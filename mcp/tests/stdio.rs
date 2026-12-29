@@ -178,7 +178,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 86, "{listed}");
+    assert_eq!(tools.len(), 87, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
@@ -350,7 +350,7 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 89, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 90, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
     let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
@@ -446,8 +446,9 @@ fn the_tool_lists_size() {
 /// it by 300 without an operation of their own: which lines have no scenarios, their figures, and
 /// that they keep a layout from agents. Tables (spec issue 403, T11) raised it by 4,100: 3,950 for
 /// their five tools, which name a table, a row and a column the same way and say how only once, in
-/// get_rows, and the rest for a cell in the command language. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 92_250;
+/// get_rows, and the rest for a cell in the command language. Finding and sorting rows (spec issue
+/// 447, F4) raised it by 800, about 570 of them for `sort_rows`; Marcus agreed to about 1,000. Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 93_050;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

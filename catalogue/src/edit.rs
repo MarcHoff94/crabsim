@@ -802,7 +802,7 @@ fn library_classes(model: &crabsim_model::Model) -> Vec<LibraryClass> {
 
 /// What a rename in the model file at `path` has to know of the libraries and code modules it uses.
 fn library_names(model: &crabsim_model::Model, places: &LibraryPlaces, path: &str) -> crabsim_model::LibraryNames {
-    crabsim_model::LibraryNames { code: Some(model.code_files(&places.models_folder, Some(path))), ..model.library_names() }
+    crabsim_model::LibraryNames { code: Some(model.code_files(&places.project, Some(path))), ..model.library_names() }
 }
 
 impl Draft {
@@ -893,7 +893,7 @@ impl Draft {
     /// imported, with every clash answered.
     fn import_library(&self, import: ImportLibraryInput) -> Result<Value, Refusal> {
         let source = crate::crablib::in_models_folder(&self.folder, &import.file)?;
-        let installed = self.places.installed.first().cloned().unwrap_or_default();
+        let installed = self.places.installed.first().map(crabsim_model::TreeFolder::place).unwrap_or_default();
         let clashes = import.clashes.unwrap_or_default();
         let bundle = crate::crablib::open(&source, &self.folder.join(crate::folder::CRABSIM_FOLDER), &self.places).map_err(|error| error.message)?;
         let planned = crate::crablib::plan(&bundle, &installed, &self.places, &clashes).map_err(|error| error.message)?;
@@ -2677,7 +2677,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { library_names: library_names(&start.read, places, &path), model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None }
+    Draft { library_names: library_names(&start.read, places, &path), model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.project.place(), path, places: places.clone(), library_classes: library_classes(&start.read), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2792,7 +2792,7 @@ pub(crate) fn apply_to_draft(library: &str, file: &Value, (library_classes, libr
         also_added: Vec::new(),
         user,
         agent,
-        folder: places.models_folder.clone(),
+        folder: places.project.place(),
         path,
         places: places.clone(),
         library_classes,
@@ -2948,7 +2948,7 @@ impl Replay<'_> {
         if self.changes.len() > REPLAYED_MOST {
             return None;
         }
-        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.models_folder.clone(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_names: self.library_names.clone(), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None };
+        let mut draft = Draft { model: self.start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user: self.user, agent: self.agent.clone(), folder: self.places.project.place(), path: self.path.to_string(), places: self.places.clone(), library_classes: self.library_classes.clone(), library_names: self.library_names.clone(), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None };
         let mut models = Vec::with_capacity(self.changes.len());
         for change in self.changes {
             let before = draft.model.clone();

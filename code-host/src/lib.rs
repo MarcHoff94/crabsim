@@ -19,7 +19,6 @@ mod wasm;
 use crabsim::hooks::{CallKind, Decision, HookCall, HookError, Hooks, Lifecycle, Observed};
 use crabsim::{HookRun, ModelDescription, ObjectKind, SimTime, TriggerPoint, Type};
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -265,19 +264,6 @@ pub struct Library {
 impl Library {
     pub fn new() -> Library {
         Library::default()
-    }
-
-    /// Loads `<name>.wasm` from a models folder's `code/` folder, unless it is loaded already.
-    pub fn load_from(&mut self, code_folder: &Path, name: &str) -> Result<(), String> {
-        if self.module(name).is_some() {
-            return Ok(());
-        }
-        let path = code_folder.join(format!("{name}.wasm"));
-        let bytes = std::fs::read(&path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => format!("there is no code module `{name}`: no file code/{name}.wasm"),
-            _ => format!("code/{name}.wasm can't be read: {error}"),
-        })?;
-        self.load_wasm(name, &bytes)
     }
 
     /// Loads a WebAssembly module from its bytes, under a name.

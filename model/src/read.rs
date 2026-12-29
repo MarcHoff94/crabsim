@@ -303,6 +303,13 @@ impl Reader {
                 None => self.problem("/version".into(), None, "a library's version is a whole number from 1"),
             },
         }
+        library.id = fields.get("id").and_then(|value| match value.as_str() {
+            Some(id) if crate::library::is_library_id(id) => Some(id.to_owned()),
+            _ => {
+                self.problem("/id".into(), None, "a library's id is 32 hexadecimal digits, in lowercase, that crabsim gives it: leave it as it was, the same in every version");
+                None
+            }
+        });
         library.description = fields.get("description").and_then(|value| self.text(value, "/description", None));
         library.crabsim = fields.get("crabsim").and_then(|value| self.text(value, "/crabsim", None));
         if let Some(value) = fields.get("libraries") {

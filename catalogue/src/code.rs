@@ -357,7 +357,7 @@ pub(crate) fn gives_written(gives: &crabsim_model::crabsim_code::Gives) -> Optio
 
 fn describe_module(folder: &Path, name: &str) -> CodeModule {
     let mut library = Library::new();
-    let (hash, functions, problem) = match library.load_from(folder, name) {
+    let (hash, functions, problem) = match crabsim_model::load_module(&mut library, &folder.into(), name) {
         Ok(()) => {
             let module = library.module(name).expect("just loaded");
             let functions = module

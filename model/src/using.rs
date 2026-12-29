@@ -7,45 +7,46 @@
 //! classes named `conveyors@3/Pallet` and its code module `conveyors@3`; until they say, the
 //! meeting is a problem with its choices as data.
 //!
-//! Where the library versions are is the caller's: the catalogue gives the models folder's
-//! copies first and crabsim's home after them (`LibraryPlaces`). A version found nowhere but as
+//! Where the library versions are is the caller's (`LibraryPlaces`), in a folder on the disk or
+//! elsewhere (`TreeFolder`, ADR 0049): the catalogue gives the project's copies first and
+//! crabsim's home after them. A version found nowhere but as
 //! phase 4's code library, `code/lib/<name>/v<N>.wasm`, is read as a library holding only code.
 
 use crate::library::{load_library, Library, Move, LIBRARY_FILE};
 use crate::shapes::Shapes;
-use crate::{escape, Model, Problem, PATH_SEPARATOR, VERSION_MARK};
+use crate::{escape, Model, Problem, TreeFolder, PATH_SEPARATOR, VERSION_MARK};
 use std::path::{Path, PathBuf};
 
-/// The models folder's folder holding a copy of each library version a model uses (#339,
+/// The project's folder holding a copy of each library version a model uses (#339,
 /// question 2): `libraries/robots/v2/library.json`, beside `code/`, so a folder zipped or kept in
 /// git carries them.
 pub const LIBRARIES_FOLDER: &str = "libraries";
 
-/// Where a library version is looked for, in this order: the models folder's copies, then each
-/// installed root, such as crabsim's home, then phase 4's code libraries in the models folder.
+/// Where a library version is looked for, in this order: the project's copies, then each installed
+/// root, such as crabsim's home, then phase 4's code libraries in the project.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryPlaces {
-    /// The models folder.
-    pub models_folder: PathBuf,
-    /// Folders of installed libraries after the models folder's own, each holding
+    /// The project the model is in, such as a models folder.
+    pub project: TreeFolder,
+    /// Folders of installed libraries after the project's own, each holding
     /// `<name>/v<N>/library.json`.
-    pub installed: Vec<PathBuf>,
+    pub installed: Vec<TreeFolder>,
     /// The drafts of libraries the model being read uses, by library name, each a folder holding
     /// a `library.json` of the version it started from (ADR 0040): read in place of that version,
     /// before any other place.
-    pub drafts: Vec<(String, PathBuf)>,
+    pub drafts: Vec<(String, TreeFolder)>,
 }
 
 impl LibraryPlaces {
-    /// Looking in the models folder alone.
-    pub fn new(models_folder: impl Into<PathBuf>) -> LibraryPlaces {
-        LibraryPlaces { models_folder: models_folder.into(), installed: Vec::new(), drafts: Vec::new() }
+    /// Looking in the project alone.
+    pub fn new(project: impl Into<TreeFolder>) -> LibraryPlaces {
+        LibraryPlaces { project: project.into(), installed: Vec::new(), drafts: Vec::new() }
     }
 
     /// Also reading library `name` from its draft in `folder`, in place of the version the
     /// draft's `library.json` names, wherever the model or a library it uses asks for that
     /// version. A draft that isn't there, or names another library, is passed over.
-    pub fn and_draft(mut self, name: impl Into<String>, folder: impl Into<PathBuf>) -> LibraryPlaces {
+    pub fn and_draft(mut self, name: impl Into<String>, folder: impl Into<TreeFolder>) -> LibraryPlaces {
         self.drafts.push((name.into(), folder.into()));
         self
     }
@@ -54,16 +55,16 @@ impl LibraryPlaces {
     /// that doesn't plainly name another version, taken even with problems, so `read` reports
     /// them rather than passing over the draft. A missing or mistyped version, or a file that
     /// isn't JSON, is such a problem.
-    pub fn draft(&self, name: &str, version: u32) -> Option<&Path> {
-        self.drafts.iter().filter(|(library, _)| library == name).map(|(_, folder)| folder.as_path()).find(|folder| {
-            let Ok(text) = std::fs::read_to_string(folder.join(LIBRARY_FILE)) else { return false };
+    pub fn draft(&self, name: &str, version: u32) -> Option<&TreeFolder> {
+        self.drafts.iter().filter(|(library, _)| library == name).map(|(_, folder)| folder).find(|folder| {
+            let Ok(text) = folder.read_text(LIBRARY_FILE) else { return false };
             let said = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|file| file.get("version").and_then(serde_json::Value::as_u64));
             said.is_none_or(|said| said == u64::from(version))
         })
     }
 
     /// Also looking in `root` after the places before it.
-    pub fn and_installed(mut self, root: impl Into<PathBuf>) -> LibraryPlaces {
+    pub fn and_installed(mut self, root: impl Into<TreeFolder>) -> LibraryPlaces {
         self.installed.push(root.into());
         self
     }
@@ -73,48 +74,49 @@ impl LibraryPlaces {
         root.join(name).join(format!("v{version}"))
     }
 
-    /// The folder holding a version's `library.json`, the models folder's copy first.
-    pub fn find(&self, name: &str, version: u32) -> Option<PathBuf> {
-        std::iter::once(self.models_folder.join(LIBRARIES_FOLDER))
+    /// The folder holding a version's `library.json`, the project's copy first.
+    pub fn find(&self, name: &str, version: u32) -> Option<TreeFolder> {
+        std::iter::once(self.project.folder(LIBRARIES_FOLDER))
             .chain(self.installed.iter().cloned())
-            .map(|root| LibraryPlaces::version_folder(&root, name, version))
-            .find(|folder| folder.join(LIBRARY_FILE).is_file())
+            .map(|root| root.folder(&format!("{name}/v{version}")))
+            .find(|folder| folder.has_file(LIBRARY_FILE))
     }
 
     /// Reads a version: its `library.json`, or else phase 4's code library of that name and
     /// version, read as a library holding only its code module.
-    fn read(&self, name: &str, version: u32) -> Result<(Library, PathBuf), String> {
-        let draft = self.draft(name, version).map(Path::to_path_buf);
+    fn read(&self, name: &str, version: u32) -> Result<(Library, TreeFolder), String> {
+        let draft = self.draft(name, version).cloned();
         if let Some(folder) = draft.clone().or_else(|| self.find(name, version)) {
             // A draft's problems name the draft, not the version it started from.
             let what = match &draft {
-                Some(folder) => format!("the model's draft of library `{name}` ({})", folder.strip_prefix(&self.models_folder).unwrap_or(folder).display()),
+                Some(folder) => {
+                    let place = folder.place();
+                    format!("the model's draft of library `{name}` ({})", place.strip_prefix(self.project.place()).unwrap_or(&place).display())
+                }
                 None => format!("library `{name}` version {version}"),
             };
-            let text = std::fs::read_to_string(folder.join(LIBRARY_FILE)).map_err(|error| format!("{what} can't be read: {error}"))?;
+            let text = folder.read_text(LIBRARY_FILE).map_err(|error| format!("{what} can't be read: {error}"))?;
             let library = load_library(&text).map_err(|problems| {
                 let first: Vec<String> = problems.iter().take(3).map(|problem| format!("{} at {}", problem.message, if problem.pointer.is_empty() { "/" } else { &problem.pointer })).collect();
                 let more = if problems.len() > 3 { format!(" and {} more", problems.len() - 3) } else { String::new() };
                 format!("{what} has problems in its {LIBRARY_FILE}: {}{more}", first.join("; "))
             })?;
             if (library.name.as_str(), library.version) != (name, version) {
-                return Err(format!("the {LIBRARY_FILE} in {} is library `{}` version {}, not `{name}` version {version}", folder.display(), library.name, library.version));
+                return Err(format!("the {LIBRARY_FILE} in {} is library `{}` version {}, not `{name}` version {version}", folder.place().display(), library.name, library.version));
             }
             return Ok((library, folder));
         }
-        let wasm = self.models_folder.join(crate::library_wasm(name, version));
-        let sources = self.models_folder.join(crate::library_folder(name)).join(format!("v{version}"));
-        if wasm.is_file() || sources.is_dir() {
+        let phase_4 = self.project.folder(&crate::library_folder(name));
+        if phase_4.has_file(&format!("v{version}.wasm")) || phase_4.has_folder(&format!("v{version}")) {
             let library = Library { name: name.to_string(), version, code: vec![name.to_string()], ..Library::default() };
-            return Ok((library, self.models_folder.join(crate::library_folder(name))));
+            return Ok((library, phase_4));
         }
         Err(format!("library `{name}` version {version} isn't installed: crabsim looked in {}", self.looked_in()))
     }
 
     fn looked_in(&self) -> String {
-        let mut places = vec![self.models_folder.join(LIBRARIES_FOLDER).display().to_string()];
-        places.extend(self.installed.iter().map(|root| root.display().to_string()));
-        places.push(self.models_folder.join(crate::CODE_FOLDER).join(crate::LIBRARIES).display().to_string());
+        let phase_4 = self.project.folder(&format!("{}/{}", crate::CODE_FOLDER, crate::LIBRARIES));
+        let places = std::iter::once(&self.project.folder(LIBRARIES_FOLDER)).chain(&self.installed).chain([&phase_4]).map(|root| root.place().display().to_string()).collect::<Vec<_>>();
         places.join(", ")
     }
 }
@@ -125,6 +127,8 @@ pub struct LinkedLibrary {
     /// The library as its file holds it, its classes named by their paths in it.
     pub library: Library,
     /// The folder its version was read from, holding its code module.
+    pub files: TreeFolder,
+    /// Where that folder is (`TreeFolder::place`), for a front-end working on a models folder.
     pub folder: PathBuf,
     /// Who uses it: `None` for the model naming it in `libraries`, otherwise the library that
     /// builds on it, the first found, by its name in the model.
@@ -312,12 +316,16 @@ impl VersionsMeeting {
 }
 
 impl LinkedLibrary {
-    /// Its code module's built `.wasm`: `<module>.wasm` in its folder, or phase 4's
-    /// `code/lib/<name>/v<N>.wasm`.
+    /// Its code module's built `.wasm` in `files`: `<module>.wasm`, or phase 4's `v<N>.wasm` in
+    /// `code/lib/<name>/`.
+    pub fn wasm_file(&self) -> String {
+        let in_folder = format!("{}.wasm", self.library.name);
+        if self.files.has_file(&in_folder) { in_folder } else { format!("v{}.wasm", self.library.version) }
+    }
+
+    /// Where `wasm_file` is, for a front-end working on a models folder.
     pub fn wasm(&self) -> PathBuf {
-        let name = &self.library.name;
-        let in_folder = self.folder.join(format!("{name}.wasm"));
-        if in_folder.is_file() { in_folder } else { self.folder.join(format!("v{}.wasm", self.library.version)) }
+        self.files.place_of(&self.wasm_file())
     }
 }
 
@@ -778,10 +786,10 @@ impl Resolver<'_> {
         if self.linked.iter().any(|linked| linked.name_in_model == in_model) {
             return Ok(Some(in_model));
         }
-        let (library, folder) = self.places.read(name, version)?;
+        let (library, files) = self.places.read(name, version)?;
         let dependencies = library.libraries.clone();
         let at = self.linked.len();
-        self.linked.push(LinkedLibrary { library, folder, needed_by: user.map(str::to_owned), name_in_model: in_model.clone(), builds_on: Vec::new() });
+        self.linked.push(LinkedLibrary { library, folder: files.place(), files, needed_by: user.map(str::to_owned), name_in_model: in_model.clone(), builds_on: Vec::new() });
         path.push(name.to_string());
         for (dependency, dependency_version) in dependencies {
             if let Some(dependency_in_model) = self.visit(&dependency, dependency_version, Some(&in_model), entry, path)? {

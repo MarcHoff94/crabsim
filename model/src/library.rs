@@ -32,6 +32,10 @@ pub struct Library {
     pub name: String,
     /// Its version, from 1, frozen once published.
     pub version: u32,
+    /// What tells the library from another of the same name (ADR 0049), the same in every version
+    /// of it: 32 lowercase hexadecimal digits ([`is_library_id`]). `None` for one published
+    /// before libraries had ids.
+    pub id: Option<String>,
     /// What the library is for.
     pub description: Option<String>,
     /// The crabsim version that published it, given when it is published.
@@ -50,6 +54,11 @@ pub struct Library {
     /// The classes moved or renamed since the version before, so upgrading a model rewrites its
     /// references.
     pub moves: Vec<Move>,
+}
+
+/// Whether a text is a library's id: 32 lowercase hexadecimal digits.
+pub fn is_library_id(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// A class moved to another folder or renamed since a library's version before.

@@ -28,6 +28,11 @@
       "format": "uint32",
       "minimum": 1
     },
+    "id": {
+      "description": "What tells the library from another of the same name, given by crabsim and the same in every version. A library published before ids has none.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
     "description": {
       "description": "What the library is for.",
       "type": "string"

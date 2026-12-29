@@ -12,7 +12,7 @@ use crate::error::OperationError;
 use crate::libraries::{draft_folder, draft_moves, drafts_of, known_versions, Moved, DRAFTS_FOLDER, DRAFT_MOVES};
 use crate::saving::Files;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
-use crabsim_model::{Library, LibraryPlaces, Model, Move, Problem, LIBRARIES_FOLDER, LIBRARY_FILE, PATH_SEPARATOR};
+use crabsim_model::{Library, LibraryPlaces, Model, Move, Problem, TreeFolder, LIBRARIES_FOLDER, LIBRARY_FILE, PATH_SEPARATOR};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,7 +36,7 @@ const DISCARDED: &str = "draft-";
 /// model uses something the version the draft started from doesn't have. A draft the model doesn't
 /// run on, since it uses another version by now, goes without touching it. Nothing is saved.
 pub(crate) fn without_draft(places: &LibraryPlaces, path: &str, start: &Start, library: &str) -> Result<Value, OperationError> {
-    let folder = places.models_folder.join(draft_folder(path, library));
+    let folder = places.project.place_of(&draft_folder(path, library));
     if !crabsim_model::is_library_name(library) || !folder.join(LIBRARY_FILE).is_file() {
         return Err(OperationError::not_found(format!("`{path}` has no draft of library `{library}`")));
     }
@@ -71,7 +71,7 @@ pub(crate) fn without_draft(places: &LibraryPlaces, path: &str, start: &Start, l
     let had: HashSet<(Option<String>, String)> = start.problems.iter().map(|problem| (problem.name.as_deref().map(by_its_names), by_its_names(&problem.message))).collect();
     let mut new: Vec<Problem> = problems.into_iter().filter(|problem| !had.contains(&(problem.name.clone(), problem.message.clone()))).collect();
     if new.is_empty() {
-        new = code_only_in_draft(&start.read, &read, &places.models_folder, path, library);
+        new = code_only_in_draft(&start.read, &read, &places.project, path, library);
     }
     if !new.is_empty() {
         let mut error = OperationError::invalid_model(&format!("`{path}` without its draft of library `{library}`"), &new);
@@ -84,19 +84,19 @@ pub(crate) fn without_draft(places: &LibraryPlaces, path: &str, start: &Start, l
 /// The problems of the calls into `library`'s code module that the model as read `with` its draft
 /// hasn't and `without` it has: functions only the draft has, or that take other parameters there.
 /// None when the version's module isn't built, which building it before a run finds out.
-fn code_only_in_draft(with: &Model, without: &Model, models_folder: &Path, path: &str, library: &str) -> Vec<Problem> {
+fn code_only_in_draft(with: &Model, without: &Model, project: &TreeFolder, path: &str, library: &str) -> Vec<Problem> {
     let built = without.linked.iter().find(|linked| linked.name_in_model == library).is_none_or(|linked| linked.library.code.is_empty() || linked.wasm().is_file());
     if !built || !without.code_modules().iter().any(|module| module == library) {
         return Vec::new();
     }
-    let problems = |model: &Model| model.code_problems(&model.load_code(models_folder, Some(path)).0);
+    let problems = |model: &Model| model.code_problems(&model.load_code(project, Some(path)).0);
     let had = problems(with);
     problems(without).into_iter().filter(|problem| !had.iter().any(|had| had.name == problem.name && had.message == problem.message)).collect()
 }
 
 /// `library` at `version`, if it is there and can be read, not from a draft.
 fn version_in(places: &LibraryPlaces, library: &str, version: u32) -> Option<Library> {
-    let text = std::fs::read_to_string(places.find(library, version)?.join(LIBRARY_FILE)).ok()?;
+    let text = places.find(library, version)?.read_text(LIBRARY_FILE).ok()?;
     crabsim_model::load_library(&text).ok()
 }
 

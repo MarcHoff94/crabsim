@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 pub(crate) const TOP_LEVEL: [&str; 16] = ["$schema", "format_version", "description", "layout", "enums", "classes", "folders", "instances", "connections", "hooks", "libraries", "stages", "scenarios", "texts_replaced", "requests", "expectations"];
 /// A library file's fields (ADR 0040, spec issue 339, PR M2).
-pub(crate) const LIBRARY_TOP_LEVEL: [&str; 12] = ["$schema", "format_version", "name", "version", "description", "crabsim", "libraries", "enums", "folders", "classes", "code", "moves"];
+pub(crate) const LIBRARY_TOP_LEVEL: [&str; 13] = ["$schema", "format_version", "name", "version", "id", "description", "crabsim", "libraries", "enums", "folders", "classes", "code", "moves"];
 /// A layout file's fields (ADR 0046).
 pub(crate) const LAYOUT_TOP_LEVEL: [&str; 5] = ["$schema", "layout_version", "description", "drawings", "hall"];
 pub(crate) const DRAWING: [&str; 8] = ["file", "unit", "scale", "base_point", "position", "rotation_degrees", "strength", "layers_off"];

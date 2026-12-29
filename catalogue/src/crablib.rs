@@ -75,7 +75,7 @@ pub(crate) fn export(places: &LibraryPlaces, library: &str, version: u32, file: 
         if next.library == BUILT_IN_LIBRARY || found.iter().any(|(versioned, _)| *versioned == next) {
             continue;
         }
-        let Some(folder) = places.find(&next.library, next.version) else {
+        let Some(folder) = places.find(&next.library, next.version).map(|folder| folder.place()) else {
             let needed = if next.library == library { String::new() } else { ", which the export builds on".to_string() };
             return Err(OperationError::invalid_input(format!("library `{}` version {} isn't installed{needed}", next.library, next.version)));
         };

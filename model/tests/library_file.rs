@@ -20,6 +20,7 @@ fn robots() -> Value {
         "format_version": 2,
         "name": "robots",
         "version": 2,
+        "id": "0123456789abcdef0123456789abcdef",
         "description": "Welding robots and their cells",
         "crabsim": "0.1.0",
         "libraries": { "conveyors": 3 },
@@ -57,6 +58,7 @@ fn validator() -> jsonschema::Validator {
 fn a_library_reads_and_saves_in_one_canonical_form() {
     let library = load_library(&robots().to_string()).expect("a valid library");
     assert_eq!((library.name.as_str(), library.version), ("robots", 2));
+    assert_eq!(library.id.as_deref(), Some("0123456789abcdef0123456789abcdef"));
     assert_eq!(library.libraries, [("conveyors".to_string(), 3)]);
     assert_eq!(library.code, ["robots"]);
     assert_eq!(library.moves, [Move { from: "Robot cell".into(), to: "Welding/Robot cell".into() }]);
@@ -102,6 +104,15 @@ fn the_library_s_own_fields_are_checked() {
     let mut file = robots();
     file["version"] = json!(0);
     has_problem(&file, "/version", "a whole number from 1");
+    for id in [json!("robots"), json!("0123456789ABCDEF0123456789ABCDEF"), json!("0123456789abcdef"), json!(7), json!(null)] {
+        let mut file = robots();
+        file["id"] = id;
+        has_problem(&file, "/id", "32 hexadecimal digits");
+        assert!(!validator().is_valid(&file), "the schema refuses it too: {file}");
+    }
+    let mut file = robots();
+    file.as_object_mut().unwrap().remove("id");
+    assert_eq!(load_library(&file.to_string()).expect("a library published before ids").id, None);
     let mut file = robots();
     file["libraries"]["robots"] = json!(1);
     has_problem(&file, "/libraries/robots", "a library can't build on itself");

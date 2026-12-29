@@ -143,7 +143,7 @@ pub(crate) fn built_on(model: &Model, draft: &crabsim_model::Library) -> Vec<Lib
 fn record_moves(moves: &mut Vec<Move>, draft: &crabsim_model::Library, renamed: &[(String, String)], places: &LibraryPlaces) {
     let had: Vec<String> = places
         .find(&draft.name, draft.version)
-        .and_then(|folder| std::fs::read_to_string(folder.join(LIBRARY_FILE)).ok())
+        .and_then(|folder| folder.read_text(LIBRARY_FILE).ok())
         .and_then(|text| crabsim_model::load_library(&text).ok())
         .map(|version| version.classes.into_iter().map(|class| class.name).collect())
         .unwrap_or_default();

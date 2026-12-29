@@ -335,6 +335,13 @@ impl Library {
         wasmparser::Parser::new(0).parse_all(bytes).any(|payload| matches!(payload, Ok(wasmparser::Payload::CustomSection(section)) if section.name() == ".debug_info"))
     }
 
+    /// The functions a WebAssembly module declares, from its bytes: in milliseconds, since nothing
+    /// is compiled, so whether crabsim can run the module isn't checked, and one declaring none
+    /// gives none.
+    pub fn declared_functions(bytes: &[u8]) -> Result<Vec<Signature>, String> {
+        wasm::declared(bytes)
+    }
+
     /// The interface's additions the module in `bytes` was built with (`Module::addition`), read
     /// without compiling it, or `None` for bytes that aren't a module of this interface version. A
     /// module built with later additions than this crabsim's says so too, though it doesn't load.

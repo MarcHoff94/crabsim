@@ -7,7 +7,8 @@
 use crate::carrying::OLDER_NAME;
 use crate::rules::{rename_in_cells, Cond, Line, TimeLine};
 use crate::shapes::{rename_columns_in_json, rename_enum_in_columns, rename_rows_in_json, rename_type_in_json, ClassShapes, LibraryNames, Shapes, What};
-use crate::{Attributes, Choose, DistributionStrategy, Lookup, Model, RequestState, Type, UnloadChoose, WorkStep, PATH_SEPARATOR};
+use crate::{escape, Attributes, Choose, CodeFiles, DistributionStrategy, Lookup, Model, RequestState, Type, UnloadChoose, WorkStep, PATH_SEPARATOR};
+use crabsim_code::Signature;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -217,8 +218,8 @@ pub enum Renamed {
     Scenario,
 }
 
-/// A line a rename couldn't be carried into, because crabsim can't read it, though it seems to
-/// name the thing renamed.
+/// A line, or a value given to a code function, that a rename couldn't be carried into, because
+/// crabsim can't read it, though it seems to name the thing renamed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NotRenamed {
     /// A JSON Pointer to the line.
@@ -240,8 +241,9 @@ pub fn rename_in_file(file: &mut Value, what: Renamed, from: &str, to: &str) -> 
     rename_in_file_with(file, what, from, to, &LibraryNames::default())
 }
 
-/// Renames as [`rename_in_file`] does, in a file whose libraries' classes declare `libraries`
-/// ([`Model::library_names`]), which the file itself doesn't say.
+/// Renames as [`rename_in_file`] does, in a file whose libraries' classes and code modules declare
+/// `libraries` ([`Model::library_names`]), which the file itself doesn't say. An instance's name
+/// given to a parameter of a function crabsim can't read is given back, as a line is.
 pub fn rename_in_file_with(file: &mut Value, what: Renamed, from: &str, to: &str, libraries: &LibraryNames) -> Vec<NotRenamed> {
     if from == to {
         return Vec::new();
@@ -266,12 +268,16 @@ pub fn rename_in_file_with(file: &mut Value, what: Renamed, from: &str, to: &str
     // An instance comes before a class of its name: in a place MUs go to, and in a line with no
     // `every` or `mean`, which is otherwise about an MU class (ADR 0036).
     let instances: HashSet<String> = items(file, "instances").filter_map(|(_, instance)| Some(instance.get("name")?.as_str()?.to_owned())).collect();
-    // The attributes of the user's own holding objects (ADR 0044), whose values name instances.
-    let mut objects: HashSet<String> = libraries.objects.iter().cloned().collect();
+    // The attributes of the user's own holding objects (ADR 0044), whose values name instances, never
+    // a class of the same name.
+    let mut objects: HashSet<String> = HashSet::new();
+    if !class {
+        objects.extend(libraries.objects.iter().cloned());
+    }
     for (_, owner) in items(file, "classes").filter(|_| !class) {
         objects.extend(own_attributes(owner).filter(|(_, declared)| declared.get("type").and_then(Value::as_str).is_some_and(holds_objects)).map(|(name, _)| name.clone()));
     }
-    let mut renaming = FileRenaming { pairs: &pairs, class, instances, objects, shapes, folder: (what == Renamed::Folder).then_some(from), not_renamed: Vec::new() };
+    let mut renaming = FileRenaming { pairs: &pairs, class, instances, objects, shapes, folder: (what == Renamed::Folder).then_some(from), code: libraries.code.as_ref(), declared: HashMap::new(), not_renamed: Vec::new() };
     if class {
         for (_, owner) in items(file, "classes") {
             renaming.value(owner.get_mut("parent"));
@@ -292,6 +298,9 @@ pub fn rename_in_file_with(file: &mut Value, what: Renamed, from: &str, to: &str
                 renaming.tables(attributes, given.get(&(list, index)));
             }
         }
+    }
+    for (key, hook) in file.get_mut("hooks").and_then(Value::as_object_mut).into_iter().flatten() {
+        renaming.call(hook.get_mut("code"), &format!("/hooks/{}/code", escape(key)));
     }
     for (index, request) in items(file, "requests") {
         if matches!(request.get("state").and_then(Value::as_str), Some("accepted" | "declined")) {
@@ -359,7 +368,7 @@ pub fn rename_enum_in_file(file: &mut Value, from: &str, to: &str) {
 pub fn rename_enum_word_in_file(file: &mut Value, name: &str, from: &str, to: &str) -> Vec<NotRenamed> {
     let pairs = [(from.to_string(), to.to_string())];
     let (shapes, given) = tables_in(file, &Shapes::default());
-    let mut renaming = FileRenaming { pairs: &pairs, class: false, instances: HashSet::new(), objects: HashSet::new(), shapes: Shapes::default(), folder: None, not_renamed: Vec::new() };
+    let mut renaming = FileRenaming { pairs: &pairs, class: false, instances: HashSet::new(), objects: HashSet::new(), shapes: Shapes::default(), folder: None, code: None, declared: HashMap::new(), not_renamed: Vec::new() };
     let what = What::Word(name);
     renaming.values(file.get_mut("enums").and_then(|enums| enums.get_mut(name)));
     let enums = enum_names(file);
@@ -630,6 +639,10 @@ struct FileRenaming<'r> {
     shapes: Shapes,
     /// The folder renamed, if one is.
     folder: Option<&'r str>,
+    /// Where the code modules are, if known.
+    code: Option<&'r CodeFiles>,
+    /// The functions of each module looked into so far, `None` for one that can't be read.
+    declared: HashMap<String, Option<Vec<Signature>>>,
     not_renamed: Vec<NotRenamed>,
 }
 
@@ -689,6 +702,34 @@ impl FileRenaming<'_> {
         }
     }
 
+    /// Renames an instance in the values a call of code gives its function's parameters, where the
+    /// parameter is an `Object`. The name given to one crabsim can't tell the type of is given back.
+    fn call(&mut self, call: Option<&mut Value>, pointer: &str) {
+        if self.class {
+            return;
+        }
+        let Some(call) = call else { return };
+        let function = call.get("function").and_then(Value::as_str).unwrap_or_default().to_owned();
+        for (parameter, value) in call.get_mut("with").and_then(Value::as_object_mut).into_iter().flatten() {
+            let Some(text) = value.as_str().filter(|name| self.new_name(name).is_some()).map(str::to_owned) else { continue };
+            match self.holds_object(&function, parameter) {
+                Some(true) => self.value(Some(value)),
+                Some(false) => {}
+                None => self.not_renamed.push(NotRenamed { pointer: format!("{pointer}/with/{}", escape(parameter)), text }),
+            }
+        }
+    }
+
+    /// Whether the parameter of `function`, `<module>.<function>`, takes an object: `None` where its
+    /// module can't be read or declares no such parameter.
+    fn holds_object(&mut self, function: &str, parameter: &str) -> Option<bool> {
+        let (module, function) = function.split_once('.')?;
+        let code = self.code?;
+        let declared = self.declared.entry(module.to_owned()).or_insert_with(|| code.declared_by(module)).as_ref()?;
+        let parameters = &declared.iter().find(|signature| signature.name == function)?.parameters;
+        parameters.iter().find(|declared| declared.name == parameter).map(|declared| matches!(declared.ty, Type::Object(_)))
+    }
+
     /// Renames in the rows of the scenarios `owner`, a file or a request, holds.
     fn scenarios(&self, owner: &mut Value) {
         let key = if self.class { "classes" } else { "objects" };
@@ -725,6 +766,12 @@ impl FileRenaming<'_> {
         self.own_attributes(attributes);
         if !self.class {
             self.value(attributes.get_mut("orders"));
+            for key in ["on_entry", "on_exit", "process_time"] {
+                self.call(attributes.get_mut(key).and_then(|hook| hook.get_mut("code")), &format!("{pointer}/{key}/code"));
+            }
+            for (attribute, row) in attributes.get_mut("on_change").and_then(Value::as_object_mut).into_iter().flatten() {
+                self.call(Some(row), &format!("{pointer}/on_change/{}", escape(attribute)));
+            }
         }
         if self.class {
             self.value(attributes.get_mut("mu_class"));
@@ -836,6 +883,7 @@ impl FileRenaming<'_> {
             });
         }
         (self.objects, self.shapes, self.instances) = (objects, shapes, instances);
+        self.call(strategy.get_mut("code"), &format!("{pointer}/code"));
         if !class {
             self.values(strategy.get_mut("weighted").and_then(|weighted| weighted.get_mut("drains")));
         }

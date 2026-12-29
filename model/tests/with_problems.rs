@@ -2,7 +2,7 @@
 //! E1): written in the fixed form, renamed in, and drawn, whatever is wrong with it.
 
 use crabsim::{ObjectKind, Side};
-use crabsim_model::{fixed_form, fixed_library_form, load, load_library, load_what_can_be_read, rename_in_file, Model, NoKind, NotRenamed, Placeholder, Renamed, Sketch};
+use crabsim_model::{fixed_form, fixed_library_form, load, load_library, load_what_can_be_read, load_with_libraries, rename_in_file, rename_in_file_with, LibraryNames, LibraryPlaces, Model, NoKind, NotRenamed, Placeholder, Renamed, Sketch};
 use serde_json::{json, Map, Value};
 
 mod common;
@@ -139,15 +139,120 @@ fn renaming_a_class_in_a_file_does_what_renaming_it_in_a_model_does() {
     }
 }
 
+/// A library's cell, which is given objects as `partner` and in the rows of `times`, and its part,
+/// given the object that is to finish it.
+fn robots() -> Value {
+    json!({
+        "format_version": 2, "name": "robots", "version": 1,
+        "classes": [
+            { "name": "Cell", "parent": "Station", "attributes": { "process_time": "4", "own_attributes": {
+                "partner": { "type": "Object" },
+                "times": { "type": "Table", "columns": [{ "name": "At", "type": "Object" }, { "name": "For", "type": "Class" }, { "name": "Time", "type": "Time" }] }
+            } } },
+            { "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "finished_at": { "type": "Object" } } } }
+        ]
+    })
+}
+
+/// A model using it whose own classes `Press` and `Door` each have an instance of the same name,
+/// each named wherever a file can.
+fn shared_names() -> Value {
+    json!({
+        "format_version": 5, "libraries": { "robots": 1 },
+        "classes": [
+            { "name": "Press", "parent": "robots/Cell", "attributes": { "partner": "Press" } },
+            { "name": "Door", "parent": "robots/Part", "attributes": { "finished_at": "Press", "work_plan": [{ "at": "Press" }, { "at": "Out" }], "own_attributes": { "made_at": { "type": "Object<Press>", "default": "Press" } } } },
+            { "name": "Cells/Big press", "parent": "Press", "attributes": { "own_attributes": { "spare": { "type": "Object<Press>" } } } }
+        ],
+        "instances": [
+            { "name": "In", "class": "Source", "attributes": { "interval": "10", "mu_class": "Door", "mu_values": { "finished_at": "Press", "work_plan": [{ "at": "Door" }, { "at": "Out" }] },
+                "distribution": { "rules": ["when class = Door and mu.finished_at = Press then to Press", "when destination = Press then to Door", "when step = Door then to Door"], "default": { "by_destination": { "then": "round_robin" } } } } },
+            { "name": "Press", "class": "Press", "attributes": { "detour": "Door", "partner": "Door", "times": [["Press", "Press", "8s"], ["Door", "Door", "9s"]] } },
+            { "name": "Door", "class": "Cells/Big press", "attributes": { "partner": "Press", "spare": "Press", "process_time": { "rules": ["when class = Door and this.partner = Press then 5s"], "default": "4" } } },
+            { "name": "Out", "class": "Drain" }
+        ],
+        "connections": [
+            { "from": "In", "to": "Press", "exit": 1, "entrance": 1 }, { "from": "In", "to": "Door", "exit": 2, "entrance": 1 },
+            { "from": "Press", "to": "Out", "exit": 1, "entrance": 1 }, { "from": "Press", "to": "Door", "exit": 2, "entrance": 2 }, { "from": "Door", "to": "Out", "exit": 1, "entrance": 2 }
+        ],
+        "scenarios": [{ "name": "Swapped", "changes": [
+            { "classes": ["Press"], "except": { "objects": ["Press"] }, "attribute": "partner", "value": "Press" },
+            { "objects": ["Door"], "attribute": "spare", "value": "Press" },
+            { "objects": ["Press"], "attribute": "detour", "value": "Door" },
+            { "objects": ["In"], "attribute": "mu_class", "value": "Door" }
+        ] }],
+        "expectations": [
+            { "id": "e1", "text": "Door.partner now = Press", "scenarios": ["Swapped"] },
+            { "id": "e2", "text": "every Press.mus always <= 3", "scenarios": ["Swapped"] },
+            { "id": "e3", "text": "Press.entering_mu.class = Door", "scenarios": ["Swapped"] }
+        ],
+        "requests": [{ "id": "r1", "reason": "try", "agent": "claude", "drafts": [{ "id": "e4", "text": "Press.partner now = Door", "scenarios": ["Swapped"] }] }]
+    })
+}
+
+/// Its places: a models folder holding the library.
+fn with_robots(name: &str) -> LibraryPlaces {
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("renames-{name}"));
+    std::fs::create_dir_all(folder.join("libraries/robots/v1")).unwrap();
+    std::fs::write(folder.join("libraries/robots/v1/library.json"), robots().to_string()).unwrap();
+    LibraryPlaces::new(&folder)
+}
+
+#[test]
+fn both_ways_of_renaming_a_class_agree_with_a_library_and_names_shared_with_instances() {
+    let places = with_robots("class");
+    let model = load_with_libraries(&shared_names().to_string(), &places).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let saved = model.save();
+    for class in ["Press", "Door", "Cells/Big press"] {
+        let (mut file, mut renamed) = (parsed(&saved), model.clone());
+        assert_eq!(rename_in_file_with(&mut file, Renamed::Class, class, "New/Name of it", &model.library_names()), []);
+        renamed.rename_class(class, "New/Name of it");
+        let file = fixed_form(file);
+        assert_eq!(file, renamed.save(), "{class}");
+        load_with_libraries(&file, &places).unwrap_or_else(|problems| panic!("{class}: {problems:#?}"));
+        // What holds an object names the instance still, which kept its name.
+        let file = parsed(&file);
+        let attributes = |instance: usize| &file["instances"][instance]["attributes"];
+        assert_eq!((&attributes(2)["partner"], &attributes(2)["spare"], &attributes(0)["mu_values"]["finished_at"]), (&json!("Press"), &json!("Press"), &json!("Press")), "{class}");
+        assert_eq!((&file["scenarios"][0]["changes"][0]["value"], &file["expectations"][0]["text"]), (&json!("Press"), &json!("Door.partner now = Press")), "{class}");
+        assert_eq!((&attributes(1)["times"][0][0], &attributes(1)["times"][1][0]), (&json!("Press"), &json!("Door")), "{class}");
+    }
+}
+
+#[test]
+fn renaming_an_instance_leaves_a_class_of_its_name_and_reaches_what_a_library_declares() {
+    let places = with_robots("instance");
+    let model = load_with_libraries(&shared_names().to_string(), &places).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let saved = model.save();
+    for (index, name) in [(1, "Press"), (2, "Door")] {
+        let mut file = parsed(&saved);
+        assert_eq!(rename_in_file_with(&mut file, Renamed::Instance, name, "New name", &model.library_names()), []);
+        let renamed = fixed_form(file.clone());
+        let read = load_with_libraries(&renamed, &places).unwrap_or_else(|problems| panic!("{name}: {problems:#?}"));
+        assert_eq!(read.save(), renamed, "{name}");
+        assert_eq!((read.instances[index].name.as_str(), &read.instances[index].class), ("New name", &model.instances[index].class));
+        let partner = if name == "Press" { &file["instances"][2] } else { &file["instances"][1] };
+        assert_eq!(partner["attributes"]["partner"], "New name");
+        rename_in_file_with(&mut file, Renamed::Instance, "New name", name, &model.library_names());
+        assert_eq!(fixed_form(file), saved, "{name} renamed and back");
+    }
+}
+
 #[test]
 fn renaming_an_instance_carries_into_everything_naming_it() {
+    // The one module whose functions are given objects.
+    let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("renames-code");
+    std::fs::create_dir_all(folder.join("code")).unwrap();
+    std::fs::copy(crabsim_model::crabsim_code::testing::routing(), folder.join("code/routing.wasm")).unwrap();
     for saved in saved_files() {
-        for instance in load(&saved).unwrap().instances {
+        let model = load(&saved).unwrap();
+        let names = LibraryNames { code: Some(model.code_files(&folder, None)), ..model.library_names() };
+        for instance in model.instances {
             let mut file = parsed(&saved);
-            assert_eq!(rename_in_file(&mut file, Renamed::Instance, &instance.name, "New name"), []);
+            assert_eq!(rename_in_file_with(&mut file, Renamed::Instance, &instance.name, "New name", &names), []);
             let renamed = fixed_form(file.clone());
             assert_eq!(load(&renamed).map(|model| model.save()).as_deref(), Ok(renamed.as_str()), "{} renamed", instance.name);
-            rename_in_file(&mut file, Renamed::Instance, "New name", &instance.name);
+            rename_in_file_with(&mut file, Renamed::Instance, "New name", &instance.name, &names);
             assert_eq!(fixed_form(file), saved, "{} renamed and back", instance.name);
         }
     }

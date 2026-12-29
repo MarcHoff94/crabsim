@@ -228,7 +228,7 @@ pub struct ChangeOutput {
     /// What went with what was removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub also_removed: Option<AlsoRemoved>,
-    /// Lines with problems a rename couldn't reach: change them yourself.
+    /// Lines with problems, and values given to unknown code, a rename couldn't reach: change them yourself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_renamed: Vec<NotRenamedOutput>,
     /// Whether the model is valid now.
@@ -355,7 +355,7 @@ impl ChangeOutput {
             changed: items,
             also_added: changed.also_added,
             also_removed: (removed > 0).then_some(changed.also),
-            not_renamed: changed.not_renamed.into_iter().map(|missed| NotRenamedOutput { pointer: missed.pointer, text: missed.text }).collect(),
+            not_renamed: changed.not_renamed.into_iter().map(Into::into).collect(),
             valid: changed.problems.is_empty(),
             problems: changed.problems.len(),
             scenario_problems: changed.scenario_problems.iter().map(crate::ModelProblem::from).collect(),

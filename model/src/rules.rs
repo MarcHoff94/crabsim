@@ -1273,9 +1273,10 @@ impl Model {
         TimeRules { lines: lines.iter().filter_map(|text| TimeLine::parse(text).ok()).filter_map(read).collect() }
     }
 
-    /// Whether `name` is something a step can name: an instance or a class of objects.
+    /// Whether `name` is something a step can name: an instance, also one with an MU class's name, as a
+    /// work plan's step names it, or a class of objects.
     pub(crate) fn step_name(&self, name: &str) -> Result<(), String> {
-        if self.destination_members(name).is_none() || self.is_mu_class(name) {
+        if self.destination_members(name).is_none() {
             return Err(format!("`{name}` isn't a class of objects or an instance, which a step names"));
         }
         Ok(())

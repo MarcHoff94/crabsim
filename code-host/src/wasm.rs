@@ -30,6 +30,47 @@ const FUNCTIONS_SECTION: &str = "crabsim-functions";
 /// What a hook function's export is called: this, then the function's name.
 pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
 
+/// The text of the module's `FUNCTIONS_SECTION`, read from its bytes without compiling it.
+fn declared_text(bytes: &[u8]) -> Result<String, String> {
+    let mut declared = String::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        match payload.map_err(|error| format!("isn't a WebAssembly module: {error}"))? {
+            wasmparser::Payload::Version { encoding: wasmparser::Encoding::Component, .. } => return Err("is a WebAssembly component".to_string()),
+            wasmparser::Payload::CustomSection(section) if section.name() == FUNCTIONS_SECTION => declared.push_str(&String::from_utf8_lossy(section.data())),
+            _ => {}
+        }
+    }
+    Ok(declared)
+}
+
+/// The functions a module declares, read from its bytes without compiling it.
+pub(crate) fn declared(bytes: &[u8]) -> Result<Vec<Signature>, String> {
+    read_declared(&declared_text(bytes)?).map(|(signatures, _)| signatures)
+}
+
+/// Reads the text of `FUNCTIONS_SECTION`: the functions by name, and the interface's additions the
+/// module was built with.
+fn read_declared(declared: &str) -> Result<(Vec<Signature>, u32), String> {
+    let mut signatures: Vec<Signature> = Vec::new();
+    let mut addition = INTERFACE_ADDITION;
+    for line in declared.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (version, text) = line.split_once('|').ok_or_else(|| format!("declares `{line}` without an interface version"))?;
+        // `1` or, with additions since, `1.<addition>`: a module keeps working as crabsim adds.
+        let Some(minor) = addition_in(version).filter(|&minor| minor <= INTERFACE_ADDITION) else {
+            return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}.{INTERFACE_ADDITION}: build it again against this crabsim's crabsim-guest", version.trim()));
+        };
+        addition = addition.min(minor);
+        let signature = Signature::parse(text)?;
+        if signatures.iter().any(|other| other.name == signature.name) {
+            return Err(format!("declares the function `{}` twice", signature.name));
+        }
+        signatures.push(signature);
+    }
+    // The linker puts the declarations in an order of its own, so they are kept by name.
+    signatures.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((signatures, addition))
+}
+
 /// The engine and crabsim's imports, made once for every module a library loads.
 pub(crate) struct Runtime {
     engine: Engine,
@@ -222,23 +263,7 @@ impl Runtime {
                 _ => {}
             }
         }
-        let mut signatures: Vec<Signature> = Vec::new();
-        let mut addition = INTERFACE_ADDITION;
-        for line in declared.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            let (version, text) = line.split_once('|').ok_or_else(|| format!("declares `{line}` without an interface version"))?;
-            // `1` or, with additions since, `1.<addition>`: a module keeps working as crabsim adds.
-            let Some(minor) = addition_in(version).filter(|&minor| minor <= INTERFACE_ADDITION) else {
-                return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}.{INTERFACE_ADDITION}: build it again against this crabsim's crabsim-guest", version.trim()));
-            };
-            addition = addition.min(minor);
-            let signature = Signature::parse(text)?;
-            if signatures.iter().any(|other| other.name == signature.name) {
-                return Err(format!("declares the function `{}` twice", signature.name));
-            }
-            signatures.push(signature);
-        }
-        // The linker puts the declarations in an order of its own, so they are kept by name.
-        signatures.sort_by(|a, b| a.name.cmp(&b.name));
+        let (signatures, addition) = read_declared(&declared)?;
         if signatures.is_empty() {
             return Err("isn't a crabsim code module: it declares no hook functions (write them with crabsim-guest's `hook!`)".to_string());
         }
@@ -296,14 +321,7 @@ fn addition_in(version: &str) -> Option<u32> {
 /// The interface's additions the module in `bytes` was built with, as `Compiled::addition`, read
 /// from what it declares alone, without compiling it.
 pub(crate) fn addition_of(bytes: &[u8]) -> Option<u32> {
-    let mut declared = String::new();
-    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
-        match payload.ok()? {
-            wasmparser::Payload::Version { encoding: wasmparser::Encoding::Component, .. } => return None,
-            wasmparser::Payload::CustomSection(section) if section.name() == FUNCTIONS_SECTION => declared.push_str(&String::from_utf8_lossy(section.data())),
-            _ => {}
-        }
-    }
+    let declared = declared_text(bytes).ok()?;
     let lines = declared.lines().map(str::trim).filter(|line| !line.is_empty());
     lines.map(|line| addition_in(line.split_once('|')?.0)).collect::<Option<Vec<u32>>>()?.into_iter().min()
 }

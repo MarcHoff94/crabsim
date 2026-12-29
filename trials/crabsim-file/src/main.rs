@@ -628,25 +628,28 @@ fn copies(folder: &Path, way: Way, pause: &str, count: usize) -> R<()> {
 }
 
 /// Saves now and then for a while in a folder something else watches, such as OneDrive's.
-fn watched(file: &Path, seconds: u64) -> R<()> {
+fn watched(file: &Path, way: Way, seconds: u64) -> R<()> {
     let (mut times, mut errors, mut late) = (Vec::new(), Vec::new(), 0);
-    let mut connection = open(file, WAL)?;
+    let mut connection = open(file, way)?;
     let until = Instant::now() + Duration::from_secs(seconds);
     let mut counter = 5000;
     while Instant::now() < until {
         counter += 1;
-        match save(&mut connection, WAL, "network.json", &model(MODELS[0].1, counter), counter) {
+        match save(&mut connection, way, "network.json", &model(MODELS[0].1, counter), counter) {
             Ok(saved) => {
                 times.push(ms(saved.whole));
                 late += usize::from(!saved.moved);
             }
             Err(error) => errors.push(error.to_string()),
         }
-        std::thread::sleep(Duration::from_millis(1000));
+        // Now a change right after the other, now a pause in which what watches gets its turn.
+        std::thread::sleep(Duration::from_millis(if counter % 10 == 0 { 8000 } else { 700 }));
     }
-    println!("- {} saves in {seconds} s, one a second: median, 95%, longest {} ms; {late} not moved in at once, {} refused {:?}", times.len(), Times(times).words(), errors.len(), errors.first());
+    println!("- {}: {} saves in {seconds} s: median, 95%, longest {} ms; {late} not moved in at once, {} refused {:?}", way.name, times.len(), Times(times).words(), errors.len(), errors.first());
     drop(connection);
-    println!("- `quick_check` {}", whole(file));
+    let mut beside_it: Vec<_> = std::fs::read_dir(file.parent().unwrap())?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    beside_it.sort();
+    println!("- `quick_check` {}; in the folder: {}", whole(file), beside_it.join(", "));
     Ok(())
 }
 
@@ -671,7 +674,8 @@ fn main() -> R<()> {
     println!("A crabsim file of {:.0} MB, made in {:.0} s. SQLite {}.\n", mb(&file), began.elapsed().as_secs_f64(), rusqlite::version());
 
     if has("--watched") {
-        watched(&file, seconds)?;
+        watched(&file, WAYS[PACKED], seconds)?;
+        watched(&file, OLDER_PACKED, seconds)?;
     } else {
         println!("### The disk, in ms\n\n| | median | 95% | longest |\n|---|---|---|---|");
         disk(&folder)?;

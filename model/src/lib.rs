@@ -35,7 +35,7 @@ pub use form::{fixed_form, fixed_layout_form, fixed_library_form, saved_with_fol
 pub use expect::Expectation;
 mod find;
 mod file_tree;
-pub use file_tree::{FileTree, TreeFolder};
+pub use file_tree::{FileTree, Stamp, TreeFolder};
 pub mod hall;
 pub use hall::{Hall, Misfit};
 pub mod layout;

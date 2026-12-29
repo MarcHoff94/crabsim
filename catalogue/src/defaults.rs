@@ -4,6 +4,8 @@
 //! crabsim folder or in the models folder, the models folder's replacing the user's of the same name.
 
 use crate::folder::ModelsFolder;
+use crate::contents::{contents_of, write_into};
+use crabsim_model::TreeFolder;
 use std::path::{Path, PathBuf};
 
 /// The folder in the models folder's `.crabsim` that crabsim writes its defaults into.
@@ -75,8 +77,13 @@ pub fn write_defaults(folder: &ModelsFolder) -> std::io::Result<PathBuf> {
 
 /// The user's own file `name` in `agent/`: the models folder's, else the one in the user's crabsim
 /// folder `home`, else none.
-pub fn users_own(models: &Path, home: &Path, name: &str) -> Option<PathBuf> {
-    [models, home].into_iter().map(|folder| folder.join(AGENT_FOLDER).join(name)).find(|file| file.is_file())
+pub fn users_own(models: impl Into<TreeFolder>, home: &Path, name: &str) -> Option<PathBuf> {
+    users_own_in(&models.into(), home, name).map(|agent| agent.place_of(name))
+}
+
+/// The `agent/` folder that `users_own` finds the file `name` in.
+fn users_own_in(models: &TreeFolder, home: &Path, name: &str) -> Option<TreeFolder> {
+    [models.clone(), home.into()].into_iter().map(|folder| folder.folder(AGENT_FOLDER)).find(|agent| agent.has_file(name))
 }
 
 /// The first message an agent is given, with the user's `agents.md` if there is one.
@@ -91,9 +98,9 @@ pub struct FirstMessage {
 impl FirstMessage {
     /// crabsim's first message, with the user's `agents.md` from the models folder or the user's
     /// crabsim folder `home`.
-    pub fn find(models: &Path, home: &Path) -> FirstMessage {
-        let agents = users_own(models, home, AGENTS_FILE)
-            .and_then(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text.replace("\r\n", "\n").trim().to_string())))
+    pub fn find(models: impl Into<TreeFolder>, home: &Path) -> FirstMessage {
+        let agents = users_own_in(&models.into(), home, AGENTS_FILE)
+            .and_then(|agent| agent.read_text(AGENTS_FILE).ok().map(|text| (agent.place_of(AGENTS_FILE), text.replace("\r\n", "\n").trim().to_string())))
             .filter(|(_, text)| !text.is_empty());
         FirstMessage { text: first_message(), agents }
     }
@@ -129,14 +136,14 @@ pub enum SkillOrigin {
 
 /// A skill an agent can be given: crabsim's, or the user's own, which replaces crabsim's of the
 /// same name, the models folder's replacing the user's crabsim folder's.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Skill {
     pub name: String,
     /// Its `description` from the header, saying when to use it.
     pub description: String,
     pub origin: SkillOrigin,
     /// Its folder, for the user's own; crabsim's are only text.
-    pub folder: Option<PathBuf>,
+    pub folder: Option<TreeFolder>,
     /// Its `SKILL.md`.
     pub text: String,
 }
@@ -173,16 +180,18 @@ pub fn example_skills() -> Vec<Skill> {
 
 /// The skills an agent on the models folder `models` can have, by name: crabsim's, the user's in
 /// their crabsim folder `home`, and the models folder's, each replacing one of the same name.
-pub fn skills(models: &Path, home: &Path) -> Vec<Skill> {
+pub fn skills(models: impl Into<TreeFolder>, home: &Path) -> Vec<Skill> {
     let mut skills = crabsims_skills();
-    for (folder, origin) in [(home, SkillOrigin::User), (models, SkillOrigin::Folder)] {
-        let Ok(entries) = std::fs::read_dir(folder.join(AGENT_FOLDER).join(SKILLS_FOLDER)) else { continue };
-        let mut found: Vec<Skill> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let text = std::fs::read_to_string(entry.path().join(SKILL_FILE)).ok()?.replace("\r\n", "\n");
-                let name = header_value(&text, "name").filter(|name| !name.is_empty()).unwrap_or_else(|| entry.file_name().to_string_lossy().to_string());
-                Some(Skill { name, description: header_value(&text, "description").unwrap_or_default(), origin, folder: Some(entry.path()), text })
+    for (folder, origin) in [(home.into(), SkillOrigin::User), (models.into(), SkillOrigin::Folder)] {
+        let users = folder.folder(AGENT_FOLDER).folder(SKILLS_FOLDER);
+        let mut found: Vec<Skill> = users
+            .folders()
+            .into_iter()
+            .filter_map(|called| {
+                let folder = users.folder(&called);
+                let text = folder.read_text(SKILL_FILE).ok()?.replace("\r\n", "\n");
+                let name = header_value(&text, "name").filter(|name| !name.is_empty()).unwrap_or(called);
+                Some(Skill { name, description: header_value(&text, "description").unwrap_or_default(), origin, folder: Some(folder), text })
             })
             .collect();
         found.sort_by(|one, other| one.name.cmp(&other.name));
@@ -233,7 +242,7 @@ pub fn install_skills(skills: &[Skill], into: &Path) -> std::io::Result<Installe
             std::fs::remove_dir_all(&folder)?;
         }
         match &skill.folder {
-            Some(source) => copy_folder(source, &folder)?,
+            Some(source) => write_into(&folder, &contents_of(source)?)?,
             None => {
                 std::fs::create_dir_all(&folder)?;
                 std::fs::write(folder.join(SKILL_FILE), &skill.text)?;
@@ -247,19 +256,6 @@ pub fn install_skills(skills: &[Skill], into: &Path) -> std::io::Result<Installe
     }
     installed.removed.sort();
     Ok(installed)
-}
-
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)?.flatten() {
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_folder(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), &target)?;
-        }
-    }
-    Ok(())
 }
 
 /// A path as people write it, without the `\\?\` canonicalising puts before it on Windows.

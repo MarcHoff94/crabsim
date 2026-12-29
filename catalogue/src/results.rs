@@ -427,7 +427,7 @@ impl Operation for RunResults {
         let chosen = if deciding {
             drains(connection, &id)?.into_iter().map(|name| (name, Why::Drain)).collect()
         } else {
-            choose_objects(connection, &id, &model_text, input.objects.as_deref(), input.classes.as_deref())?
+            choose_objects(catalogue, connection, &id, &model_text, input.objects.as_deref(), input.classes.as_deref())?
         };
         let mut why: HashMap<String, Vec<Why>> = HashMap::new();
         for (name, reason) in chosen {
@@ -492,11 +492,11 @@ impl Operation for RunResults {
             objects.push(ObjectResults { name: name.clone(), class, built_in_class: built_in, why: why[name].clone(), figures, histogram });
         }
 
-        let expectations = crate::expectations::verdicts(connection, &id, &model_text, deterministic, SimTime::from_secs_f64(length))?;
+        let expectations = crate::expectations::verdicts(catalogue, connection, &id, &model_text, deterministic, SimTime::from_secs_f64(length))?;
         let (scenario, scenario_text, stage): (Option<String>, Option<String>, Option<String>) =
             connection.query_row("SELECT scenario, scenario_text, stage FROM runs WHERE number = ?1", [number], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
         let findings = crate::findings::of_runs(connection, std::slice::from_ref(&id))?;
-        let bottleneck = if deciding { crate::bottleneck::likely_in(connection, &id, &model_text)?.0 } else { None };
+        let bottleneck = if deciding { crate::bottleneck::likely_in(catalogue, connection, &id, &model_text)?.0 } else { None };
         let drafts: Vec<String> = connection
             .prepare("SELECT library FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL ORDER BY library")?
             .query_map([&id], |row| row.get(0))?
@@ -549,6 +549,7 @@ pub(crate) fn a_table(name: &str) -> OperationError {
 /// otherwise a small model whole, or every Drain, the busiest, the most blocked and the clearly
 /// most failed. An object or class the model doesn't have is `not_found`.
 pub(crate) fn choose_objects(
+    catalogue: &Catalogue,
     connection: &rusqlite::Connection,
     id: &str,
     model_text: &str,
@@ -556,10 +557,10 @@ pub(crate) fn choose_objects(
     classes: Option<&[String]>,
 ) -> Result<Vec<(String, Why)>, OperationError> {
     let mut chosen: Vec<(String, Why)> = Vec::new();
-    let read_back = || crate::libraries::load_ran(connection, id, model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
+    let read_back = || crate::libraries::load_ran(catalogue, connection, id, model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")));
     // A table has no figures (ADR 0044).
     let with_figures = |model: &crabsim_model::Model| -> Vec<String> { model.instances.iter().filter(|instance| !model.is_table_class(&instance.class)).map(|instance| instance.name.clone()).collect() };
-    let instances = crate::libraries::load_ran(connection, id, model_text).map_or(0, |model| with_figures(&model).len());
+    let instances = crate::libraries::load_ran(catalogue, connection, id, model_text).map_or(0, |model| with_figures(&model).len());
     if objects.is_none() && classes.is_none() && instances <= SMALL_MODEL {
         chosen.extend(with_figures(&read_back()?).into_iter().map(|name| (name, Why::All)));
     } else if objects.is_none() && classes.is_none() {

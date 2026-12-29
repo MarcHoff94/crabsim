@@ -14,7 +14,6 @@
 use crate::error::{ErrorKind, OperationError};
 use crate::Catalogue;
 use crabsim_model::expect::Verdict;
-use crabsim_model::layout::layout_path;
 use crabsim_model::{LayoutFigure, LayoutJudgement, LayoutRule, LinePlace, Model};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -61,10 +60,10 @@ pub(crate) fn judged(catalogue: &Catalogue, model: &Model, hash: &str) -> Arc<Ju
     if rules.is_empty() {
         return Arc::default();
     }
-    let models = catalogue.folder().root();
+    let tree = catalogue.folder().tree();
     // Only what is out of place is about the layout, whose file changes without the model's.
     let stands = model.layout.as_ref().filter(|_| rules.iter().any(|rule| rule.figure == LayoutFigure::OutOfPlace));
-    let layout_text = stands.map(|stands| std::fs::read_to_string(layout_path(models, &stands.name)).unwrap_or_default()).unwrap_or_default();
+    let layout_text = stands.map(|stands| tree.read_text(&crate::layouts::path_of(&stands.name)).unwrap_or_default()).unwrap_or_default();
     let key = (hash.to_string(), crate::edit::hash(&layout_text));
     // A library's draft changes without the model's text.
     let keep = model.libraries.is_empty();
@@ -72,7 +71,7 @@ pub(crate) fn judged(catalogue: &Catalogue, model: &Model, hash: &str) -> Arc<Ju
     if keep && let Some((_, judged)) = known().iter().find(|(known, _)| *known == key) {
         return judged.clone();
     }
-    let layout = stands.and_then(|_| model.layout_in(models).ok().flatten());
+    let layout = stands.and_then(|_| model.layout_in(tree).ok().flatten());
     let lines = model.lines();
     let judged = Arc::new(Judged(model.judge_layout_rules(layout.as_ref()).into_iter().map(|judgement| (lines[judgement.index].place, judgement)).collect()));
     if keep {
@@ -136,7 +135,7 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: &Model, after: &M
     }
     if before.layout != after.layout
         && let Some(stands) = &before.layout
-        && before.layout_in(catalogue.folder().root()).ok().flatten().is_some_and(|layout| !layout.hall.is_empty())
+        && before.layout_in(catalogue.folder().tree()).ok().flatten().is_some_and(|layout| !layout.hall.is_empty())
     {
         return Err(OperationError::new(
             ErrorKind::Agreed,

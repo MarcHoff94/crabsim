@@ -15,6 +15,7 @@ use crate::error::OperationError;
 use crate::folder::ModelsFolder;
 use crate::Catalogue;
 use crabsim::{CodeFiles, CsvWrites, FileContent, FileFound, ModelFiles, WrittenFile};
+use crabsim_model::Stamp;
 use rusqlite::{params, Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -302,9 +303,10 @@ fn it(of: &[String]) -> &'static str {
 
 // ---------- What has changed since ----------
 
-/// The hash of the file at `path`, of this size and time, read only once for them: the window asks
-/// every few seconds, and a file saved again with the same content has another time for good.
-fn hash_of(path: &Path, size: u64, modified: Option<SystemTime>) -> std::io::Result<String> {
+/// The hash of the file at `path`, of this size and time, which `read` reads only once for them: the
+/// window asks every few seconds, and a file saved again with the same content has another time for
+/// good.
+fn hash_of(path: &Path, Stamp { size, modified }: Stamp, read: impl FnOnce() -> std::io::Result<Vec<u8>>) -> std::io::Result<String> {
     type Known = HashMap<PathBuf, (u64, SystemTime, String)>;
     static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
     const KEPT: usize = 1_000;
@@ -314,7 +316,7 @@ fn hash_of(path: &Path, size: u64, modified: Option<SystemTime>) -> std::io::Res
     {
         return Ok(hash.clone());
     }
-    let hash = sha256(&std::fs::read(path)?);
+    let hash = sha256(&read()?);
     if let Some(modified) = modified {
         let mut known = known();
         let known = known.get_or_insert_default();
@@ -344,7 +346,7 @@ impl Stored {
         if self.modified.is_some() && modified.and_then(nanoseconds) == self.modified {
             return false;
         }
-        hash_of(&path, about.len(), modified).ok().as_ref() != Some(hash)
+        hash_of(&path, Stamp { size: about.len(), modified }, || std::fs::read(&path)).ok().as_ref() != Some(hash)
     }
 }
 
@@ -360,14 +362,15 @@ pub(crate) fn changed_modules(connection: &Connection, folder: &ModelsFolder, ru
     let mut statement = connection.prepare("SELECT module, hash FROM code_modules WHERE run = ?1 ORDER BY module")?;
     let ran = statement.query_map([run], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>()?;
     let changed = |(module, hash): (String, String)| {
-        let place = crate::code::module_place(folder.root(), path, model, &module);
+        let place = crate::code::module_place(folder.tree(), path, model, &module);
         if place.from != crate::code::ModuleFrom::Library
-            && let Some(sources) = crate::code::own_unbuilt(folder.root(), path, &module)
+            && let Some(sources) = crate::code::own_unbuilt(folder.tree(), path, &module)
         {
-            return Some(folder.name_of(&sources));
+            return Some(folder.name_of(&sources.place()));
         }
-        let now = std::fs::metadata(&place.wasm).and_then(|about| hash_of(&place.wasm, about.len(), about.modified().ok()));
-        (now.ok().as_ref() != Some(&hash)).then(|| folder.name_of(&place.wasm))
+        let wasm = place.folder.place_of(&place.wasm);
+        let now = place.folder.stamp(&place.wasm).and_then(|stamp| hash_of(&wasm, stamp, || place.folder.read(&place.wasm)).ok());
+        (now.as_ref() != Some(&hash)).then(|| folder.name_of(&wasm))
     };
     Ok(ran.into_iter().filter_map(changed).collect())
 }

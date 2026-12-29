@@ -13,7 +13,7 @@ use crate::hall_finder::{Found, NamedLayer, Shape};
 use crate::layouts::PlanPoint;
 use crate::{entry, Catalogue, Effect, Entry, Operation, Source};
 use crabsim_dxf::{Contents, Part, Reading, What};
-use crabsim_model::layout::{drawing_path, LengthUnit, Point};
+use crabsim_model::layout::{LengthUnit, Point};
 use crabsim_model::{load_layout_what_can_be_read, Drawing, Layout};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -216,9 +216,9 @@ fn shortened(text: &str) -> String {
 impl Placed<'_> {
     fn read<'a>(catalogue: &Catalogue, drawing: &'a Drawing) -> Result<Placed<'a>, OperationError> {
         let cant = |why: String| OperationError::invalid_input(format!("the drawing `{}` can't be read: {why}", drawing.file));
-        let file = std::fs::File::open(drawing_path(catalogue.folder().root(), &drawing.file)).map_err(|error| cant(error.to_string()))?;
+        let file = catalogue.folder().tree().read(&crate::layouts::drawing_key(&drawing.file)).map_err(|error| cant(error.to_string()))?;
         let metres = drawing.unit.map(|unit| unit.metres() * drawing.scale.times());
-        let contents = crabsim_dxf::read_contents(std::io::BufReader::with_capacity(1 << 16, file), Reading { metres, cancel: None }).map_err(cant)?;
+        let contents = crabsim_dxf::read_contents(std::io::Cursor::new(file), Reading { metres, cancel: None }).map_err(cant)?;
         let Some(bounds) = contents.picture.bounds else { return Err(cant("it holds nothing crabsim can draw".to_string())) };
         let Some(unit) = drawing.unit.or(contents.picture.unit.and_then(LengthUnit::from_name)) else {
             let [wide, deep] = bounds.size().map(|size| if size < 100.0 { (size * 10.0).round() / 10.0 } else { size.round() });

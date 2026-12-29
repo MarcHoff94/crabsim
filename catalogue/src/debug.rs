@@ -25,7 +25,7 @@ use crabsim_model::{CodeUse, DecisionNames, Model};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use crabsim_model::TreeFolder;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -95,7 +95,7 @@ struct Shared {
     /// The run's hook functions by name, each binding of one.
     functions: Vec<(HookFunction, String)>,
     /// Each module's crate folder, where its sources are.
-    sources: Vec<(String, PathBuf)>,
+    sources: Vec<(String, TreeFolder)>,
     commands: Mutex<Receiver<Command>>,
     replies: Sender<Reply>,
     /// The instances to show besides the call's, as last asked.
@@ -392,7 +392,7 @@ impl Operation for DebugStart {
             return Err(OperationError::invalid_input(format!("`{path}` calls no user code, so there is nothing to stop at")));
         }
         // The code, built with debug information where it can be, so it can stop at lines.
-        let (library, problems) = model.load_code(catalogue.folder().root(), Some(&path));
+        let (library, problems) = model.load_code(catalogue.folder().tree(), Some(&path));
         if !problems.is_empty() {
             return Err(OperationError::invalid_model(&format!("`{path}` with the code in `code/` now"), &problems));
         }
@@ -534,33 +534,32 @@ fn with_session<T>(catalogue: &Catalogue, act: impl FnOnce(&mut Session) -> Resu
 /// Refuses a model whose own code the caller may not read (spec issue 156: only the user and the
 /// agent holding the model's claim debug it; shared modules and libraries anyone).
 fn own_code(catalogue: &Catalogue, path: &str, model: &Model) -> Result<(), OperationError> {
-    let own = catalogue.folder().root().join(crabsim_model::model_code_folder(path));
-    let uses_own = model.code_modules().iter().any(|module| own.join(format!("{module}.wasm")).is_file() || own.join(module).is_dir());
+    let own = catalogue.folder().tree().folder(&crabsim_model::model_code_folder(path));
+    let uses_own = model.code_modules().iter().any(|module| own.has_file(&format!("{module}.wasm")) || own.has_folder(module));
     if uses_own { crate::code_files::may_read(catalogue, path) } else { Ok(()) }
 }
 
 /// The model's code for debugging: each module from a build with debug information where there
 /// is one or one can be made, with each module's crate folder, where its sources are. Says in
 /// `notes` which modules can't stop at lines, and why.
-fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Library, notes: &mut Vec<String>) -> Result<(Library, Vec<(String, PathBuf)>), OperationError> {
-    let root = catalogue.folder().root();
+fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Library, notes: &mut Vec<String>) -> Result<(Library, Vec<(String, TreeFolder)>), OperationError> {
     let toolchain = crate::rust::Toolchain::installed(catalogue.home());
     let mut builds: Vec<(String, Vec<u8>)> = Vec::new();
     let mut sources = Vec::new();
     for module in library.modules().iter().filter(|module| !module.is_native()) {
         let name = module.name();
-        let crate::code::ModulePlace { wasm, sources: folder, from } = crate::code::module_place(root, path, model, name);
+        let crate::code::ModulePlace { folder: built_in, wasm, sources: folder, from } = crate::code::module_place(catalogue.folder().tree(), path, model, name);
         let ours = from != crate::code::ModuleFrom::Shared;
         // A library's crate is named as the library, its module as the model names it.
         let linked = model.linked.iter().find(|linked| linked.name_in_model == name);
         let crate_name = linked.map_or(name, |linked| linked.library.name.as_str());
         sources.push((name.to_string(), folder.clone()));
-        if Library::has_debug_information(&std::fs::read(&wasm).unwrap_or_default()) {
+        if Library::has_debug_information(&built_in.read(&wasm).unwrap_or_default()) {
             continue;
         }
         // crabsim builds a model's own modules and the libraries itself, so it can build them
         // with debug information too; a shared module is built by whoever put it in `code/`.
-        if !ours || !folder.join("src").is_dir() {
+        if !ours || !folder.has_folder("src") {
             notes.push(format!("Code module `{name}` has no debug information, so it doesn't stop at lines: build it with `debug = true` in its Cargo profile."));
             continue;
         }
@@ -568,7 +567,8 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
             notes.push(format!("Rust isn't installed, so code module `{name}` can't be built with debug information and doesn't stop at lines: build_code asks the user to allow it."));
             continue;
         };
-        match crate::rust::build_for_debugging(toolchain, &folder, crate_name) {
+        let on_disk = catalogue.folder().crate_on_disk(&folder).map_err(|error| error.to_string());
+        match on_disk.and_then(|folder| crate::rust::build_for_debugging(toolchain, &folder, crate_name)) {
             Ok(crate::rust::Built { wasm: Some(wasm), .. }) => builds.push((name.to_string(), wasm)),
             Ok(_) => notes.push(format!("Code module `{name}` doesn't build with debug information, so it doesn't stop at lines.")),
             Err(message) => notes.push(format!("Code module `{name}` can't be built with debug information, so it doesn't stop at lines: {message}")),
@@ -861,7 +861,7 @@ impl Shared {
         if relative.is_absolute() || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
             return Vec::new();
         }
-        let Ok(text) = std::fs::read_to_string(folder.join(relative)) else { return Vec::new() };
+        let Ok(text) = folder.read_text(&file.replace('\\', "/")) else { return Vec::new() };
         let first = line.saturating_sub(AROUND).max(1);
         text.lines()
             .enumerate()

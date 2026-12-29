@@ -5,11 +5,10 @@
 use crate::error::OperationError;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::crabsim_code::Library;
-use crabsim_model::CODE_FOLDER;
+use crabsim_model::{TreeFolder, CODE_FOLDER};
 use rusqlite::{params, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
 
 pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<GetCode>(), entry::<GetPerformance>()]
@@ -122,7 +121,8 @@ impl Operation for GetCode {
     type Output = GetCodeOutput;
 
     fn run(catalogue: &Catalogue, input: GetCodeInput) -> Result<GetCodeOutput, OperationError> {
-        let folder = catalogue.folder().root().join(CODE_FOLDER);
+        let tree = catalogue.folder().tree();
+        let folder = tree.folder(CODE_FOLDER);
         if let Some(module) = &input.module {
             plain_name(module)?;
         }
@@ -132,7 +132,7 @@ impl Operation for GetCode {
             Some(path) => match crate::code_files::may_read(catalogue, path) {
                 Ok(()) => {
                     let relative = crabsim_model::model_code_folder(path);
-                    Some((catalogue.folder().subfolder(&relative)?, relative))
+                    Some((tree.folder(&catalogue.folder().key(&relative)?), relative))
                 }
                 Err(error) => {
                     not_yours = Some(error);
@@ -195,8 +195,7 @@ impl Operation for GetCode {
                 CodeModule { own: *mine, ..describe_module(at, name) }
             })
             .collect();
-        let root = catalogue.folder().root();
-        modules.extend(libraries.iter().map(|library| describe_library(root, library)));
+        modules.extend(libraries.iter().map(|library| describe_library(tree, library)));
         Ok(GetCodeOutput { modules, source: None })
     }
 }
@@ -224,15 +223,13 @@ impl UsedLibrary {
 fn used_libraries(catalogue: &Catalogue, path: &str) -> Result<Vec<UsedLibrary>, OperationError> {
     let (_, text) = crate::model_files::read_file(catalogue, path)?;
     let (model, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), &text);
-    let root = catalogue.folder().root();
     Ok(model
         .linked
         .iter()
         .filter(|linked| !linked.library.code.is_empty())
         .filter_map(|linked| {
-            let place = linked.folder.strip_prefix(root).ok()?;
-            let place = place.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
-            let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
+            let place = catalogue.folder().key_at(&linked.files.place())?;
+            let phase_4 = !linked.files.has_file(crabsim_model::LIBRARY_FILE);
             let draft = place.contains(&format!("/{}/", crate::libraries::DRAFTS_FOLDER));
             Some(UsedLibrary { name: linked.library.name.clone(), version: linked.library.version, place, phase_4, draft })
         })
@@ -254,30 +251,19 @@ fn listed(names: &[String]) -> String {
 /// The modules in a code folder, by name, sorted: each `.wasm` file, and each folder of sources
 /// without one. In the `shared` folder, `code/` itself, the models' own code and the libraries are
 /// no modules.
-fn module_names(folder: &Path, shared: bool) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        let name = |path: &Path| path.file_stem().and_then(|stem| stem.to_str()).map(str::to_string);
-        if path.is_file() && path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("wasm")) {
-            names.extend(name(&path));
-        } else if path.is_dir() {
-            let name = path.file_name().and_then(|name| name.to_str()).map(str::to_string);
-            if shared && name.as_deref().is_some_and(|name| name == crabsim_model::MODELS_CODE || name == "lib") {
-                continue;
-            }
-            names.extend(name);
-        }
-    }
+fn module_names(folder: &TreeFolder, shared: bool) -> Vec<String> {
+    let stem = |file: String| file.rsplit_once('.').map(|(name, _)| name.to_string());
+    let mut names: Vec<String> = folder.files_ending("wasm").into_iter().filter_map(stem).collect();
+    names.extend(folder.folders().into_iter().filter(|name| !shared || (name != crabsim_model::MODELS_CODE && name != "lib")));
     names.sort();
     names.dedup();
     names
 }
 
 /// A library's version, as a module named as the library.
-fn describe_library(root: &Path, library: &UsedLibrary) -> CodeModule {
+fn describe_library(tree: &TreeFolder, library: &UsedLibrary) -> CodeModule {
     let (place, folder) = library.sources();
-    let mut described = describe_module(&root.join(&place), &folder);
+    let mut described = describe_module(&tree.folder(&place), &folder);
     described.module = library.name.clone();
     described.version = Some(library.version);
     described.draft = library.draft;
@@ -305,35 +291,37 @@ pub(crate) enum ModuleFrom {
 
 /// Where a code module of a model is.
 pub(crate) struct ModulePlace {
-    pub wasm: PathBuf,
+    /// The folder its `.wasm` is in, and what that is called there.
+    pub folder: TreeFolder,
+    pub wasm: String,
     /// Its crate's folder, if its sources are there.
-    pub sources: PathBuf,
+    pub sources: TreeFolder,
     pub from: ModuleFrom,
 }
 
-/// Where the module `name` of the model file `path` in the models folder `root` is loaded from, as
+/// Where the module `name` of the model file `path` in the project `root` is loaded from, as
 /// `Model::load_code` finds it. A library's module is named as the model names the library,
 /// `conveyors@3` for a kept version (ADR 0040).
-pub(crate) fn module_place(root: &Path, path: &str, model: &crabsim_model::Model, name: &str) -> ModulePlace {
-    let in_folder = |folder: PathBuf, from| ModulePlace { wasm: folder.join(format!("{name}.wasm")), sources: folder.join(name), from };
+pub(crate) fn module_place(root: &TreeFolder, path: &str, model: &crabsim_model::Model, name: &str) -> ModulePlace {
+    let in_folder = |folder: TreeFolder, from| ModulePlace { wasm: format!("{name}.wasm"), sources: folder.folder(name), folder, from };
     if let Some(linked) = model.linked.iter().find(|linked| linked.name_in_model == name) {
-        let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
-        let sources = if phase_4 { linked.folder.join(format!("v{}", linked.library.version)) } else { linked.folder.join(&linked.library.name) };
-        return ModulePlace { wasm: linked.wasm(), sources, from: ModuleFrom::Library };
+        let phase_4 = !linked.files.has_file(crabsim_model::LIBRARY_FILE);
+        let sources = if phase_4 { linked.files.folder(&format!("v{}", linked.library.version)) } else { linked.files.folder(&linked.library.name) };
+        return ModulePlace { folder: linked.files.clone(), wasm: linked.wasm_file(), sources, from: ModuleFrom::Library };
     }
     if let Some(version) = model.library_version(name) {
-        return ModulePlace { wasm: root.join(crabsim_model::library_wasm(name, version)), sources: root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), from: ModuleFrom::Library };
+        return ModulePlace { folder: root.clone(), wasm: crabsim_model::library_wasm(name, version), sources: root.folder(&crabsim_model::library_folder(name)).folder(&format!("v{version}")), from: ModuleFrom::Library };
     }
-    let own = in_folder(root.join(crabsim_model::model_code_folder(path)), ModuleFrom::Own);
-    if own.wasm.is_file() { own } else { in_folder(root.join(crabsim_model::CODE_FOLDER), ModuleFrom::Shared) }
+    let own = in_folder(root.folder(&crabsim_model::model_code_folder(path)), ModuleFrom::Own);
+    if own.folder.has_file(&own.wasm) { own } else { in_folder(root.folder(crabsim_model::CODE_FOLDER), ModuleFrom::Shared) }
 }
 
 /// The model's own module `name`, whose sources a run would build first, as they are newer than
 /// what is built or nothing is: their folder.
-pub(crate) fn own_unbuilt(root: &Path, path: &str, name: &str) -> Option<PathBuf> {
-    let folder = root.join(crabsim_model::model_code_folder(path));
-    let sources = folder.join(name);
-    (sources.join("Cargo.toml").is_file() && crate::rust::stale(&sources, &folder.join(format!("{name}.wasm")))).then_some(sources)
+pub(crate) fn own_unbuilt(root: &TreeFolder, path: &str, name: &str) -> Option<TreeFolder> {
+    let folder = root.folder(&crabsim_model::model_code_folder(path));
+    let sources = folder.folder(name);
+    (sources.has_file("Cargo.toml") && crate::rust::stale(&sources, &folder, &format!("{name}.wasm"))).then_some(sources)
 }
 
 /// A parameter as `get_code` and `build_code` give it, its type by its name (ADR 0044): `n: Int`,
@@ -355,9 +343,9 @@ pub(crate) fn gives_written(gives: &crabsim_model::crabsim_code::Gives) -> Optio
     }
 }
 
-fn describe_module(folder: &Path, name: &str) -> CodeModule {
+fn describe_module(folder: &TreeFolder, name: &str) -> CodeModule {
     let mut library = Library::new();
-    let (hash, functions, problem) = match crabsim_model::load_module(&mut library, &folder.into(), name) {
+    let (hash, functions, problem) = match crabsim_model::load_module(&mut library, folder, name) {
         Ok(()) => {
             let module = library.module(name).expect("just loaded");
             let functions = module
@@ -375,30 +363,12 @@ fn describe_module(folder: &Path, name: &str) -> CodeModule {
         }
         Err(problem) => (None, Vec::new(), Some(problem)),
     };
-    let mut sources = Vec::new();
-    let mut more_sources = false;
-    let root = folder.join(name);
-    if root.is_dir() {
-        let mut stack = vec![root.clone()];
-        while let Some(at) = stack.pop() {
-            let mut entries: Vec<_> = std::fs::read_dir(&at).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
-            entries.sort();
-            for path in entries {
-                let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-                if path.is_dir() {
-                    if file_name != "target" && !file_name.starts_with('.') {
-                        stack.push(path);
-                    }
-                } else if sources.len() < SOURCE_FILES_LISTED {
-                    let relative = path.strip_prefix(&root).unwrap_or(&path);
-                    sources.push(relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
-                } else {
-                    more_sources = true;
-                }
-            }
-        }
-        sources.sort();
-    }
+    // What starts with `.` is no source.
+    let is_source = |file: &String| !file.rsplit_once('/').is_some_and(|(folders, _)| folders.split('/').any(|folder| folder.starts_with('.')));
+    let mut sources = crate::contents::files_of(&folder.folder(name));
+    sources.retain(is_source);
+    let more_sources = sources.len() > SOURCE_FILES_LISTED;
+    sources.truncate(SOURCE_FILES_LISTED);
     CodeModule { module: name.to_string(), own: false, version: None, draft: false, hash, functions, problem, sources, more_sources }
 }
 
@@ -408,11 +378,12 @@ fn source_text(catalogue: &Catalogue, place: &str, module: &str, file: &str, fro
         return Err(OperationError::invalid_input("`from_line` counts from 1"));
     }
     // Checked as every path is: inside the models folder after following links.
-    let path = catalogue.folder().subfolder(&format!("{place}/{module}/{file}"))?;
-    if !path.is_file() {
+    let key = catalogue.folder().key(&format!("{place}/{module}/{file}"))?;
+    let tree = catalogue.folder().tree();
+    if !tree.has_file(&key) {
         return Err(OperationError::not_found(format!("there is no file `{file}` in `{place}/{module}/`: get_code with `module` lists its files")));
     }
-    let text = std::fs::read(&path).map_err(|error| OperationError::run_error(format!("`{file}` can't be read: {error}")))?;
+    let text = tree.read(&key).map_err(|error| OperationError::run_error(format!("`{file}` can't be read: {error}")))?;
     let text = String::from_utf8_lossy(&text);
     let mut given = String::new();
     let mut next_line = None;

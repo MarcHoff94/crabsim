@@ -238,13 +238,13 @@ const FEW: usize = 10;
 /// Every expectation a run judged, on the observations that ran to their end: those of its
 /// scenario, or of a run from before scenarios (ADR 0043), its model's or its stage's. An
 /// experiment without a scenario judges none.
-pub(crate) fn verdicts(connection: &Connection, run: &str, model_text: &str, deterministic: bool, length: SimTime) -> Result<Vec<ExpectationResults>, OperationError> {
+pub(crate) fn verdicts(catalogue: &crate::Catalogue, connection: &Connection, run: &str, model_text: &str, deterministic: bool, length: SimTime) -> Result<Vec<ExpectationResults>, OperationError> {
     let judged: Option<String> = connection.query_row("SELECT expectations FROM runs WHERE id = ?1", [run], |row| row.get(0)).optional()?.flatten();
     let judged: Option<Vec<String>> = judged.and_then(|ids| serde_json::from_str(&ids).ok());
     if judged.as_ref().is_some_and(Vec::is_empty) {
         return Ok(Vec::new());
     }
-    let Ok(model) = crate::libraries::load_ran(connection, run, model_text) else {
+    let Ok(model) = crate::libraries::load_ran(catalogue, connection, run, model_text) else {
         return Ok(Vec::new());
     };
     if model.lines().is_empty() {

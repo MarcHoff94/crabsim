@@ -176,14 +176,14 @@ impl Operation for FindBottleneck {
             .query_row("SELECT model_text FROM runs WHERE number = ?1", [number], |row| row.get(0))
             .optional()?
             .ok_or_else(|| OperationError::not_found(format!("there is no run `{id}` in the results store")))?;
-        let (likely, ranking) = likely_in(connection, &id, &model_text)?;
+        let (likely, ranking) = likely_in(catalogue, connection, &id, &model_text)?;
         Ok(FindBottleneckOutput { run: id, rule: RULE.to_string(), likely, ranking })
     }
 }
 
 /// A stored run's likely bottleneck by the rule, from its means, with the Stations and Conveyors
 /// ranked, which find_bottleneck and run_results give.
-pub(crate) fn likely_in(connection: &rusqlite::Connection, id: &str, model_text: &str) -> Result<(Option<Likely>, Vec<Ranked>), OperationError> {
+pub(crate) fn likely_in(catalogue: &Catalogue, connection: &rusqlite::Connection, id: &str, model_text: &str) -> Result<(Option<Likely>, Vec<Ranked>), OperationError> {
     {
 
         // Each object's mean share of every state over the observations that have it, in the order
@@ -224,7 +224,7 @@ pub(crate) fn likely_in(connection: &rusqlite::Connection, id: &str, model_text:
                 shares.working_full = shares.working;
             }
         }
-        let connections: Vec<(String, String)> = crate::libraries::load_ran(connection, id, model_text)
+        let connections: Vec<(String, String)> = crate::libraries::load_ran(catalogue, connection, id, model_text)
             .map(|model| {
                 model.instances.iter().flat_map(|instance| model.successors(&instance.name).into_iter().map(|to| (instance.name.clone(), to.to_string()))).collect()
             })

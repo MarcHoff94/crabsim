@@ -949,7 +949,7 @@ fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -
         for skill in &skills {
             let from = match skill.origin {
                 crabsim_catalogue::SkillOrigin::Crabsim => "crabsim's".to_string(),
-                _ => skill.folder.as_ref().map_or_else(String::new, |folder| folder.display().to_string()),
+                _ => skill.folder.as_ref().map_or_else(String::new, |folder| folder.place().display().to_string()),
             };
             println!("{}  ({from})\n    {}", skill.name, skill.description);
         }

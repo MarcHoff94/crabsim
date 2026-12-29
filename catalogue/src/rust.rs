@@ -7,6 +7,7 @@
 //! locked, with no build scripts, the module's `Cargo.toml` and `Cargo.lock` written by crabsim.
 
 use crate::error::{ErrorKind, OperationError};
+use crabsim_model::TreeFolder;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -693,20 +694,12 @@ fn problems_in(stdout: &str, crate_folder: &Path) -> Vec<BuildProblem> {
     problems
 }
 
-/// Whether a module's sources are newer than its `.wasm`, or it has none.
-pub fn stale(crate_folder: &Path, wasm: &Path) -> bool {
-    let Ok(built) = std::fs::metadata(wasm).and_then(|metadata| metadata.modified()) else { return true };
-    newest(&crate_folder.join("src")).is_some_and(|newest| newest > built)
-}
-
-fn newest(dir: &Path) -> Option<std::time::SystemTime> {
-    let mut latest = None;
-    for entry in std::fs::read_dir(dir).ok()?.filter_map(Result::ok) {
-        let path = entry.path();
-        let time = if path.is_dir() { newest(&path) } else { entry.metadata().ok().and_then(|metadata| metadata.modified().ok()) };
-        latest = latest.max(time);
-    }
-    latest
+/// Whether a module's sources, its crate's folder, are newer than its built module, the file `wasm`
+/// in `folder`, or that isn't there.
+pub fn stale(sources: &TreeFolder, folder: &TreeFolder, wasm: &str) -> bool {
+    let Some(built) = folder.stamp(wasm).and_then(|stamp| stamp.modified) else { return true };
+    let src = sources.folder("src");
+    crate::contents::files_of(&src).iter().filter_map(|file| src.stamp(file)?.modified).max().is_some_and(|newest| newest > built)
 }
 
 /// Refused until the user allows Rust: says how, and notes the wish for the window.

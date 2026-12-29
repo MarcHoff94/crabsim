@@ -18,7 +18,7 @@ use crate::error::{ErrorKind, ModelProblem, OperationError, GROUP_NAMES};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::layout::{drawing_file_problem, layout_name_problem, DRAWINGS_FOLDER};
 use crabsim_model::hall::{HallPart, HowFar};
-use crabsim_model::{is_layout, load_layout, load_layout_what_can_be_read, Model, LAYOUTS_FOLDER};
+use crabsim_model::{is_layout, load_layout, load_layout_what_can_be_read, Model, TreeFolder, LAYOUTS_FOLDER};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -74,30 +74,28 @@ fn refuse_same_name(catalogue: &Catalogue, name: &str) -> Result<(), OperationEr
     }
 }
 
-/// The names of the files in `layouts/` with this extension, or in its `drawings/`, sorted.
-fn files_in(folder: &Path, extension: &str) -> Vec<String> {
-    let mut files: Vec<String> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.path().is_file())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        // One being copied in starts with a dot.
-        .filter(|name| !name.starts_with('.') && Path::new(name).extension().is_some_and(|end| end.eq_ignore_ascii_case(extension)))
-        .collect();
-    files.sort();
+/// The names of the files in `folder` with this extension, sorted.
+fn files_in(folder: &TreeFolder, extension: &str) -> Vec<String> {
+    let mut files = folder.files_ending(extension);
+    // One an older crabsim was copying in starts with a dot.
+    files.retain(|name| !name.starts_with('.'));
     files
+}
+
+/// Where the DXF file `file` of a layout lies in the models folder.
+pub(crate) fn drawing_key(file: &str) -> String {
+    format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{file}")
 }
 
 /// Every file in `layouts/` that may be a layout, by its name.
 fn layout_names(catalogue: &Catalogue) -> Vec<String> {
-    let files = files_in(&catalogue.folder().root().join(LAYOUTS_FOLDER), "json");
+    let files = files_in(&catalogue.folder().tree().folder(LAYOUTS_FOLDER), "json");
     files.iter().filter_map(|file| Some(file.strip_suffix(".json")?.to_string())).collect()
 }
 
 /// The DXF files in `layouts/drawings/`.
 fn drawing_files(catalogue: &Catalogue) -> Vec<String> {
-    files_in(&catalogue.folder().root().join(LAYOUTS_FOLDER).join(DRAWINGS_FOLDER), "dxf")
+    files_in(&catalogue.folder().tree().folder(LAYOUTS_FOLDER).folder(DRAWINGS_FOLDER), "dxf")
 }
 
 /// All that is read of a model's text to say where it stands: the rest is passed over.
@@ -109,7 +107,7 @@ struct Standing {
 /// Every model that stands in a layout, by its path, with the layout's name as it writes it.
 fn standing(catalogue: &Catalogue) -> Result<Vec<(String, String)>, OperationError> {
     let mut found = Vec::new();
-    crate::model_files::each_json_file(catalogue, catalogue.folder().root().to_path_buf(), |path, text| {
+    crate::model_files::each_json_file(catalogue, "", |path, text| {
         if !text.contains("\"layout\"") || !text.contains("\"format_version\"") {
             return;
         }
@@ -163,7 +161,7 @@ pub(crate) fn before_copy(catalogue: &Catalogue, to: &str) -> Result<(), Operati
 pub(crate) fn look_through(catalogue: &Catalogue, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
     let given = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ModelProblem::from).collect::<Vec<_>>();
     let (layout, problems) = load_layout_what_can_be_read(text);
-    let warnings = if problems.is_empty() { layout.warnings(catalogue.folder().root()) } else { Vec::new() };
+    let warnings = if problems.is_empty() { layout.warnings(catalogue.folder().tree()) } else { Vec::new() };
     (given(problems), given(warnings))
 }
 
@@ -176,7 +174,7 @@ const WORST_TOLD: usize = 5;
 /// is wrong, or stands in the wrong place, puts nearly every object outside it, so for everyone
 /// but the window, which marks each object, those of one part of the hall are folded.
 pub(crate) fn warnings_of(catalogue: &Catalogue, model: &Model) -> Vec<ModelProblem> {
-    let models = catalogue.folder().root();
+    let models = catalogue.folder().tree();
     let mut warnings: Vec<ModelProblem> = model.layout_warnings(models).iter().map(ModelProblem::from).collect();
     if warnings.len() <= FOLDED_FROM || catalogue.source() == crate::Source::Ui {
         return warnings;
@@ -233,14 +231,14 @@ pub(crate) fn warnings_of(catalogue: &Catalogue, model: &Model) -> Vec<ModelProb
 
 /// Refuses `name` for a model to stand in unless there is a layout of that name in the models
 /// folder `models`: a mistyped one would only be a warning later.
-pub(crate) fn refuse_missing(models: &Path, name: &str) -> Result<(), String> {
+pub(crate) fn refuse_missing(models: &TreeFolder, name: &str) -> Result<(), String> {
     if let Some(why) = layout_name_problem(name) {
         return Err(why);
     }
-    if std::fs::read_to_string(crabsim_model::layout::layout_path(models, name)).is_ok_and(|text| is_layout_text(&text)) {
+    if models.read_text(&path_of(name)).is_ok_and(|text| is_layout_text(&text)) {
         return Ok(());
     }
-    let names: Vec<String> = files_in(&models.join(LAYOUTS_FOLDER), "json").iter().filter_map(|file| Some(file.strip_suffix(".json")?.to_string())).collect();
+    let names: Vec<String> = files_in(&models.folder(LAYOUTS_FOLDER), "json").iter().filter_map(|file| Some(file.strip_suffix(".json")?.to_string())).collect();
     let there = if names.is_empty() { "there are none: make one with set_layout".to_string() } else { format!("there are {}", crate::edit::quoted(&names)) };
     Err(format!("there is no layout `{name}`: {there}"))
 }
@@ -472,7 +470,7 @@ impl Operation for SetLayout {
         };
         let edited = changed(catalogue, &text, &input, &coming)?;
         for coming in &coming {
-            coming.check()?;
+            coming.check(catalogue)?;
             coming.keep_agreed(catalogue)?;
         }
         opened.checks(false).agreed(opened.before(), Some(&edited), &OneChange)?;
@@ -621,15 +619,14 @@ fn said(value: &Value) -> String {
     }
 }
 
-/// A DXF file on its way into `layouts/drawings/`: copied beside its place under a name of its
-/// own, removed again unless it is placed.
+/// A DXF file on its way into `layouts/drawings/`: copied into crabsim's own folder under a name of
+/// its own, removed again unless it is placed.
 struct Coming {
     file: String,
     /// Its place, in the models folder.
     key: String,
     replace: bool,
     copy: PathBuf,
-    target: PathBuf,
     /// The draft it came from, removed once it is placed.
     draft: Option<PathBuf>,
 }
@@ -646,19 +643,22 @@ impl Coming {
         let mut start = Vec::new();
         std::fs::File::open(&source).and_then(|file| file.take(256).read_to_end(&mut start)).map_err(unread)?;
         refuse_other_formats(from, &start)?;
-        let name = |file: &str| format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{file}");
-        let key = name(&drawing.file);
-        let target = catalogue.folder().subfolder(&key)?;
-        let copy = catalogue.folder().subfolder(&name(&format!(".{}.{}-{}.partial", drawing.file, std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))))?;
-        let coming = Coming { file: drawing.file.clone(), key, replace: drawing.replace, copy, target, draft };
+        let key = catalogue.folder().key(&drawing_key(&drawing.file))?;
+        let copy = catalogue.folder().crabsim_folder().join(format!("coming-{}-{}.dxf", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let coming = Coming { file: drawing.file.clone(), key, replace: drawing.replace, copy, draft };
         let copied = std::fs::create_dir_all(coming.copy.parent().expect("it is in a folder")).and_then(|()| std::fs::copy(&source, &coming.copy));
         copied.map_err(|error| OperationError::run_error(format!("`{from}` can't be copied: {error}")))?;
         Ok(coming)
     }
 
+    /// Whether placing it would take another file's place.
+    fn replaces(&self, tree: &TreeFolder) -> bool {
+        tree.has_file(&self.key) && !same_content(&self.copy, tree, &self.key)
+    }
+
     /// Refused if another file of its name is there and it isn't to replace it.
-    fn check(&self) -> Result<(), OperationError> {
-        if self.replace || !self.target.exists() || same_content(&self.copy, &self.target) {
+    fn check(&self, catalogue: &Catalogue) -> Result<(), OperationError> {
+        if self.replace || !self.replaces(catalogue.folder().tree()) {
             return Ok(());
         }
         Err(OperationError::new(
@@ -670,7 +670,7 @@ impl Coming {
     /// Refused to an agent if it would replace a drawing of a layout that is kept from agents, as
     /// `layout_rules::guard_layout` says, whichever layout the call is about.
     fn keep_agreed(&self, catalogue: &Catalogue) -> Result<(), OperationError> {
-        if catalogue.source().is_user() || !self.target.exists() || same_content(&self.copy, &self.target) {
+        if catalogue.source().is_user() || !self.replaces(catalogue.folder().tree()) {
             return Ok(());
         }
         for other in layout_names(catalogue).iter().map(|name| path_of(name)) {
@@ -706,25 +706,9 @@ fn refuse_other_formats(from: &str, start: &[u8]) -> Result<(), OperationError> 
     Err(OperationError::invalid_input(format!("`{from}` isn't a DXF file by what it holds")))
 }
 
-fn same_content(a: &Path, b: &Path) -> bool {
-    let compared = || -> std::io::Result<bool> {
-        let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-        let length = a.metadata()?.len();
-        if length != b.metadata()?.len() {
-            return Ok(false);
-        }
-        let (mut from_a, mut from_b) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
-        let mut left = length;
-        while left > 0 {
-            let part = left.min(from_a.len() as u64) as usize;
-            a.read_exact(&mut from_a[..part])?;
-            b.read_exact(&mut from_b[..part])?;
-            if from_a[..part] != from_b[..part] {
-                return Ok(false);
-            }
-            left -= part as u64;
-        }
-        Ok(true)
-    };
-    compared().unwrap_or(false)
+/// Whether the file `a` on the disk holds what the one called `b` in `tree` does.
+fn same_content(a: &Path, tree: &TreeFolder, b: &str) -> bool {
+    let size = std::fs::metadata(a).ok().map(|about| about.len());
+    // Read only when they may be the same, since a DXF can be large.
+    size == tree.stamp(b).map(|stamp| stamp.size) && std::fs::read(a).ok().zip(tree.read(b).ok()).is_some_and(|(a, b)| a == b)
 }

@@ -2,8 +2,15 @@
 //! path inside it, and nothing an operation is given can reach outside it, through `..`, an
 //! absolute path or a link, or into crabsim's own `.crabsim` folder there, or into `exports`,
 //! where `export_model` alone writes, and only graph files.
+//!
+//! It is also the one way to the project's files (ADR 0049, spec issue 478 F3): they are read from
+//! its `tree`, by their paths inside, and changed through `saving::Files` or the few functions
+//! here, for what is no step of a history. What is crabsim's own for this computer, such as
+//! claims and locks, lies in `crabsim_folder`, which is always on the disk.
 
+use crate::contents::Contents;
 use crate::error::{ErrorKind, OperationError};
+use crabsim_model::TreeFolder;
 use std::path::{Component, Path, PathBuf};
 
 /// crabsim's own folder inside the models folder, holding the results store.
@@ -26,6 +33,8 @@ const EXPORT_EXTENSIONS: [&str; 3] = ["cypher", "csv", "graphml"];
 pub struct ModelsFolder {
     /// Canonical, so every path inside it can be compared with it after following links.
     root: PathBuf,
+    /// Its files.
+    tree: TreeFolder,
 }
 
 impl ModelsFolder {
@@ -46,12 +55,21 @@ impl ModelsFolder {
                 found.display()
             )));
         }
-        Ok(ModelsFolder { root })
+        Ok(ModelsFolder::at(root))
     }
 
     /// The folder a single model file is in, for a run of it alone: whatever else lies there.
     pub(crate) fn beside(folder: &Path) -> std::io::Result<ModelsFolder> {
-        Ok(ModelsFolder { root: std::fs::canonicalize(folder)? })
+        std::fs::canonicalize(folder).map(ModelsFolder::at)
+    }
+
+    fn at(root: PathBuf) -> ModelsFolder {
+        ModelsFolder { tree: TreeFolder::from(&root), root }
+    }
+
+    /// Its files, read by their paths inside.
+    pub fn tree(&self) -> &TreeFolder {
+        &self.tree
     }
 
     /// The folder, canonical.
@@ -121,6 +139,81 @@ impl ModelsFolder {
             return Err(in_libraries(path));
         }
         Ok(full)
+    }
+
+    /// `model_file`, as its path in `tree`.
+    pub(crate) fn model_key(&self, path: &str) -> Result<String, OperationError> {
+        self.model_file(path).map(|file| self.name_of(&file))
+    }
+
+    /// `subfolder`, as its path in `tree`: that of any file or folder an operation names, or of the
+    /// whole folder for an empty path.
+    pub(crate) fn key(&self, path: &str) -> Result<String, OperationError> {
+        self.subfolder(path).map(|file| self.name_of(&file))
+    }
+
+    /// The path in `tree` of what lies at `place` (`TreeFolder::place`), if that is in this folder
+    /// rather than in crabsim's home.
+    pub(crate) fn key_at(&self, place: &Path) -> Option<String> {
+        place.starts_with(&self.root).then(|| self.name_of(place))
+    }
+
+    /// Every file ending in `.json` in the folder called `start`, a path in `tree`, and those in it,
+    /// but where no model file may be.
+    pub(crate) fn json_files(&self, start: &str) -> Result<Vec<String>, OperationError> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.tree.place_of(start)];
+        while let Some(folder) = folders.pop() {
+            let entries = std::fs::read_dir(&folder).map_err(|error| OperationError::run_error(format!("a folder can't be listed: {error}")))?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(kind) = entry.file_type() else { continue };
+                // Links aren't followed, so a link can't lead out or round in a circle. Files go
+                // through the same check as every other operation, so `.crabsim` and the library
+                // versions' files in `libraries/` never show.
+                if kind.is_dir() {
+                    folders.push(path);
+                } else if self.model_file(&self.name_of(&path)).is_ok() && path.is_file() {
+                    found.push(self.name_of(&path));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Writes the file called `key`, whole or not at all, outside any step: a built module, or a
+    /// file of crabsim's own.
+    pub(crate) fn write(&self, key: &str, bytes: &[u8]) -> std::io::Result<()> {
+        crate::contents::write_file(&self.tree.place_of(key), bytes)
+    }
+
+    /// Makes the folder called `key`, which isn't there, hold `contents`, whole or not at all.
+    pub(crate) fn make_folder(&self, key: &str, contents: &Contents) -> std::io::Result<()> {
+        crate::contents::make_folder(&self.tree.place_of(key), contents)
+    }
+
+    /// Moves the file or folder called `from` to `to`, where there is none.
+    pub(crate) fn move_to(&self, from: &str, to: &str) -> std::io::Result<()> {
+        let to = self.tree.place_of(to);
+        std::fs::create_dir_all(to.parent().unwrap_or(&self.root))?;
+        std::fs::rename(self.tree.place_of(from), to)
+    }
+
+    /// Removes the file or folder called `key` with all in it, and the folder it was in if nothing
+    /// else is there.
+    pub(crate) fn remove(&self, key: &str) -> std::io::Result<()> {
+        let place = self.tree.place_of(key);
+        if place.is_dir() { std::fs::remove_dir_all(&place)? } else { std::fs::remove_file(&place)? }
+        if let Some(parent) = place.parent().filter(|parent| *parent != self.root) {
+            let _ = std::fs::remove_dir(parent);
+        }
+        Ok(())
+    }
+
+    /// Where the crate in `sources`, of the project or of crabsim's home, lies on the disk, for
+    /// Rust's compiler, which works on files alone.
+    pub(crate) fn crate_on_disk(&self, sources: &TreeFolder) -> std::io::Result<PathBuf> {
+        Ok(sources.place())
     }
 
     /// The CSV file at `path` inside the folder, to read a table's rows from or write them to (ADR 0044): relative,

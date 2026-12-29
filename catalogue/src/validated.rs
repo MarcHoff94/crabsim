@@ -10,8 +10,6 @@
 //! Cost: a mark is worked out by reading those files, a few KB of sources and each module's
 //! `.wasm`; a model without code reads only its own text, which the caller already has.
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -35,40 +33,20 @@ pub(crate) fn mark_of(catalogue: &Catalogue, path: &str, text: &str) -> Mark {
 /// built `.wasm`, and of its library drafts, each by its place and its bytes; build output in a
 /// `target` folder left out.
 fn code_print(catalogue: &Catalogue, path: &str) -> String {
-    let root = catalogue.folder().root();
-    let mut folders = vec![root.join(crabsim_model::model_code_folder(path))];
-    folders.extend(crate::libraries::drafts_of(root, path).into_iter().map(|(_, folder)| folder));
+    let tree = catalogue.folder().tree();
+    let own = crabsim_model::model_code_folder(path);
+    let drafts = crate::libraries::drafts_of(tree, path).into_iter().map(|(library, folder)| (crate::libraries::draft_folder(path, &library), folder));
     let mut digest = Sha256::new();
-    for folder in folders {
-        let mut files = Vec::new();
-        files_in(&folder, &mut files);
-        files.sort();
-        for file in files {
-            let Ok(bytes) = std::fs::read(&file) else { continue };
-            let place = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
-            digest.update(place.as_bytes());
+    for (place, folder) in std::iter::once((own.clone(), tree.folder(&own))).chain(drafts) {
+        for file in crate::contents::files_of(&folder) {
+            let Ok(bytes) = folder.read(&file) else { continue };
+            digest.update(format!("{place}/{file}"));
             digest.update([0]);
             digest.update((bytes.len() as u64).to_le_bytes());
             digest.update(&bytes);
         }
     }
     digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn files_in(folder: &Path, files: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(folder) else { return };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        match entry.file_type() {
-            Ok(kind) if kind.is_dir() => {
-                if entry.file_name() != "target" {
-                    files_in(&path, files);
-                }
-            }
-            Ok(kind) if kind.is_file() => files.push(path),
-            _ => {}
-        }
-    }
 }
 
 /// Marks the model file at `path` holding `text`, which validate_model found valid.

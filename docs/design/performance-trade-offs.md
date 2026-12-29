@@ -16,6 +16,12 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A cross conveyor's choice of exit reads the MU's attributes (2026-12-29)
+- **Chosen:** as it picks an exit, a cross conveyor asks each successor through `accepts_with`, with the run's context, as every other move does. Before, an Assembly station matching its parts by an attribute refused every part there, so none was sent to it.
+- **It costs** a line of cross conveyors 0.15% more instructions, because the compiler no longer inlines the choice, and nothing elsewhere. **Measured** with callgrind in the cloud container, 10 simulated days: cross line 9.002 to 9.016 billion, conveyor line, demo and buffered line unchanged (2,242 instructions fewer each). Forcing the choice inline cost more, 0.24%.
+- **Turned down:** one `accepts` for both, which takes the context everywhere. It cost the conveyor line 0.10 to 0.18% and the cross line 0.22 to 0.23%.
+- **Decided by** Claude, fixing a bug.
+
 ### Finding, sorting and code's files in the window (2026-12-29, ADR 0047, spec issue 447 F5)
 - **Chosen:** a search looks through a table's cells on the drawing thread, for at most 4 ms a frame (`A_FRAME`), rather than on a thread of its own. A run's cells are read from its state, which a thread would need a copy of, and the cells in view are marked at once either way. The price is up to 4 ms on each of the few frames it takes.
 - **Sorting** is worked out on a thread, shown as soon as it is known and saved behind it, as a cell typed is. The order is worked out a second time when it is saved, on the rows as they are then, so that nobody's change in between is lost.

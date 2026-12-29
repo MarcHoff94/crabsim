@@ -306,7 +306,9 @@ pub trait EventInterface {
 pub trait MaterialFlow: EventInterface {
 	fn is_entrance_allowed(&self) -> bool;
 	/// Whether it can take the MU offered at `now`. Only an object whose geometry counts asks
-	/// about the MU (ADR 0021): the rest take any MU they have room for.
+	/// about the MU (ADR 0021): the rest take any MU they have room for. Whoever offers an MU asks
+	/// `accepts_with` instead: this one can't read what an Assembly station matches parts by, and
+	/// refuses every part for one that does.
 	fn accepts(&self, _offer: &Offer, _now: SimTime) -> bool {
 		self.is_entrance_allowed()
 	}
@@ -1089,18 +1091,18 @@ pub fn try_to_reserve_exit<T: SuccessorContainer + EventInterface>(obj: &mut T, 
 /// at each exit as `offer` gives it: the first in its order whose successor would take it now,
 /// otherwise the first in its order, which it then waits for. Its turn moves on past the one
 /// picked. Only a cross conveyor chooses this way, as an MU is allowed in.
-pub fn choose_exit<T: SuccessorContainer>(obj: &mut T, others: &OtherObjects<'_>, allowed: u8, offer: &dyn Fn(usize) -> Offer, now: SimTime) -> Option<usize> {
+pub fn choose_exit<T: SuccessorContainer>(obj: &mut T, others: &OtherObjects<'_>, allowed: u8, offer: &dyn Fn(usize) -> Offer, context: &EventContext) -> Option<usize> {
 	let mut distribution = std::mem::take(obj.distribution_mut());
 	let mut pointer = obj.succ_pointer();
 	let successors = obj.successors();
 	// User code's answer of default leaves the choice to the cross conveyor's own strategy.
 	let own = distribution.builtin_mut();
 	let chosen = match own {
-		Distributing::RoundRobin => pick_exit(&mut RoundRobinStrategy, successors, &mut pointer, others, allowed, offer, now),
-		Distributing::Weighted(ranked) => pick_exit(ranked, successors, &mut pointer, others, allowed, offer, now),
+		Distributing::RoundRobin => pick_exit(&mut RoundRobinStrategy, successors, &mut pointer, others, allowed, offer, context),
+		Distributing::Weighted(ranked) => pick_exit(ranked, successors, &mut pointer, others, allowed, offer, context),
 		Distributing::ByDestination(by) => match &mut by.then {
-			Distributing::Weighted(ranked) => pick_exit(ranked, successors, &mut pointer, others, allowed, offer, now),
-			_ => pick_exit(&mut RoundRobinStrategy, successors, &mut pointer, others, allowed, offer, now),
+			Distributing::Weighted(ranked) => pick_exit(ranked, successors, &mut pointer, others, allowed, offer, context),
+			_ => pick_exit(&mut RoundRobinStrategy, successors, &mut pointer, others, allowed, offer, context),
 		},
 		Distributing::Code(_) | Distributing::Rules(_) => unreachable!("a distribution hook or rules hand back to the object's own strategy, never to code or rules"),
 	};
@@ -1109,10 +1111,10 @@ pub fn choose_exit<T: SuccessorContainer>(obj: &mut T, others: &OtherObjects<'_>
 	chosen
 }
 
-fn pick_exit<S: DistributionStrategy>(strategy: &mut S, successors: &[u32], pointer: &mut usize, others: &OtherObjects<'_>, allowed: u8, offer: &dyn Fn(usize) -> Offer, now: SimTime) -> Option<usize> {
+fn pick_exit<S: DistributionStrategy>(strategy: &mut S, successors: &[u32], pointer: &mut usize, others: &OtherObjects<'_>, allowed: u8, offer: &dyn Fn(usize) -> Offer, context: &EventContext) -> Option<usize> {
 	let n = successors.len();
 	let usable = |idx: &usize| *idx < 8 && allowed & (1 << *idx) != 0;
-	let exit = strategy.order(n, *pointer).filter(usable).find(|&idx| others.get(successors[idx]).accepts(&offer(idx), now)).or_else(|| strategy.order(n, *pointer).find(usable))?;
+	let exit = strategy.order(n, *pointer).filter(usable).find(|&idx| others.get(successors[idx]).accepts_with(&offer(idx), context.time, context)).or_else(|| strategy.order(n, *pointer).find(usable))?;
 	strategy.moved(exit, n, pointer);
 	Some(exit)
 }
@@ -1478,7 +1480,6 @@ pub enum RuleExit {
 #[cold]
 #[inline(never)]
 pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T, others: &OtherObjects<'_>, mu: &MoveableUnit, destination: DestinationId, crosswise: bool, offer: &dyn Fn(usize) -> Offer, context: &mut EventContext) -> RuleExit {
-	let now = context.time;
 	let mut distribution = std::mem::take(obj.distribution_mut());
 	let Distributing::Rules(ruled) = &mut distribution else {
 		*obj.distribution_mut() = distribution;
@@ -1487,7 +1488,7 @@ pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T,
 	let decided = if context.records_decisions() {
 		ruled.decide_recorded(mu, destination, crosswise, obj.successors(), others, context, *obj.get_object_id())
 	} else {
-		ruled.decide(mu, context.mu_facts(), destination, crosswise, obj.successors(), others, now)
+		ruled.decide(mu, context.mu_facts(), destination, crosswise, obj.successors(), others, context.time)
 	};
 	let decided = decided.unwrap_or_else(|missing| unread(missing, context, mu));
 	let mut pointer = obj.succ_pointer();
@@ -1495,15 +1496,15 @@ pub fn choose_exit_by_rules<T: SuccessorContainer + EventInterface>(obj: &mut T,
 	let exit = match decided {
 		crate::rules::Decided::Listed => {
 			let listed = &ruled.order;
-			let exit = listed.iter().copied().find(|&exit| others.get(successors[exit]).accepts(&offer(exit), now)).or_else(|| listed.first().copied());
+			let exit = listed.iter().copied().find(|&exit| others.get(successors[exit]).accepts_with(&offer(exit), context.time, context)).or_else(|| listed.first().copied());
 			RuleExit::Decided(exit)
 		}
 		crate::rules::Decided::RoundRobin(line) | crate::rules::Decided::Weighted(line) => {
 			let ruled = &mut **ruled;
 			let allowed = ruled.bits(line);
 			RuleExit::Decided(match (&mut ruled.builtin, decided) {
-				(Distributing::Weighted(ranked), crate::rules::Decided::Weighted(_)) => pick_exit(ranked, successors, &mut pointer, others, allowed, offer, now),
-				_ => pick_exit(&mut RoundRobinStrategy, successors, &mut pointer, others, allowed, offer, now),
+				(Distributing::Weighted(ranked), crate::rules::Decided::Weighted(_)) => pick_exit(ranked, successors, &mut pointer, others, allowed, offer, context),
+				_ => pick_exit(&mut RoundRobinStrategy, successors, &mut pointer, others, allowed, offer, context),
 			})
 		}
 		crate::rules::Decided::Default => RuleExit::Builtin,

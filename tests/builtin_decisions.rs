@@ -3,12 +3,15 @@
 //! successors in the order offered, every refusal with its reason and where the MU went; recorded
 //! only while a run keeps the decision record, and changing nothing.
 
+use crabsim::attributes::AttributeId;
 use crabsim::distribution::{DistributionRule, Order, Rank, WeighBy, WeightedRule};
 use crabsim::random_numbers::Distribution;
 use crabsim::routing::PlanStep;
+use crabsim::figures::Figure;
+use crabsim::rules::{Action, RuleLine, RuleScope, Rules};
 use crabsim::{
-    Answer, Builtin, BuiltinAnswer, DecidedBy, FailureProfile, Listed, ModelDescription, MuKind, Occurrence, OccurrenceKind, OccurrenceType, RecordedDecision, Recording, Refused, Side,
-    SimTime, SimulationRun,
+    Answer, Assembly, Builtin, BuiltinAnswer, DecidedBy, FailureProfile, Listed, ModelDescription, MuKind, Occurrence, OccurrenceKind, OccurrenceType, PartCount, PartEntry, PartsTime, RecordedDecision, Recording,
+    Refused, Select, Side, SimTime, SimulationRun, Start,
 };
 
 fn never() -> FailureProfile {
@@ -180,6 +183,78 @@ fn a_cross_conveyor_records_the_exits_listing_the_destination_or_that_it_went_st
     assert_eq!(decided[0].2.listed, Some(Listed::Exits(vec![spur])));
     assert_eq!(decided[0].2.offered, [spur]);
     assert_eq!(decided[0].3, Some(spur));
+}
+
+/// Parts of order `part` every 10 s into a cross conveyor, which sends each by either side: on its
+/// left to an Assembly station whose frames are of order 1, matching parts by it, on its right to
+/// a Drain. Gives the cross conveyor, the station and the Drain.
+fn to_a_matching_station_or_past_it(part: f64) -> (ModelDescription, u32, u32, u32) {
+    const ORDER: AttributeId = 0;
+    let mut model = ModelDescription::new();
+    let frame = model.add_separate_mu_kind(MuKind::default(), Vec::new());
+    model.set_capacity(frame, 1);
+    model.declare_attribute(frame, ORDER, 1.0);
+    let frames = model.add_source(secs(1));
+    model.set_mu_kind(frames, frame);
+    let parts = model.add_source(secs(10));
+    let cross = model.add_cross_conveyor(0.6, 0.6, 0.5);
+    let entry = PartEntry { select: Select::From(cross), count: PartCount::Fixed(1), matching: Some(ORDER), process_time: None };
+    let assembly = Assembly { main: Select::Kinds(vec![frame]), parts: vec![entry], start: Start::AllParts, time: PartsTime::Station };
+    let station = model.add_assembly_station(secs(1), never(), assembly);
+    let past = model.add_drain();
+    let out = model.add_drain();
+    model.connect(frames, station);
+    model.connect(station, out);
+    model.connect_at(parts, None, cross, Some(Side::Back));
+    model.connect_at(cross, Some(Side::Left), station, None);
+    model.connect_at(cross, Some(Side::Right), past, None);
+    let either = model.add_destination(&[station, past]);
+    model.set_exit_destinations(cross, Side::Left, &[either]);
+    model.set_exit_destinations(cross, Side::Right, &[either]);
+    let kind = model.add_separate_mu_kind(MuKind::default(), vec![PlanStep { at: either, process_time: None }]);
+    model.declare_attribute(kind, ORDER, part);
+    model.set_mu_kind(parts, kind);
+    (model, cross, station, past)
+}
+
+/// How many MUs moved out of `from` into `to`.
+fn moved(occurrences: &[Occurrence], from: u32, to: u32) -> usize {
+    occurrences.iter().filter(|o| matches!(o.kind, OccurrenceKind::MuMoved { from: f, to: t, .. } if (f, t) == (from, to))).count()
+}
+
+#[test]
+fn a_cross_conveyor_sends_a_part_to_a_station_it_matches_and_past_one_it_doesnt_as_it_records() {
+    // By turns, as the station waits for a part again by the time the next one comes.
+    let (model, cross, station, past) = to_a_matching_station_or_past_it(1.0);
+    let (_, occurrences) = run(&model, Recording::ALL, 205);
+    assert_eq!((moved(&occurrences, cross, station), moved(&occurrences, cross, past)), (10, 10));
+    let decided = builtin_at(&model, cross, 205);
+    assert_eq!(decided.len(), 20);
+    for (_, _, answer, went_to) in decided {
+        assert_eq!(answer.offered.last().copied(), went_to, "it went where the record says it was taken");
+    }
+
+    let (model, cross, station, past) = to_a_matching_station_or_past_it(2.0);
+    let (_, occurrences) = run(&model, Recording::ALL, 205);
+    assert_eq!((moved(&occurrences, cross, station), moved(&occurrences, cross, past)), (0, 20), "a part of another order");
+    assert!(builtin_at(&model, cross, 205).iter().all(|(_, _, _, went_to)| *went_to == Some(past)));
+}
+
+#[test]
+fn a_cross_conveyors_rules_know_whether_a_station_matches_its_parts_too() {
+    // The one holding most first, which is the station with its frame, never the Drain.
+    let fullest = Action::Best { figure: Figure::Mus, scope: RuleScope::Now, largest: true, among: vec![0, 1], wait: false };
+    for (part, then, expected) in [
+        (1.0, fullest.clone(), (20, 0)),
+        (2.0, fullest, (0, 20)),
+        (1.0, Action::RoundRobin { among: vec![0, 1] }, (10, 10)),
+        (2.0, Action::RoundRobin { among: vec![0, 1] }, (0, 20)),
+    ] {
+        let (mut model, cross, station, past) = to_a_matching_station_or_past_it(part);
+        model.set_rules(cross, Rules { lines: vec![RuleLine { when: Vec::new(), then: then.clone() }] });
+        let (_, occurrences) = run(&model, Recording::ALL, 205);
+        assert_eq!((moved(&occurrences, cross, station), moved(&occurrences, cross, past)), expected, "order {part}, {then:?}");
+    }
 }
 
 #[test]

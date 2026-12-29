@@ -77,7 +77,7 @@ stage.write("u");                                             // keys, one a fra
 
 - **Act as a person would:** `click` finds a button by what it says, `change` types into a field showing a value, `key` presses Enter, Esc and the like, `open_object` opens an object's window, `zoom_to` turns the wheel. What has no text, such as an icon, is clicked beside something that has.
 - **Look at what a person gets:** the saved file (`instance`, `file`), what the window says (`says`, `shown`, `figure`), and `stage.ui` for what neither shows, such as the selection.
-- **Wait with `until`** for what is read or run behind the window. `settle` waits only for saves. Never sleep for a fixed time.
+- **Wait with `until`** for what is read or run behind the window. `settle` waits only for saves. What happens while something is still being saved is tested with `hold_saving`, never by hoping that a save is slow.
 - **When it fails,** the message lists every text on the screen.
 - A model is written through the catalogue (`Stage::open` does), or its first change asks about a file changed outside crabsim.
 

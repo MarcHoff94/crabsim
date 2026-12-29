@@ -3096,6 +3096,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
 
     // A run starts on the model as it is once every change is saved, never on the one before.
     let request = match request {
+        // Its click ended in the frame that brought the refusal of the change before it, whose
+        // question is only now coming up.
+        Some(request) if asked_about_a_change(ui) && uses_the_model(&request, ui.view.reloads_now()) => None,
         Some(request) if ui.workspace.saving() && uses_the_model(&request, ui.view.reloads_now()) => {
             after_saving(ui, move |ui| {
                 if ui.save_refused {

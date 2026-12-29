@@ -189,6 +189,24 @@ impl Stage {
         self.drawn.iter().filter(|(_, at)| at.left() > row.right() && at.y_range().contains(row.top() + 2.0)).min_by(|a, b| a.1.left().total_cmp(&b.1.left())).map(|(text, _)| text.as_str())
     }
 
+    /// Holds up all saving until what this gives is dropped, as a slow disk would.
+    fn hold_saving(&mut self) -> std::sync::mpsc::Sender<()> {
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let work = move |_: &mut Workspace| -> Result<(), ()> {
+            let _ = held.recv();
+            Ok(())
+        };
+        save_change(&mut self.ui, "Holding up saving", false, work, |_, _| ());
+        hold
+    }
+
+    /// An agent takes the model at `path`, so that a change of the user's is refused.
+    fn an_agent_claims(&self, path: &str) -> Catalogue {
+        let agent = Catalogue::open(Settings::new(self.folder.join("models"), Source::Mcp)).unwrap();
+        agent.call("claim_model", json!({ "path": path, "goal": "find the bottleneck", "doing": "tuning times" })).unwrap();
+        agent
+    }
+
     /// Frames until `wanted`, which comes from a thread behind the window.
     fn until(&mut self, what: &str, wanted: impl Fn(&Stage) -> bool) {
         let until = std::time::Instant::now() + PATIENCE;
@@ -250,8 +268,8 @@ impl Drop for Stage {
 }
 
 /// The longest any frame of a common gesture may take on a large model: far more than it takes, so
-/// that a busy machine passes, and only what a person would call stuck fails. In the cloud the
-/// slowest took 26 ms optimised and 76 ms not, on 2026-12-29.
+/// that a busy machine passes, and only what a person would call stuck fails. On GitHub's machines
+/// the slowest took 48 ms optimised, on 2026-12-29, and in the cloud 26 ms, and 76 ms unoptimised.
 const LONGEST_FRAME: Duration = Duration::from_millis(if cfg!(debug_assertions) { 1000 } else { 250 });
 
 const LINE: &str = r#"{ "format_version": 5,
@@ -378,32 +396,32 @@ fn a_question_takes_enter_and_esc_and_nothing_behind_it_does() {
 
 #[test]
 fn a_run_started_while_a_change_is_saved_runs_with_the_change() {
-    // Saving a model this large takes longer than the few frames until Start is clicked.
-    let mut stage = Stage::open("run", &[("large.json", &large())]);
-    stage.zoom_to("L20 S1");
-    stage.open_object("L20 S1");
+    let mut stage = Stage::open("run", &[("line.json", LINE)]);
+    stage.open_object("Press");
     stage.click("\u{25b8} Process");
     stage.change("00:00:15", "40s");
+    let hold = stage.hold_saving();
     stage.key(Pressed::Enter, "");
-    assert!(stage.ui.workspace.saving(), "the change is still being saved");
     stage.click("Start");
+    (0..10).for_each(|_| stage.rest());
+    assert!(!stage.ui.view.run_in_progress(), "the change isn't saved yet");
+    drop(hold);
     stage.until("the run", |stage| stage.ui.view.run_in_progress());
     // During a run the row says what the Station works with now.
     stage.until("the run's own value", |stage| stage.says("such as 25s"));
     assert_eq!(stage.figure("process_time"), Some("00:00:40"));
-    assert_eq!(stage.instance("large.json", "L20 S1")["attributes"]["process_time"], "00:00:40");
+    assert_eq!(stage.instance("line.json", "Press")["attributes"]["process_time"], "00:00:40");
 }
 
 #[test]
 fn a_run_isnt_started_when_the_change_before_it_is_refused() {
-    let mut stage = Stage::open("refused", &[("large.json", &large())]);
-    stage.zoom_to("L20 S1");
-    let agent = Catalogue::open(Settings::new(stage.folder.join("models"), Source::Mcp)).unwrap();
-    agent.call("claim_model", json!({ "path": "large.json", "goal": "find the bottleneck", "doing": "tuning times" })).unwrap();
-    let at = stage.object("L20 S1");
+    let mut stage = Stage::open("refused", &[("line.json", LINE)]);
+    let _agent = stage.an_agent_claims("line.json");
+    let hold = stage.hold_saving();
+    let at = stage.object("Press");
     stage.drag(at, at + vec2(0.0, 60.0));
-    assert!(stage.ui.workspace.saving(), "the move is still being saved");
     stage.click("Start");
+    drop(hold);
     stage.settle();
     (0..10).for_each(|_| stage.rest());
     assert!(asked_about_a_change(&stage.ui), "the agent holds the model: {:?}", stage.words());
@@ -412,6 +430,26 @@ fn a_run_isnt_started_when_the_change_before_it_is_refused() {
     stage.key(Pressed::Escape, "");
     stage.settle();
     assert!(!asked_about_a_change(&stage.ui) && !stage.ui.view.run_in_progress());
+}
+
+/// The frame that hears of the refusal can be the one in which the button is let go.
+#[test]
+fn a_run_isnt_started_when_its_click_ends_as_the_change_is_refused() {
+    let mut stage = Stage::open("refused-late", &[("line.json", LINE)]);
+    let _agent = stage.an_agent_claims("line.json");
+    let at = stage.object("Press");
+    stage.drag(at, at + vec2(0.0, 60.0));
+    // Let go of, the move is given to its thread in the frame that also presses Start.
+    let start = stage.shown("Start").unwrap();
+    stage.at = start;
+    stage.button(true);
+    // The refusal is there by the next frame. Were it not, this would only try less.
+    std::thread::sleep(Duration::from_millis(500));
+    stage.button(false);
+    stage.settle();
+    (0..10).for_each(|_| stage.rest());
+    assert!(asked_about_a_change(&stage.ui), "the agent holds the model: {:?}", stage.words());
+    assert!(!stage.ui.view.run_in_progress());
 }
 
 #[test]

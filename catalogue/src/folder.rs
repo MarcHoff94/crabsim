@@ -49,6 +49,11 @@ impl ModelsFolder {
         Ok(ModelsFolder { root })
     }
 
+    /// The folder a single model file is in, for a run of it alone: whatever else lies there.
+    pub(crate) fn beside(folder: &Path) -> std::io::Result<ModelsFolder> {
+        Ok(ModelsFolder { root: std::fs::canonicalize(folder)? })
+    }
+
     /// The folder, canonical.
     pub fn root(&self) -> &Path {
         &self.root
@@ -125,6 +130,30 @@ impl ModelsFolder {
         self.inside(path, &relative)
     }
 
+    /// The one name of the CSV file that user code calls `name` (ADR 0047), relative and with links
+    /// followed, whichever way it is written and whether it is there or not, or why code may not use it.
+    pub(crate) fn code_file(&self, name: &str) -> Result<String, String> {
+        let is_csv = |path: &Path| path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("csv"));
+        let not_csv = || format!("`{name}` isn't a CSV file: code reads and writes files ending in .csv, such as `orders.csv`");
+        let outside = |_| format!("`{name}` isn't a file code may use: it reads and writes those inside the models folder alone, such as `orders.csv` or `data/orders.csv`, and none of crabsim's own there");
+        let relative = relative_path(name).map_err(outside)?;
+        if !is_csv(&relative) {
+            return Err(not_csv());
+        }
+        let full = self.inside(name, &relative).map_err(outside)?;
+        let (existing, real) = self.nearest(name, &full).map_err(outside)?;
+        let real = real.join(full.strip_prefix(&existing).unwrap_or(Path::new("")));
+        let inside = real.strip_prefix(&self.root).unwrap_or(&relative);
+        // Only crabsim writes among the libraries' versions.
+        if inside.components().next().is_some_and(|first| is_libraries_folder(first.as_os_str())) {
+            return Err(outside(in_libraries(name)));
+        }
+        if !is_csv(inside) {
+            return Err(not_csv());
+        }
+        Ok(self.name_of(&real))
+    }
+
     /// The subfolder at `path` inside the folder, or the folder itself for an empty path.
     pub fn subfolder(&self, path: &str) -> Result<PathBuf, OperationError> {
         let relative = relative_path(path)?;
@@ -155,10 +184,17 @@ impl ModelsFolder {
 
     /// The nearest part of `full` that exists, followed through any links.
     fn nearest_real(&self, path: &str, full: &Path) -> Result<PathBuf, OperationError> {
+        self.nearest(path, full).map(|(_, real)| real)
+    }
+
+    /// The nearest part of `full` that exists, as given and followed through any links.
+    fn nearest(&self, path: &str, full: &Path) -> Result<(PathBuf, PathBuf), OperationError> {
         let mut existing = full;
         loop {
             match std::fs::canonicalize(existing) {
-                Ok(real) => return Ok(real),
+                Ok(real) => return Ok((existing.to_path_buf(), real)),
+                // A link to nothing may lead anywhere, and writing to it would make what it names.
+                Err(_) if std::fs::symlink_metadata(existing).is_ok() => return Err(outside(path)),
                 Err(_) => match existing.parent() {
                     Some(parent) => existing = parent,
                     None => return Err(outside(path)),

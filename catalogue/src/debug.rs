@@ -15,6 +15,7 @@
 
 use crate::error::OperationError;
 use crate::jobs::{observation_seed, run_number};
+use crate::run_files::SharedFiles;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::{format_time_exact, parse_time};
 use crabsim::{Breakpoint, CallKind, Decision, HookCall, HookFunction, HookPoint, HookRun, RunError, SimTime, SimulationRun};
@@ -343,7 +344,7 @@ impl Operation for DebugStart {
 
     fn run(catalogue: &Catalogue, input: DebugStartInput) -> Result<StopOutput, OperationError> {
         let mut notes = Vec::new();
-        let (path, model, seed, deterministic, warm_up, end) = match (&input.path, &input.run) {
+        let (path, model, seed, deterministic, warm_up, end, files) = match (&input.path, &input.run) {
             (Some(path), None) => {
                 if input.observation.is_some() {
                     return Err(OperationError::invalid_input("`observation` goes with `run`"));
@@ -354,7 +355,7 @@ impl Operation for DebugStart {
                 }
                 let prepared = crate::jobs::prepare(catalogue, path, &text)?;
                 let end = time("to", input.to.as_deref())?.unwrap_or(SimTime::from_secs(86_400));
-                (path.clone(), prepared.model, input.seed.unwrap_or(0), input.deterministic.unwrap_or(false), None, end)
+                (path.clone(), prepared.model, input.seed.unwrap_or(0), input.deterministic.unwrap_or(false), None, end, SharedFiles::new(catalogue.folder()).files.clone())
             }
             (None, Some(id)) => {
                 if input.seed.is_some() || input.deterministic.is_some() {
@@ -383,7 +384,7 @@ impl Operation for DebugStart {
                 let warm_up = SimTime::from_secs_f64(warm_up);
                 let end = warm_up + SimTime::from_secs_f64(length);
                 let end = time("to", input.to.as_deref())?.map_or(end, |to| to.min(end));
-                (model_path, model, observation_seed(seed, observation), deterministic, Some(warm_up).filter(|&at| at > SimTime::ZERO), end)
+                (model_path, model, observation_seed(seed, observation), deterministic, Some(warm_up).filter(|&at| at > SimTime::ZERO), end, crate::run_files::read_by(catalogue, id)?.0)
             }
             _ => return Err(OperationError::invalid_input("give either `path` or `run`")),
         };
@@ -397,9 +398,11 @@ impl Operation for DebugStart {
         }
         let (library, sources) = debug_library(catalogue, &path, &model, &library, &mut notes)?;
         let options = Options { keep_log: LOG_KEPT, fuel_per_call: DEBUG_FUEL, ..Options::default() };
-        let description = model
+        let mut description = model
             .to_description_with_code(Arc::new(library), options)
             .map_err(|problems| OperationError::invalid_model(&format!("`{path}` with the code in `code/` now"), &problems))?;
+        // What code writes while debugging goes nowhere.
+        description.set_files(files);
         let mut run = if deterministic { description.build_deterministic(seed) } else { description.build(seed) };
         run.init().map_err(|error| OperationError::run_error(format!("Init failed: {error}")))?;
         run.set_break_before(true);

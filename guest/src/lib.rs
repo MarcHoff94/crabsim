@@ -41,7 +41,7 @@ pub const INTERFACE_VERSION: u32 = 1;
 /// giving its attribute's old and new value as a `Change<T>` (ADR 0038 as amended); 3, functions
 /// declaring what they give back, a process time by code, the measures and objects' own attributes;
 /// 4, tables and classes (ADR 0044); 5, searching, sorting and changing a table's rows (ADR 0047).
-pub const INTERFACE_ADDITION: u32 = 5;
+pub const INTERFACE_ADDITION: u32 = 6;
 
 /// A whole-number parameter.
 pub type Int = i64;
@@ -955,10 +955,10 @@ macro_rules! hook {
 
             #[cfg(target_arch = "wasm32")]
             const _: () = {
-                const LENGTH: usize = "1.5|".len() + $name::SIGNATURE.len() + 1;
+                const LENGTH: usize = "1.6|".len() + $name::SIGNATURE.len() + 1;
                 #[unsafe(link_section = "crabsim-functions")]
                 #[used]
-                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.5|", $name::SIGNATURE, "\n");
+                static DECLARED: [u8; LENGTH] = $crate::__declaration::<LENGTH>("1.6|", $name::SIGNATURE, "\n");
             };
 
             $(#[$meta])*

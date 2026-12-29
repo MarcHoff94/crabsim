@@ -102,6 +102,10 @@ impl TimeMode {
     pub const SKIPPING: TimeMode = TimeMode::Skipping { longest_gap: Duration::from_millis(250) };
 }
 
+/// How many bytes of files code wrote may wait for shown time to get to their writes before the run
+/// computes no further ahead.
+const WAITING_FILE_BYTES: usize = 64_000_000;
+
 /// A session's settings, fixed when it is created except for the time mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SessionSettings {
@@ -146,6 +150,10 @@ pub enum SessionOutput {
     /// window shows those after shown time greyed, and drops those after a `FutureDropped`'s time.
     /// Lines computed to reach an earlier time again are not sent twice.
     LogLines(Vec<crate::hooks::LoggedLine>),
+    /// CSV files code wrote (ADR 0047), to be written now, sent once shown time gets to their writes:
+    /// of several writes of a file due at once, as after racing without animation, only the newest.
+    /// Going back takes none back, and one is sent again when shown time passes its write again.
+    Files(Vec<crate::files::WrittenFile>),
     /// What was computed after this time is thrown away, as by going back, an intervention or
     /// breakpoints changed, and what is computed from there on is sent anew. A full state alone
     /// doesn't say so: one asked for leaves the computed run as it is.
@@ -762,6 +770,11 @@ struct SessionThread<'a, C> {
     goal: Option<SimTime>,
     /// When a race last sent the full state, in wall time.
     race_state_sent: Option<Duration>,
+    /// Files code wrote whose writes shown time hasn't got to yet, in order, and their bytes.
+    waiting_files: VecDeque<crate::files::WrittenFile>,
+    waiting_bytes: usize,
+    /// The number of the first write not sent yet, by which a replay's are known.
+    files_sent: u64,
 }
 
 impl<'a, C: Clock> SessionThread<'a, C> {
@@ -773,6 +786,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         settings: SessionSettings,
     ) -> Self {
         run.set_recording(SHOWN);
+        run.give_every_write(true);
         SessionThread {
             shown: run.time(),
             shown_reported: run.time(),
@@ -803,6 +817,9 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             animate: true,
             goal: None,
             race_state_sent: None,
+            waiting_files: VecDeque::new(),
+            waiting_bytes: 0,
+            files_sent: 0,
         }
     }
 
@@ -818,6 +835,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                 }
                 NextCommand::None => {
                     self.do_some_work();
+                    self.send_due_files();
                     self.release_waiters();
                     busy = false;
                 }
@@ -1057,8 +1075,9 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     }
 
     /// Has the run stand where shown time does before Reset, where that keeps what code made of a
-    /// table (ADR 0044): the run may be ahead, or on its way back. Only a session with such a table,
-    /// or whose table was changed by hand just now, waits for that.
+    /// table (ADR 0044), and where code may write a file before it (ADR 0047): the run may be ahead,
+    /// or on its way back. Only a session with such a table or code, or whose table was changed by
+    /// hand just now, waits for that.
     fn stand_at_shown_time(&mut self) {
         let Some(tables) = self.run.tables() else { return };
         let kept = tables.is_kept(self.settings.reset_keeps_changes);
@@ -1069,7 +1088,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             None => (self.shown, None),
         };
         let edited = matches!(then, Some(AfterReplay::Intervene(Action::EditTable(..))));
-        if !kept && !edited {
+        if !kept && !edited && !self.run.may_write_at_reset() {
             return;
         }
         let Some(nearest) = self.checkpoints.iter().rev().find(|c| c.run.time() <= target && c.log_len <= self.log.len()) else { return };
@@ -1094,6 +1113,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     }
 
     fn reset(&mut self) {
+        self.send_files_up_to_shown_time();
         // What to keep comes from the log, which holds what is true at shown time, rather than
         // from the run, which may be ahead or on its way back.
         let mut kept: Vec<Action> = Vec::new();
@@ -1114,7 +1134,14 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if self.settings.reset_keeps_changes {
             self.run.keep_tables();
         }
+        // Those up to shown time were sent. What the hooks around Reset write is due at once.
+        self.drop_waiting_files();
+        self.run.take_written_files();
+        self.run.give_every_write(true);
         self.run.reset();
+        let written = self.run.take_written_files();
+        self.send_files(written);
+        self.files_sent = self.run.writes_made();
         self.run.set_recording(SHOWN);
         self.apply_breakpoints();
         self.goal = None;
@@ -1239,6 +1266,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
         let to = self.shown.max(self.run.time());
         let to = self.stop_at().map_or(to, |stop| to.min(stop.max(self.shown)));
+        self.run.give_every_write(false);
         if let Err(failure) = self.run.advance_to(to) {
             self.shown = self.run.time();
             self.report_shown_time();
@@ -1258,6 +1286,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     /// Ends a race where the run is: it records again, and the full state there goes out.
     fn end_race(&mut self) {
         self.run.set_recording(SHOWN);
+        self.run.give_every_write(true);
         self.report_shown_time();
         self.observe(SessionOutput::State(self.run.state()));
     }
@@ -1500,6 +1529,8 @@ impl<'a, C: Clock> SessionThread<'a, C> {
 
     /// Drops what going back abandons, and starts replaying from the nearest earlier checkpoint.
     fn abandon_future_and_replay_to(&mut self, to: SimTime, then: AfterReplay) {
+        self.send_files_up_to_shown_time();
+        self.drop_waiting_files();
         self.log.retain(|&(at, _)| at <= to);
         let log_len = self.log.len();
         self.checkpoints.retain(|c| c.run.time() <= to && c.log_len <= log_len);
@@ -1565,6 +1596,10 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         self.apply_breakpoints();
         self.shown = target;
         self.shown_reported = target;
+        if let AfterReplay::GoBack(_) = then {
+            // From here on they are written again as shown time passes them again.
+            self.files_sent = self.run.writes_made();
+        }
         if let Some(error) = error {
             self.stopped = Some(Stopped::RunError { at: self.run.time(), error });
         }
@@ -1604,6 +1639,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             AfterReplay::ReportState => unreachable!("handled above"),
         }
         self.run.set_recording(self.recording());
+        self.run.give_every_write(!self.racing());
     }
 
     /// How many instants at the front of the buffer are finished. The last may still be growing.
@@ -1618,6 +1654,8 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             && self.stopped.is_none()
             && self.run.next_event_time().is_some_and(|next| self.stop_at().is_none_or(|stop| next <= stop))
             && self.complete_instants() < self.settings.buffer_instants
+            // One instant is always computed to its end, or shown time would never get past it.
+            && (self.complete_instants() == 0 || self.waiting_bytes < WAITING_FILE_BYTES)
     }
 
     /// Computes one slice ahead into the buffer, if there is room. A panic waits for shown time
@@ -1895,6 +1933,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         self.goal = None;
         self.steps_wanted = 0;
         self.run.set_recording(SHOWN);
+        self.run.give_every_write(true);
         self.stopped = Some(Stopped::AtBreak);
         if self.next_hook {
             self.next_hook = false;
@@ -1942,6 +1981,56 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         if !lines.is_empty() {
             self.observe(SessionOutput::LogLines(lines));
         }
+    }
+
+    /// Sends the files code wrote whose writes shown time has got to (ADR 0047). While racing the
+    /// run keeps the newest of each until the race ends, and while replaying it isn't at shown time.
+    fn send_due_files(&mut self) {
+        if self.racing() || self.replay.is_some() {
+            return;
+        }
+        for written in self.unsent_files() {
+            self.waiting_bytes += written.text.len();
+            self.waiting_files.push_back(written);
+        }
+        let due = self.waiting_files.iter().take_while(|written| written.time <= self.shown).count();
+        if due > 0 {
+            let due: Vec<_> = self.waiting_files.drain(..due).collect();
+            self.waiting_bytes -= due.iter().map(|written| written.text.len()).sum::<usize>();
+            self.send_files(due);
+        }
+    }
+
+    /// Sends what is due and what a race still going on wrote, before the run goes back or begins
+    /// again.
+    fn send_files_up_to_shown_time(&mut self) {
+        if self.racing() && self.replay.is_none() {
+            // A race stands at shown time.
+            let mut written: Vec<_> = self.waiting_files.drain(..).collect();
+            written.extend(self.unsent_files());
+            self.send_files(written);
+        } else {
+            self.send_due_files();
+        }
+    }
+
+    /// What the run wrote since last asked, but for what a replay wrote again.
+    fn unsent_files(&mut self) -> Vec<crate::files::WrittenFile> {
+        let mut written = self.run.take_written_files();
+        written.retain(|written| written.number >= self.files_sent);
+        written
+    }
+
+    fn drop_waiting_files(&mut self) {
+        self.waiting_files.clear();
+        self.waiting_bytes = 0;
+    }
+
+    fn send_files(&mut self, mut files: Vec<crate::files::WrittenFile>) {
+        let Some(last) = files.last() else { return };
+        self.files_sent = last.number + 1;
+        crate::files::newest_of_each(&mut files);
+        self.observe(SessionOutput::Files(files));
     }
 
     /// Sends occurrences, and first the decisions their `Decided` occurrences stand for, if any.

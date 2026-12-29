@@ -1287,9 +1287,12 @@ pub struct AttributesFile {
     /// values. A derived class or an instance that gives its own replaces them all.
     pub rows: Option<Vec<CellFile>>,
     /// Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one.
-    /// Only a note: crabsim reads or writes a file when asked, never by this.
+    /// Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file
+    /// means this one.
     #[schemars(extend("pattern" = r"\.[cC][sS][vV]$"))]
     pub csv_file: Option<String>,
+    /// Table, List: where the CSV files go that code writes from it during a run. `per_run` by default.
+    pub csv_writes: Option<CsvWritesFile>,
     /// Table, List: whether Reset takes back what code changed in it. True by default. False keeps
     /// every change in the model.
     pub reset_to_default: Option<bool>,
@@ -1545,6 +1548,8 @@ pub struct OwnAttributeFile {
     /// Type `Table`: its row index, as a Table's.
     pub row_index: Option<String>,
     /// Types `Table` and `List`: as a Table's.
+    pub csv_writes: Option<CsvWritesFile>,
+    /// Types `Table` and `List`: as a Table's.
     pub reset_to_default: Option<bool>,
     /// Types `Table` and `List`: as a Table's.
     #[schemars(range(min = 1, max = 4294967295_u64))]
@@ -1705,6 +1710,18 @@ pub enum ExitStrategyFile {
     FirstInFirstOut,
     /// The MU that came in last, as from a stack.
     LastInFirstOut,
+}
+
+#[derive(JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CsvWritesFile {
+    /// The file itself from a run in the window or a single run, and one for each observation of an
+    /// experiment or a scenario's check, kept with the run.
+    PerRun,
+    /// The file itself also from the first observation of an experiment or check.
+    Always,
+    /// Nowhere: the code runs as it does otherwise, and no file is written.
+    Never,
 }
 
 /// `"round_robin"`, each successor in turn, weighted: the best-ranked successor that can take

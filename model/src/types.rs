@@ -43,7 +43,14 @@ fn split_number(text: &str) -> (&str, &str) {
 /// unit; text has a unit of the type, `"600 mm"`, or none, and a share its percent sign, `"97%"`.
 /// `None` for a value of another type, such as `"0.5 m/s"` for a length.
 pub fn read_number(kind: &Type, value: &Value) -> Option<f64> {
-    let Some(text) = value.as_str() else { return value.as_f64() };
+    match value.as_str() {
+        Some(text) => number_in(kind, text),
+        None => value.as_f64(),
+    }
+}
+
+/// The same of a text.
+pub(crate) fn number_in(kind: &Type, text: &str) -> Option<f64> {
     let (number, unit) = split_number(text);
     match kind {
         // Read as one decimal number, so `97.3%` is exactly the 0.973 it is written from.
@@ -91,11 +98,12 @@ impl Enum {
 }
 
 /// crabsim's own enums, which a file can't define again.
-pub const OWN_ENUMS: [&str; 13] = [
+pub const OWN_ENUMS: [&str; 14] = [
     crabsim::types::STATE,
     "StationStart",
     "AssemblyStart",
     "ExitStrategy",
+    "CsvWrites",
     "PartsTime",
     "Direction",
     "Side",
@@ -115,6 +123,7 @@ pub fn own_enum_words(name: &str) -> Option<Vec<&'static str>> {
         "StationStart" => [StartMode::Individual, StartMode::Batch].map(crate::start_name).to_vec(),
         "AssemblyStart" => [crabsim::Start::AllParts, crabsim::Start::EachPart].map(crate::join_start_name).to_vec(),
         "ExitStrategy" => [ExitStrategy::FirstInFirstOut, ExitStrategy::LastInFirstOut].map(crate::exit_strategy_name).to_vec(),
+        "CsvWrites" => crate::CSV_WRITES.map(crate::csv_writes_name).to_vec(),
         "PartsTime" => [crabsim::PartsTime::Station, crabsim::PartsTime::Sum].map(crate::parts_time_name).to_vec(),
         "Direction" => [Direction::Forward, Direction::Backward].map(Direction::name).to_vec(),
         "Side" => crabsim::Side::ALL.map(crabsim::Side::name).to_vec(),
@@ -628,6 +637,7 @@ impl Attribute {
                 ("type", one(Type::String)),
                 ("columns", columns()),
                 ("row_index", one(Type::String)),
+                ("csv_writes", own("CsvWrites")),
                 ("reset_to_default", one(Type::Bool)),
                 ("row_limit", one(Type::Int)),
                 ("default", self::ValueType::Declared("its type")),
@@ -663,6 +673,7 @@ impl Attribute {
             Columns => columns(),
             ValueType | RowIndex | CsvFile => one(Type::String),
             Rows => list(self::ValueType::Declared("its column")),
+            CsvWrites => own("CsvWrites"),
             ResetToDefault => one(Type::Bool),
             RowLimit => one(Type::Int),
         };

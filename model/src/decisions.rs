@@ -107,7 +107,7 @@ impl Model {
                 })
                 .collect(),
             tables,
-            classes: ids.classes,
+            classes: ids.classes.names.clone(),
         }
     }
 }

@@ -7,6 +7,7 @@
 # Code modules built in their own folders.
 code-examples/*/target/
 code-host/tests/modules/*/target/
+catalogue/tests/modules/*/target/
 # Python run for user tests.
 __pycache__/
 # Code modules of user tests, built by user-tests/round.sh.

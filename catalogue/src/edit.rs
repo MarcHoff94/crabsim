@@ -305,6 +305,8 @@ pub enum Change {
     },
     /// Removes rows of a table or values of a list.
     RemoveRows { table: String, rows: Vec<Value> },
+    /// Puts the rows of a table or values of a list in the order these columns give (ADR 0047).
+    SortRows { table: String, by: Vec<String> },
     /// Sets the model's own description, or removes it if left out.
     SetModelDescription { description: Option<String> },
     /// Has the model stand in `layout`, or in none if left out (ADR 0046): where, left out, stays
@@ -475,6 +477,7 @@ impl Change {
             Change::SetCells { .. } => "set_cells",
             Change::AddRows { .. } => "add_rows",
             Change::RemoveRows { .. } => "remove_rows",
+            Change::SortRows { .. } => "sort_rows",
             Change::SetModelDescription { .. } => "set_model_description",
             Change::UseLayout { .. } => "use_layout",
             Change::SetEnum { .. } => "set_enums",
@@ -572,6 +575,7 @@ impl Change {
             Change::AddRows { table, rows, replace: true, csv_file, .. } => format!("replace the rows of {table} with {}{}", crate::tables::rows_worded(rows.len()), csv_file.as_ref().map_or(String::new(), |file| format!(" from {file}"))),
             Change::AddRows { table, rows, .. } => format!("add {} to {table}", crate::tables::rows_worded(rows.len())),
             Change::RemoveRows { table, rows } => crate::tables::removal_worded(table, rows),
+            Change::SortRows { table, by } => crate::tables::sorting_worded(table, by),
             Change::SetModelDescription { description: Some(description) } => format!("describe the model as {description}"),
             Change::SetModelDescription { description: None } => "remove the model's description".to_string(),
             Change::UseLayout { layout: None, .. } => "stand in no layout".to_string(),
@@ -1399,12 +1403,13 @@ impl Draft {
 
     /// Makes `change` to the rows of the table or list called `name`, those it inherits copied to it
     /// first, or with `replacing` to none.
-    fn change_rows(&mut self, name: &str, replacing: bool, change: impl FnOnce(&crabsim_model::OpenTable, &mut Vec<Value>) -> Result<(), String>) -> Result<(), Refusal> {
-        let table = self.read().open_table(name)?;
+    fn change_rows(&mut self, name: &str, replacing: bool, change: impl FnOnce(&crabsim_model::Model, &crabsim_model::OpenTable, &mut Vec<Value>) -> Result<(), String>) -> Result<(), Refusal> {
+        let model = self.read();
+        let table = model.open_table(name)?;
         let target = if table.instance { Target::Instance(table.owner.clone()) } else { Target::Class(table.owner.clone()) };
         let (attributes, _) = self.attributes(&target)?;
         let mut its = attributes.clone();
-        change(&table, crate::tables::rows_in(&table, &mut its, replacing)?)?;
+        change(&model, &table, crate::tables::rows_in(&table, &mut its, replacing)?)?;
         *attributes = its;
         Ok(())
     }
@@ -1868,14 +1873,15 @@ impl Draft {
                     self.carry_rows(&before);
                 }
             }
-            Change::SetCells { table, cells } => self.change_rows(&table, false, |open, rows| crate::tables::set_cells(open, rows, &cells))?,
+            Change::SetCells { table, cells } => self.change_rows(&table, false, |_, open, rows| crate::tables::set_cells(open, rows, &cells))?,
             Change::AddRows { table, rows: given, before, replace, csv_file } => {
-                self.change_rows(&table, replace, |open, rows| crate::tables::add_rows(open, rows, &given, before.as_ref()))?;
+                self.change_rows(&table, replace, |_, open, rows| crate::tables::add_rows(open, rows, &given, before.as_ref()))?;
                 if let Some(file) = csv_file {
                     self.note_csv_file(&table, file)?;
                 }
             }
-            Change::RemoveRows { table, rows: given } => self.change_rows(&table, false, |open, rows| crate::tables::remove_rows(open, rows, &given))?,
+            Change::RemoveRows { table, rows: given } => self.change_rows(&table, false, |_, open, rows| crate::tables::remove_rows(open, rows, &given))?,
+            Change::SortRows { table, by } => self.change_rows(&table, false, |model, open, rows| crate::tables::sort_rows(model, open, rows, &by))?,
             Change::SetStream { name, stream } => {
                 if !self.user {
                     return Err("set_stream is only for the user: crabsim gives each instance its stream when it's placed, and changing it ends pairing with earlier runs".to_string());

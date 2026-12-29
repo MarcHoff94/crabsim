@@ -280,6 +280,8 @@ pub struct ViewState {
     picture: Picture,
     /// User code's log lines, as the log window shows them.
     code_log: crabsim::code_log::CodeLog,
+    /// The files code wrote up to shown time that nobody took to write yet.
+    written: Vec<crabsim::WrittenFile>,
     /// The session's performance reports, for the Performance window.
     performance: crate::performance::PerformanceView,
     /// The breakpoint on user code the session halted at, until it goes on.
@@ -837,6 +839,7 @@ impl ViewState {
             },
             picture: Picture::new(),
             code_log: Default::default(),
+            written: Vec::new(),
             performance: Default::default(),
             break_hit: None,
             status: SessionStatus::Halted,
@@ -1114,6 +1117,7 @@ impl ViewState {
             SessionOutput::Decisions(_) => {}
             // The code log takes them.
             SessionOutput::LogLines(_) | SessionOutput::FutureDropped(_) => {}
+            SessionOutput::Files(files) => self.written.extend(files.iter().cloned()),
             SessionOutput::Performance(performance) => self.performance.observe(performance, wall),
             SessionOutput::Breakpoint(hit) => self.break_hit = Some(hit.clone()),
             SessionOutput::ShownTime(_) => {}
@@ -1258,6 +1262,11 @@ impl ViewState {
     /// User code's log lines, those after shown time computed ahead.
     pub fn code_log(&self) -> &crabsim::code_log::CodeLog {
         &self.code_log
+    }
+
+    /// The files code wrote since the last call, to be written away from the drawing thread.
+    pub fn take_written(&mut self) -> Vec<crabsim::WrittenFile> {
+        std::mem::take(&mut self.written)
     }
 
     /// Which of the code log's lines the Log tab lists, by their place in it: every line up to

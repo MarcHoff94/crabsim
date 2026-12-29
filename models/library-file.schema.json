@@ -418,9 +418,13 @@
           }
         },
         "csv_file": {
-          "description": "Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one. Only a note: crabsim reads or writes a file when asked, never by this.",
+          "description": "Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one. Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file means this one.",
           "type": "string",
           "pattern": "\\.[cC][sS][vV]$"
+        },
+        "csv_writes": {
+          "description": "Table, List: where the CSV files go that code writes from it during a run. `per_run` by default.",
+          "$ref": "#/$defs/CsvWritesFile"
         },
         "reset_to_default": {
           "description": "Table, List: whether Reset takes back what code changed in it. True by default. False keeps every change in the model.",
@@ -921,6 +925,10 @@
           "description": "Type `Table`: its row index, as a Table's.",
           "type": "string"
         },
+        "csv_writes": {
+          "description": "Types `Table` and `List`: as a Table's.",
+          "$ref": "#/$defs/CsvWritesFile"
+        },
         "reset_to_default": {
           "description": "Types `Table` and `List`: as a Table's.",
           "type": "boolean"
@@ -987,6 +995,25 @@
       "description": "The type of a column's cells: one an attribute of the user's own can have, `Class`, any class, or `Class<class>`, that one or one derived from it, or `Table` or `List<Time>`, a table or list in each cell.",
       "type": "string",
       "pattern": "^\\s*(([Oo]bject|[Cc]lass|[Ll]ist)\\s*<.+>|([a-z][a-z0-9_]*(@\\d+)?/)?[A-Za-z][A-Za-z0-9_]*)\\s*$"
+    },
+    "CsvWritesFile": {
+      "oneOf": [
+        {
+          "description": "The file itself from a run in the window or a single run, and one for each observation of an experiment or a scenario's check, kept with the run.",
+          "type": "string",
+          "const": "per_run"
+        },
+        {
+          "description": "The file itself also from the first observation of an experiment or check.",
+          "type": "string",
+          "const": "always"
+        },
+        {
+          "description": "Nowhere: the code runs as it does otherwise, and no file is written.",
+          "type": "string",
+          "const": "never"
+        }
+      ]
     },
     "OwnGivenFile": {
       "description": "What an attribute of the user's own starts with: a value, or for a `Table` its rows and for a `List` its values.",

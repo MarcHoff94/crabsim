@@ -575,6 +575,17 @@ Built on 2026-12-25 on T10's model files, for ADR 0044. The operations are in `d
 - **Not there:** more functions for tables, such as finding a value, which get a design round of their own; cells among the completions of the window's command line.
 - **Tests:** `catalogue/tests/tables.rs`, `model/tests/tables.rs`.
 
+### Table functions for agents (spec issue 447, PR F4)
+
+Built on 2026-12-29 on F3's model files, for ADR 0047. The operations are in `docs/design/operation-catalogue.md`, "Finding and sorting rows", "Files code read and wrote" and "A changed file outdates a check".
+- **`where` in `get_rows` and `sort_rows`** pass text on to `Model::rows_where` and `Model::rows_in_order`, so a refusal is worded in one place. `8:00` is eight minutes in crabsim, unlike the spec's example, so the guidance writes `8:00:00` or `8h`.
+- **One `SharedFiles` for each experiment** holds what its code read, for the base and all variants, and writes what they wrote. The CLI's single run writes files as the window does, the file itself, in the model file's folder.
+- **Reading a status looks at each file** the latest checks read: one `stat` each, and its content only where size or time differ, whose hash is kept by path, size and time.
+- **Budget:** 93,050 (from 92,250): about 570 bytes for `sort_rows`, the rest for `where` and for the files `forget_run` deletes. Marcus agreed to about 1 KB in the design round.
+- **Chosen while building:** 256 MB at most for a file code reads; `libraries/` is closed to code's files, since a version there stays as published; a link that leads nowhere is refused as one that leads outside, for every operation.
+- **Not there:** the window's part (F5). Files a run wrote are only listed, with their folder: no operation gives their rows, `add_rows` with `file` reads one into a table.
+- **Tests:** `catalogue/tests/run_files.rs`, with the module `catalogue/tests/modules/orders/`, and `catalogue/tests/tables.rs`.
+
 ### Holding agents to layout rules (spec issue 416, PR L8)
 
 Built on 2026-12-25 on L7's judging, for ADR 0046. The rules are in `docs/design/model-file.md`, "Layout rules", and what they keep from agents in `docs/design/layout-file.md`, "Operations".

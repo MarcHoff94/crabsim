@@ -300,7 +300,7 @@ impl Shown<'_> {
         match self {
             Shown::Model(rows) => rows.clone(),
             Shown::Run(run, contents) => {
-                let table = TableRows { table: TableId::MAX, object: None, rows: contents.clone(), to_save: None, reset_to_default: true, row_limit: 0 };
+                let table = TableRows { table: TableId::MAX, object: None, rows: contents.clone(), to_save: None, reset_to_default: true, row_limit: 0, csv: Default::default() };
                 run.rows(&table)
             }
         }

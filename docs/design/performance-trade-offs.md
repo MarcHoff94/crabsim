@@ -16,6 +16,26 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Finding, sorting and code's files in the window (2026-12-29, ADR 0047, spec issue 447 F5)
+- **Chosen:** a search looks through a table's cells on the drawing thread, for at most 4 ms a frame (`A_FRAME`), rather than on a thread of its own. A run's cells are read from its state, which a thread would need a copy of, and the cells in view are marked at once either way. The price is up to 4 ms on each of the few frames it takes.
+- **Sorting** is worked out on a thread, shown as soon as it is known and saved behind it, as a cell typed is. The order is worked out a second time when it is saved, on the rows as they are then, so that nobody's change in between is lost.
+- **Files code writes** go to the disk on a thread of their own, only the newest content of a file that waits. A run waits for them on the drawing thread before it starts, as it may read them: usually nothing, at worst one file of up to 256 MB.
+- **A stored run's results** are read behind the drawing thread, and again every 3 s while a run that read files shows, since only looking at the files tells that they changed.
+- **Measured** in the cloud container on a table of 100,000 rows and 4 columns in a model of 3,000 Stations (`ui/tests/tables.rs`, `long_table`): a text found or not in 6 frames of 4 ms, 23 ms in all, in a run's rows 28 ms; sorted by a number in 3 ms and by a text in 8 ms (53 ms where every row has another text, F3), shown in 2 ms. Handing over a file of 2 MB takes 0.06 ms of a frame. **In the real window**, under software rendering, with that model open: the slowest frame 23 ms while typing a search and going through matches, 35 ms when the sorted rows are taken in, 45 ms when they are undone, against 5 to 9 ms with nothing going on.
+- **Decided by** ADR 0047 (Marcus, 2026-12-25: neither may cause a noticeable delay). How it is spread out is Claude's choice.
+
+### Files that code read are kept with the run, and looked at with every status (2026-12-29, ADR 0047, spec issue 447 F4)
+- **Chosen:** a run keeps the content of each file its code read, once for each content, so that get_decisions and the debugger see what the run saw. And a scenario's check goes outdated by a changed file, which every reading of the status finds out by the file's size and time, rather than by watching the folder. The ADR's choice, Marcus, 2026-12-25.
+- **It costs** nothing in a model without code and nothing per event. **Measured** in the cloud container, release build, a line whose code reads 100,000 orders (900 KB) before Init, 10 observations of 8 hours each, against the same model without code, and against a file of 100 orders:
+
+  | | without code | 100 orders | 100,000 orders |
+  |---|---|---|---|
+  | checking the scenario, the module compiled among it | 24 ms | 95 ms | 143 ms |
+  | get_status | 0.80 ms | 0.90 ms | 0.89 ms |
+  | get_status the first time after the file was saved again as it was | 0.86 ms | 0.95 ms | 1.8 ms |
+- Reading the content again happens only where size or time differ, once for each new size and time. Hashing 900 KB takes about 0.9 ms of the 1.8.
+- **Not done:** compressing the contents in the store. A run on another content of a file keeps another copy, as long as the run is kept.
+
 ### Searching a table (2026-12-28, ADR 0047, spec issue 447 F1)
 - **Chosen:** a search goes through the column's cells, 64 rows at a time without a branch among them, rather than keeping an index on further columns, which would find in a few ns but make every change dearer. It is written in safe Rust that the compiler turns into instructions on two cells at once, the processor's oldest, rather than by hand for newer ones.
 - **Two conditions** are compared in one pass over both columns that keeps nothing, after the first alone has shown that a block could match, and an equality goes first. Which rows of a block match is worked out only for blocks that have one. The first version kept a mask of matching rows for every block and was slower than a plain loop: 107 µs instead of 83 for 100,000 rows. Two columns had to be written four rows side by side: folded over one row at a time, the compiler leaves them one by one, four times as slow.
@@ -46,6 +66,29 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Cost:** none where no code searches. A lookup by index is as fast as on `master`: 3.0 ns by place or class, 6.0 by an attribute and 9.4 to 9.8 of 100,000 rows, and 23 to 25 ns by a number from WebAssembly, on both builds. Models without tables run the same instructions as on `master`, six reference scenarios within 0.002% (callgrind).
 - **Fuel:** a search costs a call one instruction for eight cells, about what it takes, so code that searches 100,000 rows over and over ends after about 800 searches in one call. The functions there were before cost what they did.
 - **Decided by** Marcus, who asked for the search to be optimised and for lookups by index to stay as fast (round of 2026-12-25); how, by Claude.
+
+### A model's form for code's CSV files, and finding its rows (2026-12-29, ADR 0047, spec issue 447 F3)
+- **Chosen:** what code reads and writes goes straight between the file's text and the run's numbers (`CodeFilesForm`), rather than through the model's own value of each cell as `rows_of_csv` and `csv_of_rows` do. Both ways of reading share the reader of lines and of a cell's text, so they take the same files. A text without quotes, and every time, is read without an allocation.
+- **Measured** in the cloud container, 100,000 rows of 4 columns, one of them text (3.2 MB), best of 7, with `cargo test --release -p crabsim-model --lib how_long_codes_files_take -- --ignored --nocapture`:
+
+  | ms | for code | for a user or agent | before, for both |
+  |---|---|---|---|
+  | read | 22 | 30 | 65 |
+  | written | 21 | 101 | 170 |
+
+- **Finding and sorting a model's rows** (`rows_where`, `rows_in_order`) builds the engine's cells from the columns named alone, on every call, and keeps nothing between calls. On 100,000 rows a condition takes 1.5 ms on a column of numbers, 3.6 on two columns and 15 to 17 on one of texts, and sorting 4 to 6, or 53 by texts (`--test find how_long_a_long_table_takes`).
+- **Cost:** a second way to write a cell, held to the first by tests. For models without code or without tables: none, since the form is only made where both are there.
+- **Could be faster, not done:** keeping the cells built while a table stays as it is, for a search that is typed letter by letter.
+- **Decided by** Claude, building the spec.
+
+### CSV files read and written by code (2026-12-28, ADR 0047, spec issue 447 F2)
+- **Chosen:** a file is read inside the event whose code asks for it first, and kept as its bytes until Reset, once for all the runs that share it. Every `read_csv` works out the rows from those bytes again. A write works out the file's text in the call, since only that says whether a CSV file can hold the rows, and the disk is written later by whoever advances the run.
+- **Measured** in the cloud container, in a throwaway program, 100,000 rows of 4 columns, one of them text (about 3 MB): the engine's own part of a read is 2.3 ms, checking each cell and indexing the rows, and of a write 0.3 ms. The rest is the form's: 13 ms and 22 ms for the simplest that would do, 65 ms and 170 ms with the model's `rows_of_csv` and `csv_of_rows` as they are, which make a value of each cell and read a written file again to check it.
+- **Cost, for the models without files:** none. Six reference scenarios run the same instructions as on `master`, within 0.001% (callgrind).
+- **Memory:** a checkpoint shares every file with the run until it writes one anew, and counts them whole, so a run writing long files often keeps fewer checkpoints. A live session computes no further ahead once 64 MB of files wait for shown time.
+- **Fuel:** one instruction for eight bytes, far less than it takes, so that a hook may read a long file: 80 MB in one call.
+- **Could be faster, not done:** keeping the cells of a file beside its bytes, for 20 observations reading one long file, or code reading the same one at every shift.
+- **Decided by** Marcus, that a run keeps what it read and writes at shown time (round of 2026-12-25); the rest by Claude.
 
 ### A scenario's table in the window (2026-12-28, ADR 0044, spec issue 403 T17)
 - **Chosen:** what a scenario changes, line by line, is worked out from the file's rows beside the window, once per change of the model, and only the lines in view are drawn. Likely mistakes are read apart and come later, since `Model::warnings` is the slow part. A cell typed is checked and written as rows beside the window too, showing at once.

@@ -1642,6 +1642,7 @@ impl Reader {
                 "row_index" => self.text(value, &at, name).map(|index| attributes.row_index = Some(index)),
                 "rows" => self.cells(value, &at, name).map(|rows| attributes.rows = Some(rows)),
                 "csv_file" => self.text(value, &at, name).map(|file| attributes.csv_file = Some(file)),
+                "csv_writes" => self.csv_writes(value, &at, name).map(|writes| attributes.csv_writes = Some(writes)),
                 "reset_to_default" => self.yes_or_no(value, &at, name).map(|reset| attributes.reset_to_default = Some(reset)),
                 "row_limit" => self.count(value, &at, name).map(|limit| attributes.row_limit = Some(limit)),
                 _ => unreachable!("every attribute is read"),
@@ -1722,6 +1723,15 @@ impl Reader {
             self.problem(pointer.to_owned(), name, format!("{value} is not an exit strategy: use \"first_in_first_out\" or \"last_in_first_out\""));
         }
         strategy
+    }
+
+    fn csv_writes(&mut self, value: &Value, pointer: &str, name: Option<&str>) -> Option<crate::CsvWrites> {
+        let writes = value.as_str().and_then(crate::csv_writes_from_name);
+        if writes.is_none() {
+            let say = "\"per_run\" (the file itself from a run in the window, one for each observation from an experiment), \"always\" (the file itself from an experiment's first observation too) or \"never\"";
+            self.problem(pointer.to_owned(), name, format!("{value} doesn't say where code's CSV files go: use {say}"));
+        }
+        writes
     }
 
     /// The number of type `kind` the field `key` has to have.
@@ -1978,11 +1988,11 @@ impl Reader {
     fn own_table(&mut self, declaration: &Map<String, Value>, kind: &Type, at: &str, name: Option<&str>) -> Option<Option<crate::OwnTable>> {
         let fits = |key: &str| match kind {
             Type::Table => true,
-            Type::List(_) => matches!(key, "reset_to_default" | "row_limit"),
+            Type::List(_) => matches!(key, "csv_writes" | "reset_to_default" | "row_limit"),
             _ => false,
         };
         let mut ok = true;
-        for key in ["columns", "row_index", "reset_to_default", "row_limit"].into_iter().filter(|key| declaration.contains_key(*key) && !fits(key)) {
+        for key in ["columns", "row_index", "csv_writes", "reset_to_default", "row_limit"].into_iter().filter(|key| declaration.contains_key(*key) && !fits(key)) {
             let whose = if matches!(kind, Type::List(_)) || matches!(key, "columns" | "row_index") { "a Table" } else { "a Table or a List" };
             self.problem(format!("{at}/{key}"), name, format!("only {whose} has `{key}`, and this is {}", crate::types::with_article(kind)));
             ok = false;
@@ -1996,6 +2006,7 @@ impl Reader {
             ok &= match key.as_str() {
                 "columns" if fits(key) => self.columns(value, &at, name).map(|columns| table.columns.columns = columns).is_some(),
                 "row_index" if fits(key) => self.text(value, &at, name).map(|index| table.columns.row_index = Some(index)).is_some(),
+                "csv_writes" => self.csv_writes(value, &at, name).map(|writes| table.csv_writes = Some(writes)).is_some(),
                 "reset_to_default" => self.yes_or_no(value, &at, name).map(|reset| table.reset_to_default = Some(reset)).is_some(),
                 "row_limit" => self.count(value, &at, name).map(|limit| table.row_limit = Some(limit)).is_some(),
                 _ => true,

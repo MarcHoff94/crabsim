@@ -13,7 +13,7 @@ use wasmtime::{AsContextMut, Caller, Config, DebugEvent, DebugHandler, Engine, E
 /// The import module's name.
 const IMPORTS: &str = "crabsim";
 /// Every function crabsim offers a module.
-const IMPORT_NAMES: [&str; 83] = [
+const IMPORT_NAMES: [&str; 85] = [
     "now", "object_count", "object_kind", "object_name", "find_object", "successor_count", "successor", "predecessor_count", "predecessor", "process_time",
     "object_state", "mus_held", "content", "statistic", "mu_kind", "mu_class_name", "mu_location", "mu_left_source", "param_int", "param_float", "param_text", "change_int", "change_float", "change_text",
     "random", "move_mu", "place_mu", "set_process_time", "set_work_time", "pause", "stop", "call_at", "refusal", "log", "fail",
@@ -22,10 +22,10 @@ const IMPORT_NAMES: [&str; 83] = [
     "table_of", "table_rows", "table_columns", "column_named", "column_of_object", "column_of_class", "column_of_mu", "row_of", "row_named", "row_of_mu", "cell", "read_column", "read_row",
     "set_cell", "append_row", "delete_row", "restore_table", "find_class", "class_name", "class_of_mu", "class_of_object",
     "find_row", "count_rows", "find_rows", "found_rows", "column_figure", "insert_rows", "copy_rows", "delete_rows", "delete_range", "clear_table", "sort_table", "take_row",
-    "current_order", "refusal_kind",
+    "current_order", "refusal_kind", "read_csv", "write_csv",
 ];
 /// The custom section holding the functions a module declares, a line each, every line beginning
-/// with the interface version it was built against: `1.5|every_nth(n:Int,left:Object)->Answer`.
+/// with the interface version it was built against: `1.6|every_nth(n:Int,left:Object)->Answer`.
 const FUNCTIONS_SECTION: &str = "crabsim-functions";
 /// What a hook function's export is called: this, then the function's name.
 pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
@@ -692,6 +692,20 @@ fn define_imports(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
             None => Ok(REFUSED),
         }
     });
+    // A length below 0 is no name: the file the table remembers.
+    macro_rules! csv {
+        ($name:literal, $function:ident) => {
+            import!($name, |caller, t: i32, ptr: i32, len: i32| -> i32 {
+                let file = if len < 0 { None } else { Some(read_text(&mut caller, ptr, len)?) };
+                let host = unsafe { host(&caller) };
+                let done = host.$function(t as u32, file.as_deref());
+                charge(&mut caller, host)?;
+                Ok(done as i32)
+            });
+        };
+    }
+    csv!("read_csv", read_csv);
+    csv!("write_csv", write_csv);
     import!("current_order", |caller, o: i32| -> i32 { Ok(or_none(unsafe { host(&caller) }.current_order(o as u32))) });
     import!("refusal_kind", |caller| -> i32 { Ok(unsafe { host(&caller) }.refusal_kind()) });
     import!("find_class", |caller, ptr: i32, len: i32| -> i32 {

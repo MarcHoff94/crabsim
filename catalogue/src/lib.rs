@@ -54,6 +54,7 @@ mod process;
 mod profiles;
 mod reading;
 mod results;
+mod run_files;
 pub mod rust;
 mod scenarios;
 mod store;
@@ -80,6 +81,7 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
+pub use crate::run_files::{code_files, write_code_file, FILES_FOLDER};
 pub use crate::scenarios::{changed_value_words, scenario_words};
 pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, BUILT_IN_LIBRARY};
 pub use crate::defaults::{

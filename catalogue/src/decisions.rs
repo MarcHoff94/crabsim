@@ -157,12 +157,15 @@ impl Operation for GetDecisions {
             ),
         };
         let mut notes = Vec::new();
-        let description = model
+        let mut description = model
             .to_description_in(catalogue.folder().root(), Some(&model_path), crabsim_model::crabsim_code::Options::default())
             .map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model with the code in `code/` now"), &problems))?;
         if model.has_code() {
             notes.push("The model has code, which ran as it is in `code/` now: if it changed since the run, so may its decisions.".to_string());
         }
+        // What its code read of files then, whatever has become of them (ADR 0047).
+        let (files, kept_files) = crate::run_files::read_by(catalogue, &id)?;
+        description.set_files(files);
         let seed: u64 = seed.parse().map_err(|_| OperationError::invalid_input(format!("`{id}`'s seed `{seed}` isn't a number")))?;
         let seed = observation_seed(seed, observation);
         let mut run = if deterministic { description.build_deterministic(seed) } else { description.build(seed) };
@@ -175,6 +178,7 @@ impl Operation for GetDecisions {
             Err((error, at)) => notes.push(format!("The run stopped at {} with an error, as the observation did: {error}", format_time_exact(at))),
         }
         let ran_to = format_time_exact(run.time());
+        notes.extend(crate::run_files::not_kept(run.files_read(), &kept_files));
         if let Some(mu) = input.mu.filter(|_| !kept.seen_mu) {
             notes.push(format!("MU {mu} wasn't in the run by {}.", format_time_exact(run.time())));
         }

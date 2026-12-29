@@ -1,8 +1,10 @@
 //! Reading and changing the rows of tables and lists (ADR 0044, spec issue 403's T11): `get_rows`
-//! gives a page of them, and `set_cells`, `add_rows` and `remove_rows` change them in a model file,
+//! gives a page of them, and `set_cells`, `add_rows`, `remove_rows` and `sort_rows` change them in a model file,
 //! each a change operation as every other (`crate::edits`), so an agent works on a table of thousands
 //! of rows without reading or writing them all. A row is found by its entry in the row index or by
-//! place, `#2`, a column by its heading or place, all as the table stood before the call.
+//! place, `#2`, a column by its heading or place, all as the table stood before the call. `get_rows`
+//! finds rows by a condition (`where`) and `sort_rows` orders them by the engine's own search, as code
+//! does a run's (ADR 0047, `crabsim_model`'s `find.rs`).
 //!
 //! A table's rows are always in the model. `add_rows` reads a CSV file into it and `write_rows` writes
 //! one from it, each only when called; the table's `csv_file` says which one it was last read from.
@@ -12,7 +14,7 @@ use crate::edit::{Change, ComesFrom};
 use crate::edits::{perform, Asked, Asks, ChangeOutput};
 use crate::graph::model_text;
 use crate::{Catalogue, Effect, Operation, OperationError};
-use crabsim_model::{rows_json, OpenTable, Origin, OwnValue, Type};
+use crabsim_model::{rows_json, Model, OpenTable, Origin, OwnValue, Type};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -59,6 +61,10 @@ pub struct GetRowsInput {
     pub limit: Option<usize>,
     /// Instead, only these rows, each by its entry in the row index or its place, `"#2"`.
     pub rows: Option<Vec<Value>>,
+    /// Only the rows that match, such as `Status = open and Due < 8:00:00`: `syntax` of kind `table`
+    /// gives its form.
+    #[serde(rename = "where")]
+    pub condition: Option<String>,
 }
 
 /// A column of a table.
@@ -85,10 +91,13 @@ pub struct GetRowsOutput {
     pub row_index: Option<String>,
     /// How many rows it has.
     pub count: usize,
+    /// How many of them match `where`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matching: Option<usize>,
     /// Each a list of its cells by column, null for an empty one, or a list's value. A longer table in
     /// a cell is `{"count": n}`: name that cell as the `table` to read it.
     pub rows: Vec<Value>,
-    /// The places of the rows asked for by `rows`.
+    /// The places of the rows asked for by `rows` or `where`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<usize>,
     /// The `from` of the next rows, if there are more.
@@ -118,23 +127,23 @@ fn shown(row: Value, list: bool) -> Value {
     }
 }
 
-/// The `table` of a model file or of the model a run ran, with that model's text.
-fn open(catalogue: &Catalogue, path: Option<String>, run: Option<String>, table: &str) -> Result<(OpenTable, String), OperationError> {
+/// The `table` of a model file or of the model a run ran, with that model and its text.
+fn open(catalogue: &Catalogue, path: Option<String>, run: Option<String>, table: &str) -> Result<(OpenTable, Model, String), OperationError> {
     let (what, text, path) = model_text(catalogue, path, run)?;
     let (model, _) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
     let table = model.open_table(table).map_err(|why| OperationError::not_found(format!("{what}: {why}")))?;
-    Ok((table, text))
+    Ok((table, model, text))
 }
 
 impl Operation for GetRows {
     const NAME: &'static str = "get_rows";
-    const DESCRIPTION: &'static str = "Reads rows of a table or list with its columns and their types, a page at a time or the rows named.";
+    const DESCRIPTION: &'static str = "Reads rows of a table or list with its columns and their types, a page at a time: all, those that match `where`, or the rows named.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetRowsInput;
     type Output = GetRowsOutput;
 
     fn run(catalogue: &Catalogue, input: GetRowsInput) -> Result<GetRowsOutput, OperationError> {
-        let (table, text) = open(catalogue, input.path, input.run, &input.table)?;
+        let (table, model, text) = open(catalogue, input.path, input.run, &input.table)?;
         let list = table.is_list();
         let count = table.rows.len();
         let given = |range: &[Option<OwnValue>]| match rows_json(range) {
@@ -142,16 +151,30 @@ impl Operation for GetRows {
             _ => Vec::new(),
         };
         let most = ROWS_MOST.min((CELLS_MOST / table.columns.columns.len().max(1)).max(1));
-        let (rows, places, next) = match &input.rows {
-            Some(_) if input.from.is_some() || input.limit.is_some() => return Err(OperationError::invalid_input("give either `rows` or `from` and `limit`, not both")),
-            Some(wanted) if wanted.len() > most => return Err(OperationError::invalid_input(format!("that is {} rows: ask for at most {most} of this table at once", wanted.len()))),
-            Some(wanted) => {
-                let places: Vec<usize> = wanted.iter().map(|row| table.row(row)).collect::<Result<_, _>>().map_err(|why| OperationError::not_found(format!("`{}`: {why}", input.table)))?;
-                (places.iter().flat_map(|place| given(&table.rows[*place..=*place])).collect(), places.iter().map(|place| place + 1).collect(), None)
+        let one_by_one = |places: &[usize]| -> (Vec<Value>, Vec<usize>) { (places.iter().flat_map(|place| given(&table.rows[*place..=*place])).collect(), places.iter().map(|place| place + 1).collect()) };
+        let first = input.from.unwrap_or(1).max(1) - 1;
+        let page = input.limit.unwrap_or(ROWS).clamp(1, most);
+        let mut matching = None;
+        let (rows, places, next) = match (&input.rows, &input.condition) {
+            (Some(_), _) if input.from.is_some() || input.limit.is_some() || input.condition.is_some() => {
+                return Err(OperationError::invalid_input("give either `rows` or `where`, `from` and `limit`, not both"));
             }
-            None => {
-                let first = input.from.unwrap_or(1).max(1) - 1;
-                let end = first.saturating_add(input.limit.unwrap_or(ROWS).clamp(1, most)).min(count);
+            (Some(wanted), _) if wanted.len() > most => return Err(OperationError::invalid_input(format!("that is {} rows: ask for at most {most} of this table at once", wanted.len()))),
+            (Some(wanted), _) => {
+                let wanted: Vec<usize> = wanted.iter().map(|row| table.row(row)).collect::<Result<_, _>>().map_err(|why| OperationError::not_found(format!("`{}`: {why}", input.table)))?;
+                let (rows, places) = one_by_one(&wanted);
+                (rows, places, None)
+            }
+            (None, Some(condition)) => {
+                let found = model.rows_where(&table, condition).map_err(|why| OperationError::invalid_input(format!("`{}`, where: {why}", input.table)))?;
+                matching = Some(found.len());
+                // `from` is a place in the table here too, so a page begins at the first match from there.
+                let found = &found[found.partition_point(|place| *place < first)..];
+                let (rows, places) = one_by_one(&found[..page.min(found.len())]);
+                (rows, places, found.get(page).map(|next| next + 1))
+            }
+            (None, None) => {
+                let end = first.saturating_add(page).min(count);
                 (given(table.rows.get(first..end).unwrap_or_default()), Vec::new(), (end < count).then_some(end + 1))
             }
         };
@@ -167,6 +190,7 @@ impl Operation for GetRows {
             row_index: table.columns.index().filter(|_| !list).map(|index| columns[index].heading.text().to_string()),
             table: input.table,
             count,
+            matching,
             rows,
             places,
             next,
@@ -454,7 +478,7 @@ impl Asks for AddRows {
 
 /// The rows the CSV `file` holds for the table `input` names, or everything wrong with them.
 fn rows_of_csv(catalogue: &Catalogue, input: &AddRowsInput, file: &str, contents: &[u8]) -> Result<Vec<Value>, OperationError> {
-    let (table, _) = open(catalogue, Some(input.path.clone()), None, &input.table)?;
+    let (table, _, _) = open(catalogue, Some(input.path.clone()), None, &input.table)?;
     if table.columns.columns.is_empty() {
         return Err(OperationError::invalid_input(format!("`{}` has no columns yet, whose headings and types say how to read `{file}`: set its `columns` first", input.table)));
     }
@@ -497,6 +521,59 @@ impl Operation for RemoveRows {
 impl Asks for RemoveRows {
     fn asked(input: &RemoveRowsInput) -> Result<Asked, OperationError> {
         Ok(asked(&input.path, &input.expected_hash, &input.table, Change::RemoveRows { table: input.table.clone(), rows: input.rows.clone() }, input.rows.len()))
+    }
+}
+
+/// Puts `rows`, those of `table` in `model`, in the order `by` gives.
+pub(crate) fn sort_rows(model: &Model, table: &OpenTable, rows: &mut Vec<Value>, by: &[String]) -> Result<(), String> {
+    if !table.is_list() && by.is_empty() {
+        return Err("name the columns to sort by".to_string());
+    }
+    let order = model.rows_in_order(table, by)?;
+    let mut before = std::mem::take(rows);
+    *rows = order.into_iter().map(|place| before[place].take()).collect();
+    Ok(())
+}
+
+pub(crate) fn sorting_worded(table: &str, by: &[String]) -> String {
+    match by {
+        [] => format!("sort {table}"),
+        by if by.iter().any(|by| by.trim().eq_ignore_ascii_case("descending")) => format!("sort {table} descending"),
+        by => format!("sort {table} by {}", by.join(", ")),
+    }
+}
+
+pub struct SortRows;
+
+#[derive(Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SortRowsInput {
+    pub path: String,
+    /// As get_rows takes it.
+    pub table: String,
+    /// The columns to sort by, the first deciding before the second: `Due`, `Due descending` or `#2`.
+    /// For a list `[]` or `["descending"]`.
+    pub by: Vec<String>,
+    pub expected_hash: Option<String>,
+}
+
+impl Operation for SortRows {
+    const NAME: &'static str = "sort_rows";
+    const DESCRIPTION: &'static str = "Puts the rows of a table or values of a list in order, empty cells last, rows alike staying as they were.";
+    const EFFECT: Effect = Effect::Destructive;
+    const CHANGES_MODELS: bool = true;
+    type Input = SortRowsInput;
+    type Output = ChangeOutput;
+
+    fn run(catalogue: &Catalogue, input: SortRowsInput) -> Result<ChangeOutput, OperationError> {
+        perform::<Self>(catalogue, input)
+    }
+}
+
+impl Asks for SortRows {
+    fn asked(input: &SortRowsInput) -> Result<Asked, OperationError> {
+        // One step, whatever it sorts by, a list's by nothing.
+        Ok(asked(&input.path, &input.expected_hash, &input.table, Change::SortRows { table: input.table.clone(), by: input.by.clone() }, 1))
     }
 }
 
@@ -551,7 +628,7 @@ impl Operation for WriteRows {
             return Err(OperationError::invalid_input(format!("`{file}` isn't a CSV file: name one ending in .csv, such as `times.csv`")));
         }
         let to = catalogue.folder().csv_file(file)?;
-        let (table, _) = open(catalogue, input.path, input.run, &input.table)?;
+        let (table, _, _) = open(catalogue, input.path, input.run, &input.table)?;
         if table.columns.columns.is_empty() {
             return Err(OperationError::invalid_input(format!("`{}` has no columns yet, so there is nothing to write", input.table)));
         }

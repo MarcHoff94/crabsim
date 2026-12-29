@@ -148,11 +148,38 @@ pub fn results(results: &Value) -> String {
         }
         text += &table(&["Statistic", "Mean", "95% interval", "Min", "Max"], &rows);
     }
+    text += &files(results);
     if results["expectations"].is_array() {
         text += "\n";
         text += &expectations(&results["expectations"]);
     }
     text
+}
+
+/// The CSV files the run's code read and wrote (ADR 0047), as `run_results` gives them.
+fn files(results: &Value) -> String {
+    let mut text = String::new();
+    for read in results["files_read"].as_array().into_iter().flatten() {
+        let why_not = read["why_not"].as_str().map_or(String::new(), |why| format!(", but {why}"));
+        let changed = if read["changed_since"] == true { ", which has changed since" } else { "" };
+        text += &format!("Its code read {}{why_not}{changed}\n", cell(&read["file"]));
+    }
+    for written in results["files_written"].as_array().into_iter().flatten() {
+        let file = cell(&written["file"]);
+        if written["itself"] == true {
+            text += &format!("Its first observation wrote {file}\n");
+        }
+        if let Some(count) = written["observations"].as_u64().filter(|count| *count > 0) {
+            text += &format!("{count} observation{} wrote {file}, each its own in {}\n", if count == 1 { "" } else { "s" }, cell(&results["files_folder"]));
+        }
+        for failed in written["failed"].as_array().into_iter().flatten() {
+            text += &format!("Observation {}'s {file}: {}\n", failed["observation"], cell(&failed["why"]));
+        }
+    }
+    if let Some(more) = results["more_files"].as_u64() {
+        text += &format!("{more} more files are in the results store's files_read and files_written\n");
+    }
+    if text.is_empty() { text } else { format!("\n{text}") }
 }
 
 /// Each expectation's verdict, as `run_results` gives them: what it reached, and why or what next.

@@ -538,6 +538,7 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         ("set_cells", json!({ "path": path, "table": "Times", "cells": [{ "column": "Time", "row": "#2", "value": "25s" }] }), Works, false),
         ("get_rows", json!({ "path": path, "table": "Times" }), Works, false),
         ("write_rows", json!({ "path": path, "table": "Times", "file": "times.csv" }), Works, false),
+        ("sort_rows", json!({ "path": path, "table": "Times", "by": ["Time"] }), Works, false),
         ("remove_rows", json!({ "path": path, "table": "Times", "rows": ["#1"] }), Works, false),
         ("add_scenario", json!({ "path": path, "name": "Slow" }), Works, false),
         ("set_scenario", json!({ "path": path, "name": "Slow", "length": "2d" }), Works, false),

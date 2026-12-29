@@ -91,6 +91,9 @@ struct Extras {
     texts: Option<crate::attributes::Texts>,
     /// The tables' rows (ADR 0044), in a run whose model has any.
     tables: Option<crate::tables::Tables>,
+    /// The CSV files code read and wrote (ADR 0047), in a run given any: rarely looked at, so behind
+    /// a pointer of their own.
+    files: Option<Box<crate::files::RunFiles>>,
     /// How many MUs of each class are in the run (ADR 0036), in a run asked to count them.
     classes: Option<crate::mu_classes::ClassCounts>,
     /// Why the object handling the event failed, when it can say more than that it failed: the run
@@ -161,6 +164,7 @@ impl EventContext {
                 && extras.objects.is_none()
                 && extras.texts.is_none()
                 && extras.tables.is_none()
+                && extras.files.is_none()
                 && extras.classes.is_none()
                 && extras.failure.is_none()
         }) {
@@ -214,6 +218,21 @@ impl EventContext {
         self.extras().tables = tables;
         self.tidy_extras();
         self
+    }
+
+    /// The same, with these files for code (ADR 0047).
+    pub(crate) fn with_files(mut self, files: Option<Box<crate::files::RunFiles>>) -> EventContext {
+        self.extras().files = files;
+        self.tidy_extras();
+        self
+    }
+
+    pub(crate) fn files(&self) -> Option<&crate::files::RunFiles> {
+        self.expectations.as_ref().and_then(|extras| extras.files.as_deref())
+    }
+
+    pub(crate) fn files_mut(&mut self) -> Option<&mut crate::files::RunFiles> {
+        self.expectations.as_mut().and_then(|extras| extras.files.as_deref_mut())
     }
 
     /// The tables, in a run whose model has any (ADR 0044).

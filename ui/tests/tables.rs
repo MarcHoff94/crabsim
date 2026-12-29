@@ -12,13 +12,14 @@ use crabsim_ui::attributes::{Form, GivenBy};
 use crabsim_ui::run_tables::{Run, Shown};
 use crabsim_ui::table_columns::{types_offered, ColumnsForm};
 use crabsim_ui::table_files::{no_csv, CsvForm};
-use crabsim_ui::tables::{self, carry, cells_of, copied, copy, kept_columns, made_of, paste, read, refused, shown, Cell, Edit, Go, Names, Opened, RowPlaces, Row, Seen, Selection, TableChange};
+use crabsim_ui::table_search::{Search, Which, A_FRAME};
+use crabsim_ui::tables::{self, carry, cells_of, copied, copy, kept_columns, made_of, paste, read, refused, shown, Cell, Edit, Go, Names, Opened, RowPlaces, Row, Seen, Selection, SortBy, TableChange};
 use crabsim_ui::view::ViewState;
 use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 struct Folder(PathBuf);
 
@@ -698,7 +699,7 @@ fn a_long_table_keeps_the_window_smooth() {
     let mut model = line();
     let instances = model["instances"].as_array_mut().unwrap();
     instances.extend((0..3_000).map(|at| json!({ "name": format!("Press {at}"), "class": "Station", "position": { "x": at * 3, "y": 60 } })));
-    let rows: Vec<Value> = (0..ROWS).map(|row| json!([row, "Frame", "50s", "a note"])).collect();
+    let rows: Vec<Value> = (0..ROWS).map(|row| json!([row, if row % 3 == 0 { "Door" } else { "Frame" }, "50s", format!("note {}", row * 7919 % 1000)])).collect();
     instances.push(table("Long", "Table", json!({ "columns": [{ "name": "Order", "type": "Int" }, { "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }, { "name": "Note", "type": "String" }], "rows": rows })));
     let (_folder, mut workspace) = open_with("long", &model, None);
     let least = |what: &mut dyn FnMut()| {
@@ -732,6 +733,38 @@ fn a_long_table_keeps_the_window_smooth() {
     let pasted = least(&mut || drop(paste(&[], &table.columns, Selection::at(at(0, 0)), &cells_of(&text), &Names::new(workspace.latest())).unwrap()));
     let window = least(&mut || drop(workspace.attributes("Long").unwrap()));
     let forms = least(&mut || drop(workspace.names_of_instance("Weld 1")));
+    // A search looks for some milliseconds a frame: how long until all is looked through, and the
+    // longest frame meanwhile. `s` is in every time, `zzz` nowhere.
+    let mut searched = Vec::new();
+    let watched = run(&workspace, 1);
+    let in_run = Run { model: workspace.model(), texts: workspace.attribute_table(), state: watched.view.full_state().unwrap() };
+    let as_run = Shown::Run(in_run, in_run.table(in_run.find("Long").unwrap()).unwrap().rows.clone());
+    for (text, rows) in [("s", &rows), ("99999", &rows), ("zzz", &rows), ("zzz in the run", &as_run)] {
+        let mut search = Search::new(at(0, 0));
+        search.text = text.into();
+        search.typed();
+        let (mut frames, mut longest, begun) = (0, 0.0f64, Instant::now());
+        while frames == 0 || search.is_looking() {
+            let from = Instant::now();
+            search.go_on(&table, rows, A_FRAME);
+            longest = longest.max(from.elapsed().as_secs_f64() * 1e3);
+            frames += 1;
+        }
+        searched.push((text, frames, longest, begun.elapsed().as_secs_f64() * 1e3));
+        println!("{text:?} found in {frames} frames of at most {longest:.1} ms, {:.0} ms in all, {}", begun.elapsed().as_secs_f64() * 1e3, search.words(None));
+    }
+    for (what, column) in [("a number", 0), ("a class", 1), ("a text", 3)] {
+        let by = SortBy { column, descending: true };
+        let mut sorted = None;
+        let beside = least(&mut || sorted = tables::sorted(workspace.latest(), "Long", &table.rows, by).unwrap());
+        let showing = sorted.map_or(0.0, |sorted| least(&mut || drop(sorted.made(&table.rows, Some(4)))));
+        println!("sorted by {what} away from the drawing thread {beside:.0} ms, shown {showing:.1} ms");
+        assert!(cfg!(debug_assertions) || showing < 30.0, "the drawing thread waits");
+    }
+    if !cfg!(debug_assertions) {
+        // Generous for a busy machine: what counts is that a frame never looks through it all.
+        assert!(searched.iter().all(|(_, _, longest, _)| *longest < 16.0), "the drawing thread waits: {searched:?}");
+    }
     let saved = Instant::now();
     edit(&mut workspace, "Long", typed.clone()).unwrap();
     let saved = saved.elapsed().as_secs_f64() * 1e3;
@@ -739,6 +772,124 @@ fn a_long_table_keeps_the_window_smooth() {
     if !cfg!(debug_assertions) {
         assert!(open < 30.0 && frame < 2.0 && cell < 2.0 && optimistic < 30.0 && names_new < 10.0, "the drawing thread waits");
     }
+}
+
+// ---------- Finding and sorting ----------
+
+/// Looks for `text` from `from` on in as many frames as it takes, and gives the cell it went to.
+fn found(search: &mut Search, table: &Opened, rows: &Shown, text: &str) -> Option<Cell> {
+    search.text = text.into();
+    search.typed();
+    went(search, table, rows)
+}
+
+fn went(search: &mut Search, table: &Opened, rows: &Shown) -> Option<Cell> {
+    let mut went = None;
+    for _ in 0..1_000_000 {
+        went = search.go_on(table, rows, Duration::ZERO).or(went);
+        if !search.is_looking() {
+            return went;
+        }
+    }
+    panic!("it never ends");
+}
+
+/// A search finds what the cells show, whatever their type, in any case, and goes round.
+#[test]
+fn a_search_goes_through_what_the_cells_show() {
+    let (_folder, workspace) = open("search");
+    let table = opened(&workspace, "Cycle times");
+    let rows = Shown::Model(table.rows.clone());
+    let mut search = Search::new(at(0, 0));
+    assert_eq!((found(&mut search, &table, &rows, "5"), search.words(Some(at(0, 1))).as_str()), (Some(at(0, 1)), "1 of 2"), "{:?}", grid(&workspace, "Cycle times"));
+    assert!(search.marks("45 s") && !search.marks("60 s"));
+    let next = |search: &mut Search, which| {
+        search.ask(which);
+        went(search, &table, &rows).unwrap()
+    };
+    assert_eq!(next(&mut search, Which::After(at(0, 1))), at(0, 2));
+    assert_eq!(search.words(Some(at(0, 2))), "2 of 2");
+    assert_eq!(next(&mut search, Which::After(at(0, 2))), at(0, 1), "round to the first");
+    assert_eq!(next(&mut search, Which::Before(at(0, 1))), at(0, 2), "and back to the last");
+    assert_eq!(search.words(Some(at(1, 0))), "2 found", "on no match");
+    assert_eq!(found(&mut search, &table, &rows, "dOOr"), Some(at(1, 0)));
+    // From where it began, not from where the last letter led.
+    assert_eq!(found(&mut search, &table, &rows, "s"), Some(at(0, 1)));
+    assert_eq!((found(&mut search, &table, &rows, "nowhere"), search.words(None).as_str(), search.found_nothing()), (None, "Not found", true));
+    assert_eq!((found(&mut search, &table, &rows, "  "), search.words(None).as_str()), (None, ""));
+    assert!(!search.marks("a b"));
+
+    // A list, a table in a cell by what the cell says, and letters beyond ASCII.
+    let list = opened(&workspace, "Pauses");
+    assert_eq!(found(&mut Search::new(at(1, 0)), &list, &Shown::Model(list.rows.clone()), "s"), Some(at(1, 0)));
+    let plans = opened(&workspace, "Plans");
+    let plans_rows = Shown::Model(plans.rows.clone());
+    let says = plans_rows.text(&plans, at(0, 1));
+    assert_eq!(found(&mut Search::new(at(0, 0)), &plans, &plans_rows, &says), Some(at(0, 1)));
+    assert!({ let mut search = Search::new(at(0, 0)); search.text = "GRÖSSE".into(); search.typed(); search.marks("Größe, Grösse") });
+}
+
+/// Rows that change under a search are looked through anew, and a run's as the run has them.
+#[test]
+fn a_search_follows_the_rows() {
+    let (_folder, workspace) = line_with_code(true);
+    let table = opened(&workspace, "Orders");
+    let rows = Shown::Model(table.rows.clone());
+    let mut search = Search::new(at(0, 0));
+    assert_eq!(found(&mut search, &table, &rows, "new"), None);
+    let watched = run(&workspace, 12);
+    let in_run = Run { model: workspace.model(), texts: workspace.attribute_table(), state: watched.view.full_state().unwrap() };
+    let contents = in_run.table(in_run.find("Orders").unwrap()).unwrap().rows.clone();
+    let shown = Shown::Run(in_run, contents);
+    assert_eq!(went(&mut search, &table, &shown), None, "nobody asked to go anywhere");
+    assert_eq!(search.words(None), "1 found");
+    search.ask(Which::After(at(0, 0)));
+    assert_eq!(went(&mut search, &table, &shown), Some(at(2, 2)));
+}
+
+fn sort(workspace: &mut Workspace, table: &str, column: usize, descending: bool) -> bool {
+    let now = opened(workspace, table);
+    let Some(sorted) = tables::sorted(workspace.latest(), table, &now.rows, SortBy { column, descending }).unwrap() else { return false };
+    let shown = sorted.made(&now.rows, (!now.is_list()).then_some(now.columns.columns.len()));
+    edit(workspace, table, sorted).unwrap();
+    assert_eq!(opened(workspace, table).rows, shown, "what showed at once is what was saved");
+    true
+}
+
+/// Sorting puts the model's rows in another order, one step of undo, whatever the table is.
+#[test]
+fn rows_are_sorted_in_the_model_by_a_column() {
+    let (_folder, mut workspace) = open("sort");
+    assert!(sort(&mut workspace, "Cycle times", 0, false));
+    assert_eq!(grid(&workspace, "Cycle times"), ["Door | 60 s | ", "Frame | 50 s | 45 s"]);
+    assert!(!sort(&mut workspace, "Cycle times", 0, false), "they are in that order");
+    assert!(sort(&mut workspace, "Cycle times", 2, true));
+    assert_eq!(grid(&workspace, "Cycle times"), ["Frame | 50 s | 45 s", "Door | 60 s | "], "an empty cell stays last");
+    workspace.undo(1, false).unwrap();
+    workspace.check();
+    workspace.apply_pending();
+    assert_eq!(grid(&workspace, "Cycle times")[0], "Door | 60 s | ", "one step of undo");
+
+    assert!(sort(&mut workspace, "Pauses", 0, true));
+    assert_eq!(grid(&workspace, "Pauses"), ["45 s", "30 s"]);
+    assert!(sort(&mut workspace, "Plans[Steps, Frame]", 1, true), "one in a cell");
+    assert_eq!(grid(&workspace, "Plans[Steps, Frame]"), ["Weld 2 | 65 s", "Weld 1 | 50 s"]);
+    let nested = opened(&workspace, "Plans");
+    assert!(tables::sorted(workspace.latest(), "Plans", &nested.rows, SortBy { column: 1, descending: false }).is_err(), "tables have no order");
+}
+
+/// Rows that someone changed between a click and its saving are sorted as they are then.
+#[test]
+fn rows_changed_meanwhile_are_sorted_as_they_are() {
+    let (_folder, mut workspace) = open("sort-late");
+    let before = opened(&workspace, "Cycle times");
+    let sorted = tables::sorted(workspace.latest(), "Cycle times", &before.rows, SortBy { column: 1, descending: true }).unwrap().unwrap();
+    type_in(&mut workspace, "Cycle times", at(0, 1), "90").unwrap();
+    // The order asked for is the one there is by now.
+    let hash = workspace.file_hash().map(str::to_owned);
+    assert_eq!(workspace.change_table(&TableChange::Rows { table: "Cycle times".into(), edits: vec![sorted], by_entry: None }, false).map_err(|error| error.to_string()), Ok(0));
+    assert_eq!(workspace.file_hash().map(str::to_owned), hash);
+    assert_eq!(grid(&workspace, "Cycle times"), ["Frame | 90 s | 45 s", "Door | 60 s | "]);
 }
 
 // ---------- CSV files ----------

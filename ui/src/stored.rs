@@ -6,7 +6,7 @@
 use crabsim::SimTime;
 use crabsim::figures::Figure as Fig;
 use crabsim::time::format_time_exact;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// One figure of one object, over a run's observations: its mean and 95% interval, or for a run of
 /// one observation its value alone.
@@ -201,6 +201,73 @@ pub struct Failed {
     pub at: Option<String>,
 }
 
+/// A CSV file a run's code read (ADR 0047).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRead {
+    pub file: String,
+    /// Why it couldn't be, or that it wasn't there.
+    pub why_not: Option<String>,
+    /// It holds something else by now, so that running the model again would read that.
+    pub changed_since: bool,
+}
+
+/// A CSV file a run's code wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileWritten {
+    pub file: String,
+    /// How many observations wrote one of their own into the run's folder.
+    pub observations: u64,
+    /// The first observation wrote the file itself.
+    pub itself: bool,
+    /// The first writes that failed, by observation, and why.
+    pub failed: Vec<(u64, String)>,
+}
+
+impl FileWritten {
+    /// Where it went, in words, such as "one for each of 20 observations".
+    pub fn words(&self) -> String {
+        let itself = self.itself.then_some("the file itself");
+        let own = match self.observations {
+            0 => None,
+            1 => Some("one, of an observation".to_string()),
+            many => Some(format!("one for each of {many} observations")),
+        };
+        match (itself, own) {
+            (Some(itself), Some(own)) => format!("{itself}, and {own}"),
+            (itself, own) => itself.map(str::to_string).or(own).unwrap_or_default(),
+        }
+    }
+}
+
+/// What a run's code read and wrote.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Files {
+    pub read: Vec<FileRead>,
+    pub written: Vec<FileWritten>,
+    /// Where those of its observations are.
+    pub folder: Option<String>,
+    /// How many more it read or wrote than are named.
+    pub more: u64,
+}
+
+impl Files {
+    fn from_answer(results: &Value) -> Files {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let list = |name: &str| results[name].as_array().cloned().unwrap_or_default();
+        let read = list("files_read").iter().map(|read| FileRead { file: text(&read["file"]), why_not: read["why_not"].as_str().map(str::to_string), changed_since: read["changed_since"] == true }).collect();
+        let failed = |written: &Value| written["failed"].as_array().into_iter().flatten().map(|failed| (failed["observation"].as_u64().unwrap_or_default(), text(&failed["why"]))).collect();
+        let written = list("files_written")
+            .iter()
+            .map(|written| FileWritten { file: text(&written["file"]), observations: written["observations"].as_u64().unwrap_or_default(), itself: written["itself"] == true, failed: failed(written) })
+            .collect();
+        Files { read, written, folder: results["files_folder"].as_str().map(str::to_string), more: results["more_files"].as_u64().unwrap_or_default() }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.read.is_empty() && self.written.is_empty()
+    }
+}
+
 /// A stored run's results, as the Runs tab shows them.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StoredRun {
@@ -231,10 +298,22 @@ pub struct StoredRun {
     /// crabsim's own notes, never verdicts: a gridlock or a timer firing often, in a sentence.
     pub findings: Vec<crate::status::FindingLine>,
     pub bottleneck: Option<Bottleneck>,
+    pub files: Files,
     pub tables: Vec<KindTable>,
 }
 
 impl StoredRun {
+    /// Reads the run with `run_results` by default, for its verdicts and likely bottleneck, and for
+    /// every built-in class, for every object's figures, and with `find_bottleneck` for what comes
+    /// close to the bottleneck.
+    pub fn read(catalogue: &crabsim_catalogue::Catalogue, run: &str, ended: u64) -> Result<StoredRun, String> {
+        let ask = |operation: &str, input: Value| catalogue.call(operation, input).map_err(|error| error.to_string());
+        let deciding = ask("run_results", json!({ "run": run }))?;
+        let every = ask("run_results", json!({ "run": run, "classes": EVERY_OBJECT }))?;
+        let ranked = ask("find_bottleneck", json!({ "run": run }))?;
+        Ok(StoredRun::from_answers(&deciding, &every, &ranked, ended))
+    }
+
     /// From `run_results`' answer by default (the verdicts and the likely bottleneck) and its
     /// answer for [`EVERY_OBJECT`] (every object's figures), and `find_bottleneck`'s, for the objects
     /// next in line. `ended` is how many observations ended, as the list counted them.
@@ -293,6 +372,7 @@ impl StoredRun {
             verdicts,
             findings,
             bottleneck,
+            files: Files::from_answer(deciding),
             tables: tables(every),
         }
     }
@@ -355,7 +435,6 @@ fn tables(every: &Value) -> Vec<KindTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn deciding() -> Value {
         json!({

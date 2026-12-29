@@ -1,7 +1,7 @@
 //! The code window's logic (spec issue 339, F2): lines, folds, go to line, build problems at their
 //! lines, the editor command and the listing, without a window.
 
-use crabsim_ui::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_on_disk, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
+use crabsim_ui::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_on_disk, plain_path, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
 use serde_json::json;
 use std::path::Path;
 
@@ -344,4 +344,12 @@ fn pale_tokens_are_darkened_until_they_read() {
     // On a dark background a dim grey gets lighter.
     let grey = readable([90, 90, 90], dark, code_contrast(true));
     assert!(grey[0] > 90 && contrast(grey, dark) >= code_contrast(true));
+}
+
+/// Windows' own programs open no path in the form a folder looked up has there.
+#[test]
+fn a_path_given_to_the_system_is_a_plain_one() {
+    assert_eq!(plain_path(r"\\?\C:\models\.crabsim\files\run-2"), r"C:\models\.crabsim\files\run-2");
+    assert_eq!(plain_path(r"\\?\UNC\server\models"), r"\\server\models");
+    assert_eq!(plain_path("/home/me/models"), "/home/me/models");
 }

@@ -290,6 +290,12 @@ pub struct Runs {
     pub run: Option<Result<StoredRun, String>>,
     /// The results of runs that ended, by id, read once, since they never change.
     pub kept: HashMap<String, StoredRun>,
+    /// The run whose results are being read, away from the drawing thread, by the number of the
+    /// question: only the last one's answer counts.
+    pub asked: Option<(String, u64)>,
+    pub questions: u64,
+    /// What shows of the run may have changed, as its label did: it stays until it is read again.
+    pub outdated: bool,
     /// The experiments folded open in the list.
     pub unfolded: Vec<String>,
     /// The run being labelled, with the label typed.
@@ -311,6 +317,7 @@ impl Runs {
             Shown::Run(id) => self.kept.get(id).cloned().map(Ok),
             Shown::Experiment(_) => None,
         };
+        self.outdated = false;
         self.shown = Some(shown);
     }
 
@@ -371,26 +378,53 @@ impl Runs {
     pub fn wants_reading(&self) -> bool {
         match &self.shown {
             None => false,
-            Some(Shown::Run(_)) => self.run.as_ref().is_none_or(|run| run.as_ref().is_ok_and(StoredRun::going)),
+            // Of one that ended only the files it read can be others by now.
+            Some(Shown::Run(_)) => self.unread() || matches!(&self.run, Some(Ok(run)) if run.going() || !run.files.read.is_empty()),
             Some(Shown::Experiment(_)) => self.table.as_ref().is_none_or(|table| table.as_ref().is_ok_and(Table::going)),
         }
     }
 
-    /// Takes a run's results as read, keeping them once it has ended.
-    pub fn read_run(&mut self, read: Result<StoredRun, String>) {
+    /// Whether what shows on the right wasn't read yet, or is outdated, so that it is read at once.
+    pub fn unread(&self) -> bool {
+        match &self.shown {
+            None => false,
+            Some(Shown::Run(_)) => self.run.is_none() || self.outdated,
+            Some(Shown::Experiment(_)) => self.table.is_none(),
+        }
+    }
+
+    /// Asks for the results of the run `id`: the question's number, or none while the answer to the
+    /// same one is on its way.
+    pub fn ask(&mut self, id: &str) -> Option<u64> {
+        if self.asked.as_ref().is_some_and(|(asked, _)| asked == id) {
+            return None;
+        }
+        self.questions += 1;
+        self.asked = Some((id.to_string(), self.questions));
+        Some(self.questions)
+    }
+
+    /// Takes the answer to a question, unless another was asked since or the run was relabelled or
+    /// forgotten, and keeps the results of a run that ended.
+    pub fn read_run(&mut self, question: u64, read: Result<StoredRun, String>) {
+        let Some((id, _)) = self.asked.take_if(|(_, asked)| *asked == question) else { return };
         if let Ok(run) = &read
             && !run.going()
         {
             self.kept.insert(run.id.clone(), run.clone());
         }
-        self.run = Some(read);
+        if self.shown_run() == Some(id.as_str()) {
+            self.run = Some(read);
+            self.outdated = false;
+        }
     }
 
     /// Forgets what was kept of a run, as when it is relabelled or forgotten.
     pub fn forget_kept(&mut self, id: &str) {
         self.kept.remove(id);
+        self.asked.take_if(|(asked, _)| asked == id);
         if self.shown_run() == Some(id) {
-            self.run = None;
+            self.outdated = true;
         }
     }
 

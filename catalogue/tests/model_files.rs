@@ -349,6 +349,7 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("write_rows", json!({ "table": "Times", "file": "times.csv" })),
         ("set_cells", json!({ "path": "line.json", "table": "Times", "cells": [] })),
         ("add_rows", json!({ "path": "line.json", "table": "Times" })),
+        ("sort_rows", json!({ "path": "line.json", "table": "Times", "by": [] })),
         ("remove_rows", json!({ "path": "line.json", "table": "Times", "rows": [] })),
         ("add_draft", json!({ "path": "line.json", "request": "r1", "draft": {} })),
         ("set_draft", json!({ "path": "line.json", "request": "r1", "id": "d1", "draft": {} })),

@@ -15,7 +15,8 @@ use crabsim_ui::pick::Entries;
 use crabsim_ui::run_tables::{inner, Run, Shown};
 use crabsim_ui::table_columns::{types_offered, ColumnsForm};
 use crabsim_ui::table_files::no_csv;
-use crabsim_ui::tables::{self, cells_of, copy, count_words, made_of, name_inside, paste, read, refused, row_with, typed_as, Cell, Edit, Go, MadeOf, Names, Opened, Row, RowPlaces, Rows, Seen, Selection, TableChange};
+use crabsim_ui::table_search::{Search, Which, A_FRAME};
+use crabsim_ui::tables::{self, cells_of, copy, count_words, made_of, name_inside, paste, read, refused, row_with, typed_as, Cell, Edit, Go, MadeOf, Names, Opened, Row, RowPlaces, Rows, Seen, Selection, SortBy, TableChange};
 use crabsim_ui::view::ViewState;
 use crabsim_ui::workspace::{Refusal, Workspace};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -45,6 +46,8 @@ const ROOM: f32 = 420.0;
 pub enum Ask {
     /// Its rows changed by hand, in the run's table too where it was one's.
     Edit { table: String, edit: Edit, run: Option<(TableId, Seen)> },
+    /// Its rows in the order of a column.
+    Sort { table: String, by: SortBy },
     /// Columns and rows made of a paste.
     Make { table: String, made: MadeOf },
     /// Other columns, emptying what doesn't fit them only when `sure`.
@@ -88,6 +91,15 @@ struct Changing {
     gives: Vec<(String, Type)>,
 }
 
+/// The search open over a grid.
+struct Finding {
+    search: Search,
+    /// Whether its field is to take the keyboard, with what is typed in it selected.
+    wants_keyboard: bool,
+    /// The cell it selected last: any other the user did, and the search goes on from there.
+    went: Option<Cell>,
+}
+
 /// What a table's grid keeps between frames.
 #[derive(Default)]
 struct TableView {
@@ -108,6 +120,7 @@ struct TableView {
     typing: Option<Typing>,
     /// What came of the last thing done, and whether it was refused.
     said: Option<(String, bool)>,
+    finding: Option<Finding>,
     unfolded: BTreeSet<Cell>,
     changing: Option<Changing>,
     widths: Vec<f32>,
@@ -223,6 +236,14 @@ impl TableView {
     fn opens(&mut self) {
         self.wants_keyboard = true;
         self.said = None;
+        self.finding = None;
+    }
+
+    /// Opens the search, or gives its field the keyboard again.
+    fn finds(&mut self) {
+        let from = self.selection.map(|selection| selection.to);
+        let finding = self.finding.get_or_insert_with(|| Finding { search: Search::new(from.unwrap_or_default()), wants_keyboard: true, went: from });
+        finding.wants_keyboard = true;
     }
 
     /// Reads the table again where the model or the run isn't the one it was read from.
@@ -296,6 +317,7 @@ pub fn section(ui: &mut egui::Ui, views: &mut TableViews, source: &Source, name:
                 no_columns(ui, views, &mut view, &what, &mut asked);
             } else {
                 toolbar(ui, &mut view, &what, &mut asked);
+                search_bar(ui, &mut view, &what);
                 grid(ui, views, &mut view, &what, room, &mut asked);
             }
             said(ui, &view);
@@ -715,10 +737,85 @@ fn toolbar(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, asked: &mut Ve
         if row.add_enabled(what.locked.is_none() && chosen.is_some(), egui::Button::new(words).small()).on_disabled_hover_text(why).clicked() {
             remove_rows(view, what, asked);
         }
+        if row.add(egui::Button::new("Find").small().selected(view.finding.is_some())).on_hover_text("Find a text in the cells (Ctrl+F)").clicked() {
+            view.finds();
+        }
         if what.in_run.is_some() {
             row.label(egui::RichText::new("As the run has it now").weak()).on_hover_text("What you change stays after Reset. What code changed goes, unless the table keeps it");
         }
     });
+}
+
+/// The field that finds a text in what the cells show, over the grid: which match is selected and of
+/// how many, Enter and Shift+Enter for the next and the one before, Escape to close it.
+fn search_bar(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn) {
+    let (grid, id) = (ui.make_persistent_id(("table grid", what.name)), ui.make_persistent_id(("table search", what.name)));
+    // Ctrl+F of the grid or the field, or with the keyboard nowhere of the window in front.
+    let here = ui.memory(|memory| match memory.focused() {
+        Some(focused) => focused == grid || focused == id,
+        None => memory.top_modal_layer().is_none() && memory.areas().top_layer_id(egui::Order::Middle) == Some(ui.layer_id()),
+    });
+    if here && view.typing.is_none() && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+        view.finds();
+    }
+    let Some(finding) = &mut view.finding else { return };
+    let selected = view.selection.map(|selection| selection.to);
+    if selected != finding.went {
+        finding.search.from = selected.unwrap_or_default();
+        finding.went = selected;
+    }
+    let mut closes = false;
+    ui.horizontal(|row| {
+        let all = std::mem::take(&mut finding.wants_keyboard);
+        if all {
+            row.memory_mut(|memory| memory.request_focus(id));
+        }
+        let field = egui::TextEdit::singleline(&mut finding.search.text).id(id).hint_text("Find in the cells").desired_width(190.0).return_key(None);
+        let mut field = field.show(row);
+        if all {
+            let end = egui::text::CCursor::new(finding.search.text.chars().count());
+            field.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+            field.state.store(row.ctx(), id);
+        }
+        finding.search.typed();
+        closes = field.response.lost_focus() && row.input(|input| input.key_pressed(egui::Key::Escape));
+        let (enter, shift) = row.input(|input| (input.key_pressed(egui::Key::Enter), input.modifiers.shift));
+        let enter = enter && field.response.has_focus();
+        let from = selected.unwrap_or(finding.search.from);
+        let mut goes = enter.then_some(if shift { Which::Before(from) } else { Which::After(from) });
+        // The place of what is said stays the same, or the buttons would move under the pointer.
+        let said = row.allocate_exact_size(egui::vec2(104.0, row.spacing().interact_size.y), egui::Sense::hover()).0;
+        for (words, hint, which) in [("\u{2191}", "The match before (Shift+Enter)", Which::Before(from)), ("\u{2193}", "The next match (Enter)", Which::After(from))] {
+            if row.small_button(words).on_hover_text(hint).clicked() {
+                goes = Some(which);
+                finding.wants_keyboard = true;
+            }
+        }
+        closes |= row.small_button("\u{d7}").on_hover_text("Close the search (Esc)").clicked();
+        if let Some(which) = goes {
+            // Typing on goes on from here.
+            finding.search.from = from;
+            finding.search.ask(which);
+        }
+        if let Some(cell) = finding.search.go_on(what.opened, what.shown, A_FRAME) {
+            finding.went = Some(cell);
+            view.selection = Some(Selection::at(cell));
+            view.follow = true;
+        }
+        if finding.search.is_looking() || finding.wants_keyboard {
+            row.ctx().request_repaint();
+        }
+        let colour = if finding.search.found_nothing() { pal().problem } else { pal().muted };
+        let words = finding.search.words(view.selection.map(|selection| selection.to));
+        row.painter().text(said.left_center(), egui::Align2::LEFT_CENTER, words, egui::TextStyle::Body.resolve(row.style()), c32(colour));
+    });
+    if closes {
+        view.finding = None;
+        // Back to the cells, at the match, which this Escape would leave again.
+        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        view.wants_keyboard = true;
+        ui.ctx().request_repaint();
+    }
 }
 
 /// The buttons that read a CSV file into a table and write one of it. crabsim does neither on its own.
@@ -933,6 +1030,10 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
                 if row < rows {
                     let words = view.ahead.get(&at).cloned().unwrap_or_else(|| shown.text(opened, at));
                     let kind = &opened.columns.columns[column].kind;
+                    if view.finding.as_ref().is_some_and(|finding| finding.search.marks(&words)) {
+                        let current = view.selection.is_some_and(|selection| selection.to == at);
+                        painter.rect_filled(rect.shrink(1.0), 2.0, c32(pal().note).gamma_multiply(if current { 0.5 } else { 0.25 }));
+                    }
                     let (words, colour) = if is_nested(kind) { (format!("{} {words}", if view.unfolded.contains(&at) { "\u{25be}" } else { "\u{25b8}" }), if words == "empty" { muted } else { text }) } else { (words, text) };
                     if !words.is_empty() {
                         let drawn = painter.with_clip_rect(painter.clip_rect().intersect(rect.shrink2(egui::vec2(4.0, 0.0)))).text(egui::pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, words, body_font.clone(), colour);
@@ -958,9 +1059,13 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
             }
             row += 1;
         }
-        headings(ui, view, what, seen, left);
+        headings(ui, view, what, seen, left, asked);
         for (at, rect) in blocks {
-            nested(ui, views, what, at, rect, body, asked);
+            // Ctrl+F in a table under its row finds in the one it lies in, which has the field.
+            if nested(ui, views, what, at, rect, body, asked) {
+                view.finds();
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(typing) = view.typing.take() {
             let rect = cell_rect(view, typing.at);
@@ -977,8 +1082,8 @@ fn grid(ui: &mut egui::Ui, views: &mut TableViews, view: &mut TableView, what: &
 }
 
 /// The headings over the cells, which stay in view: each with its type, and the column rows are found
-/// by marked.
-fn headings(ui: &mut egui::Ui, view: &TableView, what: &Drawn, seen: egui::Rect, left: f32) {
+/// by marked. A click on one offers to sort the rows by it.
+fn headings(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, seen: egui::Rect, left: f32, asked: &mut Vec<Ask>) {
     let head = egui::Rect::from_min_size(seen.min, egui::vec2(seen.width(), HEAD));
     let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(head));
     painter.rect_filled(head, 0.0, c32(pal().raised));
@@ -997,13 +1102,38 @@ fn headings(ui: &mut egui::Ui, view: &TableView, what: &Drawn, seen: egui::Rect,
         }
         painter.vline(rect.right(), rect.y_range(), egui::Stroke::new(1.0, c32(pal().line)));
         let id = ui.id().with(("table heading", what.name, place));
-        ui.interact(rect.intersect(head), id, egui::Sense::hover()).on_hover_ui(|hover| {
+        let response = ui.interact(rect.intersect(head), id, egui::Sense::CLICK).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
+            let mark = egui::Rect::from_min_max(egui::pos2(rect.right() - 18.0, rect.top()), egui::pos2(rect.right() - 1.0, rect.bottom() - 2.0));
+            its.rect_filled(mark, 0.0, c32(pal().raised));
+            its.text(mark.center(), egui::Align2::CENTER_CENTER, "\u{25be}", egui::TextStyle::Body.resolve(ui.style()), c32(pal().text));
+        }
+        // The right button opens it too, as a cell's menu.
+        let opens = (response.clicked() || response.secondary_clicked()).then_some(egui::SetOpenCommand::Toggle);
+        egui::Popup::menu(&response).open_memory(opens).show(|menu| {
+            let why = unsorted(what, &column.kind);
+            for (words, descending) in [("Sort ascending", false), ("Sort descending", true)] {
+                let button = menu.add_enabled(why.is_none(), egui::Button::new(words));
+                if button.on_hover_text("Puts the rows in this order for good, empty cells last. Undo brings back the order they had").on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+                    asked.push(Ask::Sort { table: what.name.to_string(), by: SortBy { column: place, descending } });
+                    // Ctrl+Z takes it back.
+                    view.wants_keyboard = true;
+                }
+            }
+        });
+        response.on_hover_ui(|hover| {
             hover.label(format!("{heading}: {}", crabsim_model::types::with_article(&column.kind)));
             if index == Some(place) {
                 hover.label("A row is found by its entry here");
             }
+            hover.label("Click to sort the rows by it");
         });
     }
+}
+
+/// Why rows can't be sorted now by a column of this type, if so.
+fn unsorted<'d>(what: &Drawn<'d, '_>, kind: &Type) -> Option<&'d str> {
+    what.locked.or(what.source.running.then_some(RESET_FIRST)).or(is_nested(kind).then_some("Tables and lists in cells have no order"))
 }
 
 /// Selecting by the pointer, opening a cell by a double click, unfolding a table in one, and the
@@ -1191,6 +1321,8 @@ fn keys(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, id: egui::Id, lin
                         None => empty(view, what, asked),
                     },
                     egui::Key::Escape => ui.memory_mut(|memory| memory.surrender_focus(id)),
+                    // Of a table under its row: the search bar has taken every other.
+                    egui::Key::F if ctrl => view.finds(),
                     egui::Key::A if ctrl => view.selection = Some(Selection { from: Cell { row: 0, column: 0 }, to: Cell { row: what.shown.count().max(1) - 1, column: columns - 1 } }),
                     egui::Key::Z if ctrl => asked.push(Ask::Step { redo: shift }),
                     egui::Key::Y | egui::Key::R if ctrl => asked.push(Ask::Step { redo: true }),
@@ -1295,9 +1427,9 @@ fn field(ui: &mut egui::Ui, view: &mut TableView, what: &Drawn, mut typing: Typi
     }
 }
 
-/// A table unfolded under its row.
-fn nested(ui: &mut egui::Ui, views: &mut TableViews, what: &Drawn, at: Cell, rect: egui::Rect, body: egui::Rect, asked: &mut Vec<Ask>) {
-    let Some(columns) = what.opened.columns.inside(at.column) else { return };
+/// A table unfolded under its row. Says whether the search was asked for in it.
+fn nested(ui: &mut egui::Ui, views: &mut TableViews, what: &Drawn, at: Cell, rect: egui::Rect, body: egui::Rect, asked: &mut Vec<Ask>) -> bool {
+    let Some(columns) = what.opened.columns.inside(at.column) else { return false };
     let name = inside(what, at);
     let in_run = match what.shown {
         Shown::Run(_, contents) => inner(contents, at.column, at.row),
@@ -1341,7 +1473,9 @@ fn nested(ui: &mut egui::Ui, views: &mut TableViews, what: &Drawn, at: Cell, rec
             ui.painter().galley(at, galley, c32(colour));
         }
     });
+    let finds = view.finding.take().is_some();
     views.views.insert(name, view);
+    finds
 }
 
 /// The id of the window of a table that is an attribute or lies in a cell.
@@ -1416,6 +1550,7 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
         Ask::Step { redo } => step_history(ui, redo, 1, false),
         Ask::Edit { table, edit, run: Some((id, seen)) } => edit_in_run(ui, session, table, edit, (id, seen), wall),
         Ask::Edit { table, edit, run: None } => save_edit(ui, table, edit),
+        Ask::Sort { table, by } => sort(ui, table, by),
         Ask::Make { table, made } => change(ui, table.clone(), move |_| Ok(Some(TableChange::Columns { table, from: vec![None; made.columns.columns.len()], columns: made.columns, rows: Some(made.rows) }))),
         Ask::Restore { table, attribute } => restore(ui, &table, attribute),
         Ask::Columns { table, columns, from, sure } => {
@@ -1540,6 +1675,37 @@ fn save_edit(ui: &mut Ui, table: String, edit: Edit) {
     });
 }
 
+/// Sorts a table's rows by a column: the order is worked out away from the drawing thread, shown at
+/// once and then saved as any other edit.
+fn sort(ui: &mut Ui, table: String, by: SortBy) {
+    let Some(rows) = ui.tables.views.get(&table).map(|view| view.rows.0.clone()) else { return };
+    let (of, now) = (table.clone(), rows.clone());
+    let work = move |workspace: &Workspace| tables::sorted(workspace.latest(), &of, &now, by);
+    crate::read_behind(ui, work, move |ui, sorted| {
+        if ui.view.run_in_progress() {
+            return ui.tables.say(&table, RESET_FIRST.to_string(), true);
+        }
+        let Some(view) = ui.tables.views.get_mut(&table) else { return };
+        // Changed meanwhile, such as a cell typed: the order may be another.
+        if !Arc::ptr_eq(&view.rows.0, &rows) {
+            return sort(ui, table, by);
+        }
+        let Some(Ok(opened)) = &view.opened else { return };
+        let heading = if opened.is_list() { String::new() } else { format!(" by {}", heading_words(opened, by.column)) };
+        let way = if by.descending { ", descending" } else { "" };
+        match sorted {
+            Ok(None) => view.said = Some((format!("The rows are sorted{heading}{way} already"), false)),
+            Ok(Some(edit)) => {
+                view.said = Some((format!("Sorted{heading}{way}. Undo brings back the order before"), false));
+                view.unfolded.clear();
+                view.typing = None;
+                save_edit(ui, table, edit);
+            }
+            Err(why) => view.said = Some((format!("Nothing was sorted: {why}"), true)),
+        }
+    });
+}
+
 fn locked<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     of.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -1595,7 +1761,11 @@ pub fn may_have_changed(ui: &Ui) -> bool {
 /// run has stood still, and nothing may start in between.
 pub fn reset_and_keep(ui: &mut Ui, session: &Session, wall: Duration) -> bool {
     let playing = ui.workspace.playing().is_some();
-    let kept = if playing { Vec::new() } else { kept_by_the_run(ui, session, wall) };
+    // A scenario's run is reset as well, for what its code does before Reset, such as writing a file.
+    let mut kept = kept_by_the_run(ui, session, wall);
+    if playing {
+        kept.clear();
+    }
     let keeps = !kept.is_empty();
     ui.workspace.apply_pending();
     crate::replace_session(ui, session, false, wall);
@@ -1642,4 +1812,167 @@ pub fn attribute_link(ui: &mut egui::Ui, value: Option<&serde_json::Value>, list
         None => if list { "its values" } else { "its rows" }.to_string(),
     };
     ui.link(words).on_hover_text("Open it in a window").clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crabsim_catalogue::{Catalogue, Settings};
+    use serde_json::json;
+
+    /// The window of a table with a pointer and a keyboard.
+    struct Hands {
+        ctx: egui::Context,
+        time: f64,
+        workspace: Workspace,
+        view: ViewState,
+        views: TableViews,
+        drawn: Vec<(String, egui::Rect)>,
+        asked: Vec<Ask>,
+        folder: std::path::PathBuf,
+    }
+
+    impl Drop for Hands {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Hands {
+        fn new(name: &str) -> Hands {
+            let folder = std::env::temp_dir().join(format!("crabsim-ui-table-window-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let steps = json!([["cut", "1"], ["bend", "2"]]);
+            let model = json!({ "format_version": 5, "classes": [], "connections": [], "instances": [{ "name": "Orders", "class": "Table", "position": { "x": 0, "y": 0 }, "attributes": {
+                "columns": [{ "name": "Order", "type": "Int" }, { "name": "Part", "type": "String" }, { "name": "Steps", "type": "Table", "columns": [{ "name": "Step", "type": "String" }, { "name": "Count", "type": "String" }] }],
+                "rows": [[3, "Door", steps], [1, "Frame", null], [2, "Left door", null]] } }] });
+            let user = Catalogue::open(Settings::new(&folder, crabsim_catalogue::Source::Cli)).unwrap();
+            user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
+            let mut workspace = Workspace::open(&folder);
+            assert!(workspace.open_model("line.json"), "{:?}", workspace.flaws().map(|flaws| flaws.issues.iter().map(|issue| issue.words()).collect::<Vec<_>>()));
+            let view = ViewState::new(workspace.description());
+            let mut hands = Hands { ctx: crate::tests::styled(), time: 0.0, workspace, view, views: TableViews::default(), drawn: Vec::new(), asked: Vec::new(), folder };
+            for _ in 0..3 {
+                hands.frame(Vec::new(), egui::Modifiers::NONE);
+            }
+            hands
+        }
+
+        fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            self.time += 0.02;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))), time: Some(self.time), events, ..Default::default() };
+            let Hands { ctx, workspace, view, views, asked, .. } = self;
+            let source = Source::new(workspace, view, 1);
+            let output = ctx.clone().run_ui(input, |root| {
+                egui::Window::new("Orders").show(root.ctx(), |window| asked.extend(section(window, views, &source, "Orders", None, ROOM)));
+            });
+            self.drawn = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(shape) => Some((shape.galley.text().to_string(), shape.galley.rect.translate(shape.pos.to_vec2()))),
+                    _ => None,
+                })
+                .collect();
+        }
+
+        fn key(&mut self, key: egui::Key, modifiers: egui::Modifiers) {
+            let press = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+            self.frame(vec![press(true), press(false)], modifiers);
+            self.frame(Vec::new(), egui::Modifiers::NONE);
+            self.frame(Vec::new(), egui::Modifiers::NONE);
+        }
+
+        fn types(&mut self, text: &str) {
+            for letter in text.chars() {
+                self.frame(vec![egui::Event::Text(letter.to_string())], egui::Modifiers::NONE);
+            }
+            self.frame(Vec::new(), egui::Modifiers::NONE);
+        }
+
+        fn click(&mut self, words: &str) {
+            let at = self.drawn.iter().rev().find(|(drawn, _)| drawn == words).unwrap_or_else(|| panic!("no {words:?} in {:?}", self.drawn)).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            for events in [vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![], vec![]] {
+                self.frame(events, egui::Modifiers::NONE);
+            }
+        }
+
+        fn sees(&self, words: &str) -> bool {
+            self.drawn.iter().any(|(drawn, _)| drawn == words)
+        }
+
+        fn selected(&self) -> Option<Cell> {
+            self.views.views["Orders"].selection.map(|selection| selection.to)
+        }
+
+        fn finding(&self) -> bool {
+            self.views.views["Orders"].finding.is_some()
+        }
+    }
+
+    /// Ctrl+F, what is looked for, Enter and Shift+Enter, and Escape back to the cells, with the
+    /// keyboard alone.
+    #[test]
+    fn a_text_is_found_with_the_keyboard_alone() {
+        let mut hands = Hands::new("search");
+        hands.key(egui::Key::F, egui::Modifiers::COMMAND);
+        assert!(hands.finding(), "with the keyboard nowhere, in the window in front");
+        hands.types("door");
+        assert_eq!((hands.selected(), hands.sees("1 of 2")), (Some(Cell { row: 0, column: 1 }), true), "{:?}", hands.drawn);
+        hands.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!((hands.selected(), hands.sees("2 of 2")), (Some(Cell { row: 2, column: 1 }), true));
+        hands.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert_eq!(hands.selected(), Some(Cell { row: 0, column: 1 }), "round to the first");
+        hands.key(egui::Key::Enter, egui::Modifiers::SHIFT);
+        assert_eq!(hands.selected(), Some(Cell { row: 2, column: 1 }));
+        hands.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!hands.finding());
+        // The cells have the keyboard, at the match, and Ctrl+F opens it again from there.
+        hands.key(egui::Key::ArrowLeft, egui::Modifiers::NONE);
+        assert_eq!(hands.selected(), Some(Cell { row: 2, column: 0 }));
+        hands.key(egui::Key::F, egui::Modifiers::COMMAND);
+        hands.types("frame");
+        assert_eq!((hands.selected(), hands.sees("1 of 1")), (Some(Cell { row: 1, column: 1 }), true), "found before where it began");
+        // Asked for again, what is typed is replaced.
+        hands.key(egui::Key::F, egui::Modifiers::COMMAND);
+        hands.types("9");
+        assert!(hands.sees("Not found"), "{:?}", hands.drawn);
+        assert!(hands.asked.is_empty(), "a search changes nothing");
+    }
+
+    /// Ctrl+F with the keyboard in a table under its row finds in the one it lies in.
+    #[test]
+    fn ctrl_f_in_a_table_under_its_row_finds_in_the_whole() {
+        let mut hands = Hands::new("nested");
+        hands.views.views.get_mut("Orders").unwrap().unfolded.insert(Cell { row: 0, column: 2 });
+        hands.frame(Vec::new(), egui::Modifiers::NONE);
+        hands.frame(Vec::new(), egui::Modifiers::NONE);
+        hands.click("bend");
+        hands.key(egui::Key::F, egui::Modifiers::COMMAND);
+        assert!(hands.finding());
+        hands.types("frame");
+        assert_eq!(hands.selected(), Some(Cell { row: 1, column: 1 }));
+    }
+
+    /// A click on a column's heading offers both orders, and none for one of tables.
+    #[test]
+    fn a_columns_heading_sorts_the_rows() {
+        let mut hands = Hands::new("sort");
+        for (words, descending) in [("Sort ascending", false), ("Sort descending", true)] {
+            hands.click("Part");
+            assert!(hands.sees("Sort ascending") && hands.sees("Sort descending"), "{:?}", hands.drawn);
+            hands.click(words);
+            let asked = std::mem::take(&mut hands.asked);
+            assert!(matches!(&asked[..], [Ask::Sort { table, by }] if table == "Orders" && *by == SortBy { column: 1, descending }), "{}", asked.len());
+            assert!(!hands.sees(words), "the menu closes");
+            hands.key(egui::Key::Z, egui::Modifiers::COMMAND);
+            assert!(matches!(std::mem::take(&mut hands.asked)[..], [Ask::Step { redo: false }]), "the cells have the keyboard");
+        }
+        hands.click("Steps");
+        hands.click("Sort ascending");
+        assert!(hands.asked.is_empty(), "tables have no order");
+    }
 }

@@ -109,7 +109,7 @@ pub(crate) fn prepare_scenario(catalogue: &Catalogue, path: &str, what: &str, pr
 }
 
 /// What a check's being current rests on: the scenario's model but for its requests, lines,
-/// scenarios, layout and the names of CSV files, as a hash; its settings; and its lines, each by id with its text.
+/// scenarios, layout and what it notes of CSV files that no result rests on, as a hash; its settings; and its lines, each by id with its text.
 #[derive(Debug, Clone, PartialEq)]
 struct Checked {
     part: String,
@@ -129,9 +129,19 @@ impl Checked {
         part.texts_replaced.clear();
         // Where it stands, which no run reads (ADR 0046).
         part.layout = None;
-        // The CSV file a table came from, which no run reads either.
+        // Where code's files go changes no result, and the CSV file a table came from only what code
+        // reads that names none (ADR 0047).
+        let has_code = part.has_code();
         let attributes = part.classes.iter_mut().map(|class| &mut class.attributes).chain(part.instances.iter_mut().map(|instance| &mut instance.attributes));
-        attributes.for_each(|attributes| attributes.csv_file = None);
+        for attributes in attributes {
+            attributes.csv_writes = None;
+            attributes.csv_file.take_if(|_| !has_code);
+            for own in attributes.own_attributes.iter_mut().flatten() {
+                if let Some(table) = own.table.as_mut().filter(|table| table.csv_writes.is_some()) {
+                    std::sync::Arc::make_mut(table).csv_writes = None;
+                }
+            }
+        }
         Checked { part: crate::edit::hash(&part.save()), settings, lines }
     }
 
@@ -245,6 +255,8 @@ struct Finished {
     /// It used a library draft: its verdicts show, but the scenario isn't met on a draft, which
     /// can change under it (ADR 0040, spec issue 339, question 4).
     on_draft: bool,
+    /// The files its code read that aren't as they were (ADR 0047), by name.
+    changed_files: Vec<String>,
 }
 
 /// A scenario's checks of a model file: the latest finished one, the earlier finished ones newest
@@ -302,7 +314,7 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 // the check ran.
                 let as_ran = !on_draft || crate::libraries::same_drafts(catalogue, connection, &run, key).is_ok();
                 let checked = if as_ran { crate::libraries::load(catalogue, Some(key), &text).ok().map(|model| Checked::of(&model, settings)) } else { None };
-                checks.finished = Some(Finished { run, checked, change, at, verdicts, on_draft });
+                checks.finished = Some(Finished { changed_files: crate::run_files::changed_since(connection, catalogue.folder(), &run)?, run, checked, change, at, verdicts, on_draft });
             }
             // Cancelled or interrupted, it checked nothing.
             _ => {}
@@ -323,8 +335,14 @@ impl Checks {
         })
     }
 
-    /// Whether the latest finished check is of the scenario as it is `now`.
+    /// Whether the latest finished check is of the scenario as it is `now`, and the files its code
+    /// read are as they were.
     fn current(&self, now: &Checked) -> bool {
+        self.of_model(now) && self.finished.as_ref().is_some_and(|finished| finished.changed_files.is_empty())
+    }
+
+    /// Whether it is of the scenario as the model file has it `now`.
+    fn of_model(&self, now: &Checked) -> bool {
         self.finished.as_ref().and_then(|finished| finished.checked.as_ref()).is_some_and(|checked| checked.covers(now))
     }
 }
@@ -363,6 +381,7 @@ fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared, name: &st
         experiment: None,
         variant: None,
         quick: false,
+        files: crate::run_files::SharedFiles::new(catalogue.folder()),
     };
     launch_run(catalogue, &key, &ready, launch)
 }
@@ -413,7 +432,7 @@ pub struct ScenarioStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
     /// Its latest check was of the scenario as it is now: its model, settings and lines' texts,
-    /// whoever agreed what since.
+    /// whoever agreed what since, and the files its code read are as they were.
     pub current: bool,
     /// The run of its latest finished check.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -430,6 +449,9 @@ pub struct ScenarioStatus {
     /// Not checked since this change, by its number in the history, the oldest made since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_checked_since: Option<i64>,
+    /// The CSV files its code read in its latest check that aren't as they were, so it isn't current.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
     /// How each check of it runs, every default filled in: left out while it can't run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
@@ -911,12 +933,13 @@ fn scenario_status(catalogue: &Catalogue, key: &str, model: &Model, scenario: &S
         None => (None, Vec::new()),
     };
     let current = now.is_some_and(|now| checks.current(&now.checked));
+    let of_model = now.is_some_and(|now| checks.of_model(&now.checked));
     let agreed: Vec<&Expectation> = model.expectations.iter().filter(|line| line.scenarios.contains(&scenario.name)).collect();
     let finished = checks.finished.as_ref();
     let judged = |line: &&Expectation| finished.and_then(|finished| finished.verdicts.get(&line.id));
     let verdict = worst(agreed.iter().filter_map(judged).map(|result| result.verdict));
     let on_library_draft = finished.is_some_and(|finished| finished.on_draft);
-    let (not_checked_since, _) = if finished.is_some() && !current { crate::history::since(catalogue, key, finished.and_then(|finished| finished.change)) } else { (None, 0) };
+    let (not_checked_since, _) = if finished.is_some() && !of_model { crate::history::since(catalogue, key, finished.and_then(|finished| finished.change)) } else { (None, 0) };
     let summary = match finished {
         _ if !problems.is_empty() => "can't run".to_string(),
         None if checks.running.is_empty() => "never run".to_string(),
@@ -935,10 +958,13 @@ fn scenario_status(catalogue: &Catalogue, key: &str, model: &Model, scenario: &S
                 },
             };
             let mut summary = format!("{outcome} by {}", finished.run);
-            match (current, not_checked_since) {
+            match (of_model, not_checked_since) {
                 (true, _) => {}
                 (false, Some(change)) => summary += &format!(", not checked since change {change}"),
                 (false, None) => summary += ", not checked since it changed",
+            }
+            if let Some(changed) = crate::run_files::changed_words(&finished.changed_files) {
+                summary += &format!(", {changed}");
             }
             if agreed.is_empty() {
                 summary += "; nothing agreed counts in it yet";
@@ -962,6 +988,7 @@ fn scenario_status(catalogue: &Catalogue, key: &str, model: &Model, scenario: &S
         checked_change: finished.and_then(|finished| finished.change),
         checked_at: finished.and_then(|finished| finished.at.clone()),
         not_checked_since,
+        changed_files: finished.map(|finished| finished.changed_files.clone()).unwrap_or_default(),
         settings: now.map(|now| now.checked.settings),
         runs_by_itself: now.map_or(scenario.runs_by_itself.unwrap_or_default(), |now| now.runs_by_itself),
         summary,

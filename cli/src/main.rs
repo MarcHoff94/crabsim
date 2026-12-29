@@ -1244,6 +1244,14 @@ fn single_run(opts: &SingleRun) -> ExitCode {
 
     // A run that fails still gives back what it did up to the error.
     let state = run.state();
+    // What its code wrote goes into the files it named: this is one run, not an experiment (ADR 0047).
+    let mut files = Vec::new();
+    for written in run.take_written_files() {
+        match crabsim_catalogue::write_code_file(&folder_of(path), &written) {
+            Ok(()) => files.push(written.file.to_string()),
+            Err(why) => eprintln!("{}: {why}", written.file),
+        }
+    }
     if let Some(log) = &log {
         use std::io::Write;
         if let Err(error) = log.lock().expect("the log isn't poisoned").flush() {
@@ -1278,6 +1286,9 @@ fn single_run(opts: &SingleRun) -> ExitCode {
     } else if opts.scenario.is_none() && !file.expectations.is_empty() {
         let names: Vec<String> = file.scenarios.iter().map(|scenario| format!("\"{}\"", scenario.name)).collect();
         println!("\nIts expectations are judged in a scenario: give --scenario with one of {}", names.join(", "));
+    }
+    if !files.is_empty() {
+        println!("\nIts code wrote {}", files.join(", "));
     }
     let events = run.events_processed();
     println!(
@@ -1376,7 +1387,11 @@ fn read_model(path: &PathBuf, opts: &SingleRun, log: Option<CodeLog>) -> Result<
             let _ = writeln!(log.lock().expect("the log isn't poisoned"), "{line}");
         }));
     }
-    let description = model.to_description_in(&folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
+    let mut description = model.to_description_in(&folder_of(path), file_name_of(path).as_deref(), options).map_err(say)?;
+    // Its code reads CSV files beside it, as it finds its modules there (ADR 0047).
+    if model.has_code() {
+        description.set_files(crabsim_catalogue::code_files(&folder_of(path)).map_err(|error| vec![format!("its folder can't be read: {error}")])?);
+    }
     Ok(ReadModel { file: model, description, settings, deterministic, expectations })
 }
 

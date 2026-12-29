@@ -105,6 +105,10 @@ pub struct ModelDescription {
     destinations: Vec<Vec<u32>>,
     /// User code (ADR 0029), which every run gets a copy of, and which objects have which hooks.
     hooks: Option<Box<dyn crate::hooks::Hooks>>,
+    /// The files code may use (ADR 0047), read once for every run built from here, and how the
+    /// tables' rows stand in them.
+    files: Option<std::sync::Arc<crate::files::CodeFiles>>,
+    csv_form: Option<std::sync::Arc<dyn crate::files::CsvForm>>,
     hook_table: crate::hooks::HookTable,
     /// Each object's rules, by id (ADR 0030): only objects with rules have any.
     rules: Vec<(u32, std::sync::Arc<crate::rules::Rules>)>,
@@ -138,6 +142,8 @@ impl Default for ModelDescription {
             plans: vec![Vec::new()],
             destinations: Vec::new(),
             hooks: None,
+            files: None,
+            csv_form: None,
             hook_table: crate::hooks::HookTable::default(),
             rules: Vec::new(),
             times: Vec::new(),
@@ -860,6 +866,9 @@ impl ModelDescription {
         }
         if !self.tables.tables.is_empty() {
             run.attach_tables(self.tables.clone(), &self.texts);
+            if self.files.is_some() {
+                run.attach_files(crate::files::RunFiles::new(self.files.clone(), self.csv_form.clone()));
+            }
         }
         if !self.hook_table.is_empty() {
             let hooks = self.hooks.clone().expect("a model with hooks has user code: set it with set_hooks");
@@ -996,6 +1005,19 @@ impl ModelDescription {
     /// Every run built gets its own copy.
     pub fn set_hooks(&mut self, hooks: Box<dyn crate::hooks::Hooks>) {
         self.hooks = Some(hooks);
+    }
+
+    /// Lets code read and write CSV files (ADR 0047). What one run built from here reads of a file,
+    /// every other reads too, until its own Reset: give the same to the descriptions of an
+    /// experiment's variants for them to see the same files. Code's writes are given out by the run
+    /// (`SimulationRun::take_written_files`).
+    pub fn set_files(&mut self, files: std::sync::Arc<crate::files::CodeFiles>) {
+        self.files = Some(files);
+    }
+
+    /// How the tables' rows stand in a CSV file, without which code can't use any.
+    pub fn set_csv_form(&mut self, form: std::sync::Arc<dyn crate::files::CsvForm>) {
+        self.csv_form = Some(form);
     }
 
     /// Sets the object's hooks, replacing any it had. A Drain has only a hook on entry, and a cross

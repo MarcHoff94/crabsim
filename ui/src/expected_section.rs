@@ -109,7 +109,11 @@ fn scenario(ui: &mut egui::Ui, shown: &Shown, running: bool) -> Option<Ask> {
             } else if block.run.is_none() {
                 row.weak("Not checked yet");
             } else if !block.current {
-                row.weak("The last check is of the model before a change").on_hover_text(&block.summary);
+                row.weak(match &block.changed_files[..] {
+                    [] => "The last check is of the model before a change".to_string(),
+                    _ => format!("Since the last check {}", block.what_changed().replacen(" since", "", 1)),
+                })
+                .on_hover_text(&block.summary);
             } else {
                 row.weak(crabsim_ui::status::capitalised(&block.summary));
             }
@@ -243,7 +247,7 @@ fn draw_row(ui: &mut egui::Ui, row: &Row, columns: Columns, of: Drawn) -> Option
             let text = egui::RichText::new(&row.value);
             let label = inside.label(if of.old { text.weak() } else { text });
             if of.old {
-                label.on_hover_text("From before a change of the model: run the check again for its value now");
+                label.on_hover_text("From before a change: run the check again for its value now");
             } else if !row.value.is_empty() {
                 label.on_hover_text(&row.value);
             }

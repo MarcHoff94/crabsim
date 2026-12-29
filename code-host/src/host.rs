@@ -93,6 +93,10 @@ pub mod refusal_kind {
     pub const NO_ROW: i32 = 3;
     pub const WRONG_TYPE: i32 = 4;
     pub const TAKEN_ENTRY: i32 = 5;
+    /// Addition 6.
+    pub const NO_FILE: i32 = 6;
+    pub const BAD_FILE: i32 = 7;
+    pub const NOT_ALLOWED: i32 = 8;
 }
 
 /// The figures of a column, by number (`Host::column_figure`).
@@ -503,6 +507,24 @@ impl<'h, 'r> Host<'h, 'r> {
         self.asked(outcome).flatten()
     }
 
+    /// Replaces the rows with those of a CSV file, or without a name of the one the table remembers
+    /// (addition 6).
+    pub fn read_csv(&mut self, table: u32, file: Option<&str>) -> bool {
+        let outcome = self.run.read_csv(table, file);
+        self.asked(outcome).is_some()
+    }
+
+    /// Writes the rows into a CSV file, or without a name into the one the table remembers. The log
+    /// says once if the table never writes files.
+    pub fn write_csv(&mut self, table: u32, file: Option<&str>) -> bool {
+        let outcome = self.run.write_csv(table, file);
+        let done = self.asked(outcome);
+        if let Some(Some(note)) = &done {
+            self.log(note);
+        }
+        done.is_some()
+    }
+
     /// The row of the order a Source is at in its order list, one past the last once it is past them
     /// all.
     pub fn current_order(&self, object: u32) -> Option<u32> {
@@ -510,7 +532,7 @@ impl<'h, 'r> Host<'h, 'r> {
     }
 
     /// What going through tables' rows since this was last asked costs in fuel: about what as many
-    /// instructions take, an eighth of one a cell.
+    /// instructions take, an eighth of one a cell, or a byte of a CSV file.
     pub(crate) fn take_fuel(&mut self) -> u64 {
         self.run.take_looked().div_ceil(8)
     }
@@ -659,6 +681,9 @@ impl<'h, 'r> Host<'h, 'r> {
                     TableErrorKind::NoRow => refusal_kind::NO_ROW,
                     TableErrorKind::WrongType => refusal_kind::WRONG_TYPE,
                     TableErrorKind::TakenEntry => refusal_kind::TAKEN_ENTRY,
+                    TableErrorKind::NoFile => refusal_kind::NO_FILE,
+                    TableErrorKind::BadFile => refusal_kind::BAD_FILE,
+                    TableErrorKind::NotAllowed => refusal_kind::NOT_ALLOWED,
                     TableErrorKind::Other => refusal_kind::OTHER,
                 };
                 None

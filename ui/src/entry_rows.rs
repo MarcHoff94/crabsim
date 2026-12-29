@@ -348,7 +348,7 @@ impl EntryRows {
             && let Some(Value::Object(was)) = self.declared.get(place).and_then(Option::as_ref)
         {
             let same = was.get("type") == fields.get("type");
-            let stays = |key: &str| same || matches!(key, "reset_to_default" | "row_limit");
+            let stays = |key: &str| same || matches!(key, "reset_to_default" | "row_limit" | "csv_writes");
             fields.extend(was.iter().filter(|(key, _)| *key != "type" && stays(key)).map(|(key, value)| (key.clone(), value.clone())));
         }
         Value::Object(fields)

@@ -26,14 +26,14 @@ fn folder(name: &str) -> PathBuf {
 }
 
 /// Makes the folder's module one as it was built with the interface's `addition`, 1 or 2: it
-/// declares its functions with that addition, `1.1|` rather than `1.5|`, and not what they give
+/// declares its functions with that addition, `1.1|` rather than `1.6|`, and not what they give
 /// back.
 fn built_before(folder: &std::path::Path, addition: u8) {
     let wasm = folder.join("code/routing.wasm");
     let mut bytes = std::fs::read(&wasm).unwrap();
     let mut functions = 0;
     let mut at = 0;
-    while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.5|") {
+    while let Some(found) = bytes[at..].windows(4).position(|window| window == b"1.6|") {
         let start = at + found;
         let end = start + bytes[start..].iter().position(|byte| *byte == b'\n').expect("a declaration ends its line");
         bytes[start + 2] = b'0' + addition;

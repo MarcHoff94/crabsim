@@ -306,9 +306,12 @@ impl Model {
     pub fn to_description_with_code(&self, library: Arc<Library>, options: Options) -> Result<ModelDescription, Vec<Problem>> {
         let problems = self.check();
         assert!(problems.is_empty(), "the model has problems: {problems:?}");
-        let (mut description, mu_classes) = crate::build::build_naming_mu_kinds(self);
+        let (mut description, crate::build::Ids { mu_classes, tables, classes, .. }) = crate::build::build_with_ids(self);
         if !self.has_code() {
             return Ok(description);
+        }
+        if !tables.is_empty() {
+            description.set_csv_form(Arc::new(crate::code_files::CodeFilesForm::new(self, tables, classes)));
         }
         let problems = self.code_problems(&library);
         if !problems.is_empty() {

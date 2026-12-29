@@ -109,6 +109,8 @@ pub struct ScenarioBlock {
     pub problems: Vec<String>,
     /// Its latest check used a library draft, on which nothing counts as met.
     pub on_library_draft: bool,
+    /// The files the code of its latest check read that hold something else by now (ADR 0047).
+    pub changed_files: Vec<String>,
     /// crabsim's own notes on the latest check, never verdicts: gridlocks (spec issue 253).
     pub findings: Vec<FindingLine>,
     /// An agreed expectation counts in it.
@@ -134,13 +136,14 @@ impl ScenarioBlock {
             current: scenario["current"] == true,
             run: optional(&scenario["run"]),
             running: texts(&scenario["running"]),
-            summary: text(&scenario["summary"]),
+            summary: text(&scenario["summary"]).replace('`', ""),
             checked_at: optional(&scenario["checked_at"]),
             settings: scenario.get("settings").filter(|settings| settings.is_object()).map(CheckSettings::from_json),
             runs_by_itself: scenario["runs_by_itself"] == true,
             observations_needed: scenario["observations_needed"].as_u64().map(|count| count.min(u64::from(u32::MAX)) as u32),
             problems: problem_messages(&scenario["problems"]),
             on_library_draft: scenario["on_library_draft"] == true,
+            changed_files: texts(&scenario["changed_files"]),
             findings: scenario["findings"].as_array().into_iter().flatten().map(FindingLine::from_json).collect(),
             judges: false,
         }
@@ -159,6 +162,11 @@ impl ScenarioBlock {
             (None, _) if !self.judges => say("no expectations yet", Tone::Quiet),
             (None, _) if self.run.is_none() => say("not run yet", Tone::Note),
             (None, _) => say("not run since a change", Tone::Note),
+            // The model being as it was, a change of it would be looked for in vain.
+            (Some(verdict), false) if !self.changed_files.is_empty() => {
+                let what = if self.changed_files.len() == 1 { self.what_changed() } else { format!("{} files have changed since", self.changed_files.len()) };
+                (format!("{}, {what}", verdict_words(verdict)), Tone::Quiet)
+            }
             (Some(verdict), false) => (format!("{} before a change", verdict_words(verdict)), Tone::Quiet),
             (Some("met"), true) if self.on_library_draft => say("met on a library draft", Tone::Note),
             (Some(verdict), true) => (verdict_words(verdict), verdict_tone(verdict)),
@@ -175,8 +183,18 @@ impl ScenarioBlock {
     pub fn results_hover(&self) -> String {
         let run = self.run.as_deref().unwrap_or_default();
         let ended = self.checked_at.as_deref().map(|at| format!(", which ended {}", when(at))).unwrap_or_default();
-        let older = if self.current { "" } else { ". The model or the scenario changed since" };
+        let older = if self.current { String::new() } else { format!(". {}", capitalised(&self.what_changed())) };
         format!("Shows the figures and verdicts of {run}{ended}{older}")
+    }
+
+    /// What changed since its latest check, where that isn't current: files its code read, or the
+    /// model or the scenario itself.
+    pub fn what_changed(&self) -> String {
+        match &self.changed_files[..] {
+            [] => "the model or the scenario changed since".to_string(),
+            [file] => format!("{file} has changed since"),
+            files => format!("{} have changed since", files.join(", ")),
+        }
     }
 
     /// Whether it is undecided as it is now, and what would decide it.
@@ -954,6 +972,7 @@ impl Status {
                 let why = step.scenarios.first().and_then(|name| self.scenario(name)?.problems.first()).cloned().unwrap_or_default();
                 format!("{scenarios} can't run: {}. Correct its changed values, or change the model so they fit.", why.trim_end_matches('.'))
             }
+            "check" if let [name] = &step.scenarios[..] && let Some(scenario) = self.scenario(name).filter(|scenario| !scenario.changed_files.is_empty()) => format!("Run {scenarios}: {}.", scenario.what_changed()),
             "check" if step.scenarios.len() == 1 => format!("Run {scenarios}: it hasn't run as it is now."),
             "check" => format!("Run {scenarios}: they haven't run as they are now."),
             "observe_more" => {

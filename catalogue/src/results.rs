@@ -312,6 +312,19 @@ pub struct RunResultsOutput {
     /// for the model's events. Left out when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<crate::findings::Finding>,
+    /// The CSV files its code read (ADR 0047), the first 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_read: Vec<crate::run_files::FileReadResult>,
+    /// The CSV files its code wrote, the first 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_written: Vec<crate::run_files::FileWrittenResult>,
+    /// How many more files it read or wrote: the store's `files_read` and `files_written` have all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_files: Option<usize>,
+    /// The folder on disk with what each observation wrote, `1/orders-left.csv` and so on, until the
+    /// run is forgotten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_folder: Option<String>,
 }
 
 // --- run_results ---
@@ -488,7 +501,12 @@ impl Operation for RunResults {
             .prepare("SELECT library FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL ORDER BY library")?
             .query_map([&id], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
+        let files = crate::run_files::of_run(connection, catalogue.folder(), &id)?;
         Ok(RunResultsOutput {
+            files_read: files.read,
+            files_written: files.written,
+            more_files: Some(files.more).filter(|more| *more > 0),
+            files_folder: files.folder,
             bottleneck,
             run: id,
             label,
@@ -689,7 +707,7 @@ pub struct ForgetRunOutput {
 
 impl Operation for ForgetRun {
     const NAME: &'static str = "forget_run";
-    const DESCRIPTION: &'static str = "Deletes a run and all its results from the results store, for good. An agent may forget only the runs its own session started, and never the user's. Refused while the run is still queued or running here: cancel it first.";
+    const DESCRIPTION: &'static str = "Deletes a run, all its results and the files its code wrote into its folder, for good. An agent may forget only the runs its own session started, and never the user's. Refused while the run is still queued or running here: cancel it first.";
     const EFFECT: Effect = Effect::Destructive;
     type Input = crate::jobs::RunInput;
     type Output = ForgetRunOutput;
@@ -741,7 +759,10 @@ impl Operation for ForgetRun {
         for table in ["expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines", "findings"] {
             transaction.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&input.run])?;
         }
+        crate::run_files::forget(&transaction, &input.run)?;
         transaction.commit()?;
+        drop(store);
+        crate::run_files::remove_folder(catalogue.folder(), &input.run);
         Ok(ForgetRunOutput { forgotten: input.run })
     }
 }

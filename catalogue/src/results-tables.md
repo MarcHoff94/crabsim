@@ -145,6 +145,33 @@ The lines the model's code logged, for a run started with `code_log`: the first 
 - `module_hash`: SHA-256 of the module, as `code_modules` has it
 - `message`
 
+## files_read
+
+The CSV files a run's code read with `read_csv` (ADR 0047), one row each: every observation of a run reads the same.
+
+- `run`, `file`: in the models folder
+- `hash`: SHA-256 of what it held, NULL where there was no such file, it couldn't be read, or crabsim kept no content of it
+- `size`: in bytes
+- `modified_ns`: when it had last been changed, in nanoseconds since 1970
+- `error`: why it couldn't be read, else NULL
+
+## file_contents
+
+What files that code read held, once for each content, for as long as a run that read it is kept.
+
+- `hash`: as `files_read` has it
+- `content`: its bytes; `CAST(content AS TEXT)` reads them as text
+
+## files_written
+
+The CSV files each observation's code wrote with `write_csv`, one row each, with the last writing's.
+
+- `run`, `observation`, `file`: as the code names it
+- `path`: where it is in the models folder, the file itself or one of the observation's own in `.crabsim/files/`
+- `size`: in bytes
+- `time_s`: simulated seconds since Init when it was last written
+- `error`: why it couldn't be written, else NULL
+
 ## Statistics
 
 The names in `statistics.statistic`:

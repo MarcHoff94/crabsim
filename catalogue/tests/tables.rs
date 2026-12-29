@@ -322,3 +322,68 @@ fn from_a_thousand_rows_on_only_their_number_is_given() {
         }
     }
 }
+
+/// Orders with a status and a time due, one of them without.
+fn dated(name: &str) -> Setup {
+    let setup = milling(name);
+    let columns = json!([{ "name": "Order", "type": "Int" }, { "name": "Status", "type": "String" }, { "name": "Due", "type": "Time" }]);
+    let rows = json!([[1, "open", "9h"], [2, "done", "7h"], [3, "open", "7h"], [4, "open", null], [5, "open", "6h"]]);
+    setup.ok("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Jobs", "class": "Table", "attributes": { "columns": columns, "rows": rows } }] }));
+    setup
+}
+
+#[test]
+fn get_rows_gives_the_rows_a_condition_holds_for() {
+    let setup = dated("tables-where");
+    let found = rows(&setup, json!({ "table": "Jobs", "where": "Status = open and Due < 8:00:00" }));
+    assert_eq!((&found["count"], &found["matching"], &found["places"]), (&json!(5), &json!(2), &json!([3, 5])));
+    assert_eq!(found["rows"], json!([[3, "open", "07:00:00"], [5, "open", "06:00:00"]]));
+    assert_eq!(found.get("next"), None);
+    // `from` and `next` are places in the table, whichever rows match.
+    let page = rows(&setup, json!({ "table": "Jobs", "where": "Status = open", "limit": 2 }));
+    assert_eq!((&page["matching"], &page["places"], &page["next"]), (&json!(4), &json!([1, 3]), &json!(4)));
+    let rest = rows(&setup, json!({ "table": "Jobs", "where": "Status = open", "limit": 2, "from": 4 }));
+    assert_eq!((&rest["matching"], &rest["places"], rest.get("next")), (&json!(4), &json!([4, 5]), None));
+    let none = rows(&setup, json!({ "table": "Jobs", "where": "Order > 5" }));
+    assert_eq!((&none["matching"], &none["rows"], none.get("places")), (&json!(0), &json!([]), None));
+    assert_eq!(rows(&setup, json!({ "table": "Pauses", "where": ">= 30s" }))["places"], json!([1]));
+    for (input, says) in [
+        (json!({ "where": "State = open" }), "no column `State`: it has"),
+        (json!({ "where": "Due < soon" }), "column `Due`"),
+        (json!({ "where": "Due" }), "Status = open and Due < 8:00:00"),
+        (json!({ "where": "Due is empty", "rows": ["#1"] }), "not both"),
+    ] {
+        let mut input = input;
+        (input["path"], input["table"]) = (json!("line.json"), json!("Jobs"));
+        let refused = setup.err("get_rows", input);
+        assert!(refused["kind"] == "invalid_input" && refused["message"].as_str().unwrap().contains(says), "{refused}");
+    }
+}
+
+#[test]
+fn sort_rows_puts_them_in_order_as_one_step() {
+    let setup = dated("tables-sort");
+    let sort = |by: Value| setup.ok("sort_rows", json!({ "path": "line.json", "table": "Jobs", "by": by }));
+    let order = || rows(&setup, json!({ "table": "Jobs" }))["rows"].as_array().unwrap().iter().map(|row| row[0].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(sort(json!(["Due"]))["valid"], true);
+    assert_eq!(order(), [5, 2, 3, 1, 4], "rows alike stay in order, empty cells come last");
+    sort(json!(["Status", "#3 descending"]));
+    assert_eq!(order(), [2, 1, 3, 5, 4]);
+    let history = setup.ok("get_history", json!({ "path": "line.json" }));
+    assert_eq!((&history["entries"][0]["what"], &history["entries"][1]["what"]), (&json!("sort Jobs by Status, #3 descending"), &json!("sort Jobs by Due")));
+    setup.ok("undo_model", json!({ "path": "line.json" }));
+    assert_eq!(order(), [5, 2, 3, 1, 4]);
+
+    setup.ok("add_rows", json!({ "path": "line.json", "table": "Pauses", "rows": ["10s", "50s"] }));
+    for (by, sorted) in [(json!([]), json!(["00:00:10", "00:00:30", "00:00:50"])), (json!(["descending"]), json!(["00:00:50", "00:00:30", "00:00:10"]))] {
+        setup.ok("sort_rows", json!({ "path": "line.json", "table": "Pauses", "by": by }));
+        assert_eq!(rows(&setup, json!({ "table": "Pauses" }))["rows"], sorted);
+    }
+
+    let before = setup.folder.read("line.json");
+    for (table, by, says) in [("Jobs", json!([]), "name the columns"), ("Jobs", json!(["Du"]), "no column `Du`: it has"), ("Jobs", json!(["Due", "#3"]), "twice"), ("Pauses", json!(["Due"]), "descending")] {
+        let refused = setup.err("sort_rows", json!({ "path": "line.json", "table": table, "by": by }));
+        assert!(refused["message"].as_str().unwrap().contains(says), "{refused}");
+    }
+    assert_eq!(setup.folder.read("line.json"), before);
+}

@@ -23,6 +23,7 @@
 
 use crate::attributes::{AttributeId, SetTo, Texts};
 use crate::error::RunError;
+use crate::files::{CsvWrites, TableCsv};
 use crate::flows::{MoveableUnit, MuKindId};
 use crate::hooks::Refusal;
 use crate::orders::{OrderProgress, Orders, SourceOrders};
@@ -420,16 +421,22 @@ pub enum TableErrorKind {
     WrongType,
     /// An entry that another row has in the row index.
     TakenEntry,
+    /// A file that isn't there (ADR 0047).
+    NoFile,
+    /// A file that can't be read into the table: `reason` names the line.
+    BadFile,
+    /// A file code may not use, such as one outside the models folder.
+    NotAllowed,
     /// Anything else, as only `reason` says.
     Other,
 }
 
 impl TableError {
-    fn new(kind: TableErrorKind, reason: impl Into<String>) -> TableError {
+    pub(crate) fn new(kind: TableErrorKind, reason: impl Into<String>) -> TableError {
         TableError { kind, reason: reason.into() }
     }
 
-    fn other(reason: impl Into<String>) -> TableError {
+    pub(crate) fn other(reason: impl Into<String>) -> TableError {
         TableError::new(TableErrorKind::Other, reason)
     }
 }
@@ -1000,11 +1007,13 @@ pub struct TableDescription {
     /// Whether Reset gives it back the rows it has here, or it keeps what code made of them.
     pub reset_to_default: bool,
     pub row_limit: u32,
+    /// The file it remembers, and where those code writes from it go (ADR 0047).
+    pub csv: TableCsv,
 }
 
 impl TableDescription {
     pub fn new(name: impl Into<String>, rows: Contents) -> TableDescription {
-        TableDescription { name: name.into(), rows: Arc::new(rows), class_rows: None, reset_to_default: true, row_limit: ROW_LIMIT }
+        TableDescription { name: name.into(), rows: Arc::new(rows), class_rows: None, reset_to_default: true, row_limit: ROW_LIMIT, csv: TableCsv::default() }
     }
 
     /// That its cells hold only tables added before it, so that it isn't within itself as it is added.
@@ -1112,6 +1121,8 @@ pub struct Tables {
     objects: u32,
     /// How far each Source working off one of them has come.
     orders: Orders,
+    /// Each one's file (ADR 0047), kept apart so that no lookup steps over it.
+    csv: Arc<Vec<TableCsv>>,
 }
 
 /// A table as the run's state reports it.
@@ -1128,6 +1139,7 @@ pub struct TableRows {
     pub to_save: Option<Arc<Contents>>,
     pub reset_to_default: bool,
     pub row_limit: u32,
+    pub csv: TableCsv,
 }
 
 /// Why code's change of a table wasn't made.
@@ -1158,6 +1170,10 @@ pub enum TableChange {
     TakeLast,
     /// The rows of this table appended.
     CopyRows(TableId),
+    /// Its rows replaced by those of the file code named, or of the one it remembers.
+    ReadCsv(Option<Arc<str>>),
+    /// Not a change of the table: its rows written into a file.
+    WriteCsv(Option<Arc<str>>),
 }
 
 /// What is done, before the table's name: `insert 2 rows before row #3 of`.
@@ -1173,6 +1189,10 @@ impl std::fmt::Display for TableChange {
             TableChange::TakeFirst => write!(f, "take the first row of"),
             TableChange::TakeLast => write!(f, "take the last row of"),
             TableChange::CopyRows(from) => write!(f, "append the rows of table #{} to", u64::from(*from) + 1),
+            TableChange::ReadCsv(Some(file)) => write!(f, "read {file} into"),
+            TableChange::ReadCsv(None) => write!(f, "read its CSV file into"),
+            TableChange::WriteCsv(Some(file)) => write!(f, "write {file} from"),
+            TableChange::WriteCsv(None) => write!(f, "write its CSV file from"),
         }
     }
 }
@@ -1192,6 +1212,9 @@ pub enum TableEdit {
     Restore,
     ResetToDefault(bool),
     RowLimit(u32),
+    /// The file it remembers.
+    CsvFile(Option<Arc<str>>),
+    CsvWrites(CsvWrites),
 }
 
 impl Tables {
@@ -1215,7 +1238,8 @@ impl Tables {
             }
         }
         let orders = Orders::new(&model.orders, &model.classes);
-        Tables { tables, model: Arc::new(model), by_object: Arc::new(by_object), objects, orders }
+        let csv = Arc::new(model.tables.iter().map(|table| table.csv.clone()).collect());
+        Tables { tables, model: Arc::new(model), by_object: Arc::new(by_object), objects, orders, csv }
     }
 
     // ---- Order lists ----
@@ -1540,6 +1564,44 @@ impl Tables {
         Ok(())
     }
 
+    pub(crate) fn rows_of(&self, table: TableId) -> Result<&Contents, TableError> {
+        Ok(&self.table(table)?.now)
+    }
+
+    /// Its file and where code's go.
+    pub(crate) fn csv(&self, table: TableId) -> Result<&TableCsv, TableError> {
+        self.table(table)?;
+        Ok(&self.csv[table as usize])
+    }
+
+    /// Gives the table these rows for code, one value after another, row by row: as a file has them,
+    /// so each is checked as if appended, against the others alone. All of them, or none.
+    pub(crate) fn read_rows(&mut self, table: TableId, values: &[f64], texts: Option<&Texts>) -> Result<(), Unwritten> {
+        let Table { now, row_limit, .. } = self.table(table)?;
+        let columns = now.columns() as usize;
+        if values.len() / columns.max(1) > *row_limit as usize {
+            return Err(Unwritten::Full);
+        }
+        let rows = Contents::new(now.shape.clone(), values).map_err(|problems| self.of_file(table, problems[0].to_string()))?;
+        let none = Contents::none(now.shape.clone());
+        for row in values.chunks_exact(columns.max(1)) {
+            for (column, &value) in (0u32..).zip(row) {
+                self.check_value(table, &none, column, None, value, true, texts)?;
+            }
+        }
+        let count = rows.rows();
+        self.orders.changed(table);
+        let own = &mut self.tables[table as usize];
+        own.now = Arc::new(rows);
+        own.changed = true;
+        self.orders.replaced(table, count);
+        Ok(())
+    }
+
+    fn of_file(&self, table: TableId, why: String) -> TableError {
+        TableError::new(TableErrorKind::BadFile, format!("{}: {why}", self.named(table)))
+    }
+
     /// Reorders the rows by these columns, those alike staying in their order (`search::order`).
     pub(crate) fn sort<'n>(&mut self, table: TableId, by: &[SortBy<'_>], texts: Option<&Texts>, object_name: &dyn Fn(u32) -> Option<&'n str>) -> Result<(), TableError> {
         let order = search::order(&self.table(table)?.now, by, texts, object_name).map_err(|error| self.of(table, error))?;
@@ -1703,6 +1765,8 @@ impl Tables {
             }
             &TableEdit::ResetToDefault(on) => self.tables[table as usize].reset_to_default = on,
             &TableEdit::RowLimit(limit) => self.tables[table as usize].row_limit = limit,
+            TableEdit::CsvFile(file) => Arc::make_mut(&mut self.csv)[table as usize].file = file.clone(),
+            &TableEdit::CsvWrites(writes) => Arc::make_mut(&mut self.csv)[table as usize].writes = writes,
         }
         let own = &mut self.tables[table as usize];
         own.configured = if together { rows.clone() } else { defaults };
@@ -1761,6 +1825,7 @@ impl Tables {
     /// by hand on its way there, in order: a Source working off such a table goes on at the order it
     /// is at here.
     pub(crate) fn adopt(&mut self, given: &Tables, deleted: &[(TableId, u32)]) {
+        self.csv = given.csv.clone();
         for (id, (own, given)) in (0..).zip(self.tables.iter_mut().zip(&given.tables)) {
             own.configured = given.configured.clone();
             own.unsaved = given.unsaved;
@@ -1786,6 +1851,7 @@ impl Tables {
                 to_save: if table.changed && !table.reset_to_default { Some(table.now.clone()) } else { table.unsaved.then(|| table.configured.clone()) },
                 reset_to_default: table.reset_to_default,
                 row_limit: table.row_limit,
+                csv: self.csv[id as usize].clone(),
             })
             .collect()
     }

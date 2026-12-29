@@ -493,7 +493,7 @@ impl SimulationRun {
         }
         self.clear_stretches();
         self.context.clear_watches();
-        self.context.clear_classes();
+        self.context.clear_classes(self.time);
         self.statistics_since = self.time;
         self.start_periods();
     }
@@ -911,7 +911,12 @@ impl SimulationRun {
     /// Makes the calls a stop before a call left waiting, the call stopped before first, before
     /// anything else happens.
     fn resume_calls(&mut self) -> Result<(), RunError> {
-        if self.context.has_calls() { self.run_calls() } else { Ok(()) }
+        if !self.context.has_calls() {
+            return Ok(());
+        }
+        // A change by hand may have set them off between two events, and what they do happens now.
+        self.context.time = self.time;
+        self.run_calls()
     }
 
     /// Makes breakpoints stop the run just before the call, rather than once the event that

@@ -16,6 +16,21 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### What a live session computes ahead is bounded by its memory too (2026-12-29)
+- **Chosen:** a live session stops computing ahead at 64 MB of occurrences and decisions (`buffer_bytes`), beside the limit of 100,000 instants. An instant holds everything at one time, so on a model where many things happen at the same moment the limit on instants alone bounded nothing: 40 equal lines of 50 Stations (2,080 objects) took 1.2 GB more every second, until the window was killed. Headless runs and races compute nothing ahead, so nothing changes there.
+- **Measured** in the cloud container, in a throwaway program that reads a session every 16 ms as the window does, `master` against this change, that model and the same with unequal process times:
+
+| | before | after |
+|---|---|---|
+| Equal lines at 60×, peak memory | past 7 GB after 6 s, still growing | 100 to 117 MB, flat over 20 s |
+| Equal lines at 2,000× for 5 s | 5.0 GB | 0.2 GB |
+| Equal lines at 8,000× for 5 s | 2.4 GB | 0.4 GB |
+| Unequal lines and the demo at 60× | 100 and 92 MB | the same |
+
+- **Speed:** the same within the noise: shown time against the speed asked for at 60× to 1,000,000×, Go to with and without animation (such as a day of the unequal lines, 2.7 and 2.6 s).
+- **Shown time moved less evenly with a full buffer,** which that model only now has: a session then looks at the clock every `TICK`, 16 ms before, beside a view reading every 16 ms, and 5 to 6 of 207 reads at 8,000× found the time of the read before. `TICK` is 8 ms now, and none did. It costs a playing session no processor time that could be measured (the demo at 60×).
+- **Decided by** Claude, fixing a bug.
+
 ### A crabsim file on Windows: a trial before it is built (2026-12-29, ADR 0049, spec issue 478 F1)
 - **Asked:** whether one SQLite file with models, history and results saves a change within 50 ms on Windows, or the build stops. Measured by a throwaway program, `trials/crabsim-file` at commit 7276600, twice in each place on GitHub's Windows Server 2025 machines and once on the owner's PC (Windows 11, SSD, virus scanner on), beside 500 MB of results, with the history full at its 50 MB. The numbers leave out checking the model and writing it as JSON, which cost the same either way.
 - **One save of a 3.4 MB model,** median in ms, until it is moved into the file, `today` being the model's file swapped in and the history's database (ADR 0048):
@@ -453,7 +468,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ### The log keeps every line computed ahead (2026-12-22)
 - **Chosen:** a live session's log (`CodeLog`) counts its 10,000 lines up to shown time only, and keeps every line computed ahead on top, where both shared the 10,000 before and a chatty model's lines at shown time were dropped before the user saw them.
-- **Cost:** memory, in a live session of a model whose code logs, never in a headless run: about 64 bytes and two short texts a line, so roughly 150 bytes, for as far as the session computes ahead (100,000 instants). A model logging one line an instant keeps about 15 MB, one logging more as many times that. A race has no such limit: its lines count as ahead until it next reports shown time, every 250 ms, or later while its outputs wait to be read. It stays flat as the run goes on. Worked out from the type's size, not measured. An occurrence's path is unchanged.
+- **Cost:** memory, in a live session of a model whose code logs, never in a headless run: about 64 bytes and two short texts a line, so roughly 150 bytes, for as far as the session computes ahead (100,000 instants). A model logging one line an instant keeps about 15 MB, one logging more as many times that. Since 2026-12-29 it computes less far ahead where much happens at once (`buffer_bytes`). A race has no such limit: its lines count as ahead until it next reports shown time, every 250 ms, or later while its outputs wait to be read. It stays flat as the run goes on. Worked out from the type's size, not measured. An occurrence's path is unchanged.
 - **If it ever matters:** let a session stop computing ahead at a number of lines as it does at a number of instants.
 - **Decided by** Claude while fixing the Log tab.
 
@@ -600,6 +615,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Ideas
 
+- **Checkpoints counted as large as they are.** `checkpoint_bytes` guesses 64 bytes on the heap for each object. On 2,080 objects, checkpoints with a budget of 256 MB took about 590 MB, and with 128 MB about 290 MB (peak memory of a race, 2026-12-29). It stays bounded. Counting right would save that memory and leave fewer checkpoints, so going back would replay further.
 - **Searching tables with newer instructions** (2026-12-28, spec issue 447 F1): the same loop written by hand for AVX2, four cells at once, took 8.8 µs instead of 12.5 for 100,000 rows and 82 ns instead of 140 for 1,000, in a throwaway program. It needs `unsafe` code and a check of the processor as it runs. Worth it once a model's run is mostly searches.
 - **The least and most of each block of rows** kept beside a table's cells would let a search for a number or a time pass over blocks that can't hold it, 64 times fewer cells to look at where a column is nearly in order, as due times often are. Every change of a cell would have to renew them.
 - **An index on further columns of a table** (ADR 0047, spec issue 447, 2026-12-25): a value in any marked column would be found in about 4 ns, as in the row index, rather than by a search of 0.15 µs for 1,000 rows and about 10 µs for 100,000. The cost: every change of a row keeps each index up to date, and deleting a row moves the places of those after it in every index. Entries may repeat there, so it can't be the row index's array as it is. Left at the owner's agreement until a real model searches long tables for each MU.

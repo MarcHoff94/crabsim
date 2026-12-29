@@ -32,8 +32,10 @@ use std::{
 /// so a view shows what rules and code decided for an MU.
 const SHOWN: Recording = Recording::ALL.with(crate::report::OccurrenceType::Decided).with(crate::report::OccurrenceType::Logged);
 
-/// How long a running session waits for a command before it looks at the clock again.
-const TICK: Duration = Duration::from_millis(16);
+/// How long a running session waits for a command before it looks at the clock again. Half of a
+/// frame, so that a view reading every frame finds shown time moved each time: with a whole one,
+/// up to 1 frame in 40 showed the time of the one before, once the buffer was full.
+const TICK: Duration = Duration::from_millis(8);
 
 /// How many events a session computes before it checks for commands again.
 const EVENTS_PER_SLICE: usize = 1_000;
@@ -112,6 +114,10 @@ pub struct SessionSettings {
     /// How many instants the run may compute ahead of what has been released. It can pass this
     /// by up to one slice of events, because it checks between slices.
     pub buffer_instants: usize,
+    /// How much memory what was computed ahead may take. A model where many things happen at the
+    /// same time reaches this long before `buffer_instants`. It can pass this by up to one slice,
+    /// too, and by one instant, which is always computed to its end.
+    pub buffer_bytes: usize,
     /// How many events apart checkpoints are taken.
     pub checkpoint_spacing: u64,
     /// How much memory checkpoints may take. Past this, every other checkpoint in the older half
@@ -128,6 +134,7 @@ impl Default for SessionSettings {
     fn default() -> SessionSettings {
         SessionSettings {
             buffer_instants: 100_000,
+            buffer_bytes: 64_000_000,
             checkpoint_spacing: 100_000,
             checkpoint_budget_bytes: 256_000_000,
             time_mode: TimeMode::Continuous,
@@ -650,6 +657,72 @@ struct BufferedInstant {
     /// The decisions its `Decided` occurrences stand for, in order: empty, allocating nothing,
     /// where nothing decided.
     decisions: Vec<crate::decisions::RecordedDecision>,
+    /// What the decisions take, worked out once.
+    decision_bytes: usize,
+}
+
+impl BufferedInstant {
+    fn bytes(&self) -> usize {
+        self.occurrences.len() * size_of::<Occurrence>() + self.decision_bytes
+    }
+}
+
+/// The instants computed ahead of shown time, in order, and about how much memory they take.
+#[derive(Default)]
+struct Buffer {
+    instants: VecDeque<BufferedInstant>,
+    bytes: usize,
+}
+
+impl Buffer {
+    /// Adds occurrences by instant, each instant with the decisions its `Decided` occurrences
+    /// stand for.
+    fn add(&mut self, occurrences: Vec<Occurrence>, decisions: Vec<crate::decisions::RecordedDecision>) {
+        self.bytes += occurrences.len() * size_of::<Occurrence>();
+        let mut decisions = decisions.into_iter();
+        for occurrence in occurrences {
+            let decided = matches!(occurrence.kind, crate::report::OccurrenceKind::Decided { .. });
+            let time = occurrence.time;
+            match self.instants.back_mut() {
+                Some(last) if last.time == time => last.occurrences.push(occurrence),
+                _ => self.instants.push_back(BufferedInstant { time, occurrences: vec![occurrence], decisions: Vec::new(), decision_bytes: 0 }),
+            }
+            if let Some(decision) = decided.then(|| decisions.next()).flatten() {
+                let instant = self.instants.back_mut().expect("just pushed to");
+                let bytes = decision.bytes();
+                instant.decision_bytes += bytes;
+                self.bytes += bytes;
+                instant.decisions.push(decision);
+            }
+        }
+    }
+
+    fn pop_front(&mut self) -> Option<BufferedInstant> {
+        let instant = self.instants.pop_front()?;
+        self.bytes -= instant.bytes();
+        Some(instant)
+    }
+
+    fn front(&self) -> Option<&BufferedInstant> {
+        self.instants.front()
+    }
+
+    fn back(&self) -> Option<&BufferedInstant> {
+        self.instants.back()
+    }
+
+    fn len(&self) -> usize {
+        self.instants.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.instants.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.instants.clear();
+        self.bytes = 0;
+    }
 }
 
 /// How computing ended. Nothing is computed after this, and it waits for shown time to reach it.
@@ -755,7 +828,7 @@ struct SessionThread<'a, C> {
     waiters: Vec<Waiter>,
     shown: SimTime,
     shown_reported: SimTime,
-    buffer: VecDeque<BufferedInstant>,
+    buffer: Buffer,
     stopped: Option<Stopped>,
     /// The first is from Init and always stays.
     checkpoints: Vec<Checkpoint>,
@@ -808,7 +881,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             waiting_since: None,
             status: SessionStatus::Halted,
             waiters: Vec::new(),
-            buffer: VecDeque::new(),
+            buffer: Buffer::default(),
             stopped: None,
             checkpoints: Vec::new(),
             events_at_last_checkpoint: 0,
@@ -1691,7 +1764,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             && self.run.next_event_time().is_some_and(|next| self.stop_at().is_none_or(|stop| next <= stop))
             && self.complete_instants() < self.settings.buffer_instants
             // One instant is always computed to its end, or shown time would never get past it.
-            && (self.complete_instants() == 0 || self.waiting_bytes < WAITING_FILE_BYTES)
+            && (self.complete_instants() == 0 || (self.buffer.bytes < self.settings.buffer_bytes && self.waiting_bytes < WAITING_FILE_BYTES))
     }
 
     /// Computes one slice ahead into the buffer, if there is room. A panic waits for shown time
@@ -1727,23 +1800,11 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
     }
 
-    /// Buffers occurrences by instant, each instant with the decisions its `Decided` occurrences
-    /// stand for, which the run gives beside them.
+    /// Buffers occurrences, with the decisions the run gives beside them.
     fn buffer_occurrences(&mut self, occurrences: Vec<Occurrence>) {
         self.send_log_lines();
-        let mut decisions = self.run.take_decisions().into_iter();
-        for occurrence in occurrences {
-            let decided = matches!(occurrence.kind, crate::report::OccurrenceKind::Decided { .. });
-            let time = occurrence.time;
-            match self.buffer.back_mut() {
-                Some(last) if last.time == time => last.occurrences.push(occurrence),
-                _ => self.buffer.push_back(BufferedInstant { time, occurrences: vec![occurrence], decisions: Vec::new() }),
-            }
-            if decided {
-                let instant = self.buffer.back_mut().expect("just pushed to");
-                instant.decisions.extend(decisions.next());
-            }
-        }
+        let decisions = self.run.take_decisions();
+        self.buffer.add(occurrences, decisions);
     }
 
     fn take_checkpoint(&mut self) {
@@ -2192,6 +2253,90 @@ mod tests {
             assert!(!session.can_compute());
             assert_eq!(session.shown, SimTime::ZERO, "computing ahead shows nothing");
         });
+    }
+
+    /// `lines` times the same line of ten Stations and no randomness, so that every line does the
+    /// same at the same time.
+    fn equal_lines(lines: usize) -> SimulationRun {
+        let mut model = ModelDescription::new();
+        for _ in 0..lines {
+            let mut last = model.add_source(secs(1));
+            for _ in 0..10 {
+                let station = model.add_station(secs(1), FailureProfile::new(1.0, Distribution::CONSTANT { value: 0.0 }, 0));
+                model.connect(last, station);
+                last = station;
+            }
+            let drain = model.add_drain();
+            model.connect(last, drain);
+        }
+        model.build(0)
+    }
+
+    #[test]
+    fn computing_stops_at_the_bytes_limit_when_much_happens_at_once() {
+        let settings = SessionSettings { buffer_bytes: 1_000_000, ..SessionSettings::default() };
+        with_session_on(equal_lines(50), settings, |session, clock| {
+            let compute = |session: &mut SessionThread<'_, FakeClock>| {
+                let mut slices = 0;
+                while session.can_compute() {
+                    session.compute_some();
+                    slices += 1;
+                    assert!(slices < 1_000, "it never stops computing ahead");
+                }
+            };
+            let held = |session: &SessionThread<'_, FakeClock>| session.buffer.instants.iter().map(BufferedInstant::bytes).sum::<usize>();
+            compute(session);
+            // It checks between slices, and an event records several occurrences.
+            let slice = EVENTS_PER_SLICE * 10 * size_of::<Occurrence>();
+            assert!((1_000_000..1_000_000 + slice).contains(&held(session)), "had {}", held(session));
+            assert!(session.buffer.len() < 1_000, "far from the limit on instants, at {}", session.buffer.len());
+
+            // Released, there is room again for as much.
+            let ahead = session.run.time();
+            *clock.0.lock().unwrap() = Duration::from_secs(ahead.as_secs() / 2);
+            session.release();
+            assert_eq!(session.buffer.bytes, held(session));
+            assert!(session.can_compute());
+            compute(session);
+            assert!(session.run.time() > ahead);
+            assert_eq!(session.buffer.bytes, held(session));
+
+            session.intervene(Action::Pause(1));
+            assert_eq!(session.buffer.bytes, 0, "an intervention throws away what was computed ahead");
+        });
+    }
+
+    #[test]
+    fn an_instant_larger_than_the_bytes_limit_is_shown_whole() {
+        let settings = SessionSettings { buffer_bytes: 1, ..SessionSettings::default() };
+        // More events at each time than one slice computes.
+        let build = || equal_lines(500);
+        let (_commands, inbox) = channel();
+        let (observer, outputs) = sync_channel(1_000_000);
+        let mut outbox = Outbox { observer, unsent: VecDeque::new() };
+        let clock = FakeClock::default();
+        let mut session = SessionThread::new(build(), clock.clone(), inbox, &mut outbox, settings);
+        session.start();
+        let mut passes = 0;
+        for second in 1..=30 {
+            *clock.0.lock().unwrap() = Duration::from_secs(second);
+            // Time spent waiting for computing doesn't count, so it is computed first.
+            while session.can_compute() {
+                session.compute_some();
+                passes += 1;
+                assert!(session.complete_instants() <= 2, "no more than a slice ahead of a complete instant");
+            }
+            session.release();
+            assert_eq!(session.shown, secs(second));
+        }
+        assert!(passes > 60, "an instant takes several slices");
+
+        let mut direct = build();
+        direct.set_recording(SHOWN);
+        let mut expected = direct.init().unwrap();
+        expected.extend(direct.advance_to(secs(30)).unwrap());
+        let sent: Vec<_> = outputs.try_iter().filter_map(|output| if let SessionOutput::Occurrences(new) = output { Some(new) } else { None }).flatten().collect();
+        assert_eq!(sent, expected);
     }
 
     #[test]

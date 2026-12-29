@@ -39,3 +39,7 @@ What we knew before deciding:
 ## Amends
 
 - **ADR 0017:** a history that can't be written still never fails a saved change, but crabsim now says that the step can't be undone.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- Once a project is a crabsim file, this module saves a step as one transaction instead of swapping files.

@@ -95,3 +95,7 @@ We decided it with the owner on 2026-12-21 in a grilling session of five rounds 
 - **Work for every border.** Modelling language: `library.json`, paths in model files, versions meeting, the kept-versions warning. Agent interface: where libraries live, drafts and the editing grant, export and import, the new operations and requests, the results store. Frontend: the Libraries panel with its dialogs for versions meeting, clashes and Add library…, library values greyed with edit in library, request cards with choices, the editing grant and the listing toggle in Settings, a draft mark on results, the code window and the window bar. Engine: nothing in the run; the code host already loads several modules, given names of their own.
 - **Left for the build specs:** whether checks made on a draft count toward a stage, what a click on edit in library opens, the name a hook's code is given for a library MU class, and the editor command behind Open in my editor.
 - **Follow-ups:** issue 334 (cutting `edit_model` and `edit_library`), issue 335 (compile-time Rust sharing between libraries), issue 336 (the window bar) and a design round on exporting groups of placed objects.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- The versions a model uses are copied into its crabsim file. Library folders, set once per PC, join crabsim's home as places where libraries live, each library has an id, and one can be locked.

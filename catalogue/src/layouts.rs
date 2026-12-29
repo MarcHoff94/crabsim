@@ -12,6 +12,7 @@
 //! stands in a layout, parsing only those that say `"layout"`; `set_layout` reads the layout
 //! alone, so dragging a drawing never waits for the models.
 
+use crate::checks::{Checker, OneChange, Purpose};
 use crate::error::{ErrorKind, ModelProblem, OperationError, GROUP_NAMES};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::layout::{drawing_file_problem, layout_name_problem, DRAWINGS_FOLDER};
@@ -474,7 +475,7 @@ impl Operation for SetLayout {
             coming.check()?;
             coming.keep_agreed(catalogue)?;
         }
-        crate::layout_rules::guard_layout(catalogue, &path, before.as_deref(), Some(&edited))?;
+        Checker { catalogue, path: &path, purpose: Purpose::Layout, for_user: false }.agreed(before.as_deref(), Some(&edited), &OneChange)?;
         let mut files = editing.files(catalogue);
         for coming in &coming {
             files.place(&coming.key, &coming.copy)?;

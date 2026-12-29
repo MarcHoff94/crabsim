@@ -48,3 +48,7 @@ What we knew before deciding:
 
 - **ADR 0043:** an expectation about the layout counts in no scenario.
 - **The layout image** planned in `docs/agents/handoff.md` becomes a layout's drawing. Pictures such as PNG aren't part of this.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- Layouts and their drawings lie in the crabsim file.

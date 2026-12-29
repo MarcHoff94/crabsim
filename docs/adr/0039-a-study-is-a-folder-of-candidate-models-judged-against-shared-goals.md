@@ -42,3 +42,7 @@ We decided it with the owner on 2026-12-17 in a grilling session of three rounds
 ## Amended on 2026-12-23, in the design round on scenarios
 
 Scenarios (ADR 0043) replace the three stages this ADR counted on, `goal` among them. `study.json` holds shared scenarios where it was to hold stage settings, and every candidate is checked in each of them. Scenarios are built first, for single models. What the baseline is checked in, where it said "skips the study's `goal` lines", is settled again when studies are built.
+
+## Amended on 2026-12-29 (ADR 0049), not built yet
+
+- A study is a folder inside a crabsim file.

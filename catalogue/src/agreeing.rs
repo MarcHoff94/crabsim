@@ -685,7 +685,7 @@ impl Operation for AnswerRequest {
             return Err(OperationError::invalid_input(format!("`{}` is only for the user, through the UI or the CLI: ask your user to answer the request", Self::NAME)));
         }
         // The agent holding the file waits for the answer, so it needn't be taken from it.
-        let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
+        let (mut editing, _) = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
         let (_, text) = read_file(catalogue, &input.path)?;
         let mut files = editing.files(catalogue);
         // A file with problems is answered too (spec issue 353): the answer changes its requests

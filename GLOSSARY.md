@@ -449,6 +449,10 @@ _Avoid_: Requirement (a request's lines are what a model must do)
 **Installed library**:
 A library in crabsim's home, usable from every models folder of the user's, though a model's Libraries panel and its agent show only the libraries the model uses, and Add library… lists them all. An agent can list the installed libraries only while the user allows it in Settings.
 
+**Library folder** (decided, not built yet, ADR 0049):
+A folder set once per PC, such as one on the company drive, in which libraries lie as library files, one for each version. crabsim looks there for newer versions and publishes there. A crabsim file never names it.
+_Avoid_: Library path
+
 **crabsim's home**:
 crabsim's own folder for the user, outside every models folder (`CRABSIM_HOME`, else `crabsim` in the local data folder), holding the Rust that builds code, the user's own agent files and the installed libraries.
 _Avoid_: Models folder (the one folder of model files crabsim's operations may touch)
@@ -750,6 +754,14 @@ _Avoid_: Agent (never a user)
 
 **Models folder**:
 The one folder whose model files crabsim's operations may touch, given when the MCP server or the CLI starts. It also holds crabsim's own `.crabsim` folder, with the results store. A folder holding source code is refused.
+
+**Crabsim file** (decided, not built yet, ADR 0049):
+One file, such as `Seat line.crabsim`, holding everything a project needs: its models as readable text, their code, the library versions they use, layouts with drawings, results and undo history. One window works on one crabsim file, and it is what a person sends to someone else. It replaces the models folder.
+_Avoid_: Project file, package, model file (one model's text)
+
+**Readable folder** (decided, not built yet, ADR 0049):
+A folder the user may choose for a crabsim file, into which each save writes its models, code, libraries and layouts as plain files, so that Git shows what changed. crabsim never reads changes back from it.
+_Avoid_: Models folder, export
 
 **Job**:
 A simulation run started through the operation catalogue: the observations of one experiment, run in the background with an id, such as `run-3`, that can be asked for its status, cancelled and read.

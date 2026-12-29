@@ -7,7 +7,8 @@
 
 use crate::edit::{apply_to_draft, carry_into_model, start_of, Change, ChangeTarget, Changed, LibraryClass, Rule};
 use crate::error::OperationError;
-use crate::model_files::read_file;
+use crate::checks::{OneChange, Purpose};
+use crate::step::Opening;
 use crate::Catalogue;
 use crabsim_model::{LibraryPlaces, Model, Move, PATH_SEPARATOR, LIBRARY_FILE};
 use serde_json::Value;
@@ -22,22 +23,22 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let changes: Vec<Change> = labelled.iter().map(|(_, change)| change.clone()).collect();
     let wording = format!("{} in library {library}", crate::edit::worded(&changes));
     let delete_dependents = changes.iter().any(|change| matches!(change, Change::RemovePath { delete_dependents: true, .. }));
-    let mut editing = crate::editing::before_change(catalogue, path, target.expected_hash)?;
-    editing.may_change_draft(&crate::editing::key_of(catalogue, path)?, library)?;
-    let (_, text) = read_file(catalogue, path)?;
-    let (relative, made) = crate::libraries::make_draft(catalogue, &mut editing, path, library)?;
+    let mut opened = crate::step::open(catalogue, path, Purpose::Change, Opening { expected_hash: target.expected_hash, past_claims: false })?;
+    opened.editing.may_change_draft(&crate::editing::key_of(catalogue, path)?, library)?;
+    opened.text()?;
+    let (relative, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, path, library)?;
     let folder = catalogue.folder().subfolder(&relative)?;
     let draft_file = folder.join(LIBRARY_FILE);
     let draft_key = format!("{relative}/{LIBRARY_FILE}");
     // A draft made for a call that is refused goes again: nothing was changed.
-    let mut files = editing.files(catalogue);
+    let mut files = opened.files();
     if made {
         files.made_folder(&relative, &folder);
     }
     let draft_text = std::fs::read_to_string(&draft_file).map_err(|error| OperationError::run_error(format!("`{draft_key}` can't be read: {error}")))?;
     let draft = crabsim_model::load_library(&draft_text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{draft_key}`"), &problems))?;
     let draft_json: Value = serde_json::from_str(&draft_text).map_err(|error| OperationError::run_error(format!("`{draft_key}` isn't JSON: {error}")))?;
-    let start = start_of(catalogue, path, &text, target.operation)?;
+    let start = start_of(catalogue, path, opened.text()?, target.operation)?;
     let places = crate::libraries::places_for(catalogue, Some(path));
     let user = catalogue.source().is_user() || for_user;
     let agent = (!catalogue.source().is_user()).then(|| catalogue.client_name());
@@ -64,17 +65,11 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     }
     let model_text = model_json.to_string();
     let loaded = crate::libraries::load(catalogue, Some(path), &model_text);
-    if loaded.is_err() {
-        let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), &model_text);
-        crate::edit::refuse_never_right(Some(&start.read), &read, "these changes")?;
-        if rule == Rule::SaveAny {
-            use crate::wrong_types::{refuse, wrong_values};
-            refuse(&wrong_values(&start.json(), &start.read), wrong_values(&model_json, &read), "these changes")?;
-        }
-        crate::wrong_types::refuse_in_scenarios(|| Some(start.read.clone()), &read, "these changes")?;
-    }
-    if let Ok(model) = &loaded {
-        crate::wrong_types::refuse_in_scenarios(|| Some(start.read.clone()), model, "these changes")?;
+    let checks = opened.checks(for_user);
+    let values = |after: &Model, new: Option<&Value>| checks.values(|| Some(&start.read), || Some(start.json()), after, new, rule == Rule::NoNewProblems, &OneChange);
+    match &loaded {
+        Ok(model) => values(model, None)?,
+        Err(_) => values(&crate::libraries::load_what_can_be_read(catalogue, Some(path), &model_text).0, Some(&model_json))?,
     }
     if rule == Rule::NoNewProblems
         && let Err(problems) = &loaded
@@ -85,36 +80,26 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
         }
     }
     let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
-    let at = crate::editing::iso(editing.now());
+    let at = crate::editing::iso(opened.editing.now());
     let mut layout_rules = Vec::new();
-    // A class of the draft changes the model without its text, so its hash says nothing.
-    let keep_rules = |after: &Model| if for_user { Ok(()) } else { crate::layout_rules::guard(catalogue, path, &start.read, after, |_| None) };
     let (edited, next, problems) = match loaded {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
-            keep_rules(&model)?;
+            checks.layout_rules(|| Some(&start.read), &model, &OneChange)?;
             let edited = model.save();
             layout_rules = crate::layout_rules::not_met(catalogue, &model, &crate::edit::hash(&edited));
             (edited, crate::agreeing::next_step(catalogue, &model), Vec::new())
         }
         Err(problems) => {
             let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(path), &model_text);
-            keep_rules(&read)?;
+            checks.layout_rules(|| Some(&start.read), &read, &OneChange)?;
             let mut json = model_json;
             crate::edit::assign_streams(&mut json);
             crate::edit::note_changes_in(&mut json, &problems, &start.read, &by, &at);
             (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read), problems)
         }
     };
-    if !for_user {
-        crate::agreeing::guard(catalogue, path, Some(&text), Some(&edited))?;
-    }
-    if edited != text {
-        files.write(path, &edited)?;
-    }
-    files.keep();
-    editing.record(&edited);
-    let model_change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording: wording.clone() };
+    checks.agreed(opened.before(), Some(&edited), &OneChange)?;
     // Made again after one was thrown away or published, it follows on from there, so undoing goes back past both.
     let draft_before = if made && crate::library_drafts::follows_one_gone(catalogue, &relative) { "" } else { &draft_text };
     let draft_change = crate::history::Change { before: crate::history::Before::Text(draft_before), after: &new_draft, kind: crate::history::Kind::Change, wording: wording.clone() };
@@ -122,7 +107,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     if new_moves != moves_text {
         others.push((moves_key, crate::history::Change { before: crate::history::Before::Text(&moves_text), after: &new_moves, kind: crate::history::Kind::Change, wording: wording.clone() }));
     }
-    let cant_be_undone = crate::history::keep_together(catalogue, &editing, path, model_change, &others);
+    let cant_be_undone = opened.save(files, &edited, (crate::history::Kind::Change, wording.clone()), &others)?;
 
     // What went, by the names the model knows: the draft's classes with the library in front.
     let in_model = |name: String| format!("{library}{PATH_SEPARATOR}{name}");

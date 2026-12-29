@@ -504,6 +504,16 @@ impl Editing {
         }
     }
 
+    /// Whether the asker may make a file at `path`, where there is none, such as a copy: anyone not
+    /// blocked, unless someone else holds the path already.
+    pub(crate) fn may_make(&mut self, path: &str) -> Result<(), OperationError> {
+        self.refuse_if_blocked()?;
+        match self.held.state.files.contains_key(path) {
+            true => self.may_change(path),
+            false => Ok(()),
+        }
+    }
+
     /// For an agent holding `path`: refused once if someone else changed the file since the
     /// agent's last change, whose hash is now `current`, so it reads it again.
     fn read_again(&mut self, path: &str, current: Option<String>) -> Result<(), OperationError> {
@@ -782,6 +792,15 @@ impl Editing {
         if agents.is_empty() {
             self.state().seen.remove(key);
         }
+    }
+
+    /// Records the file just made at `key` with `text` as crabsim's own, and, for an agent holding
+    /// the path, as its own last change.
+    pub(crate) fn record_made(&mut self, key: &str, text: &str) {
+        if let Some(claim) = self.claim_mut(key) {
+            claim.sees(Some(crate::edit::hash(text)));
+        }
+        self.record_at(key.to_string(), text);
     }
 
     /// Records `text` as crabsim's own at `key`, such as a copy of a file crabsim saved.

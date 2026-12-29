@@ -715,13 +715,15 @@ impl Operation for AnswerRequest {
         }
         let library_used = match (&use_library, input.answer) {
             (Some(using), Answer::Accept) => {
-                crate::libraries::start_using(catalogue, &mut model, using, crate::libraries::STAYS_WAITING)?;
+                crate::libraries::start_using(catalogue, &input.path, &mut model, using, crate::libraries::STAYS_WAITING)?;
                 Some(using.clone())
             }
             _ => None,
         };
         // A grant goes with the claim of the agent that asked, so it is refused while that agent
         // doesn't hold the model (ADR 0040).
+        // Made again after one that went, the draft goes again when the answer is undone.
+        let mut draft_made: Option<(String, String)> = None;
         let granted = match (&grant, input.answer) {
             (Some((grant, agent)), Answer::Accept) => {
                 let key = crate::editing::key_of(catalogue, &input.path)?;
@@ -731,7 +733,10 @@ impl Operation for AnswerRequest {
                         input.path
                     )));
                 }
-                let (draft, _) = crate::libraries::make_draft(catalogue, &mut editing, &input.path, &grant.library)?;
+                let (draft, made) = crate::libraries::make_draft(catalogue, &mut editing, &input.path, &grant.library)?;
+                if made && crate::library_drafts::follows_one_gone(catalogue, &draft) {
+                    draft_made = crate::library_drafts::kept_texts(catalogue, &draft)?.into_iter().next();
+                }
                 Some(Granted { library: grant.library.clone(), draft })
             }
             _ => None,
@@ -740,6 +745,11 @@ impl Operation for AnswerRequest {
             (Some(publish), Answer::Accept) => Some(crate::libraries::publish(catalogue, &input.path, &mut model, publish)?),
             _ => None,
         };
+        // Both can rename classes in the lines other waiting requests propose, which their agents
+        // hear of.
+        if rewrites {
+            note_changes(&start.read, &mut model, USER, &crate::editing::iso(editing.now()));
+        }
         // Importing installs into crabsim's home and leaves the model as it is (spec issue 339, PR A3).
         let imported = match (&import, input.answer) {
             (Some(import), Answer::Accept) => Some(crate::crablib::accept_import(catalogue, import)?),
@@ -778,13 +788,23 @@ impl Operation for AnswerRequest {
             (Answer::Decline, comment) => format!("decline the request {}: {}", input.request, comment.unwrap_or_default()),
         };
         let wording = crate::edit::shortened(&wording, 1);
-        match &discard {
-            Some(discard) => crate::library_drafts::save_without_draft(catalogue, &mut editing, &input.path, &discard.library, (&text, &edited), crate::history::Kind::Answer, wording)?,
+        // The draft thrown away, or published, goes with the same step.
+        let from_draft = published.as_ref().filter(|published| published.from_draft).map(|published| published.library.clone());
+        match discard.as_ref().map(|discard| discard.library.clone()).or(from_draft) {
+            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut editing, &input.path, &library, (&text, &edited), crate::history::Kind::Answer, wording).inspect_err(|_| {
+                if let Some(published) = &published {
+                    crate::libraries::take_back(catalogue, &published.library, published.version);
+                }
+            })?,
             None => {
                 std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
                 editing.record(&edited);
-                let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording };
-                crate::history::keep(catalogue, &editing, &input.path, change);
+                let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording: wording.clone() };
+                let others: Vec<(String, crate::history::Change<'_>)> = draft_made
+                    .iter()
+                    .map(|(key, made)| (key.clone(), crate::history::Change { before: crate::history::Before::Text(""), after: made, kind: crate::history::Kind::Answer, wording: wording.clone() }))
+                    .collect();
+                crate::history::keep_together(catalogue, &editing, &input.path, change, &others);
             }
         }
         // Using a library, publishing the model's draft of one, which moves the model to the new

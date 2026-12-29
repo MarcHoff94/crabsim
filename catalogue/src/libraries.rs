@@ -273,17 +273,18 @@ pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connecti
     Ok(())
 }
 
-/// Adds `module` to the code modules of the draft in `folder` (relative to the models folder),
-/// when its first file makes it.
-pub(crate) fn note_module(catalogue: &Catalogue, folder: &str, module: &str) -> Result<(), OperationError> {
+/// Adds `module` to the code modules the `library.json` of the draft in `folder` (relative to the
+/// models folder) lists, unless it does. The file's text before, if it changed.
+pub(crate) fn note_module(catalogue: &Catalogue, folder: &str, module: &str) -> Result<Option<String>, OperationError> {
     let file = catalogue.folder().subfolder(&format!("{folder}/{LIBRARY_FILE}"))?;
     let text = std::fs::read_to_string(&file).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be read: {error}")))?;
     let mut library = crabsim_model::load_library(&text).map_err(|_| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` has problems, so its code module can't be added")))?;
-    if !library.code.iter().any(|name| name == module) {
-        library.code.push(module.to_string());
-        std::fs::write(&file, library.save()).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be written: {error}")))?;
+    if library.code.iter().any(|name| name == module) {
+        return Ok(None);
     }
-    Ok(())
+    library.code.push(module.to_string());
+    std::fs::write(&file, library.save()).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be written: {error}")))?;
+    Ok(Some(text))
 }
 
 /// Copies the model at `from`'s library drafts as the model at `to`'s, each where `to` has none,
@@ -322,13 +323,13 @@ pub(crate) fn record_sources(editing: &mut crate::editing::Editing, folder: &Pat
 /// What a refusal to use a version adds when a request asked for it.
 pub(crate) const STAYS_WAITING: &str = ". The request stays waiting";
 
-/// Makes `model` use a library version, as a request accepted or the user asks: copied into the models folder with
+/// Makes `model`, the one at `path` with its library drafts, use a library version, as a request accepted or the user asks: copied into the models folder with
 /// what it builds on, then added to the model's `libraries`, or upgraded to from the version in
 /// use, its recorded moves rewriting the model. Refused, the model as it was, if the result has
 /// problems, the refusal ending with `after`.
-pub(crate) fn start_using(catalogue: &Catalogue, model: &mut Model, using: &crabsim_model::UseLibrary, after: &str) -> Result<(), OperationError> {
+pub(crate) fn start_using(catalogue: &Catalogue, path: &str, model: &mut Model, using: &crabsim_model::UseLibrary, after: &str) -> Result<(), OperationError> {
     copy_into_folder(catalogue, &using.library, using.version)?;
-    let places = places(catalogue);
+    let places = places_for(catalogue, Some(path));
     let mut changed = model.clone();
     let upgrading = changed.library_version(&using.library).is_some();
     let done = if upgrading {
@@ -442,7 +443,8 @@ pub struct Moved {
 
 /// Publishes what a request's publish entry names, accepted: a module of `model`'s own code as
 /// the library's next version, or without a module `model`'s draft of the library, which the
-/// model then uses in its place, the draft removed. Refused, leaving nothing behind and the model
+/// model then uses in its place: whoever saves the model sets the draft aside with it
+/// (`library_drafts::save_without_draft`). Refused, leaving nothing behind and the model
 /// as it was, if the version is there already, its code doesn't build, it builds on a version
 /// that isn't published, or the model can't use it.
 pub(crate) fn publish(catalogue: &Catalogue, path: &str, model: &mut Model, publish: &crabsim_model::Publish) -> Result<Published, OperationError> {
@@ -522,15 +524,20 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
         }
     };
     if let Err(mut error) = moved {
-        let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&catalogue.folder().root().join(LIBRARIES_FOLDER), name, version));
-        let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&installed_root(catalogue.home()), name, version));
+        take_back(catalogue, name, version);
         error.message = format!("publishing `{relative}` as `{name}` version {version}: {}. The request stays waiting", error.message);
         return Err(error);
     }
     *model = changed;
-    crate::library_drafts::remove(&folder).map_err(|error| OperationError::run_error(format!("the published draft `{relative}` can't be removed: {error}")))?;
     let moved = settled.classes_moved;
     Ok(Published { library: name.to_string(), version, built, from_draft: true, moved })
+}
+
+/// Removes the version `publish` just wrote, the model that was to use it not being saved, so it
+/// leaves nothing behind.
+pub(crate) fn take_back(catalogue: &Catalogue, name: &str, version: u32) {
+    let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&catalogue.folder().root().join(LIBRARIES_FOLDER), name, version));
+    let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&installed_root(catalogue.home()), name, version));
 }
 
 /// Freezes `library` as its version: its `library.json`, its code module's `sources` and built
@@ -881,7 +888,10 @@ impl Operation for UseLibrary {
         let (file, text) = crate::model_files::read_file(catalogue, &input.path)?;
         let mut model = load(catalogue, Some(&input.path), &text).map_err(|problems| OperationError::invalid_model(&format!("`{}`", input.path), &problems))?;
         let before = model.library_version(&input.library);
-        start_using(catalogue, &mut model, &crabsim_model::UseLibrary { library: input.library.clone(), version: input.version, versions: input.versions }, "")?;
+        let was = model.clone();
+        start_using(catalogue, &input.path, &mut model, &crabsim_model::UseLibrary { library: input.library.clone(), version: input.version, versions: input.versions }, "")?;
+        // An upgrade renames classes in the lines waiting requests propose too.
+        crate::agreeing::note_changes(&was, &mut model, crabsim_model::agree::USER, &crate::editing::iso(editing.now()));
         let edited = model.save();
         std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
         editing.record(&edited);

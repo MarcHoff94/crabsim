@@ -122,6 +122,7 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
             keep_rules(&read).map_err(put_back)?;
             let mut json = model_json;
             crate::edit::assign_streams(&mut json);
+            crate::edit::note_changes_in(&mut json, &problems, &start.read, &by, &at);
             (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read), problems)
         }
     };
@@ -133,8 +134,8 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     }
     editing.record(&edited);
     let model_change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording: wording.clone() };
-    // Made again after one was thrown away, it follows on from there, so undoing goes back past both.
-    let draft_before = if made && crate::library_drafts::was_set_aside(catalogue, &relative) { "" } else { &draft_text };
+    // Made again after one was thrown away or published, it follows on from there, so undoing goes back past both.
+    let draft_before = if made && crate::library_drafts::follows_one_gone(catalogue, &relative) { "" } else { &draft_text };
     let draft_change = crate::history::Change { before: crate::history::Before::Text(draft_before), after: &new_draft, kind: crate::history::Kind::Change, wording: wording.clone() };
     let mut others = vec![(draft_key, draft_change)];
     if new_moves != moves_text {

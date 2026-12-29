@@ -620,8 +620,12 @@ impl Operation for CopyModel {
     type Output = CopyModelOutput;
 
     fn run(catalogue: &Catalogue, input: CopyModelInput) -> Result<CopyModelOutput, OperationError> {
-        let (_, text) = read_file(catalogue, &input.from)?;
         let target = catalogue.folder().model_file(&input.to)?;
+        let copy = crate::editing::key_of(catalogue, &input.to)?;
+        // Held until the copy is recorded, so nobody claims its path meanwhile.
+        let mut editing = catalogue.editing()?;
+        editing.may_make(&copy)?;
+        let (_, text) = read_file(catalogue, &input.from)?;
         if crate::layouts::is_layout_text(&text) {
             crate::layouts::before_copy(catalogue, &input.to)?;
         }
@@ -637,15 +641,15 @@ impl Operation for CopyModel {
             }
             Err(error) => return Err(OperationError::run_error(format!("`{}` can't be written: {error}", input.to))),
         };
-        std::io::Write::write_all(&mut file, text.as_bytes())
-            .map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.to)))?;
+        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
+            let _ = std::fs::remove_file(&target);
+            OperationError::run_error(format!("`{}` can't be written: {error}", input.to))
+        })?;
         // A copy of a file crabsim saved is crabsim's own too. A copy of one changed outside isn't,
         // so the outside change can't slip in through it.
-        let mut editing = catalogue.editing()?;
         let recorded = editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
-        let copy = crate::editing::key_of(catalogue, &input.to)?;
         if recorded {
-            editing.record_at(copy.clone(), &text);
+            editing.record_made(&copy, &text);
         }
         crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
         crate::history::forget(catalogue, &input.to);

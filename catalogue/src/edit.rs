@@ -2419,6 +2419,19 @@ pub(crate) fn assign_streams(json: &mut Value) {
     }
 }
 
+/// Notes in the waiting requests' threads of a file's JSON with `problems` what `by` changed in
+/// them from `before`, as `agreeing::note_changes` does on a valid model, while the requests read.
+/// The file as it reads without its libraries.
+pub(crate) fn note_changes_in(json: &mut Value, problems: &[crabsim_model::Problem], before: &crabsim_model::Model, by: &str, at: &str) -> crabsim_model::Model {
+    let (mut read, _) = crabsim_model::load_what_can_be_read(&json.to_string());
+    if !problems.iter().any(|problem| problem.pointer.starts_with("/requests")) && json.get("requests").is_some() {
+        crate::agreeing::note_changes(before, &mut read, by, at);
+        let saved: Value = serde_json::from_str(&read.save()).expect("a saved model is JSON");
+        json["requests"] = saved.get("requests").cloned().unwrap_or_else(|| json!([]));
+    }
+    read
+}
+
 /// Which model file a change goes to, and the `expected_hash` it was given.
 #[derive(Clone, Copy)]
 pub(crate) struct ChangeTarget<'a> {
@@ -2580,12 +2593,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
             assign_streams(&mut json);
             // What changed in a waiting request is noted in its thread as on a valid file, while
             // the requests read.
-            let (mut read, _) = crabsim_model::load_what_can_be_read(&json.to_string());
-            if !problems.iter().any(|problem| problem.pointer.starts_with("/requests")) && json.get("requests").is_some() {
-                crate::agreeing::note_changes(&start.read, &mut read, &by, &at);
-                let saved: Value = serde_json::from_str(&read.save()).expect("a saved model is JSON");
-                json["requests"] = saved.get("requests").cloned().unwrap_or_else(|| json!([]));
-            }
+            let read = note_changes_in(&mut json, &problems, &start.read, &by, &at);
             (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read), problems)
         }
     };

@@ -335,6 +335,13 @@ impl Library {
         wasmparser::Parser::new(0).parse_all(bytes).any(|payload| matches!(payload, Ok(wasmparser::Payload::CustomSection(section)) if section.name() == ".debug_info"))
     }
 
+    /// The interface's additions the module in `bytes` was built with (`Module::addition`), read
+    /// without compiling it, or `None` for bytes that aren't a module of this interface version. A
+    /// module built with later additions than this crabsim's says so too, though it doesn't load.
+    pub fn addition_of(bytes: &[u8]) -> Option<u32> {
+        wasm::addition_of(bytes)
+    }
+
     /// Adds a module of Rust compiled natively, which runs in crabsim's own process, unsandboxed
     /// and without fuel, for debugging hooks in the user's own `cargo test` (spec issue 156).
     pub fn add_native(&mut self, module: native::NativeModule) -> Result<(), String> {

@@ -71,7 +71,7 @@ fn with(fault: Fault) -> Value {
         NeverRight => model["connections"].as_array_mut().unwrap().push(json!({ "from": "Out", "to": "Press", "exit": 1, "entrance": 2 })),
         WrongType => model["instances"][2]["attributes"] = json!({ "process_time": true }),
         // In a request, since an agent changes no scenario but there.
-        InScenario => model["requests"] = json!([{ "id": "r1", "agent": "test-harness", "at": "2026-12-29T10:00:00Z", "reason": "worn", "state": "waiting", "scenarios": [{ "name": "Worn", "changes": worn() }] }]),
+        InScenario => model["requests"] = json!([{ "id": "r1", "agent": "test-harness", "reason": "worn", "state": "waiting", "scenarios": [{ "name": "Worn", "changes": worn() }] }]),
     }
     model
 }
@@ -191,5 +191,18 @@ fn an_agent_leaves_a_hall_agreed_rules_are_judged_in_alone_and_deletes_nothing_a
         let who = both.who(agent);
         assert_eq!(call(&both, who, "set_layout", json!({ "path": HALL, "hall": { "wall_height": 6 } })), !agent);
         assert_eq!(call(&both, who, "delete_model", json!({ "path": "line.json" })), !agent);
+    }
+}
+
+#[test]
+fn a_copy_and_the_users_answer_are_held_to_nothing() {
+    let copied = refused("copy", with, |both, who, _| call(both, who, "copy_model", json!({ "from": "line.json", "to": "copy.json" })));
+    assert_eq!(copied, [vec![], vec![]]);
+    // A request that reads can be answered whatever is wrong with the rest.
+    for fault in [Agreed, LayoutRule, NeverRight, WrongType] {
+        let mut model = with(fault);
+        model["requests"] = json!([{ "id": "r2", "agent": "test-harness", "reason": "less", "state": "waiting", "drafts": [{ "removes": "enough" }] }]);
+        let both = Both::on(&format!("checks-answer-{fault:?}").to_lowercase(), &model);
+        both.user.call("answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" })).unwrap_or_else(|error| panic!("{fault:?}: {error}"));
     }
 }

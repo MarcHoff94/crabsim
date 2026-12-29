@@ -2577,8 +2577,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         }
     };
     checks.agreed(opened.before(), Some(&edited), &blame)?;
-    let files = opened.files();
-    let cant_be_undone = opened.save(files, &edited, (crate::history::Kind::Change, wording), &[])?;
+    let cant_be_undone = opened.save(&edited, (crate::history::Kind::Change, wording), &[])?;
     let file_hash = hash(&edited);
     if let Some(model) = saved {
         catalogue.last_read.keep_saved(&edited, model, &file_hash);

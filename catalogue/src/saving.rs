@@ -49,6 +49,8 @@ enum Done {
     File { key: String, file: PathBuf, was: Option<PathBuf> },
     /// The folder called `key` was made.
     Folder { key: String, folder: PathBuf },
+    /// The library draft called `key` was made in `folder`.
+    NewDraft { key: String, folder: PathBuf },
     /// The library draft called `key` was moved.
     Draft { key: String, from: PathBuf, to: PathBuf },
 }
@@ -68,6 +70,17 @@ struct Stuck {
     in_use: bool,
 }
 
+impl Stuck {
+    /// Says that `key` can't be `what`, such as `written`, and why.
+    fn refusal(self, key: &str, what: &str) -> OperationError {
+        let Stuck { error, in_use } = self;
+        OperationError::run_error(match in_use {
+            true => format!("`{key}` can't be {what}, since another program has it open, and still had after a second ({error}). Close it there, or wait until it is done with it, and try again"),
+            false => format!("`{key}` can't be {what}: {error}"),
+        })
+    }
+}
+
 impl From<Error> for Stuck {
     fn from(error: Error) -> Stuck {
         Stuck { error, in_use: false }
@@ -83,10 +96,11 @@ pub(crate) fn read(key: &str, file: &Path) -> Result<Option<String>, OperationEr
     match patiently(&Cell::default(), || std::fs::read_to_string(file)) {
         Ok(text) => Ok(Some(text)),
         Err(Stuck { error, .. }) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData) => Ok(None),
-        Err(Stuck { error, in_use }) => Err(OperationError::run_error(match in_use {
-            true => format!("`{key}` can't be read, since another program has it open, and still had after a second ({error}). Close it there, or wait until it is done with it, and try again. Nothing was changed"),
-            false => format!("`{key}` can't be read: {error}. Nothing was changed"),
-        })),
+        Err(stuck) => {
+            let mut error = stuck.refusal(key, "read");
+            error.message.push_str(". Nothing was changed");
+            Err(error)
+        }
     }
 }
 
@@ -119,10 +133,9 @@ impl<'a> Files<'a> {
         Files { catalogue, folder, done: Vec::new(), count: 0, tried_since: Cell::default(), word: "changed" }
     }
 
-    /// The same, a refusal saying that nothing was `word`, such as `undone`.
-    pub(crate) fn wording(mut self, word: &'static str) -> Files<'a> {
+    /// Has a refusal say that nothing was `word`, such as `undone`.
+    pub(crate) fn wording(&mut self, word: &'static str) {
         self.word = word;
-        self
     }
 
     /// Saves the file called `key`, its path in the models folder, as `text`. If it can't be, the
@@ -169,13 +182,49 @@ impl<'a> Files<'a> {
         self.done.push(Done::Folder { key: key.to_string(), folder: folder.to_path_buf() });
     }
 
-    /// Notes that the library draft called `key` was moved `from` a folder `to` another.
-    pub(crate) fn moved_draft(&mut self, key: &str, (from, to): (PathBuf, PathBuf)) {
+    /// Makes the folder called `key`, which isn't there, with what `fill` puts into the one it is
+    /// given: a hidden one beside it, moved in place once it is whole. If it can't be made, the
+    /// whole step is put back.
+    pub(crate) fn make_folder(&mut self, key: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), OperationError> {
+        let folder = self.fill_folder(key, fill, |partial, folder| std::fs::rename(partial, folder))?;
+        self.made_folder(key, &folder);
+        Ok(())
+    }
+
+    /// Makes the library draft called `key` as `make_folder` a folder, also where the folder is
+    /// there with the drafts of models in a folder called as this one.
+    pub(crate) fn make_draft(&mut self, key: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), OperationError> {
+        let folder = self.fill_folder(key, fill, crate::library_drafts::move_draft)?;
+        self.done.push(Done::NewDraft { key: key.to_string(), folder });
+        Ok(())
+    }
+
+    /// Fills a hidden folder beside the one called `key` and has `move_in` move it there.
+    fn fill_folder(&mut self, key: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>, move_in: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<PathBuf, OperationError> {
+        let folder = self.catalogue.folder().subfolder(key)?;
+        let partial = folder.with_file_name(format!(".{}.partial", folder.file_name().and_then(|name| name.to_str()).unwrap_or("folder")));
+        let _ = std::fs::remove_dir_all(&partial);
+        let made = std::fs::create_dir_all(&partial).and_then(|()| fill(&partial)).map_err(Stuck::from).and_then(|()| self.patiently(|| move_in(&partial, &folder)));
+        let _ = std::fs::remove_dir_all(&partial);
+        match made {
+            Ok(()) => Ok(folder),
+            Err(stuck) => Err(self.put_back(stuck.refusal(key, "written"))),
+        }
+    }
+
+    /// Moves the library draft called `key` `from` a folder `to` another. If it can't be, the
+    /// whole step is put back, saying that the draft can't be `what`, such as `removed`.
+    pub(crate) fn move_draft(&mut self, key: &str, (from, to): (PathBuf, PathBuf), what: &str) -> Result<(), OperationError> {
+        if let Err(stuck) = self.patiently(|| crate::library_drafts::move_draft(&from, &to)) {
+            let _ = std::fs::remove_dir(&to);
+            return Err(self.put_back(stuck.refusal(key, what)));
+        }
         self.done.push(Done::Draft { key: key.to_string(), from, to });
+        Ok(())
     }
 
     /// The step is done: what was there before it goes.
-    pub(crate) fn keep(mut self) {
+    pub(crate) fn keep(&mut self) {
         for done in self.done.drain(..) {
             if let Done::File { was: Some(was), .. } = done {
                 let _ = std::fs::remove_file(was);
@@ -204,13 +253,7 @@ impl<'a> Files<'a> {
                 self.back();
                 Err(OperationError::new(crate::error::ErrorKind::AlreadyExists, format!("`{key}` already exists: choose another path, or delete it first")))
             }
-            Err(Stuck { error, in_use }) => {
-                let why = match in_use {
-                    true => format!("`{key}` can't be written, since another program has it open, and still had after a second ({error}). Close it there, or wait until it is done with it, and try again"),
-                    false => format!("`{key}` can't be written: {error}"),
-                };
-                Err(self.put_back(OperationError::run_error(why)))
-            }
+            Err(stuck) => Err(self.put_back(stuck.refusal(key, "written"))),
         }
     }
 
@@ -299,6 +342,7 @@ impl<'a> Files<'a> {
                 Done::File { key, file, was: Some(was) } => (key, self.patiently(|| moved(&was, &file)).map_err(|stuck| stuck.error)),
                 Done::File { key, file, was: None } => (key, self.patiently(|| std::fs::remove_file(&file)).map_err(|stuck| stuck.error)),
                 Done::Folder { key, folder } => (key, std::fs::remove_dir_all(folder).or_else(|error| if error.kind() == ErrorKind::NotFound { Ok(()) } else { Err(error) })),
+                Done::NewDraft { key, folder } => (key, crate::library_drafts::remove_draft(&folder)),
                 Done::Draft { key, from, to } => (key, crate::library_drafts::move_draft(&to, &from)),
             };
             if let Err(error) = back {

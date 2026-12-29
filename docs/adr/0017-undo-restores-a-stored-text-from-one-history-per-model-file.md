@@ -22,3 +22,7 @@ We decided it on 2026-11-13 in a design round (spec issue 107), after building i
 - An undo is a change by whoever made it: an agent holding the file reads the model again before its next change, and the user's undo past an agent's claim is a take-over, as any change is.
 - Deleting a file drops its history. A recoverable delete, and agents reading a model as it was at an entry, are left for later.
 - Everything one command made is one step: entries carry a group, which a front-end opens around a command it carries out as several changes, such as a macro run with a count.
+
+## Amended on 2026-12-29 (ADR 0048)
+
+- A change whose step can't be kept in the history stays saved, as above, and crabsim now says so: the step can't be undone.

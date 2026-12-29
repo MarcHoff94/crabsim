@@ -211,6 +211,10 @@ impl History {
     }
 }
 
+/// What the line at the foot of the canvas says of a change whose step the history couldn't keep
+/// (ADR 0048).
+pub const CANT_BE_UNDONE: &str = "Saved, but it can't be undone: the change history couldn't be written";
+
 /// What a step did, for the line at the foot of the canvas: `Undone: connect A > B`, or with
 /// several changes how many, and the last of them.
 pub fn summary(done: &str, entries: &[Entry]) -> String {

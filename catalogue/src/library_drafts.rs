@@ -258,7 +258,7 @@ pub(crate) fn kept_texts(catalogue: &Catalogue, relative: &str) -> Result<Vec<(S
 /// Saves the model file at `path` as `edited`, its draft of `library` set aside, both or neither,
 /// as part of a step saving `files`, and keeps the two as one step of the model's history. Why it
 /// can't be undone, if the history couldn't be written.
-pub(crate) fn save_without_draft(catalogue: &Catalogue, editing: &mut crate::editing::Editing, mut files: Files<'_>, path: &str, library: &str, (text, edited): (&str, &str), kind: crate::history::Kind, wording: String) -> Result<Option<String>, OperationError> {
+pub(crate) fn save_without_draft(catalogue: &Catalogue, editing: &mut crate::editing::Editing, mut files: Files<'_>, path: &str, library: &str, (text, edited): (&str, &str), (kind, wording): (crate::history::Kind, String)) -> Result<Option<String>, OperationError> {
     use crate::history::{Before, Change};
     let relative = draft_folder(path, library);
     let texts = kept_texts(catalogue, &relative)?;
@@ -408,7 +408,7 @@ impl Operation for DiscardLibraryDraft {
         let (_, text) = crate::model_files::read_file(catalogue, &path)?;
         let edited = text_without_draft(catalogue, &path, &text, &library, Self::NAME, &crate::editing::iso(editing.now()))?;
         let files = editing.files(catalogue);
-        let cant_be_undone = save_without_draft(catalogue, &mut editing, files, &path, &library, (&text, &edited), crate::history::Kind::Change, discarded_words(&library))?;
+        let cant_be_undone = save_without_draft(catalogue, &mut editing, files, &path, &library, (&text, &edited), (crate::history::Kind::Change, discarded_words(&library)))?;
         let version = crate::libraries::read(catalogue, Some(&path), &edited).model.linked.iter().find(|linked| linked.name_in_model == library).map(|linked| linked.library.version);
         Ok(DiscardLibraryDraftOutput { file_hash: crate::edit::hash(&edited), path, library, version, cant_be_undone })
     }

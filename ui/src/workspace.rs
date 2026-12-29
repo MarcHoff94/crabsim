@@ -413,6 +413,8 @@ pub struct Workspace {
     built_for: Option<BuiltFor>,
     /// The lines the last rename couldn't be carried into, until the window says so.
     not_renamed: Vec<String>,
+    /// A change was saved that can't be undone, until the window says so.
+    cant_be_undone: bool,
     /// What answered requests and drafts thrown away did to its libraries, until the window
     /// follows it.
     libraries_changed: LibrariesChanged,
@@ -586,6 +588,7 @@ impl Workspace {
             code_read: None,
             built_for: None,
             not_renamed: Vec::new(),
+            cant_be_undone: false,
             libraries_changed: LibrariesChanged::default(),
             given_to_run: HashMap::new(),
             decision_names: std::sync::OnceLock::new(),
@@ -632,6 +635,7 @@ impl Workspace {
         self.unread = desk.unread;
         self.pending = desk.pending.or(self.pending.take());
         self.not_renamed.extend(desk.not_renamed);
+        self.cant_be_undone |= desk.cant_be_undone;
         self.libraries_changed.moved.extend(desk.libraries_changed.moved);
         self.libraries_changed.discarded.extend(desk.libraries_changed.discarded);
         self.libraries_changed.published = desk.libraries_changed.published.or(self.libraries_changed.published.take());
@@ -889,6 +893,17 @@ impl Workspace {
         std::mem::take(&mut self.not_renamed)
     }
 
+    /// Whether a change was saved that can't be undone, since the change history couldn't be
+    /// written (ADR 0048), once.
+    pub fn take_cant_be_undone(&mut self) -> bool {
+        std::mem::take(&mut self.cant_be_undone)
+    }
+
+    /// Notes what the answer to a change says of undoing it.
+    fn note_undo(&mut self, answered: &Value) {
+        self.cant_be_undone |= answered["cant_be_undone"].is_string();
+    }
+
     /// What became of the open model's libraries since this was last asked, for what the window
     /// shows of them to follow.
     pub fn take_libraries_changed(&mut self) -> LibrariesChanged {
@@ -1057,6 +1072,7 @@ impl Workspace {
         }
         let answered = catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.to_string().replace(" → ", " to ")))?;
         self.note_libraries(&answered);
+        self.note_undo(&answered);
         self.tell_the_chat();
         Ok(())
     }
@@ -1086,7 +1102,7 @@ impl Workspace {
         let catalogue = self.catalogue.as_ref().ok_or(DraftRefusal::Refused(Refusal::NoModel))?;
         input["path"] = json!(path);
         match catalogue.call(operation, input) {
-            Ok(_) => {}
+            Ok(changed) => self.note_undo(&changed),
             Err(error) if error.kind == ErrorKind::Conflict => {
                 let now = self.status().ok().and_then(|status| status.request(request)?.drafts.iter().find(|draft| draft.id == id).map(|draft| draft.text.clone()));
                 return Err(match now {
@@ -2341,7 +2357,10 @@ impl Workspace {
         let ran = catalogue.call("run_commands", input);
         catalogue.set_take_over(false);
         match ran {
-            Ok(ran) => Ok(strings(&ran["placed"])),
+            Ok(ran) => {
+                self.note_undo(&ran);
+                Ok(strings(&ran["placed"]))
+            }
             Err(error) => Err(match error.kind {
                 ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
                 ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
@@ -2913,6 +2932,7 @@ impl Workspace {
         let changed = call(catalogue);
         catalogue.set_take_over(false);
         let changed = changed.map_err(refusal_of)?;
+        self.note_undo(&changed);
         self.not_renamed = changed["not_renamed"].as_array().into_iter().flatten().filter_map(|line| line["text"].as_str().map(str::to_string)).collect();
         Ok(())
     }
@@ -3126,7 +3146,9 @@ impl Workspace {
     /// Accepts a layout's file as it is, as `adopt` does the open model's.
     pub fn adopt_layout(&mut self, name: &str) -> Result<(), String> {
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        catalogue.call("adopt_model", json!({ "path": crate::layouts::path_of(name) })).map(|_| ()).map_err(|error| error.to_string())
+        let adopted = catalogue.call("adopt_model", json!({ "path": crate::layouts::path_of(name) })).map_err(|error| error.to_string())?;
+        self.note_undo(&adopted);
+        Ok(())
     }
 
     /// Has the open model stand in a layout there, or in none.
@@ -3261,7 +3283,8 @@ impl Workspace {
         self.finish_saving();
         let path = self.opened.clone().ok_or("no model file is open")?;
         let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
-        catalogue.call("adopt_model", json!({ "path": path })).map_err(|error| error.to_string())?;
+        let adopted = catalogue.call("adopt_model", json!({ "path": path })).map_err(|error| error.to_string())?;
+        self.note_undo(&adopted);
         if let Some(read) = self.read.as_mut() {
             read.changed_outside = false;
         }
@@ -3724,6 +3747,7 @@ impl Workspace {
             input["comment"] = json!(comment);
         }
         let done = catalogue.call("answer_request", input).map_err(|error| error.message)?;
+        self.note_undo(&done);
         if self.opened.as_ref() == Some(&answered.path) {
             self.note_libraries(&done);
         }

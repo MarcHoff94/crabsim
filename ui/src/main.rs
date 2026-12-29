@@ -2261,6 +2261,9 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
     if ui.moving.is_none() && ui.connecting.is_none() && ui.boxing.is_none() && take_saved(ui) {
         ui.view.commanded(wall);
     }
+    if ui.workspace.take_cant_be_undone() {
+        ui.key_note = Some(crabsim_ui::history::CANT_BE_UNDONE.to_string());
+    }
     let change = ui.workspace.check();
     let changed = change.is_some();
     match change {

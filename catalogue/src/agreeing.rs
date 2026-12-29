@@ -798,7 +798,7 @@ impl Operation for AnswerRequest {
         // The draft thrown away, or published, goes with the same step.
         let from_draft = published.as_ref().filter(|published| published.from_draft).map(|published| published.library.clone());
         let cant_be_undone = match discard.as_ref().map(|discard| discard.library.clone()).or(from_draft) {
-            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut editing, files, &input.path, &library, (&text, &edited), crate::history::Kind::Answer, wording).inspect_err(|_| {
+            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut editing, files, &input.path, &library, (&text, &edited), (crate::history::Kind::Answer, wording)).inspect_err(|_| {
                 if let Some(published) = &published {
                     crate::libraries::take_back(catalogue, &published.library, published.version);
                 }

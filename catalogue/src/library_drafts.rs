@@ -10,7 +10,9 @@
 use crate::edit::{carry_into_model, start_of, Change, Start};
 use crate::error::OperationError;
 use crate::libraries::{draft_folder, draft_moves, drafts_of, known_versions, Moved, DRAFTS_FOLDER, DRAFT_MOVES};
+use crate::checks::Purpose;
 use crate::saving::Files;
+use crate::step::{Opened, Opening};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{Library, LibraryPlaces, Model, Move, Problem, LIBRARIES_FOLDER, LIBRARY_FILE, PATH_SEPARATOR};
 use schemars::JsonSchema;
@@ -142,11 +144,13 @@ pub(crate) fn text_without_draft(catalogue: &Catalogue, path: &str, text: &str, 
 /// The files and folders in a draft's `folder` that are its own: a model in a folder called as
 /// this one, `line/night.json` beside `line.json`, has its draft inside.
 fn own_entries(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-    fn holds_a_draft(folder: &Path) -> bool {
-        std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| if entry.path().is_dir() { holds_a_draft(&entry.path()) } else { entry.file_name() == LIBRARY_FILE })
-    }
     let entries: Vec<PathBuf> = std::fs::read_dir(folder)?.map(|entry| Ok(entry?.path())).collect::<std::io::Result<_>>()?;
     Ok(entries.into_iter().filter(|entry| !entry.is_dir() || !holds_a_draft(entry)).collect())
+}
+
+/// Whether a model's draft is anywhere in `folder`.
+pub(crate) fn holds_a_draft(folder: &Path) -> bool {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().any(|entry| if entry.path().is_dir() { holds_a_draft(&entry.path()) } else { entry.file_name() == LIBRARY_FILE })
 }
 
 /// Removes a draft's `folder` with the folders it leaves empty, up to the library's `drafts/`.
@@ -156,6 +160,17 @@ fn remove_empty(folder: &Path) {
             break;
         }
     }
+}
+
+/// Removes the draft in `folder`, but no other model's inside it.
+pub(crate) fn remove_draft(folder: &Path) -> std::io::Result<()> {
+    if folder.is_dir() {
+        for entry in own_entries(folder)? {
+            if entry.is_dir() { std::fs::remove_dir_all(entry)? } else { std::fs::remove_file(entry)? }
+        }
+        remove_empty(folder);
+    }
+    Ok(())
 }
 
 /// Moves the draft's own entries from `from` into `to`, all or none.
@@ -197,15 +212,17 @@ pub(crate) fn follows_one_gone(catalogue: &Catalogue, relative: &str) -> bool {
     crate::history::ends_gone(catalogue, &format!("{relative}/{LIBRARY_FILE}"))
 }
 
-/// Keeps a change to the `library.json` of the model at `path`'s draft in `relative`, saved already
-/// and `before` until now, as a step of the model's history that leaves the model's file as it is.
-/// Why it can't be undone, if the history couldn't be written.
-pub(crate) fn keep_library_file(catalogue: &Catalogue, editing: &crate::editing::Editing, path: &str, relative: &str, before: &str, wording: String) -> Result<Option<String>, OperationError> {
+/// Keeps a change to the `library.json` called `key` of the model at `path`'s draft, `before` and
+/// `after` it, saved already, as a step of the model's history that leaves the model's file as it
+/// is. Why it can't be undone, if it couldn't be kept.
+pub(crate) fn keep_library_file(catalogue: &Catalogue, editing: &crate::editing::Editing, path: &str, key: String, (before, after): (&str, &str), wording: String) -> Option<String> {
     use crate::history::{Before, Change, Kind};
-    let (_, model) = crate::model_files::read_file(catalogue, path)?;
-    let Some((key, now)) = kept_texts(catalogue, relative)?.into_iter().next() else { return Ok(None) };
-    let others = [(key, Change { before: Before::Text(before), after: &now, kind: Kind::Change, wording: wording.clone() })];
-    Ok(crate::history::keep_together(catalogue, editing, path, Change { before: Before::Text(&model), after: &model, kind: Kind::Change, wording }, &others))
+    let model = match crate::model_files::read_file(catalogue, path) {
+        Ok((_, model)) => model,
+        Err(error) => return Some(error.message),
+    };
+    let others = [(key, Change { before: Before::Text(before), after, kind: Kind::Change, wording: wording.clone() })];
+    crate::history::keep_together(catalogue, editing, path, Change { before: Before::Text(&model), after: &model, kind: Kind::Change, wording }, &others)
 }
 
 /// Sets the draft in `relative` aside, out of the models a run or the window reads, without what
@@ -216,12 +233,7 @@ pub(crate) fn set_aside(catalogue: &Catalogue, files: &mut Files<'_>, relative: 
     let _ = std::fs::remove_dir_all(folder.join(library).join("target"));
     let (aside, numbers) = set_aside_there(catalogue, relative);
     let to = aside.join(format!("{DISCARDED}{}", numbers.last().map_or(1, |last| last + 1)));
-    move_draft(&folder, &to).map_err(|error| {
-        let _ = std::fs::remove_dir(&to);
-        files.put_back(OperationError::run_error(format!("the draft `{relative}` can't be removed: {error}")))
-    })?;
-    files.moved_draft(relative, (folder, to));
-    Ok(())
+    files.move_draft(relative, (folder, to), "removed")
 }
 
 /// Puts back into `relative` the draft set aside last whose `library.json` reads `text`, or else
@@ -235,9 +247,7 @@ pub(crate) fn bring_back(catalogue: &Catalogue, files: &mut Files<'_>, relative:
         return Err(files.put_back(OperationError::not_found(format!("the draft `{relative}`, which was thrown away or published, isn't in `.crabsim/{DISCARDED_FOLDER}` any more, so it can't be brought back"))));
     };
     let from = named(number);
-    move_draft(&from, &folder).map_err(|error| files.put_back(OperationError::run_error(format!("the draft `{relative}` can't be brought back: {error}"))))?;
-    files.moved_draft(relative, (from, folder));
-    Ok(())
+    files.move_draft(relative, (from, folder), "brought back")
 }
 
 /// The draft's folder when `key` is its `library.json`.
@@ -255,21 +265,16 @@ pub(crate) fn kept_texts(catalogue: &Catalogue, relative: &str) -> Result<Vec<(S
     Ok(texts.collect())
 }
 
-/// Saves the model file at `path` as `edited`, its draft of `library` set aside, both or neither,
-/// as part of a step saving `files`, and keeps the two as one step of the model's history. Why it
-/// can't be undone, if the history couldn't be written.
-pub(crate) fn save_without_draft(catalogue: &Catalogue, editing: &mut crate::editing::Editing, mut files: Files<'_>, path: &str, library: &str, (text, edited): (&str, &str), (kind, wording): (crate::history::Kind, String)) -> Result<Option<String>, OperationError> {
+/// Saves the model file `opened` at `path` as `edited`, its draft of `library` set aside, both or
+/// neither, as one step of the model's history. Why it can't be undone, if the history couldn't be
+/// written.
+pub(crate) fn save_without_draft(catalogue: &Catalogue, opened: &mut Opened<'_>, path: &str, library: &str, edited: &str, (kind, wording): (crate::history::Kind, String)) -> Result<Option<String>, OperationError> {
     use crate::history::{Before, Change};
     let relative = draft_folder(path, library);
     let texts = kept_texts(catalogue, &relative)?;
-    set_aside(catalogue, &mut files, &relative)?;
-    if edited != text {
-        files.write(path, edited)?;
-    }
-    files.keep();
-    editing.record(edited);
+    set_aside(catalogue, &mut opened.files, &relative)?;
     let others: Vec<(String, Change<'_>)> = texts.iter().map(|(key, before)| (key.clone(), Change { before: Before::Text(before), after: "", kind, wording: wording.clone() })).collect();
-    Ok(crate::history::keep_together(catalogue, editing, path, Change { before: Before::Text(text), after: edited, kind, wording }, &others))
+    opened.save(edited, (kind, wording), &others)
 }
 
 /// Sets aside every draft the model at `path` has, as it is deleted: a model made there later
@@ -283,16 +288,6 @@ pub(crate) fn set_all_aside(catalogue: &Catalogue, files: &mut Files<'_>, path: 
             Ok(library)
         })
         .collect()
-}
-
-/// Forgets the histories of the model at `path`'s drafts of `libraries`, which went with it.
-pub(crate) fn forget_all(catalogue: &Catalogue, path: &str, libraries: &[String]) {
-    for library in libraries {
-        let relative = draft_folder(path, library);
-        for file in [LIBRARY_FILE, DRAFT_MOVES] {
-            crate::history::forget_at(catalogue, &format!("{relative}/{file}"));
-        }
-    }
 }
 
 // ---------- Publishing a draft a newer version overtook ----------
@@ -404,11 +399,9 @@ impl Operation for DiscardLibraryDraft {
 
     fn run(catalogue: &Catalogue, input: DiscardLibraryDraftInput) -> Result<DiscardLibraryDraftOutput, OperationError> {
         let DiscardLibraryDraftInput { path, library } = input;
-        let mut editing = crate::editing::before_change(catalogue, &path, None)?;
-        let (_, text) = crate::model_files::read_file(catalogue, &path)?;
-        let edited = text_without_draft(catalogue, &path, &text, &library, Self::NAME, &crate::editing::iso(editing.now()))?;
-        let files = editing.files(catalogue);
-        let cant_be_undone = save_without_draft(catalogue, &mut editing, files, &path, &library, (&text, &edited), (crate::history::Kind::Change, discarded_words(&library)))?;
+        let mut opened = crate::step::open(catalogue, &path, Purpose::Answer, Opening::default())?;
+        let edited = text_without_draft(catalogue, &path, opened.text()?, &library, Self::NAME, &crate::editing::iso(opened.editing.now()))?;
+        let cant_be_undone = save_without_draft(catalogue, &mut opened, &path, &library, &edited, (crate::history::Kind::Change, discarded_words(&library)))?;
         let version = crate::libraries::read(catalogue, Some(&path), &edited).model.linked.iter().find(|linked| linked.name_in_model == library).map(|linked| linked.library.version);
         Ok(DiscardLibraryDraftOutput { file_hash: crate::edit::hash(&edited), path, library, version, cant_be_undone })
     }

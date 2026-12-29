@@ -14,10 +14,10 @@
 //! dropped rather than used. Keeping it is never allowed to fail a change that was already saved,
 //! whose answer then says that it can't be undone (ADR 0048).
 
-use crate::checks::{Checker, OneChange, Purpose};
+use crate::checks::Purpose;
 use crate::editing::Editing;
 use crate::error::{ErrorKind, OperationError};
-use crate::model_files::read_file;
+use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use schemars::JsonSchema;
@@ -773,86 +773,11 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
     if steps == 0 {
         return Err(OperationError::invalid_input("`steps` is how many steps to take, 1 or more"));
     }
-    read_file(catalogue, &input.path)?;
-    let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
-    // Read under the edit state, so it is the text the history must end at.
-    let (_, current) = read_file(catalogue, &input.path)?;
-    let key = crate::editing::key_of(catalogue, &input.path)?;
-    let (_, agent) = editing.author();
-    let check = |text: &str| {
-        let checks = Checker { catalogue, path: &input.path, purpose: Purpose::Step, for_user: false };
-        checks.agreed(Some(&current), Some(text), &OneChange)?;
-        if catalogue.source().is_user() {
-            return Ok(());
-        }
-        // With the model's drafts of libraries as they are: they are put back after it.
-        let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-        let before = read(&current);
-        checks.layout_rules(|| Some(&before), &read(text), &OneChange)
-    };
-    let files = InModelsFolder::new(catalogue, &editing, way);
-    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &current, check, &files))?;
-    editing.record(&stepped.text);
-    for draft in files.keep() {
-        crate::libraries::record_sources(&mut editing, &catalogue.folder().subfolder(&draft)?, &draft);
-    }
+    let mut opened = crate::step::open(catalogue, &input.path, Purpose::Step, Opening::default())?;
+    opened.text()?;
+    let stepped = opened.step(way, steps)?;
+    let (_, agent) = opened.editing.author();
     Ok((stepped.entries.iter().map(|row| row.stepped_view(agent.as_deref())).collect(), crate::edit::hash(&stepped.text), stepped.stopped))
-}
-
-/// The files of a step, in the models folder, by their paths there.
-pub(crate) struct InModelsFolder<'a> {
-    catalogue: &'a Catalogue,
-    files: std::cell::RefCell<crate::saving::Files<'a>>,
-    /// The folders of the library drafts the step brought back.
-    brought_back: std::cell::RefCell<Vec<String>>,
-}
-
-impl<'a> InModelsFolder<'a> {
-    pub(crate) fn new(catalogue: &'a Catalogue, editing: &Editing, way: Way) -> InModelsFolder<'a> {
-        let files = editing.files(catalogue).wording(if way == Way::Undo { "undone" } else { "redone" });
-        InModelsFolder { catalogue, files: files.into(), brought_back: std::cell::RefCell::default() }
-    }
-
-    /// The step is done. The folders of the library drafts it brought back.
-    pub(crate) fn keep(self) -> Vec<String> {
-        self.files.into_inner().keep();
-        self.brought_back.into_inner()
-    }
-}
-
-/// Another file that isn't there reads as empty, and an empty text removes it, as a step that made
-/// the file kept it. A library draft's `library.json` goes and comes back with its whole folder.
-impl Files for InModelsFolder<'_> {
-    fn read(&self, key: &str) -> Option<String> {
-        match std::fs::read_to_string(self.catalogue.folder().subfolder(key).ok()?) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-            Err(_) => None,
-        }
-    }
-
-    fn save(&self, key: &str, text: &str) -> Result<(), OperationError> {
-        self.files.borrow_mut().write(key, text)
-    }
-
-    fn save_other(&self, key: &str, text: &str) -> Result<(), OperationError> {
-        let mut files = self.files.borrow_mut();
-        if let Some(draft) = crate::library_drafts::draft_of_key(key) {
-            match (text.is_empty(), self.catalogue.folder().subfolder(key)?.is_file()) {
-                (true, true) => return crate::library_drafts::set_aside(self.catalogue, &mut files, draft),
-                (false, false) => {
-                    crate::library_drafts::bring_back(self.catalogue, &mut files, draft, text)?;
-                    self.brought_back.borrow_mut().push(draft.to_string());
-                }
-                _ => {}
-            }
-        }
-        if text.is_empty() { files.remove(key) } else { files.write(key, text) }
-    }
-
-    fn put_back(&self, error: OperationError) -> OperationError {
-        self.files.borrow_mut().put_back(error)
-    }
 }
 
 impl Operation for UndoModel {

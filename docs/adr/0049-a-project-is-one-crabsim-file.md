@@ -26,7 +26,7 @@ One save of a 3.4 MB model beside 200 MB of other data, flushed to the disk, med
 
 ### The file
 
-- **One file, always.** It is the working form, not only a package to send. Inside, it keeps the tree a models folder has: model texts, code, libraries, layouts. A model's text stays the JSON it is today, and is still changed only through operations (ADR 0011).
+- **One file, always.** It is the working form, not only a package to send. Inside, it keeps the tree a models folder has: model texts, code, libraries, layouts. A model's text stays the JSON it is today, kept once, with its history, and compressed (the owner, 2026-12-29, after the trial on Windows), and is still changed only through operations (ADR 0011).
 - **In it:** one or several models with code, scenarios and expectations, the library versions they use, layouts with drawings, results, undo history, the project's own texts for agents, and macros. **Not in it:** chats, settings, installed libraries, claims and what crabsim unpacks to build code. Those stay in crabsim's home.
 - **One window opens one file.** crabsim starts with the recent files and New. Another file, such as one a customer sent back, opens in a second window. Nothing is merged between files.
 - **Saving at once is a setting,** on at first, one for all files. Switched off, changes by the user and by agents, and runs, count as unsaved until the user saves. Closing asks, naming how many changes and runs would be lost, and a crash loses none. With no window open, an agent's changes are always saved.
@@ -68,7 +68,7 @@ One save of a 3.4 MB model beside 200 MB of other data, flushed to the disk, med
 
 ## Consequences
 
-- **Performance:** nothing in a run changes. A save takes about 10 ms instead of 3 ms for a large model, in the cloud container. Not measured on Windows, and the build spec does so before anything rests on it.
+- **Performance:** nothing in a run changes. A save of a 3.4 MB model takes 10 ms on the owner's Windows PC, against 33 ms today. With the texts uncompressed, once in the file and once in the history, it took 48 ms, and 58 to 77 ms on GitHub's Windows machine, where the owner's limit was 50 ms. The numbers are in `docs/design/performance-trade-offs.md`.
 - **SQLite writes through its log (WAL).** With its older journal, a save waited 1.8 s for a 2 s query, and 7 ms with WAL. While a file is open a second file lies beside it, so crabsim moves its content into the crabsim file after each save, and it goes when the last program closes the file. On a network drive WAL can't be used, and saves may wait for queries there.
 - **A step is saved whole.** A model with its library drafts and code is one transaction, which closes the gap ADR 0048 left between the swaps of two files.
 - **Other tools can't read or search a model directly.** Agents already use crabsim's operations. The CLI still runs a plain model text without a file, for scripts and tests.

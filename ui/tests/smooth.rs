@@ -65,13 +65,16 @@ fn a_change_on_a_large_model_reads_it_no_more_than_it_must() {
         picked_up(&mut workspace);
     });
     let attributes = least(|| drop(workspace.attributes(&first).unwrap()));
-    println!("reading the file {read:.0} ms; a folder added or removed {:.0} ms; an object moved {moved:.0} ms; an object's values {attributes:.0} ms", folder_added_and_removed / 2.0);
+    // What the click that asks to publish the model's code does before its dialog opens.
+    let publishing = least(|| drop(workspace.module_publishing("routing")));
+    println!("asking to publish a module {publishing:.1} ms; reading the file {read:.0} ms; a folder added or removed {:.0} ms; an object moved {moved:.0} ms; an object's values {attributes:.0} ms", folder_added_and_removed / 2.0);
     // Against reading the file once on the same machine, so a slow one passes too. A debug build
     // checks its shortcuts by reading the model again.
     if !cfg!(debug_assertions) {
         assert!(folder_added_and_removed / 2.0 < 3.0 * read, "a folder reads the whole file several times over");
         assert!(moved < 8.0 * read, "a move reads the whole file many times over");
         assert!(attributes < read, "an object's values read the whole file again");
+        assert!(publishing < 0.25 * read, "asking to publish a module reads the model");
     }
     let _ = std::fs::remove_dir_all(&folder);
 }

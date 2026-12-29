@@ -174,6 +174,16 @@ fn the_tree_shows_the_models_own_first_then_crabsims_then_each_library_with_what
     assert_eq!(stations.len(), 1);
     assert_eq!(stations[0].kind, RowKind::Class { mu: false, whose: Whose::BuiltIn, set_here: true });
 
+    // Only the model's own code is published from here, and only with its source.
+    let publishes = |code: &[Listed]| -> Vec<bool> {
+        let contents = Contents { model: Some(workspace.model()), code, newest: &newest, drafts: &NONE, opened: &NONE };
+        let mut folds = Folds::default();
+        folds.toggle(&Node::SharedCode);
+        rows(&contents, &folds).iter().filter_map(|row| if let RowKind::Module { publishes, .. } = row.kind { Some(publishes) } else { None }).collect()
+    };
+    assert_eq!(publishes(&code), [true, false]);
+    assert_eq!(publishes(&[module("weigh", true, None, &[])]), [false], "a module of which only its .wasm is there");
+
     // With no model open only the shared code is there.
     let nothing = Contents { model: None, code: &code, newest: &newest, drafts: &NONE, opened: &NONE };
     assert_eq!(drawn(&rows(&nothing, &Folds::default())), vec!["Shared code"]);
@@ -510,7 +520,7 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
     workspace.take_libraries_changed();
     workspace.publish_draft("conveyors", 3, false).unwrap();
     let moved = vec![("conveyors/Belt".to_string(), "conveyors/Lines/Belt".to_string())];
-    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged { moved, discarded: Vec::new() }, "for the class window to follow");
+    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged { moved, discarded: Vec::new(), published: Some("conveyors v3 is published, and this model uses it".into()) }, "for the class window to follow");
     assert_eq!(workspace.take_libraries_changed(), LibrariesChanged::default(), "once");
     again(&mut workspace);
     assert!(workspace.drafts().is_empty());
@@ -523,10 +533,70 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
 }
 
 #[test]
+fn a_module_of_the_models_own_is_published_as_a_librarys_first_version_and_its_next() {
+    let place = Place::new("module");
+    let user = Catalogue::open(place.settings(Source::Cli)).unwrap();
+    let code = "use crabsim_guest::prelude::*;\n";
+    user.call("write_code", json!({ "path": "line.json", "module": "routing", "file": "src/lib.rs", "text": code })).unwrap();
+    let mut workspace = place.window();
+    let before = place.saved();
+
+    // The dialog begins with the module's name, and says what each name makes.
+    let mut asked = workspace.module_publishing("routing");
+    assert_eq!((asked.library(), asked.version()), ("routing", Ok(1)));
+    asked.name = " sorting ".into();
+    assert_eq!((asked.library(), asked.version()), ("sorting", Ok(1)));
+    assert!(asked.becomes().unwrap().contains("a new library, sorting v1"), "{asked:?}");
+    asked.name = "conveyors".into();
+    assert_eq!(asked.version(), Ok(3));
+    assert!(asked.becomes().unwrap().contains("so this makes its v3: the classes of v2"), "{asked:?}");
+    for wrong in ["", "Sorting", "sorting line", "2nd", "crabsim"] {
+        asked.name = wrong.into();
+        assert!(asked.version().is_err() && asked.becomes().is_none(), "{wrong}");
+    }
+
+    // Published, it is installed for every model, and this one is as it was but for the request.
+    workspace.save_behind("Publishing", |workspace| Box::new(workspace.publish_module("routing", "sorting", 1, false)));
+    workspace.finish_saving();
+    let Some(Ok(saved)) = workspace.saved() else { panic!("nothing was saved") };
+    assert_eq!(saved.downcast_ref::<Result<(), Refusal>>(), Some(&Ok(())));
+    let said = workspace.take_libraries_changed().published.unwrap();
+    assert!(said.starts_with("sorting v1 is published. Add library"), "{said}");
+    again(&mut workspace);
+    let after = place.saved();
+    assert_eq!((&after["libraries"], &after["classes"], &after["instances"]), (&before["libraries"], &before["classes"], &before["instances"]));
+    assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
+    let sorting = workspace.installed_libraries().unwrap().into_iter().find(|listed| listed.library == "sorting").unwrap();
+    assert_eq!((sorting.versions.as_slice(), sorting.offer(1)), ([1].as_slice(), Offer::Add));
+    assert!(place.0.join("models/code/models/line/routing/src/lib.rs").is_file(), "the model keeps its own module");
+
+    // Published again it is the next version, after one an agent's request proposes.
+    let mut asked = workspace.module_publishing("routing");
+    asked.name = "sorting".into();
+    assert_eq!(asked.version(), Ok(2));
+    workspace.catalogue().unwrap().call("add_request", json!({ "path": "line.json", "words": "publish it", "publish": { "module": "routing", "library": "sorting" } })).unwrap();
+    again(&mut workspace);
+    let mut asked = workspace.module_publishing("routing");
+    asked.name = "sorting".into();
+    assert_eq!(asked.version(), Ok(3));
+    workspace.publish_module("routing", "sorting", 3, false).unwrap();
+    assert!(workspace.take_libraries_changed().published.unwrap().starts_with("sorting v3"), "the version the dialog said");
+
+    // A module that is gone is refused with why, leaving no request of the window's waiting.
+    again(&mut workspace);
+    let waiting = workspace.waiting_for_user();
+    let refused = workspace.publish_module("nothing", "nothing", 1, false);
+    let Err(Refusal::Invalid(why)) = refused else { panic!("{refused:?}") };
+    assert!(why.contains("no module `nothing`"), "{why}");
+    again(&mut workspace);
+    assert_eq!(workspace.waiting_for_user(), waiting);
+}
+
+#[test]
 fn a_draft_is_thrown_away_unless_the_model_needs_it_and_undo_brings_it_back() {
     let place = Place::new("discard");
     let mut workspace = place.window();
-    let changed = |library: &str| LibrariesChanged { moved: Vec::new(), discarded: vec![library.to_string()] };
+    let changed = |library: &str| LibrariesChanged { moved: Vec::new(), discarded: vec![library.to_string()], published: None };
     workspace.set_class_attribute("conveyors/Belt", "process_time", json!("0:07"), false).unwrap();
     again(&mut workspace);
     let before = place.saved();

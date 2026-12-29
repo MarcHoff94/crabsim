@@ -4,7 +4,8 @@
 //! is tested without a window; `main.rs` draws the dialogs and `Workspace` does what they ask.
 
 use crate::libraries::shown_library;
-use crabsim_model::{ClashAnswer, ClashChoice, MeetingChoice, VersionsMeeting, VERSION_MARK};
+use crabsim_catalogue::BUILT_IN_LIBRARY;
+use crabsim_model::{is_library_name, ClashAnswer, ClashChoice, MeetingChoice, VersionsMeeting, VERSION_MARK};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -56,6 +57,58 @@ pub fn installed(value: &Value, used: impl Fn(&str) -> Option<u32>) -> Vec<Insta
             Installed { used: used(&library), description: listed["description"].as_str().unwrap_or_default().to_string(), versions, library }
         })
         .collect()
+}
+
+/// Publishing a module of the model's own code as a library's version, as its dialog asks for the
+/// library's name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModulePublishing {
+    /// The module, in the model's own code.
+    pub module: String,
+    /// The library's name as typed, the module's own to begin with.
+    pub name: String,
+    /// The newest version of each library installed.
+    pub newest: BTreeMap<String, u32>,
+    /// The newest version of each library that a request waiting for an answer would publish.
+    pub proposed: BTreeMap<String, u32>,
+}
+
+impl ModulePublishing {
+    pub fn library(&self) -> &str {
+        self.name.trim()
+    }
+
+    /// The version it becomes, or why the library can't be called that. It is the one the
+    /// catalogue gives it: after those installed and those waiting requests propose.
+    pub fn version(&self) -> Result<u32, String> {
+        let library = self.library();
+        if library == BUILT_IN_LIBRARY {
+            return Err(format!("{BUILT_IN_LIBRARY} is the name of the built-in classes."));
+        }
+        if !is_library_name(library) {
+            return Err("A library's name is lowercase letters, digits and _, starting with a letter.".to_string());
+        }
+        let newest = |of: &BTreeMap<String, u32>| of.get(library).copied().unwrap_or(0);
+        Ok(newest(&self.newest).max(newest(&self.proposed)) + 1)
+    }
+
+    /// What publishing it under this name makes, once the name is one.
+    pub fn becomes(&self) -> Option<String> {
+        let (library, version) = (self.library(), self.version().ok()?);
+        Some(match self.newest.get(library) {
+            None => format!("Makes a new library, {library} v{version}, with this code in it."),
+            Some(newest) => format!("{library} is installed already, so this makes its v{version}: the classes of v{newest}, with this code in place of v{newest}'s."),
+        })
+    }
+}
+
+/// What to say of the version an accepted request published, from `answer_request`'s answer.
+pub fn published_words(answered: &Value) -> Option<String> {
+    let published = &answered["published"];
+    let (library, version) = (published["library"].as_str()?, published["version"].as_u64()?);
+    let where_to = if published["from_draft"] == true { ", and this model uses it" } else { ". Add library\u{2026} puts it in a model" };
+    let unbuilt = if published["built"] == false { ". Its code isn't built yet, as Rust isn't installed" } else { "" };
+    Some(format!("{library} v{version} is published{where_to}{unbuilt}"))
 }
 
 /// One choice of a question, with what choosing it does.

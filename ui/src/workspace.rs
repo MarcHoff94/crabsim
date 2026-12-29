@@ -21,7 +21,7 @@ use crate::entry_rows::OwnField;
 use crate::orders;
 use crate::pick::{Entries, Entry as Offered};
 use crate::view::{Change, Shape, DEFAULT_MEASURING_PERIOD};
-use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, RequestChoices};
+use crate::shared_libraries::{AcceptedWith, ImportOutcome, Installed, Meeting, ModulePublishing, RequestChoices};
 use crate::behind::{Answer, Behind};
 use crate::playing::{known_as, Playing, Run};
 use crate::saving::Saving;
@@ -38,7 +38,7 @@ use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
 use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
 use crabsim_model::tables::{rows_json, Columns};
-use crabsim_model::{built_in_parent, own_name, Attribute, Attributes, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, ORDER_LIST};
+use crabsim_model::{built_in_parent, own_name, Attribute, Attributes, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, RequestState, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, ORDER_LIST};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -293,6 +293,8 @@ pub struct LibrariesChanged {
     pub moved: Vec<(String, String)>,
     /// The libraries whose draft was thrown away.
     pub discarded: Vec<String>,
+    /// What to say of a version published last.
+    pub published: Option<String>,
 }
 
 /// What a step of undo or redo did.
@@ -597,6 +599,7 @@ impl Workspace {
         self.not_renamed.extend(desk.not_renamed);
         self.libraries_changed.moved.extend(desk.libraries_changed.moved);
         self.libraries_changed.discarded.extend(desk.libraries_changed.discarded);
+        self.libraries_changed.published = desk.libraries_changed.published.or(self.libraries_changed.published.take());
     }
 
     pub(crate) fn waker(&self) -> Option<Waker> {
@@ -809,6 +812,7 @@ impl Workspace {
             self.libraries_changed.moved.extend(published["moved"].as_array().into_iter().flatten().filter_map(|moved| Some((in_model(&moved["from"])?, in_model(&moved["to"])?))));
         }
         self.libraries_changed.discarded.extend(answered["draft_discarded"].as_str().map(str::to_string));
+        self.libraries_changed.published = crate::shared_libraries::published_words(answered).or(self.libraries_changed.published.take());
     }
 
     // ---------- Scenarios and agreeing (ADR 0030, ADR 0043) ----------
@@ -2612,17 +2616,46 @@ impl Workspace {
     /// of the user's own, accepted at once, since publishing is what a request does. One step of
     /// undo.
     pub fn publish_draft(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+        self.publish(format!("Publish my changes to {library} as version {version}"), json!({ "library": library }), take_over)
+    }
+
+    /// What publishing the module `module` of the open model's own code as a library starts
+    /// from. It lists the installed libraries, so not once a frame.
+    pub fn module_publishing(&self, module: &str) -> ModulePublishing {
+        let installed = self.installed_libraries().unwrap_or_default();
+        let mut proposed = BTreeMap::new();
+        for publish in self.latest().requests.iter().filter(|request| request.state == RequestState::Waiting).filter_map(|request| request.publish.as_ref()) {
+            let version = proposed.entry(publish.library.clone()).or_insert(0);
+            *version = publish.version.max(*version);
+        }
+        ModulePublishing {
+            module: module.to_string(),
+            name: module.to_string(),
+            newest: installed.into_iter().filter_map(|listed| Some((listed.library, *listed.versions.first()?))).collect(),
+            proposed,
+        }
+    }
+
+    /// Publishes the module `module` of the model's own code as `library`'s version `version`,
+    /// as `publish_draft` does a draft. The model stays as it is, with its own module. Undo takes
+    /// the request back, never the version.
+    pub fn publish_module(&mut self, module: &str, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+        self.publish(format!("Publish my module {module} as {library} version {version}"), json!({ "module": module, "library": library }), take_over)
+    }
+
+    /// Publishes what `publish` names, a request's publish entry, by a request in the user's
+    /// `words` that is accepted at once, in one step of undo.
+    fn publish(&mut self, words: String, publish: Value, take_over: bool) -> Result<(), Refusal> {
         self.begin_group();
-        let published = self.publish(library, version, take_over);
+        let published = self.request_and_accept(words, publish, take_over);
         self.end_group();
         published
     }
 
-    fn publish(&mut self, library: &str, version: u32, take_over: bool) -> Result<(), Refusal> {
+    fn request_and_accept(&mut self, words: String, publish: Value, take_over: bool) -> Result<(), Refusal> {
         let taken = |id: &String| self.latest().requests.iter().any(|request| request.id == *id);
         let request = (1..).map(|number| format!("r{number}")).find(|id| !taken(id)).expect("a number is free");
-        let words = format!("Publish my changes to {library} as version {version}");
-        self.change("add_request", json!({ "id": request, "words": words, "publish": { "library": library } }), take_over)?;
+        self.change("add_request", json!({ "id": request, "words": words, "publish": publish }), take_over)?;
         let accepted = self.answer(&request, "accept", None);
         if accepted.is_err() {
             // It isn't left waiting for an answer nobody means to give.

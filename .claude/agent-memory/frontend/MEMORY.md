@@ -100,4 +100,5 @@ Marcus's. Agents propose changes in a PR or reply, and never edit this section t
 - Rows that mean something together are tested by random changes against what the engine gets: it found exceptions lost and doubled that no example had (#403 T17, 2026-12-28).
 - What code writes in a run on the canvas comes as an output like any other: before a view is replaced, `write_codes_files` takes it over, or what a hook wrote just before Reset is lost (#447 F5, 2026-12-29).
 - A key that closes something and gives the keyboard on in the same frame is read there too: Escape in a table's search left the cells again. Consume it (`table_window.rs`). A menu's button takes the keyboard with it: give it back, or the Ctrl+Z it promises goes nowhere (#447 F5, 2026-12-29).
+- What a change leaves on `Workspace` for the window has to cross from the desk it was saved on (`take_from`), field by field: test it through `save_behind`, since a direct call passes without it (publishing a module, 2026-12-29).
 - "Before a change" sends the user looking for a change of the model: when something else outdates a check, name it (`ScenarioBlock::what_changed`, #447 F5, 2026-12-29).

@@ -5,9 +5,9 @@
 //! [`Change`] that writes them again. Plain Rust with no egui types, so it is tested without a window.
 
 use crate::pick::{Entries, Entry};
-use crate::scenarios::{own_values, typed_value, Facts, What, ALL_OBJECTS};
+use crate::scenarios::{own_values, typed_value, with_own_values, Facts, What, ALL_OBJECTS};
 use crabsim_model::scenario::{ChangedValue, Changeable, Except, NewValue, Scenario};
-use crabsim_model::{Attribute, Attributes, Model, Problem, Type};
+use crabsim_model::{Attribute, Attributes, Model, Problem, Type, ValueType};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -99,7 +99,7 @@ impl Nesting {
 type Part = (Named, Vec<Named>);
 
 fn what_of(row: &ChangedValue) -> What {
-    What { attribute: row.attribute, profile: row.profile.clone() }
+    What { attribute: row.attribute.clone(), profile: row.profile.clone() }
 }
 
 /// A row by its names, without those that one of its classes holds already.
@@ -145,8 +145,8 @@ fn is_left_out(rows: &[(What, Vec<Part>)], nesting: &Nesting, out: &Named, what:
 }
 
 /// Whether two attributes' values depend on one another, so that their rows keep their order.
-fn related(one: Changeable, other: Changeable) -> bool {
-    let making = |attribute| matches!(attribute, Changeable::Of(Attribute::Limit | Attribute::Orders));
+fn related(one: &Changeable, other: &Changeable) -> bool {
+    let making = |attribute: &Changeable| matches!(attribute, Changeable::Of(Attribute::MuClass | Attribute::Limit | Attribute::Orders));
     one == other || one.about_breakdowns() && other.about_breakdowns() || making(one) && making(other)
 }
 
@@ -315,7 +315,7 @@ fn except(rows: &mut [ChangedValue], nesting: &Nesting, lines: &HashSet<&Named>,
 /// one for something narrower, near `at` where it can: a narrower line's value counts over a wider
 /// one's, whichever was typed first.
 fn put(rows: &mut Vec<ChangedValue>, nesting: &Nesting, group: Vec<Part>, what: &What, value: &NewValue, at: Option<usize>) {
-    let is_related = |row: &ChangedValue| related(row.attribute, what.attribute);
+    let is_related = |row: &ChangedValue| related(&row.attribute, &what.attribute);
     let wider = |row: &ChangedValue| is_related(row) && parts(row, nesting).iter().any(|(named, _)| group.iter().any(|(own, _)| nesting.is_narrower(own, named)));
     let narrower = |named: &Named| group.iter().any(|(own, _)| nesting.is_narrower(named, own));
     let after = rows.iter().rposition(wider).map_or(0, |last| last + 1);
@@ -337,7 +337,7 @@ fn put(rows: &mut Vec<ChangedValue>, nesting: &Nesting, group: Vec<Part>, what: 
     *rows = before;
     let most = if behind.is_empty() { rows.iter().skip(least).position(|row| is_related(row) && parts(row, nesting).iter().any(|(named, _)| narrower(named))).map_or(rows.len(), |first| least + first) } else { least };
     let place = at.unwrap_or(usize::MAX).clamp(least, most);
-    let like = ChangedValue { all: false, objects: Vec::new(), classes: Vec::new(), except: Except::default(), attribute: what.attribute, profile: what.profile.clone(), value: value.clone() };
+    let like = ChangedValue { all: false, objects: Vec::new(), classes: Vec::new(), except: Except::default(), attribute: what.attribute.clone(), profile: what.profile.clone(), value: value.clone() };
     let Some(row) = row_of(&like, group) else { return };
     // One beside a row that says the same of others joins it.
     let fits = |other: &ChangedValue| {
@@ -464,12 +464,12 @@ impl Worked {
         }
         if let Some(Ok(run)) = run {
             let changed: BTreeSet<usize> = run.changed.iter().flatten().copied().collect();
-            worked.inside = Some(changed.into_iter().filter_map(|place| Some((place, run.model.resolve(place)?.attributes))).collect());
+            worked.inside = Some(changed.into_iter().filter_map(|place| Some((place, with_own_values(run.model.resolve(place)?)))).collect());
             let lines: BTreeSet<Named> = worked.own.keys().chain(worked.out.keys()).filter(|named| !matches!(named, Named::Object(_))).cloned().collect();
             let above = worked.own.keys().chain(worked.out.keys()).filter_map(|named| nesting.classes(named).first()).cloned().map(Named::Class);
             for named in lines.into_iter().chain(above.collect::<BTreeSet<_>>()) {
                 for what in worked.whats.clone() {
-                    let words = (worked.class_words(facts, &named, &what), in_model(facts, &named, &what));
+                    let words = (worked.class_words(facts, &named, &what), worked.in_model(facts, &named, &what));
                     worked.classes.insert((named.clone(), what), words);
                 }
             }
@@ -493,6 +493,18 @@ impl Worked {
         classes.chain((*named != Named::All).then_some(Named::All)).find(changes)
     }
 
+    /// Whether the object at `place` has what `what` changes, in the model or once another row gives a
+    /// Source an MU class in place of its orders, which said how many it makes.
+    fn has(&self, facts: &Facts, place: usize, what: &What) -> bool {
+        let off_orders = |attributes: &Attributes| attributes.orders.is_none();
+        facts.has(place, what) || what.attribute == Changeable::Of(Attribute::Limit) && facts.values[place].as_ref().is_some_and(|(built_in, _)| what.attribute.applies_to(built_in)) && self.inside.as_ref().and_then(|inside| inside.get(&place)).is_some_and(off_orders)
+    }
+
+    /// What these objects have in the model, in words.
+    fn in_model(&self, facts: &Facts, named: &Named, what: &What) -> String {
+        same(facts.reached(named).into_iter().filter(|&place| self.has(facts, place, what)).filter_map(|place| Some(words(what, &facts.values[place].as_ref()?.1))))
+    }
+
     /// What the object at `place` has in the scenario, in words: `None` when it isn't known.
     fn object_words(&self, facts: &Facts, place: usize, what: &What) -> Option<String> {
         let inside = self.inside.as_ref()?;
@@ -508,14 +520,9 @@ impl Worked {
             let object = Named::Object(facts.objects[place].clone());
             says(&object) || facts.nesting.classes(&object).iter().cloned().map(Named::Class).take_while(|class| class != named).any(|class| says(&class))
         };
-        let of = facts.reached(named).into_iter().filter(|&place| facts.has(place, what) && !own_line(place));
+        let of = facts.reached(named).into_iter().filter(|&place| self.has(facts, place, what) && !own_line(place));
         same(of.filter_map(|place| self.object_words(facts, place, what)))
     }
-}
-
-/// What these objects have in the model, in words.
-fn in_model(facts: &Facts, named: &Named, what: &What) -> String {
-    same(facts.reached(named).into_iter().filter(|&place| facts.has(place, what)).filter_map(|place| Some(words(what, &facts.values[place].as_ref()?.1))))
 }
 
 fn as_in_the_model(in_model: &str) -> String {
@@ -528,15 +535,15 @@ fn shows(worked: &Worked, facts: &Facts, named: &Named, what: &What) -> Shows {
     let changed = own.join(", then ");
     let said = worked.said.iter().filter(|said| said.what == *what && said.lines.contains(named)).max_by_key(|said| said.problem).map(|said| (said.words.clone(), said.problem));
     let reached = facts.reached(named);
-    if !reached.iter().any(|&place| facts.has(place, what)) {
+    if !reached.iter().any(|&place| worked.has(facts, place, what)) {
         let shut = Some(format!("{} has no {} to change", named.text(), what.label()));
         return Shows { changed, shut, said, ..Shows::default() };
     }
     let ahead = worked.classes.get(&(named.clone(), what.clone()));
     let (has, in_model) = match (named, ahead) {
-        (Named::Object(_), _) => (reached.first().and_then(|&place| worked.object_words(facts, place, what)).unwrap_or_default(), in_model(facts, named, what)),
+        (Named::Object(_), _) => (reached.first().and_then(|&place| worked.object_words(facts, place, what)).unwrap_or_default(), worked.in_model(facts, named, what)),
         (_, Some((has, in_model))) => (has.clone(), in_model.clone()),
-        _ => (worked.class_words(facts, named, what), in_model(facts, named, what)),
+        _ => (worked.class_words(facts, named, what), worked.in_model(facts, named, what)),
     };
     let holds = match () {
         _ if own.is_empty() && worked.is_out(named, what) => as_in_the_model(&in_model),
@@ -1070,16 +1077,16 @@ impl Table {
             offered.push(Entry::shown(AS_MODEL, "as in the model", if self.chosen.len() == 1 { shows.in_model.as_str() } else { "each what it has" }));
         }
         let kind = what.attribute.value_type();
-        let picked = match kind.single() {
-            None => {
+        let picked = match kind.as_ref().map(ValueType::single) {
+            Some(None) => {
                 offered.push(Entry::new("off", "never breaks down"));
                 true
             }
-            Some(Type::Bool) => {
+            Some(Some(Type::Bool)) => {
                 offered.extend([Entry::new("yes", ""), Entry::new("no", "")]);
                 true
             }
-            Some(Type::Object(_)) => {
+            Some(Some(Type::Object(_))) => {
                 offered.extend(facts.nameable(&what).iter().cloned());
                 true
             }

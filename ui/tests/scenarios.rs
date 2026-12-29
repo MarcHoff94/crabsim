@@ -531,3 +531,54 @@ fn facts_older_than_the_model_never_show_the_old_value_again() {
     seen.save(&second);
     assert_eq!(changed(&seen.cell(&belt, "speed")), ("-20%", "0.56"));
 }
+
+/// What an agent or another window wrote, though this one doesn't offer either yet.
+#[test]
+fn an_mu_class_and_an_attribute_of_the_users_own_show_with_what_the_model_has() {
+    let mut file: serde_json::Value = serde_json::from_str(LINE).unwrap();
+    file["format_version"] = json!(5);
+    let classes = file["classes"].as_array_mut().unwrap();
+    classes[0]["attributes"]["own_attributes"] = json!({ "tool_wear": { "type": "Share", "default": "5%" }, "checked": { "type": "Bool", "default": true }, "spare": { "type": "Object" }, "runs": { "type": "Int" } });
+    classes.push(json!({ "name": "Door", "parent": "MU" }));
+    file["instances"][2]["attributes"] = json!({ "tool_wear": "20%" });
+    file["scenarios"][0]["changes"] = json!([
+        { "classes": ["Production station"], "attribute": "checked", "value": false },
+        { "classes": ["Production station"], "attribute": "tool_wear", "value": "60%" },
+        { "classes": ["Production station"], "attribute": "spare", "value": "Belt" },
+        { "classes": ["Production station"], "attribute": "runs", "value": 7 },
+        { "objects": ["In"], "attribute": "mu_class", "value": "Door" }
+    ]);
+    let mut seen = Seen::of(crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}")));
+    assert_eq!(seen.table.columns().iter().map(What::label).collect::<Vec<_>>(), ["mu_class", "checked", "runs", "spare", "tool_wear"]);
+    let stations = class("Production station");
+    assert_eq!((changed(&seen.cell(&stations, "tool_wear")).0, seen.cell(&stations, "tool_wear").in_model.as_str()), ("60%", "each its own"));
+    assert_eq!((changed(&seen.cell(&stations, "checked")).0, seen.cell(&stations, "checked").in_model.as_str()), ("no", "yes"));
+    // One without a default starts at its type's own.
+    assert_eq!((changed(&seen.cell(&stations, "runs")).0, seen.cell(&stations, "runs").in_model.as_str()), ("7", "0"));
+    assert_eq!((changed(&seen.cell(&stations, "spare")).0, seen.cell(&stations, "spare").in_model.as_str()), ("Belt", "none"));
+    assert_eq!(changed(&seen.cell(&object("In"), "mu_class")).0, "Door");
+    assert!(seen.cell(&object("In"), "tool_wear").shut.unwrap().contains("has no tool_wear"));
+    assert!(!seen.facts.whats(&[Named::All]).iter().any(|what| matches!(what.label().as_str(), "mu_class" | "tool_wear")), "not offered yet");
+}
+
+/// Its orders say how many a Source makes only while it has them.
+#[test]
+fn a_source_given_an_mu_class_in_place_of_its_orders_has_a_limit_to_change() {
+    let mut file: serde_json::Value = serde_json::from_str(LINE).unwrap();
+    file["format_version"] = json!(5);
+    file["classes"].as_array_mut().unwrap().push(json!({ "name": "Door", "parent": "MU" }));
+    file["instances"][0]["attributes"] = json!({ "interval": "60", "orders": "Work" });
+    file["instances"].as_array_mut().unwrap().push(json!({ "name": "Work", "class": "Order list", "position": { "x": 0, "y": 3 }, "attributes": { "rows": [["Door", 5, null]] } }));
+    let limit = json!({ "classes": ["Source"], "attribute": "limit", "value": 20 });
+    file["scenarios"][0]["changes"] = json!([{ "objects": ["In"], "attribute": "mu_class", "value": "Door" }, limit]);
+    let load = |file: &serde_json::Value| crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}"));
+    let mut seen = Seen::of(load(&file));
+    for line in [class("Source"), object("In")] {
+        let shows = seen.cell(&line, "limit");
+        assert_eq!((shows.shut.as_deref(), shows.in_model.as_str()), (None, "by its orders"), "{line:?}");
+    }
+    assert_eq!(changed(&seen.cell(&class("Source"), "limit")).0, "20");
+    // Without the MU class it still works its orders off.
+    file["scenarios"][0]["changes"] = json!([limit]);
+    assert!(Seen::of(load(&file)).cell(&class("Source"), "limit").shut.is_some());
+}

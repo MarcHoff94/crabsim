@@ -188,7 +188,9 @@ pub fn valid_files() -> Vec<Value> {
         "connections": [{ "from": "In", "to": "Belt", "exit": 1, "entrance": 1 }, { "from": "Belt", "to": "Mill", "exit": 1, "entrance": 1 }, { "from": "Mill", "to": "Press 1", "exit": 1, "entrance": 1 },
             { "from": "Press 1", "to": "Press 2", "exit": 1, "entrance": 1 }, { "from": "Press 2", "to": "Out", "exit": 1, "entrance": 1 }],
         "expectations": [{ "id": "worn", "text": "every Press.tool_wear now <= 80%", "scenarios": ["Normal"] }, { "id": "spare", "text": "Press 1.spare now = Press 2", "scenarios": ["Normal"] }],
-        "scenarios": [{ "name": "Normal" }]
+        "scenarios": [{ "name": "Normal" }, { "name": "Worn", "changes": [
+            { "classes": ["Press"], "attribute": "tool_wear", "value": "75%" }, { "all": true, "attribute": "every", "value": "+10%" }, { "objects": ["Press 1"], "attribute": "spare", "value": "Press 1" },
+            { "objects": ["Press 1"], "attribute": "holds", "value": "light blue" }, { "objects": ["Press 1"], "attribute": "checked", "value": false }, { "objects": ["In"], "attribute": "mu_class", "value": "Tote" }] }]
     });
     // Tables and lists as objects, attributes and cells, and lines that read them (ADR 0044).
     let tables = json!({

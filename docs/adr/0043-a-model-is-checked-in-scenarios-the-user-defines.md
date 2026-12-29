@@ -56,3 +56,7 @@ The changed values get the look of a table: a row for each object or class, a co
 ## Amended on 2026-12-25 (ADR 0047)
 
 A check is current only while the CSV files its code read are as they were, too. A changed file marks it outdated and never starts a check by itself.
+
+## Amended on 2026-12-28: MU classes and the user's own attributes
+
+Marcus decided that a scenario may also give a Source another MU class and change the attributes the user declared on a class. A Source works off orders or makes MUs of one class, so of `orders` and `mu_class` the later row takes the other's place. Chosen while building: a table's and a list's rows don't change in a scenario, as single cells of a table don't, and neither do MU classes' own values, which the MU class given to the Source brings along. The name of an attribute no class declares is a problem of the scenario, not of the file.

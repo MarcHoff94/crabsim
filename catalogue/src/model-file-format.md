@@ -501,7 +501,7 @@ A layout is what a model stands in: a file of its own, `layouts/<name>.json`, wh
 ```
 
 - Left out, `length` is a day, `warm_up` none, `observations` 10, or 1 where nothing breaks down, and `runs_by_itself` true only where nothing breaks down: it then runs when the model is opened or released and before an experiment, unless it was checked as it is.
-- A row's objects are `all`, or `objects` and `classes`, a class reaching every object of it, also one with a value of its own; `except` leaves some out. Its `value` is fixed, or relative to each object's own (`"-10%"`) for a time, a speed or a gap, or for a Source's `orders` and a `detour` another object's name. `syntax` with `scenario` gives every attribute. Rows apply in order.
+- A row's objects are `all`, or `objects` and `classes`, a class reaching every object of it, also one with a value of its own; `except` leaves some out. Its `value` is fixed, or relative to each object's own (`"-10%"`) for a time, a speed or a gap, or for a Source's `orders` and a `detour` another object's name, for its `mu_class` an MU class's. An attribute of the user's own goes by its name. `syntax` with `scenario` gives every attribute. Rows apply in order.
 - `run_scenarios` checks the scenarios named, or every one; `get_status` gives each scenario's verdict, the worst of its agreed lines', whether that is of the model as it is now, every request and line, and the next step. `start_run` with `scenario` runs an experiment in one.
 
 ## Statistics

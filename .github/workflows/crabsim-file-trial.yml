@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        place: [system drive, virus scanner on, network drive]
+        place: [system drive, second drive, virus scanner on, network drive]
         round: [1, 2]
     steps:
       - uses: actions/checkout@v4
@@ -46,13 +46,17 @@ jobs:
           Get-MpPreference | Format-List ExclusionPath, DisableRealtimeMonitoring
       - name: Trial
         run: |
-          $folder = "C:\trial"
+          # The second drive is a disk in the machine, as a computer's own is; the system drive is
+          # one over the network.
+          $folder = if ("${{ matrix.place }}" -eq "system drive") { "C:\trial" } else { mkdir D:\trial | Out-Null; "D:\trial" }
+          $network = @()
           if ("${{ matrix.place }}" -eq "network drive") {
-            mkdir C:\shared | Out-Null
-            New-SmbShare -Name shared -Path C:\shared -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Null
+            mkdir D:\shared | Out-Null
+            New-SmbShare -Name shared -Path D:\shared -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Null
             $folder = "\\localhost\shared"
+            $network = "--network"
           }
-          C:\trial\crabsim-file-trial.exe --folder $folder --title "${{ matrix.place }}, round ${{ matrix.round }}" --seconds 15 | Tee-Object -FilePath C:\trial\numbers.md
+          C:\trial\crabsim-file-trial.exe --folder $folder --title "${{ matrix.place }}, round ${{ matrix.round }}" --seconds 12 $network | Tee-Object -FilePath C:\trial\numbers.md
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - if: always()
         run: if (Test-Path C:\trial\numbers.md) { Get-Content C:\trial\numbers.md | Add-Content $env:GITHUB_STEP_SUMMARY }

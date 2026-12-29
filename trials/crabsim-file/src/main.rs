@@ -48,7 +48,7 @@ struct Way {
 }
 
 const WAL: Way = Way { name: "log, flushed at the save and when moved in", journal: "WAL", synchronous: "FULL", move_in: true, once: false, packed: false, eager: false };
-const WAYS: [Way; 7] = [
+const WAYS: [Way; 8] = [
     WAL,
     Way { name: "log, flushed only when moved in", synchronous: "NORMAL", ..WAL },
     Way { name: "log, never moved in by the save", move_in: false, ..WAL },
@@ -56,10 +56,14 @@ const WAYS: [Way; 7] = [
     Way { name: "log, text kept once", once: true, ..WAL },
     Way { name: "older journal", journal: "DELETE", move_in: false, ..WAL },
     Way { name: "log, asking every millisecond", eager: true, ..WAL },
+    // Kept once and compressed: only the history holds the text, and the file's row names it.
+    Way { name: "log, text kept once and packed", once: true, packed: true, eager: true, ..WAL },
 ];
+const PACKED: usize = 7;
+const OLDER_PACKED: Way = Way { name: "older journal, text kept once and packed", once: true, packed: true, journal: "DELETE", move_in: false, ..WAL };
 
 fn way(name: &str) -> Way {
-    WAYS.into_iter().find(|way| way.name == name).unwrap()
+    WAYS.into_iter().chain([OLDER_PACKED]).find(|way| way.name == name).unwrap()
 }
 
 fn open(file: &Path, way: Way) -> rusqlite::Result<Connection> {
@@ -82,10 +86,12 @@ fn open(file: &Path, way: Way) -> rusqlite::Result<Connection> {
 
 /// A model's text of about `bytes`, different for each `counter` near its start and its end.
 fn model(bytes: usize, counter: u64) -> String {
-    let mut text = format!("{{\"format_version\": 5, \"counter\": {counter}, \"instances\": [\n");
+    // Most changes make the text longer or shorter, which moves everything after them: SQLite would
+    // write only the pages that differ otherwise.
+    let mut text = format!("{{\"format_version\": 5, \"counter\": {counter}, \"note\": \"{}\", \"instances\": [\n", "x".repeat(counter as usize % 29));
     let mut n = 0u64;
     while text.len() + 60 < bytes {
-        let x = (n * 7919) % 1000;
+        let x = n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 47;
         text.push_str(&format!("  {{ \"name\": \"Station {n}\", \"class\": \"Station\", \"position\": {{ \"x\": {x}.0, \"y\": {}.5 }}, \"attributes\": {{ \"process_time\": \"{}.{}s\", \"capacity\": {} }} }},\n", n / 40, n % 97, n % 10, 1 + n % 4));
         n += 1;
     }
@@ -97,6 +103,12 @@ fn packed(text: &str) -> Vec<u8> {
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
     encoder.write_all(text.as_bytes()).unwrap();
     encoder.finish().unwrap()
+}
+
+fn unpacked(bytes: &[u8]) -> String {
+    let mut text = String::new();
+    flate2::read::ZlibDecoder::new(bytes).read_to_string(&mut text).unwrap();
+    text
 }
 
 struct Saved {
@@ -283,30 +295,62 @@ fn today(folder: &Path, count: usize) -> R<()> {
     Ok(())
 }
 
+/// Saves in each way in turn, a few at a time, so a disk that is slower for a while is so for all.
 fn saves(file: &Path, ways: &[Way], count: usize) -> R<()> {
-    for &way in ways {
-        for (path, bytes) in MODELS {
-            let mut connection = match open(file, way) {
-                Ok(connection) => connection,
-                Err(error) => {
-                    println!("| {} | {path} | can't be opened: {error} |", way.name);
-                    continue;
-                }
-            };
-            // The history full first, as it is after an hour's work.
-            let (mut commits, mut wholes) = (Vec::new(), Vec::new());
-            for counter in 0..count as u64 + 20 {
-                let text = model(bytes, counter);
-                let saved = save(&mut connection, way, path, &text, counter)?;
-                assert!(saved.moved, "nobody else reads the file");
-                if counter >= 20 {
-                    commits.push(ms(saved.commit));
-                    wholes.push(ms(saved.whole));
+    for (path, bytes) in MODELS {
+        let mut open_ways = ways.iter().map(|&way| Ok((way, format!("{path} {}", way.name), open(file, way)?, Vec::new(), Vec::new()))).collect::<rusqlite::Result<Vec<_>>>()?;
+        // The history full first, as it is after an hour's work.
+        for round in 0..(count + 20) as u64 / 5 {
+            for (way, path, connection, commits, wholes) in &mut open_ways {
+                for counter in round * 5..round * 5 + 5 {
+                    let text = model(bytes, counter);
+                    let saved = save(connection, *way, path, &text, counter)?;
+                    // A connection of another way may still hold what it read last, never for long.
+                    if counter >= 20 {
+                        commits.push(ms(saved.commit));
+                        wholes.push(ms(saved.whole));
+                    }
                 }
             }
-            println!("| {} | {path} | {} | {:.1} |", way.name, Times(wholes).words(), Times(commits).at(0.5));
+        }
+        for (way, path, connection, commits, wholes) in open_ways {
+            println!("| {} | {} | {} | {:.1} |", way.name, path.split(' ').next().unwrap(), Times(wholes).words(), Times(commits).at(0.5));
+            connection.execute("DELETE FROM versions WHERE path = ?1", [&path])?;
+            connection.execute("DELETE FROM entries WHERE path = ?1", [&path])?;
+            connection.execute("DELETE FROM files WHERE path = ?1", [&path])?;
         }
     }
+    Ok(())
+}
+
+/// What the disk itself takes, to compare one computer with another.
+fn disk(folder: &Path) -> R<()> {
+    for (name, bytes) in [("4 kB", 4096), ("3.4 MB", 3_400_000), ("14 MB", 14_000_000)] {
+        let (path, content) = (folder.join("disk"), vec![7u8; bytes]);
+        std::fs::write(&path, &content)?;
+        let mut times = Vec::new();
+        for _ in 0..30 {
+            let began = Instant::now();
+            let mut out = std::fs::OpenOptions::new().write(true).open(&path)?;
+            out.write_all(&content)?;
+            out.sync_all()?;
+            times.push(ms(began.elapsed()));
+        }
+        println!("| {name} written over and flushed | {} |", Times(times).words());
+        std::fs::remove_file(&path)?;
+    }
+    let text = model(MODELS[0].1, 3);
+    let (began, mut size) = (Instant::now(), 0);
+    for _ in 0..10 {
+        size = packed(&text).len();
+    }
+    println!("| Packing 3.4 MB into {} kB | {:.1} | | |", size / 1000, ms(began.elapsed()) / 10.0);
+    let bytes = packed(&text);
+    let began = Instant::now();
+    for _ in 0..10 {
+        assert_eq!(unpacked(&bytes).len(), text.len());
+    }
+    println!("| Unpacking it | {:.1} | | |", ms(began.elapsed()) / 10.0);
     Ok(())
 }
 
@@ -413,7 +457,11 @@ fn worker(arguments: &[String]) -> R<()> {
             let connection = open(file, way)?;
             while Instant::now() < until {
                 let began = Instant::now();
-                match connection.query_row("SELECT text, (SELECT count(*) FROM entries) FROM files WHERE path = 'network.json'", [], |row| row.get::<_, String>(0)) {
+                match connection.query_row("SELECT COALESCE(f.text, v.text), (SELECT count(*) FROM entries) FROM files f JOIN versions v ON v.id = f.version WHERE f.path = 'network.json'", [], |row| {
+                    let kept = row.get_ref(0)?;
+                    let kept = kept.as_bytes()?;
+                    Ok(if kept.starts_with(b"{") { kept.len() } else { unpacked(kept).len() })
+                }) {
                     Ok(_) => times.push(ms(began.elapsed())),
                     Err(error) => failed(error),
                 }
@@ -470,8 +518,8 @@ fn start(arguments: &[&str]) -> R<Child> {
     Ok(Command::new(std::env::current_exe()?).arg("--worker").args(arguments).stdout(Stdio::piped()).spawn()?)
 }
 
-fn together(file: &Path, way: Way, seconds: u64, objects: usize, at_once: usize) -> R<()> {
-    println!("\n**{}**, a run storing {} rows a second{}\n", way.name, objects * STATISTICS.len(), if at_once < objects * 13 { format!(", {at_once} at a time with 3 ms between") } else { String::new() });
+fn together(file: &Path, results: Option<&Path>, way: Way, seconds: u64, objects: usize, at_once: usize) -> R<()> {
+    println!("\n**{}{}**, a run storing {} rows a second{}\n", way.name, if results.is_some() { ", results in a file of their own" } else { "" }, objects * STATISTICS.len(), if at_once < objects * 13 { format!(", {at_once} at a time with 3 ms between") } else { String::new() });
     println!("| Program | times | median ms | 95% | longest | refused | |\n|---|---|---|---|---|---|---|");
     // One program alone can change the journal.
     drop(open(file, way)?);
@@ -479,6 +527,7 @@ fn together(file: &Path, way: Way, seconds: u64, objects: usize, at_once: usize)
     let (objects, at_once) = (objects.to_string(), at_once.to_string());
     let mut all = Vec::new();
     for role in ["window", "agent", "reader", "query", "run"] {
+        let file_text = if role == "query" || role == "run" { results.and_then(Path::to_str).unwrap_or(file_text) } else { file_text };
         all.push(start(&[role, file_text, way.name, &seconds_text, &objects, &at_once])?);
     }
     let began = Instant::now();
@@ -529,7 +578,10 @@ fn kills(folder: &Path, way: Way, count: u64) -> R<()> {
         let look = || -> rusqlite::Result<(i64, bool)> {
             let connection = open(&file, way)?;
             let (text, counter, hash): (String, i64, String) =
-                connection.query_row("SELECT f.text, f.counter, v.hash FROM files f JOIN versions v ON v.id = f.version WHERE f.path = 'network.json'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+                connection.query_row("SELECT COALESCE(f.text, v.text), f.counter, v.hash FROM files f JOIN versions v ON v.id = f.version WHERE f.path = 'network.json'", [], |row| {
+                    let kept = row.get_ref(0)?.as_bytes()?;
+                    Ok((if kept.starts_with(b"{") { String::from_utf8_lossy(kept).into_owned() } else { unpacked(kept) }, row.get(1)?, row.get(2)?))
+                })?;
             Ok((counter, text == model(MODELS[0].1, counter as u64) && hash == format!("{counter:064x}")))
         };
         match look() {
@@ -621,21 +673,34 @@ fn main() -> R<()> {
     if has("--watched") {
         watched(&file, seconds)?;
     } else {
-        println!("### One save, in ms\n\n| Way | Model | median | 95% | longest | median until committed |\n|---|---|---|---|---|---|");
+        println!("### The disk, in ms\n\n| | median | 95% | longest |\n|---|---|---|---|");
+        disk(&folder)?;
+        println!("\n### One save, in ms\n\n| Way | Model | median | 95% | longest | median until committed |\n|---|---|---|---|---|---|");
         today(&folder, count)?;
-        saves(&file, &WAYS[..6], count)?;
+        saves(&file, &[WAL, WAYS[1], WAYS[3], WAYS[PACKED]], count)?;
+        saves(&file, &[WAYS[5], OLDER_PACKED], count)?;
         println!("\n### Opening and copying, in ms\n\n| | median | 95% | longest |\n|---|---|---|---|");
         open_and_copy(&file, &folder)?;
         println!("\n### Window, agent, query and run at once, {seconds} s");
-        let mut ways = vec![(WAL, 20, usize::MAX), (WAL, 6000, usize::MAX), (WAYS[6], 6000, usize::MAX), (WAYS[6], 6000, 2000)];
-        ways.push((WAYS[5], 20, usize::MAX));
-        for (way, objects, at_once) in ways {
-            if let Err(error) = together(&file, way, seconds, objects, at_once) {
+        let results = folder.join("results.sqlite");
+        make(&results, size)?;
+        let mut ways = vec![
+            (WAL, None, 20, usize::MAX),
+            (WAYS[PACKED], None, 20, usize::MAX),
+            (WAYS[PACKED], None, 6000, usize::MAX),
+            (WAYS[PACKED], None, 6000, 2000),
+            (WAYS[PACKED], Some(results.as_path()), 6000, usize::MAX),
+        ];
+        if has("--network") {
+            ways = vec![(OLDER_PACKED, None, 20, usize::MAX), (WAYS[5], None, 20, usize::MAX)];
+        }
+        for (way, results, objects, at_once) in ways {
+            if let Err(error) = together(&file, results, way, seconds, objects, at_once) {
                 println!("\nended: {error}");
             }
         }
         println!("\nAfter all of it `quick_check` says {}.\n\n### What can go wrong\n", whole(&file));
-        for way in [WAL, WAYS[1], WAYS[5]] {
+        for way in [WAYS[PACKED], WAL, WAYS[5]] {
             kills(&folder, way, if has("--quick") { 10 } else { 60 })?;
         }
         for (way, pause) in [(WAL, "0"), (WAL, "500"), (WAYS[5], "500")] {

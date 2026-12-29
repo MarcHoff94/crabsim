@@ -11,6 +11,7 @@
 //! window or command that took it, each known by its process lock (see `process.rs`), so a holder
 //! whose process ended is noticed the next time anyone looks.
 
+use crate::checks::{Checker, OneChange, Purpose};
 use crate::error::{ErrorKind, OperationError};
 use crate::{entry, process, Catalogue, Effect, Entry, Operation, Source};
 use schemars::JsonSchema;
@@ -646,18 +647,19 @@ fn current_hash(catalogue: &Catalogue, path: &str) -> Result<Option<String>, Ope
 /// now. The returned state is held until the change is written, so two changes can't both go
 /// through.
 pub(crate) fn before_change(catalogue: &Catalogue, path: &str, expected_hash: Option<&str>) -> Result<Editing, OperationError> {
-    before_change_with(catalogue, path, expected_hash, false)
+    before_change_with(catalogue, path, expected_hash, false).map(|(editing, _)| editing)
 }
 
 /// As `before_change`, `past_claims` letting the user's change through an agent's claim, which
-/// the agent keeps, as a take-over does: for the user accepting what the agent waits for.
-pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_hash: Option<&str>, past_claims: bool) -> Result<Editing, OperationError> {
+/// the agent keeps, as a take-over does: for the user accepting what the agent waits for. The
+/// file's text with it, `None` if it isn't there.
+pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_hash: Option<&str>, past_claims: bool) -> Result<(Editing, Option<String>), OperationError> {
     let key = key(catalogue, path)?;
     let mut editing = catalogue.editing()?;
     editing.take_over |= past_claims && catalogue.source().is_user();
     editing.may_change(&key)?;
-    let current = std::fs::read_to_string(catalogue.folder().model_file(path)?).ok();
-    if let Some(text) = &current
+    let text = crate::saving::read(path, &catalogue.folder().model_file(path)?)?;
+    if let Some(text) = &text
         && !editing.recorded(&key, text)
     {
         return Err(OperationError::new(
@@ -667,7 +669,7 @@ pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_has
             ),
         ));
     }
-    let current = current.as_deref().map(crate::edit::hash);
+    let current = text.as_deref().map(crate::edit::hash);
     if let Some(expected) = expected_hash
         && current.as_deref() != Some(expected)
         && !editing.carried_from(&key, expected, current.as_deref())
@@ -682,7 +684,7 @@ pub(crate) fn before_change_with(catalogue: &Catalogue, path: &str, expected_has
     }
     editing.read_again(&key, current)?;
     editing.key = Some(key);
-    Ok(editing)
+    Ok((editing, text))
 }
 
 /// After an agent read the model file at `path` as `text`: if it holds the claim on it, it has
@@ -999,15 +1001,14 @@ impl Operation for AdoptModel {
         // there can't come in, or go, from outside.
         if !catalogue.source().is_user() {
             let before = saved.as_deref().and_then(|hash| crate::history::text_with(catalogue, &input.path, hash));
-            crate::agreeing::guard(catalogue, &input.path, before.as_deref(), Some(&text))?;
+            let checks = Checker { catalogue, path: &input.path, purpose: Purpose::Adopt, for_user: false };
+            checks.agreed(before.as_deref(), Some(&text), &OneChange)?;
             // Nor a connection that can never be right (Marcus, 2026-12-22). The user adopts the
             // file as it is, to mend it in crabsim.
             let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
             let (before, now) = (before.as_deref().map(read), read(&text));
-            crate::edit::refuse_never_right(before.as_ref(), &now, "the file as it is now")?;
-            if let Some(before) = &before {
-                crate::layout_rules::guard(catalogue, &input.path, before, &now, |_| None)?;
-            }
+            checks.values(|| before.as_ref(), || None, &now, Some(&serde_json::Value::Null), false, &OneChange)?;
+            checks.layout_rules(|| before.as_ref(), &now, &OneChange)?;
         }
         editing.record(&text);
         let cant_be_undone = match &saved {

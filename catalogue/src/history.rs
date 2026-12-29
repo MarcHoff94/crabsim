@@ -14,6 +14,7 @@
 //! dropped rather than used. Keeping it is never allowed to fail a change that was already saved,
 //! whose answer then says that it can't be undone (ADR 0048).
 
+use crate::checks::{Checker, OneChange, Purpose};
 use crate::editing::Editing;
 use crate::error::{ErrorKind, OperationError};
 use crate::model_files::read_file;
@@ -779,13 +780,15 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
     let key = crate::editing::key_of(catalogue, &input.path)?;
     let (_, agent) = editing.author();
     let check = |text: &str| {
-        crate::agreeing::guard(catalogue, &input.path, Some(&current), Some(text))?;
-        if !catalogue.source().is_user() {
-            // With the model's drafts of libraries as they are: they are put back after it.
-            let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-            crate::layout_rules::guard(catalogue, &input.path, &read(&current), &read(text), |_| None)?;
+        let checks = Checker { catalogue, path: &input.path, purpose: Purpose::Step, for_user: false };
+        checks.agreed(Some(&current), Some(text), &OneChange)?;
+        if catalogue.source().is_user() {
+            return Ok(());
         }
-        Ok(())
+        // With the model's drafts of libraries as they are: they are put back after it.
+        let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
+        let before = read(&current);
+        checks.layout_rules(|| Some(&before), &read(text), &OneChange)
     };
     let files = InModelsFolder::new(catalogue, &editing, way);
     let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &current, check, &files))?;

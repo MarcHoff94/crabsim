@@ -74,6 +74,40 @@ impl From<Error> for Stuck {
     }
 }
 
+/// The text of the file called `key`, `None` if there is none, or it isn't text: a file another
+/// program has open for itself alone is tried for as long as one to be written.
+pub(crate) fn read(key: &str, file: &Path) -> Result<Option<String>, OperationError> {
+    if file.is_dir() {
+        return Ok(None);
+    }
+    match patiently(&Cell::default(), || std::fs::read_to_string(file)) {
+        Ok(text) => Ok(Some(text)),
+        Err(Stuck { error, .. }) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData) => Ok(None),
+        Err(Stuck { error, in_use }) => Err(OperationError::run_error(match in_use {
+            true => format!("`{key}` can't be read, since another program has it open, and still had after a second ({error}). Close it there, or wait until it is done with it, and try again. Nothing was changed"),
+            false => format!("`{key}` can't be read: {error}. Nothing was changed"),
+        })),
+    }
+}
+
+/// Does `work`, again and again while another program has its file open, until `since`, when it
+/// first had, is [`PATIENCE`] ago.
+fn patiently<T>(since: &Cell<Option<Instant>>, work: impl Fn() -> std::io::Result<T>) -> Result<T, Stuck> {
+    loop {
+        let error = match work() {
+            Ok(done) => return Ok(done),
+            Err(error) if !is_in_use(&error) => return Err(error.into()),
+            Err(error) => error,
+        };
+        let first = since.get().unwrap_or_else(Instant::now);
+        since.set(Some(first));
+        if first.elapsed() >= PATIENCE {
+            return Err(Stuck { error, in_use: true });
+        }
+        std::thread::sleep(PAUSE);
+    }
+}
+
 impl<'a> Files<'a> {
     /// The files of a step made while the edit state is held, which lets one save at a time: got
     /// from `Editing::files`.
@@ -251,21 +285,9 @@ impl<'a> Files<'a> {
         Ok(Some(was))
     }
 
-    /// Does `work`, again and again while another program has its file open, until the step has
-    /// tried for [`PATIENCE`].
+    /// Does `work`, tried until the step has tried for [`PATIENCE`].
     fn patiently(&self, work: impl Fn() -> std::io::Result<()>) -> Result<(), Stuck> {
-        loop {
-            let Err(error) = work() else { return Ok(()) };
-            if !is_in_use(&error) {
-                return Err(error.into());
-            }
-            let since = self.tried_since.get().unwrap_or_else(Instant::now);
-            self.tried_since.set(Some(since));
-            if since.elapsed() >= PATIENCE {
-                return Err(Stuck { error, in_use: true });
-            }
-            std::thread::sleep(PAUSE);
-        }
+        patiently(&self.tried_since, work)
     }
 
     /// Puts back what was done, the last first. What couldn't be.

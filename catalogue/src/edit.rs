@@ -11,7 +11,9 @@
 use crate::error::{ErrorKind, OperationError};
 use crate::layouts::PlanPoint;
 use crate::tables::CellInput;
+use crate::checks::{Blame, Purpose};
 use crate::model_files::read_file;
+use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{Attribute, LibraryPlaces, Origin, BUILT_IN_CLASSES};
 use schemars::JsonSchema;
@@ -2483,9 +2485,8 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // The user changing drafts is part of answering (spec issue 172, PR 4): it goes through the
     // claim of the agent waiting for the answer, which keeps it, as an answer does.
     let drafts_only = catalogue.source().is_user() && !changes.is_empty() && changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. } | Change::SetScenarioDraft { .. } | Change::RemoveScenarioDraft { .. }));
-    let mut editing = crate::editing::before_change_with(catalogue, path, target.expected_hash, drafts_only)?;
-    let (_, text) = read_file(catalogue, path)?;
-    let start = start_of(catalogue, path, &text, target.operation)?;
+    let mut opened = crate::step::open(catalogue, path, Purpose::Change, Opening { expected_hash: target.expected_hash, past_claims: drafts_only })?;
+    let start = start_of(catalogue, path, opened.text()?, target.operation)?;
     let user = catalogue.source().is_user() || for_user;
     let agent = (!catalogue.source().is_user()).then(|| catalogue.client_name());
     let places = crate::libraries::places_for(catalogue, Some(path));
@@ -2505,35 +2506,15 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         error
     };
     let applied = apply_labelled(&start, labels.iter().cloned().zip(changes).collect(), user, agent.clone(), (&places, path.to_string())).map_err(blamed)?;
-    let in_scenarios = |after: &crabsim_model::Model| {
-        crate::wrong_types::refuse_in_scenarios(|| Some(start.read.clone()), after, "these changes").map_err(|mut error| {
-            replay(count).blame(&mut error.problems, |text| crate::wrong_types::told_in_scenarios(&crabsim_model::load_with_libraries_what_can_be_read(text, &places).0).into_iter().collect());
-            error
-        })
-    };
-    // A connection that can never be right is never saved, whatever made it: a class changed to
-    // a Drain's as much as a connection added (Marcus, 2026-12-22).
-    if applied.model.is_err() {
-        let json = applied.json.as_ref().expect("changes that leave problems give the file's JSON");
-        let (after, _) = crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places);
-        refuse_never_right(Some(&start.read), &after, "these changes")?;
-        in_scenarios(&after)?;
-        // Nor is a value of the wrong type (ADR 0044). The window's rule below refuses it with
-        // every other new problem.
-        if rule == Rule::SaveAny {
-            use crate::wrong_types::{refuse, wrong_values};
-            refuse(&wrong_values(&start.json(), &start.read), wrong_values(json, &after), "these changes").map_err(|mut error| {
-                replay(count).blame(&mut error.problems, |text| {
-                    let read = crabsim_model::load_with_libraries_what_can_be_read(text, &places).0;
-                    let json = serde_json::from_str(text).unwrap_or_default();
-                    wrong_values(&json, &read).into_iter().map(|wrong| (wrong.name, wrong.message)).collect()
-                });
-                error
-            })?;
+    let checks = opened.checks(for_user);
+    let blame = Blaming(|| replay(count));
+    let values = |after: &crabsim_model::Model, new: Option<&Value>| checks.values(|| Some(&start.read), || Some(start.json()), after, new, rule == Rule::NoNewProblems, &blame);
+    match &applied.model {
+        Ok(after) => values(after, None)?,
+        Err(_) => {
+            let json = applied.json.as_ref().expect("changes that leave problems give the file's JSON");
+            values(&crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places).0, Some(json))?;
         }
-    }
-    if let Ok(after) = &applied.model {
-        in_scenarios(after)?;
     }
     if rule == Rule::NoNewProblems
         && let Err(after) = &applied.model
@@ -2552,22 +2533,18 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         }
     }
     let by = agent.clone().unwrap_or_else(|| crabsim_model::agree::USER.to_string());
-    let at = crate::editing::iso(editing.now());
+    let at = crate::editing::iso(opened.editing.now());
     let about_scenarios = kept.iter().any(Change::about_scenarios);
     let mut scenario_problems = Vec::new();
     let mut layout_rules = Vec::new();
     let mut saved = None;
-    let keep_rules = |after: &crabsim_model::Model| match for_user {
-        true => Ok(()),
-        false => crate::layout_rules::guard(catalogue, path, &start.read, after, |breaks| replay(count).first(breaks)),
-    };
     let (edited, next, problems) = match applied.model {
         Ok(mut model) => {
             crate::agreeing::note_changes(&start.read, &mut model, &by, &at);
             if about_scenarios {
                 scenario_problems = model.scenario_problems();
             }
-            keep_rules(&model)?;
+            checks.layout_rules(|| Some(&start.read), &model, &blame)?;
             let next = crate::agreeing::next_step(catalogue, &model);
             let spliced = start.from.as_ref().filter(|_| applied.json.is_none()).and_then(|from| from.saved_with_folders(&model.folders));
             debug_assert!(spliced.as_ref().is_none_or(|spliced| *spliced == model.save()), "a save with other folders is the save of the model with them");
@@ -2591,7 +2568,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
         }
         Err(problems) => {
             let mut json = applied.json.expect("changes that leave problems give the file's JSON");
-            keep_rules(&crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places).0)?;
+            checks.layout_rules(|| Some(&start.read), &crabsim_model::load_with_libraries_what_can_be_read(&json.to_string(), &places).0, &blame)?;
             assign_streams(&mut json);
             // What changed in a waiting request is noted in its thread as on a valid file, while
             // the requests read.
@@ -2599,23 +2576,9 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
             (crabsim_model::fixed_form(json), crate::agreeing::next_step(catalogue, &read), problems)
         }
     };
-    if !for_user {
-        crate::agreeing::guard(catalogue, path, Some(&text), Some(&edited)).map_err(|mut error| {
-            if error.kind == ErrorKind::Agreed {
-                error.message += &replay(count).agreed(&start.read, &catalogue.client_name());
-            }
-            error
-        })?;
-    }
-    let mut files = editing.files(catalogue);
-    files.write(path, &edited)?;
-    files.keep();
-    editing.record(&edited);
-    if drafts_only {
-        editing.carry_claim(&hash(&text), &hash(&edited));
-    }
-    let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
-    let cant_be_undone = crate::history::keep(catalogue, &editing, path, change);
+    checks.agreed(opened.before(), Some(&edited), &blame)?;
+    let files = opened.files();
+    let cant_be_undone = opened.save(files, &edited, (crate::history::Kind::Change, wording), &[])?;
     let file_hash = hash(&edited);
     if let Some(model) = saved {
         catalogue.last_read.keep_saved(&edited, model, &file_hash);
@@ -2954,6 +2917,28 @@ struct Replay<'a> {
     changes: &'a [Change],
     /// How a refusal names each change, as `changes/2 (connect)`.
     labels: &'a [String],
+}
+
+/// Names the change behind a refusal by a replay of the batch, made only then.
+struct Blaming<F>(F);
+
+impl<'r, F: Fn() -> Replay<'r>> Blame for Blaming<F> {
+    fn problems(&self, problems: &mut [crate::ModelProblem], of: &dyn Fn(&Value, &crabsim_model::Model) -> Vec<(Option<String>, String)>) {
+        let replay = (self.0)();
+        replay.blame(problems, |text| {
+            let read = crabsim_model::load_with_libraries_what_can_be_read(text, replay.places).0;
+            of(&serde_json::from_str(text).unwrap_or_default(), &read).into_iter().collect()
+        });
+    }
+
+    fn first(&self, breaks: &dyn Fn(&crabsim_model::Model) -> bool) -> Option<String> {
+        (self.0)().first(breaks)
+    }
+
+    fn agreed(&self) -> String {
+        let replay = (self.0)();
+        replay.agreed(&replay.start.read, replay.agent.as_deref().unwrap_or_default())
+    }
 }
 
 impl Replay<'_> {

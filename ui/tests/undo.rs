@@ -246,6 +246,29 @@ fn everything_one_command_did_is_one_step() {
     assert_eq!(folder.text(), before);
 }
 
+#[test]
+fn a_change_the_history_cant_keep_is_saved_and_the_window_hears_it_once() {
+    let folder = Folder::new("unkept");
+    // A folder in the history's place can't be opened as one, whoever runs the test.
+    let crabsim = folder.0.join(".crabsim");
+    for entry in std::fs::read_dir(&crabsim).unwrap().map(Result::unwrap) {
+        if entry.file_name().to_string_lossy().starts_with("history.sqlite") {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    std::fs::create_dir(crabsim.join("history.sqlite")).unwrap();
+
+    // Made on a desk of its own, as the window makes every change to the open model.
+    let mut workspace = open(&folder);
+    let before = folder.text();
+    workspace.save_behind("Adding a Station", |desk| Box::new(desk.run_commands("add Station as New at 20 0", None, (0.0, 0.0), false).is_ok()));
+    workspace.finish_saving();
+    assert!(*workspace.saved().unwrap().unwrap().downcast::<bool>().unwrap());
+    assert_ne!(folder.text(), before);
+    assert!(workspace.take_cant_be_undone());
+    assert!(!workspace.take_cant_be_undone(), "said once");
+}
+
 // ---------- What a number of steps takes, and where a click goes ----------
 
 #[test]

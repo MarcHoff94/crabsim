@@ -359,7 +359,7 @@ fn the_expectations_operations_are_an_agents_only_when_given() {
 
 /// What a change operation costs where each call saves the file and works out `valid` over the
 /// whole model (spec issue 353, PR E4): one call on the benchmark's model of 429 copies of the demo
-/// (6,006 objects), and a model built in five calls against the same changes in one batch, the
+/// (6,006 objects), an undo and a whole write of it, and a model built in five calls, the
 /// owner's battery line of the trials of 2026-12-02 when `CRABSIM_BATTERY_LINE` names its file,
 /// else the demo. Timing only, so on demand in release:
 /// `cargo test --release -p crabsim-catalogue --test edits -- --ignored --nocapture`.
@@ -388,21 +388,31 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
     let times = (0..7)
         .map(|n| {
             let start = std::time::Instant::now();
-            user.call("edit_model", json!({ "path": "large.json", "changes": [{ "change": "set_attribute", "target": { "instance": "Copy 200: Station 2" }, "attribute": "process_time", "value": format!("0:{}", 30 + n) }] })).unwrap();
-            start.elapsed()
-        })
-        .collect();
-    let (middle, fastest) = median(times);
-    println!("the same, the user's edit_model of one set_attribute: median {middle:?} of 7, fastest {fastest:?}");
-    let times = (0..7)
-        .map(|n| {
-            let start = std::time::Instant::now();
             user.call("set_instance_values", json!({ "path": "large.json", "values": [{ "name": "Copy 200: Station 2", "attribute": "process_time", "value": format!("0:{}", 40 + n) }] })).unwrap();
             start.elapsed()
         })
         .collect();
     let (middle, fastest) = median(times);
     println!("the same, the user's set_instance_values: median {middle:?} of 7, fastest {fastest:?}");
+    let times = (0..7)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            user.call("undo_model", json!({ "path": "large.json" })).unwrap();
+            start.elapsed()
+        })
+        .collect();
+    let (middle, fastest) = median(times);
+    println!("the same, the user's undo_model of one step: median {middle:?} of 7, fastest {fastest:?}");
+    let times = (0..7)
+        .map(|n| {
+            let text = large.replacen("429 copies", &format!("{n}: 429 copies"), 1);
+            let start = std::time::Instant::now();
+            user.call("write_model", json!({ "path": "large.json", "text": text, "overwrite": true })).unwrap();
+            start.elapsed()
+        })
+        .collect();
+    let (middle, fastest) = median(times);
+    println!("the same, written whole by write_model: median {middle:?} of 7, fastest {fastest:?}");
 
     let (line, what) = match std::env::var("CRABSIM_BATTERY_LINE") {
         Ok(path) => (std::fs::read_to_string(path).unwrap(), "the battery line"),
@@ -432,7 +442,6 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
     let (first, second) = instances.split_at(instances.len() / 2);
     let empty = r#"{"format_version":3,"instances":[]}"#;
     let mut five = Vec::new();
-    let mut one = Vec::new();
     for round in 0..5 {
         let path = format!("five-{round}.json");
         user.call("write_model", json!({ "path": path, "text": empty })).unwrap();
@@ -445,27 +454,9 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
         let last = place.ok("set_model_description", json!({ "path": path, "description": description }));
         five.push(start.elapsed());
         assert_eq!(last["problems"], 0, "{what} built in five calls: {last}");
-
-        let path = format!("one-{round}.json");
-        user.call("write_model", json!({ "path": path, "text": empty })).unwrap();
-        let mut changes: Vec<Value> = classes.iter().map(|class| json!({ "change": "add_class", "name": class["name"], "parent": class["parent"], "attributes": class.get("attributes").cloned().unwrap_or(json!({})) })).collect();
-        changes.extend(instances.iter().map(|instance| {
-            let mut change = instance.clone();
-            change["change"] = json!("add_instance");
-            change
-        }));
-        changes.extend(connections.iter().map(|connection| {
-            let mut change = connection.clone();
-            change["change"] = json!("connect");
-            change
-        }));
-        changes.push(json!({ "change": "set_model_description", "description": description }));
-        let start = std::time::Instant::now();
-        user.call("edit_model", json!({ "path": path, "changes": changes })).unwrap_or_else(|error| panic!("{what} in one batch: {error}"));
-        one.push(start.elapsed());
     }
-    let ((five, five_fastest), (one, one_fastest)) = (median(five), median(one));
-    println!("{what}, {} instances: five calls median {five:?} of 5 (fastest {five_fastest:?}), one batch median {one:?} (fastest {one_fastest:?})", instances.len());
+    let (five, fastest) = median(five);
+    println!("{what}, {} instances: five calls median {five:?} of 5, fastest {fastest:?}", instances.len());
 }
 
 #[test]

@@ -426,6 +426,9 @@ pub struct SetLayoutOutput {
     /// What is probably a mistake, such as a drawing whose DXF file isn't there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ModelProblem>,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 impl Operation for SetLayout {
@@ -472,23 +475,30 @@ impl Operation for SetLayout {
             coming.keep_agreed(catalogue)?;
         }
         crate::layout_rules::guard_layout(catalogue, &path, before.as_deref(), Some(&edited))?;
-        for coming in &mut coming {
-            coming.place()?;
+        let mut files = editing.files(catalogue);
+        for coming in &coming {
+            files.place(&coming.key, &coming.copy)?;
         }
-        let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, &edited));
-        written.map_err(|error| OperationError::run_error(format!("`{path}` can't be written: {error}")))?;
+        files.write(&path, &edited)?;
+        files.keep();
+        for draft in coming.iter().filter_map(|coming| coming.draft.as_ref()) {
+            let _ = std::fs::remove_file(draft);
+        }
         editing.record(&edited);
-        match &before {
+        let cant_be_undone = match &before {
             Some(before) => {
                 let words = words(&input);
                 let change = crate::history::Change { before: crate::history::Before::Text(before), after: &edited, kind: crate::history::Kind::Change, wording: crate::edit::shortened(&words.join("; "), words.len()) };
-                crate::history::keep(catalogue, &editing, &path, change);
+                crate::history::keep(catalogue, &editing, &path, change)
             }
             // A new file starts with no history, whatever was at its path before.
-            None => crate::history::forget(catalogue, &path),
-        }
+            None => {
+                crate::history::forget(catalogue, &path);
+                None
+            }
+        };
         let (_, warnings) = look_through(catalogue, &edited);
-        Ok(SetLayoutOutput { file_hash: crate::edit::hash(&edited), created: before.is_none(), warnings, path })
+        Ok(SetLayoutOutput { file_hash: crate::edit::hash(&edited), created: before.is_none(), warnings, path, cant_be_undone })
     }
 }
 
@@ -628,6 +638,8 @@ fn said(value: &Value) -> String {
 /// own, removed again unless it is placed.
 struct Coming {
     file: String,
+    /// Its place, in the models folder.
+    key: String,
     replace: bool,
     copy: PathBuf,
     target: PathBuf,
@@ -648,9 +660,10 @@ impl Coming {
         std::fs::File::open(&source).and_then(|file| file.take(256).read_to_end(&mut start)).map_err(unread)?;
         refuse_other_formats(from, &start)?;
         let name = |file: &str| format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{file}");
-        let target = catalogue.folder().subfolder(&name(&drawing.file))?;
+        let key = name(&drawing.file);
+        let target = catalogue.folder().subfolder(&key)?;
         let copy = catalogue.folder().subfolder(&name(&format!(".{}.{}-{}.partial", drawing.file, std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))))?;
-        let coming = Coming { file: drawing.file.clone(), replace: drawing.replace, copy, target, draft };
+        let coming = Coming { file: drawing.file.clone(), key, replace: drawing.replace, copy, target, draft };
         let copied = std::fs::create_dir_all(coming.copy.parent().expect("it is in a folder")).and_then(|()| std::fs::copy(&source, &coming.copy));
         copied.map_err(|error| OperationError::run_error(format!("`{from}` can't be copied: {error}")))?;
         Ok(coming)
@@ -681,14 +694,6 @@ impl Coming {
                     error
                 })?;
             }
-        }
-        Ok(())
-    }
-
-    fn place(&mut self) -> Result<(), OperationError> {
-        std::fs::rename(&self.copy, &self.target).map_err(|error| OperationError::run_error(format!("`{}` can't be put in `{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/`: {error}", self.file)))?;
-        if let Some(draft) = self.draft.take() {
-            let _ = std::fs::remove_file(draft);
         }
         Ok(())
     }

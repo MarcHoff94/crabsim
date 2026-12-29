@@ -441,6 +441,7 @@ fn main() {
             windows_read: 0,
             save_refused: false,
             released: std::collections::VecDeque::new(),
+            opens_next: None,
             run_waits: None,
             closing: false,
             to_group: false,
@@ -1428,6 +1429,8 @@ struct Ui {
     save_refused: bool,
     /// What was asked of the session while a change was being saved, for the next frames.
     released: std::collections::VecDeque<Request>,
+    /// The model file to open once every change is saved.
+    opens_next: Option<String>,
     /// A run asked for that waits for its libraries' code to be built.
     run_waits: Option<(Request, WaitsFor)>,
     /// The main window closes once every change is saved.
@@ -2077,8 +2080,11 @@ fn take_saved(ui: &mut Ui) -> bool {
             ui.build_error = Some(format!("{what} broke off, by an error in crabsim: look whether it happened, and make it again if it didn't"));
         }
     }
-    // It says so in the window, which closing would take away.
+    // It says so in the window, which closing would take away, and so would another model.
     ui.closing &= !ui.save_refused;
+    if ui.save_refused || asked_about_a_change(ui) {
+        ui.opens_next = None;
+    }
     if !ui.workspace.saving() {
         ui.save_refused = false;
     }
@@ -2258,8 +2264,19 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
     }
     // A drag holds what it started on by its place in the model drawn, so what was saved
     // meanwhile waits until it is let go.
-    if ui.moving.is_none() && ui.connecting.is_none() && ui.boxing.is_none() && take_saved(ui) {
-        ui.view.commanded(wall);
+    if ui.moving.is_none() && ui.connecting.is_none() && ui.boxing.is_none() {
+        let said = ui.key_note.clone();
+        if take_saved(ui) {
+            ui.view.commanded(wall);
+        }
+        if ui.workspace.take_cant_be_undone() {
+            // After what else the change has to say, such as the lines a rename didn't reach.
+            let note = ui.key_note.take().filter(|note| said.as_ref() != Some(note)).map(|note| format!("{note}. ")).unwrap_or_default();
+            ui.key_note = Some(format!("{note}{}", crabsim_ui::history::CANT_BE_UNDONE));
+        }
+        if !ui.workspace.saving() && let Some(path) = ui.opens_next.take() {
+            open_model(ui, &session, &path, wall);
+        }
     }
     let change = ui.workspace.check();
     let changed = change.is_some();
@@ -3461,7 +3478,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let canvas_right = root.available_rect_before_wrap().right();
     // The icon rail and the panel of the place open on it (spec issue 297, PR 3).
     let mut chosen = None;
-    let mut panel_error = None;
     let mut models_asked = None;
     let mut library_asked = None;
     let mut macros_asked = None;
@@ -3496,7 +3512,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 egui::ScrollArea::vertical().show(panel, |panel| match place {
                     Place::Study => status_asked = study_panel(panel, &ui.workspace),
                     Place::Models if ui.workspace.has_folder() => {
-                        (chosen, panel_error) = models_panel(panel, &mut ui.workspace, building, &mut models_asked);
+                        chosen = models_panel(panel, &mut ui.workspace, building, &mut models_asked);
                     }
                     Place::Models => {
                         panel.weak("No models folder is open.");
@@ -3632,7 +3648,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     {
         ui.confirm_take = None;
         if confirmed {
-            act_on_editors(ui, &shown, EditAction::Take);
+            act_on_editors(ui, shown, EditAction::Take);
         }
         ui.view.commanded(wall);
     }
@@ -3706,14 +3722,16 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
             let stem = path.strip_suffix(".json").unwrap_or(&path);
             ui.duplicating = Some((path.clone(), format!("{stem} copy")));
         }
+        Some(ModelsAsk::Adopt) => save_change(ui, "Adopting the file", false, Workspace::adopt, |ui, done| {
+            ui.history = None;
+            if let Err(why) = done {
+                ui.view.show_error(why);
+            }
+        }),
         None => {}
     }
     if let Some(asked) = library_asked {
         do_in_libraries(ui, asked, wall);
-    }
-    if let Some(error) = panel_error {
-        ui.view.commanded(wall);
-        ui.view.show_error(error);
     }
     let canvas = egui::Rect::from_min_max(egui::pos2(left_edge, bottom_of_bars), egui::pos2(canvas_right, dock_top));
     ui.canvas = Some(canvas);
@@ -3737,16 +3755,22 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         build(ui, building);
     }
     if let Some(path) = ask_new_model(&ctx, ui) {
-        match ui.workspace.new_model(&path) {
-            Ok(path) => open_model(ui, &session, &path, wall),
+        let work = move |workspace: &mut Workspace| workspace.write_new_model(&path);
+        save_change(ui, "Making a new model", false, work, |ui, made| match made {
+            Ok(path) => {
+                ui.workspace.refresh();
+                ui.opens_next = Some(path);
+            }
             Err(refusal) => ui.view.show_error(format!("The new model wasn't made: {refusal}")),
-        }
+        });
         ui.view.commanded(wall);
     }
     if let Some((from, to)) = ask_duplicate(&ctx, ui) {
-        if let Err(refusal) = ui.workspace.duplicate_model(&from, &to) {
-            ui.view.show_error(format!("{from} wasn't duplicated: {refusal}"));
-        }
+        let copied = from.clone();
+        save_change(ui, &format!("Duplicating {from}"), false, move |workspace| workspace.duplicate_model(&copied, &to), move |ui, done| match done {
+            Ok(_) => ui.workspace.refresh(),
+            Err(refusal) => ui.view.show_error(format!("{from} wasn't duplicated: {refusal}")),
+        });
         ui.view.commanded(wall);
     }
     if let Some((for_what, name)) = ask_name(&ctx, ui) {
@@ -4151,13 +4175,10 @@ fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
     if table_window::may_have_changed(ui) {
         table_window::reset_and_keep(ui, session, wall);
     }
-    // What is being saved is finished first, and one refused is answered before its model goes.
-    ui.workspace.finish_saving();
-    let mut refused = false;
-    while take_saved(ui) {
-        refused |= ui.save_refused || asked_about_a_change(ui);
-    }
-    if refused {
+    // What is being saved is finished first, without holding up the window, and one refused is
+    // answered before its model goes.
+    if ui.workspace.saving() {
+        ui.opens_next = Some(path.to_string());
         return;
     }
     if ui.workspace.open_model(path) {
@@ -4378,10 +4399,9 @@ fn confirm_replacing(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
 }
 
 /// The folder's model files, each marked with how many problems it has, whether the one open was
-/// changed outside crabsim. Returns the model clicked, if any, and an error to show.
-fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, asked: &mut Option<ModelsAsk>) -> (Option<String>, Option<String>) {
+/// changed outside crabsim. Returns the model clicked, if any.
+fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, asked: &mut Option<ModelsAsk>) -> Option<String> {
     let mut chosen = None;
-    let mut error = None;
     ui.horizontal(|row| {
         row.heading("Models");
         if row.small_button("Refresh").on_hover_text("List the folder's model files again").clicked() {
@@ -4426,10 +4446,10 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
         ui.label(egui::RichText::new("Changed outside crabsim").strong().color(c32(pal().note)));
         ui.label(egui::RichText::new("It was written past crabsim, or crabsim never saved it, so neither you nor agents can change it through crabsim until it's adopted. It runs all the same.").weak());
         if ui.button("Adopt").on_hover_text("Accept the file as it is").clicked() {
-            error = workspace.adopt().err();
+            *asked = Some(ModelsAsk::Adopt);
         }
     }
-    (chosen, error)
+    chosen
 }
 
 /// What the Models panel asks for besides opening a model.
@@ -4437,6 +4457,8 @@ enum ModelsAsk {
     New,
     /// Duplicating this model file.
     Duplicate(String),
+    /// Accepting the open model file as it is, changed outside crabsim.
+    Adopt,
 }
 
 /// What the Libraries panel asks for.
@@ -8034,19 +8056,21 @@ fn fill_histogram(ui: &mut egui::Ui, fill: &crabsim::FillStatistics) {
 
 /// Does one of the user's controls, if who holds the open model is still as shown. Either way the
 /// tab shows the state as it is now, and why nothing was done, if it wasn't.
-fn act_on_editors(ui: &mut Ui, shown: &Editors, action: EditAction) {
-    match ui.workspace.act(shown, action) {
-        Ok(now) => {
-            ui.editors = Some(Ok(now));
-            ui.editors_note = None;
+fn act_on_editors(ui: &mut Ui, shown: Editors, action: EditAction) {
+    save_change(ui, "Changing who holds the model", false, move |workspace| workspace.act(&shown, action), |ui, done| {
+        match done {
+            Ok(now) => {
+                ui.editors = Some(Ok(now));
+                ui.editors_note = None;
+            }
+            Err(ActRefusal::Changed { now, what }) => {
+                ui.editors = Some(Ok(now));
+                ui.editors_note = Some(format!("{what} Nothing was done: look again and decide."));
+            }
+            Err(ActRefusal::Refused(why)) => ui.editors_note = Some(why),
         }
-        Err(ActRefusal::Changed { now, what }) => {
-            ui.editors = Some(Ok(now));
-            ui.editors_note = Some(format!("{what} Nothing was done: look again and decide."));
-        }
-        Err(ActRefusal::Refused(why)) => ui.editors_note = Some(why),
-    }
-    ui.editors_stamp = ui.workspace.editing_file().and_then(|file| stamp_of(&file));
+        ui.editors_stamp = ui.workspace.editing_file().and_then(|file| stamp_of(&file));
+    });
 }
 
 /// Asks whether to move an object while an agent holds the model file, or the file changed
@@ -13102,7 +13126,7 @@ fn editors_asked(ui: &mut Ui, action: EditAction) {
     let holder = ui.workspace.opened().and_then(|path| shown.agent_holding(path)).cloned();
     match (action, holder) {
         (EditAction::Take, Some(agent)) => ui.confirm_take = Some((agent, shown)),
-        (action, _) => act_on_editors(ui, &shown, action),
+        (action, _) => act_on_editors(ui, shown, action),
     }
 }
 

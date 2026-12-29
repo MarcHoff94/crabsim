@@ -181,7 +181,7 @@ Spec issue 107 and ADR 0017: the catalogue and the CLI in its PR 1, the window's
 - **Files:** deleting a file drops its history, and a copy or a new file starts with none, whatever was at its path before.
 - **`get_history`** gives entries only: author, time, wording, kind, group, whether it's undone, whether it's the asker's and, for an agent's, what its claim said it was `doing`. Never an earlier text. 50 entries if not told, at most 200.
 - **A file keeps** its last 200 changes or 50 MB of text, whichever is less, and always its newest change. `Settings` can set both, which the tests use.
-- **A history that doesn't match the file** any more, such as one restored from a backup, is dropped when it's next used. One that can't be written is logged and never fails a change already saved.
+- **A history that doesn't match the file** any more, such as one restored from a backup, is dropped when it's next used. One that can't be written never fails a change already saved: it is logged, and the change's answer says so in `cant_be_undone` (ADR 0048).
 - **Asking first** is the front-end's part: the CLI's `undo` lists an agent's change or an adoption it would reverse and wants `--yes`, and the window asks in a dialog naming every change, also before a click on its History list goes back.
 - **The cost:** one write of the new text per change, and nothing in a run. On the 6,006-object model (2.3 MB), median of 7 in release on 2026-11-13: one change (`edit_model` then) kept in the history 741 ms against 709 ms for one that changed nothing, `undo_model` 55 ms, `redo_model` 56 ms, `get_history` 0.2 ms, and 18.8 MB for 7 changes. The timing test fails if an undo or redo takes longer than the edit it reverses. Not measured: the same on a slow disk.
 

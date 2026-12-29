@@ -2466,6 +2466,8 @@ pub(crate) struct Changed {
     pub scenario_problems: Vec<crabsim_model::Problem>,
     /// Of a valid model: the agreed layout rules it doesn't meet, as `layout_rules::not_met` says.
     pub layout_rules: Vec<String>,
+    /// Why undo can't take it back, if the history couldn't be written.
+    pub cant_be_undone: Option<String>,
 }
 
 /// Applies `labelled`, changes each with how a refusal names it (`instances/3 (Mill 2)`), to the
@@ -2482,7 +2484,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // claim of the agent waiting for the answer, which keeps it, as an answer does.
     let drafts_only = catalogue.source().is_user() && !changes.is_empty() && changes.iter().all(|change| matches!(change, Change::SetDraft { .. } | Change::RemoveDraft { .. } | Change::SetScenarioDraft { .. } | Change::RemoveScenarioDraft { .. }));
     let mut editing = crate::editing::before_change_with(catalogue, path, target.expected_hash, drafts_only)?;
-    let (file, text) = read_file(catalogue, path)?;
+    let (_, text) = read_file(catalogue, path)?;
     let start = start_of(catalogue, path, &text, target.operation)?;
     let user = catalogue.source().is_user() || for_user;
     let agent = (!catalogue.source().is_user()).then(|| catalogue.client_name());
@@ -2605,18 +2607,20 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
             error
         })?;
     }
-    std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{path}` can't be written: {error}")))?;
+    let mut files = editing.files(catalogue);
+    files.write(path, &edited)?;
+    files.keep();
     editing.record(&edited);
     if drafts_only {
         editing.carry_claim(&hash(&text), &hash(&edited));
     }
     let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Change, wording };
-    crate::history::keep(catalogue, &editing, path, change);
+    let cant_be_undone = crate::history::keep(catalogue, &editing, path, change);
     let file_hash = hash(&edited);
     if let Some(model) = saved {
         catalogue.last_read.keep_saved(&edited, model, &file_hash);
     }
-    Ok(Changed { file_hash, also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems, layout_rules })
+    Ok(Changed { file_hash, also: applied.also, also_added: applied.also_added, not_renamed: applied.not_renamed, next, problems, scenario_problems, layout_rules, cant_be_undone })
 }
 
 impl Catalogue {

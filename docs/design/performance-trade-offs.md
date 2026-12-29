@@ -16,6 +16,12 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Model files are written beside and swapped in, and flushed first (2026-12-29, ADR 0048, spec issue 475 PR S1)
+- **Chosen:** each file of a step is written in `.crabsim/saving/`, flushed to the disk and renamed over the old one, which a hard link keeps until the whole step is saved. Chosen over writing in place, which could leave a file cut short. Nothing changes on the per-event path or in a run.
+- **Cost,** `the_change_operations_on_6006_objects_and_a_line_built_in_five_calls` (`catalogue/tests/edits.rs`, release, cloud container), `master` against this change, medians of four alternating rounds: on 6,006 objects (2.3 MB) an agent's change of one value 355 → 353 ms, the user's 217 → 216 ms, a whole write 234 → 232 ms, all within the noise. An undo, which loads nothing, 5.5 → 6.0 ms. The demo built in five calls 6.6 → 7.7 ms, about 0.2 ms a save. A computer's own disk may take longer to flush than the container's, a few milliseconds a file; not measured.
+- **A file another program holds open** is tried again every 20 ms for up to 1 s, with the edit state's lock held, so other changes in the folder wait as long. The window makes none of them on its drawing thread.
+- **Decided by** the owner (issue 475), measured by Claude.
+
 ### A cross conveyor's choice of exit reads the MU's attributes (2026-12-29)
 - **Chosen:** as it picks an exit, a cross conveyor asks each successor through `accepts_with`, with the run's context, as every other move does. Before, an Assembly station matching its parts by an attribute refused every part there, so none was sent to it.
 - **It costs** a line of cross conveyors 0.15% more instructions, because the compiler no longer inlines the choice, and nothing elsewhere. **Measured** with callgrind in the cloud container, 10 simulated days: cross line 9.002 to 9.016 billion, conveyor line, demo and buffered line unchanged (2,242 instructions fewer each). Forcing the choice inline cost more, 0.24%.

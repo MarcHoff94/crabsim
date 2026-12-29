@@ -418,6 +418,9 @@ pub struct WriteModelOutput {
     /// next, which is to read get_status and propose a request.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<String>,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 impl Operation for WriteModel {
@@ -475,20 +478,25 @@ impl Operation for WriteModel {
         if let Some(before) = before.as_deref().filter(|_| !catalogue.source().is_user()) {
             crate::layout_rules::guard(catalogue, &input.path, &read(before), &model, |_| None)?;
         }
-        write(&file, &text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+        let mut files = editing.files(catalogue);
+        files.write(&input.path, &text)?;
+        files.keep();
         given.written();
         editing.record(&text);
-        match &before {
+        let cant_be_undone = match &before {
             Some(before) => {
                 let change = crate::history::Change { before: crate::history::Before::Text(before), after: &text, kind: crate::history::Kind::Written, wording: "written whole".to_string() };
-                crate::history::keep(catalogue, &editing, &input.path, change);
+                crate::history::keep(catalogue, &editing, &input.path, change)
             }
             // A new file starts with no history, whatever was at its path before.
-            None => crate::history::forget(catalogue, &input.path),
-        }
+            None => {
+                crate::history::forget(catalogue, &input.path);
+                None
+            }
+        };
         let next = crate::agreeing::next_step(catalogue, &model);
         let layout_rules = if problems.is_empty() { crate::layout_rules::not_met(catalogue, &model, &crate::edit::hash(&text)) } else { Vec::new() };
-        Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), layout_rules, next })
+        Ok(WriteModelOutput { path: input.path, saved, problems, grouped: grouped.then_some(crate::error::GROUPED), layout_rules, next, cant_be_undone })
     }
 }
 
@@ -620,7 +628,7 @@ impl Operation for CopyModel {
     type Output = CopyModelOutput;
 
     fn run(catalogue: &Catalogue, input: CopyModelInput) -> Result<CopyModelOutput, OperationError> {
-        let target = catalogue.folder().model_file(&input.to)?;
+        catalogue.folder().model_file(&input.to)?;
         let copy = crate::editing::key_of(catalogue, &input.to)?;
         // Held until the copy is recorded, so nobody claims its path meanwhile.
         let mut editing = catalogue.editing()?;
@@ -629,22 +637,19 @@ impl Operation for CopyModel {
         if crate::layouts::is_layout_text(&text) {
             crate::layouts::before_copy(catalogue, &input.to)?;
         }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.to)))?;
+        let mut files = editing.files(catalogue);
+        files.create(&input.to, &text)?;
+        // Its own code goes with it, for whoever may read it, into a folder not yet there.
+        let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
+        let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
+        let readable = crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
+        let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
+        if code_copied {
+            crate::code_files::copy_folder(catalogue, &mut editing, &mut files, &input.from, &input.to)?;
         }
-        // `create_new` refuses an existing file, also one that appeared since checking.
-        let created = std::fs::OpenOptions::new().write(true).create_new(true).open(&target);
-        let mut file = match created {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(OperationError::new(ErrorKind::AlreadyExists, format!("`{}` already exists: choose another path, or delete it first", input.to)));
-            }
-            Err(error) => return Err(OperationError::run_error(format!("`{}` can't be written: {error}", input.to))),
-        };
-        std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|error| {
-            let _ = std::fs::remove_file(&target);
-            OperationError::run_error(format!("`{}` can't be written: {error}", input.to))
-        })?;
+        // So are its library drafts, which the same people read.
+        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut editing, &mut files, &input.from, &input.to)? } else { Vec::new() };
+        files.keep();
         // A copy of a file crabsim saved is crabsim's own too. A copy of one changed outside isn't,
         // so the outside change can't slip in through it.
         let recorded = editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
@@ -653,16 +658,6 @@ impl Operation for CopyModel {
         }
         crate::answers::keep_as_given(&mut editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
         crate::history::forget(catalogue, &input.to);
-        // Its own code goes with it, for whoever may read it, into a folder not yet there.
-        let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
-        let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
-        let readable = crate::code_files::may_read_with(catalogue, &editing, &input.from).is_ok();
-        let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
-        if code_copied {
-            crate::code_files::copy_folder(catalogue, &mut editing, &input.from, &input.to)?;
-        }
-        // So are its library drafts, which the same people read.
-        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut editing, &input.from, &input.to)? } else { Vec::new() };
         Ok(CopyModelOutput { path: input.to, changed_outside: !recorded, code_copied, drafts_copied })
     }
 }
@@ -689,16 +684,19 @@ impl Operation for DeleteModel {
     type Output = DeleteModelOutput;
 
     fn run(catalogue: &Catalogue, input: PathInput) -> Result<DeleteModelOutput, OperationError> {
-        let (file, text) = read_file(catalogue, &input.path)?;
+        let (_, text) = read_file(catalogue, &input.path)?;
         let mut editing = crate::editing::before_change(catalogue, &input.path, None)?;
         crate::agreeing::guard(catalogue, &input.path, Some(&text), None)?;
         if crate::layouts::is_layout_text(&text) {
             crate::layouts::before_delete(catalogue, &input.path)?;
         }
-        std::fs::remove_file(&file).map_err(|error| OperationError::run_error(format!("`{}` can't be deleted: {error}", input.path)))?;
-        let drafts = crate::library_drafts::set_all_aside(catalogue, &input.path)?;
+        let mut files = editing.files(catalogue);
+        files.remove(&input.path)?;
+        let drafts = crate::library_drafts::set_all_aside(catalogue, &mut files, &input.path)?;
+        files.keep();
         editing.forget();
         crate::history::forget(catalogue, &input.path);
+        crate::library_drafts::forget_all(catalogue, &input.path, &drafts);
         Ok(DeleteModelOutput { deleted: input.path, drafts })
     }
 }

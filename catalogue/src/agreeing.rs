@@ -658,6 +658,9 @@ pub struct AnswerRequestOutput {
     /// `discard_library_draft`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_discarded: Option<String>,
+    /// Why undo can't take this back, if the change history couldn't be written: it is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cant_be_undone: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -683,7 +686,8 @@ impl Operation for AnswerRequest {
         }
         // The agent holding the file waits for the answer, so it needn't be taken from it.
         let mut editing = crate::editing::before_change_with(catalogue, &input.path, input.expected_hash.as_deref(), true)?;
-        let (file, text) = read_file(catalogue, &input.path)?;
+        let (_, text) = read_file(catalogue, &input.path)?;
+        let mut files = editing.files(catalogue);
         // A file with problems is answered too (spec issue 353): the answer changes its requests
         // and expectations, which must read, and the rest stays as it is.
         let start = crate::edit::start_of(catalogue, &input.path, &text, "answer_request")?;
@@ -734,6 +738,9 @@ impl Operation for AnswerRequest {
                     )));
                 }
                 let (draft, made) = crate::libraries::make_draft(catalogue, &mut editing, &input.path, &grant.library)?;
+                if made {
+                    files.made_folder(&draft, &catalogue.folder().subfolder(&draft)?);
+                }
                 if made && crate::library_drafts::follows_one_gone(catalogue, &draft) {
                     draft_made = crate::library_drafts::kept_texts(catalogue, &draft)?.into_iter().next();
                 }
@@ -790,23 +797,24 @@ impl Operation for AnswerRequest {
         let wording = crate::edit::shortened(&wording, 1);
         // The draft thrown away, or published, goes with the same step.
         let from_draft = published.as_ref().filter(|published| published.from_draft).map(|published| published.library.clone());
-        match discard.as_ref().map(|discard| discard.library.clone()).or(from_draft) {
-            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut editing, &input.path, &library, (&text, &edited), crate::history::Kind::Answer, wording).inspect_err(|_| {
+        let cant_be_undone = match discard.as_ref().map(|discard| discard.library.clone()).or(from_draft) {
+            Some(library) => crate::library_drafts::save_without_draft(catalogue, &mut editing, files, &input.path, &library, (&text, &edited), (crate::history::Kind::Answer, wording)).inspect_err(|_| {
                 if let Some(published) = &published {
                     crate::libraries::take_back(catalogue, &published.library, published.version);
                 }
             })?,
             None => {
-                std::fs::write(&file, &edited).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))?;
+                files.write(&input.path, &edited)?;
+                files.keep();
                 editing.record(&edited);
                 let change = crate::history::Change { before: crate::history::Before::Text(&text), after: &edited, kind: crate::history::Kind::Answer, wording: wording.clone() };
                 let others: Vec<(String, crate::history::Change<'_>)> = draft_made
                     .iter()
                     .map(|(key, made)| (key.clone(), crate::history::Change { before: crate::history::Before::Text(""), after: made, kind: crate::history::Kind::Answer, wording: wording.clone() }))
                     .collect();
-                crate::history::keep_together(catalogue, &editing, &input.path, change, &others);
+                crate::history::keep_together(catalogue, &editing, &input.path, change, &others)
             }
-        }
+        };
         // Using a library, publishing the model's draft of one, which moves the model to the new
         // version, or throwing one away rewrites the model, so it is a change the agent reads
         // (ADR 0040).
@@ -829,6 +837,7 @@ impl Operation for AnswerRequest {
             granted,
             imported,
             draft_discarded: discard.map(|discard| discard.library),
+            cant_be_undone,
         })
     }
 }

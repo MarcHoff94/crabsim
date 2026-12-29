@@ -72,8 +72,9 @@ pub enum RowKind {
     /// A folder, which a class can be dropped on when it is the model's own or a draft's.
     Folder { whose: Whose, empty: bool },
     Class { mu: bool, whose: Whose, set_here: bool },
-    /// A code module, with why it can't run if so.
-    Module { problem: Option<String> },
+    /// A code module, with why it can't run if so. It `publishes` as a library when it is the
+    /// model's own, with its source.
+    Module { problem: Option<String>, publishes: bool },
     SharedCode,
     /// A module's source file, which opens in a code window.
     File(CodeKey),
@@ -280,8 +281,9 @@ impl Tree<'_> {
 
     fn module(&mut self, module: &Listed, depth: usize) {
         let files = module.files();
+        let publishes = module.own && module.version.is_none() && files.iter().any(|file| file.starts_with("src/"));
         let node = Node::Module(module.module.clone(), module.own, module.version);
-        if self.folding(depth, RowKind::Module { problem: module.problem.clone() }, module.module.clone(), String::new(), node, !files.is_empty()) {
+        if self.folding(depth, RowKind::Module { problem: module.problem.clone(), publishes }, module.module.clone(), String::new(), node, !files.is_empty()) {
             for file in files {
                 self.rows.push(Row { depth: depth + 1, kind: RowKind::File(module.key(file)), name: file.to_string(), path: String::new(), fold: None });
             }

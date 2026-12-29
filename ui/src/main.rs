@@ -82,7 +82,7 @@ use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowP
 use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
 use crabsim_model::{folder_of, own_name, MeetingChoice, NoKind};
 use crabsim_ui::libraries::{self, Editing, RowKind, Whose};
-use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, Offer, RequestChoices};
+use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, ModulePublishing, Offer, RequestChoices};
 use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crabsim_ui::flaws::{placeholder_label, why_placeholder, Issue};
 use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, Stepped, ValueFrom, Workspace};
@@ -1738,6 +1738,8 @@ enum Building {
     UseLibrary { library: String, from: Option<u32>, to: u32, versions: BTreeMap<String, MeetingChoice> },
     /// The model's draft of a library, as its next version.
     PublishDraft { library: String, version: u32 },
+    /// A module of the model's own code, as a version of a library.
+    PublishModule { module: String, library: String, version: u32 },
     /// The model's draft of a library thrown away.
     DiscardDraft { library: String },
     /// A class, with everything depending on it.
@@ -1793,6 +1795,7 @@ impl Building {
             Building::UseLibrary { library, from: Some(from), to, .. } => format!("Upgrading {library} from v{from} to v{to}"),
             Building::UseLibrary { library, from: None, to, .. } => format!("Adding {library} v{to}"),
             Building::PublishDraft { library, version } => format!("Publishing {library} as v{version}"),
+            Building::PublishModule { module, library, version } => format!("Publishing {module} as {library} v{version}"),
             Building::DiscardDraft { library } => format!("Throwing away the draft of {library}"),
             Building::Line { .. } => "The command line".to_string(),
         }
@@ -1828,6 +1831,7 @@ impl Building {
             Building::CopyIntoModel { class } => workspace.copy_into_model(class, take_over).map(|()| None),
             Building::UseLibrary { library, to, versions, .. } => workspace.use_library(library, *to, versions, take_over).map(|()| None),
             Building::PublishDraft { library, version } => workspace.publish_draft(library, *version, take_over).map(|()| None),
+            Building::PublishModule { module, library, version } => workspace.publish_module(module, library, *version, take_over).map(|()| None),
             Building::DiscardDraft { library } => workspace.discard_draft(library, take_over).map(|()| None),
             Building::RemoveClass { name } => workspace.remove_class(name, take_over).map(|()| None),
             Building::MakeClass { instance, name } => workspace.make_class(instance, name, take_over).map(|()| Some(instance.clone())),
@@ -2070,6 +2074,11 @@ fn follow_libraries(ui: &mut Ui) {
     }
     for library in &changed.discarded {
         ui.tree.opened.remove(library);
+    }
+    if let Some(published) = changed.published {
+        // The newest versions are other ones now, which the tree marks.
+        ui.tree.newest_read = None;
+        ui.key_note = Some(published);
     }
 }
 
@@ -4414,6 +4423,8 @@ enum LibraryAsk {
     Export(String, u32),
     /// The model's draft of a library, as its next version.
     Publish(String),
+    /// A module of the model's own code, as a library.
+    PublishModule(String),
     /// The model's draft of a library, thrown away.
     DiscardDraft(String),
 }
@@ -4750,9 +4761,8 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
 
     // What stands at the right first, since the name gets the room it leaves.
     let mut right = rect.right() - 6.0;
-    // A button at the right end, its icon drawn on it by the caller.
-    let end = right;
-    let button = |panel: &egui::Ui, words: &str, hint: &str| {
+    // A button ending at `end`, its icon drawn on it by the caller.
+    let button = |panel: &egui::Ui, end: f32, words: &str, hint: &str| {
         let place = egui::Rect::from_min_max(egui::pos2(end - 24.0, rect.top() + 2.0), egui::pos2(end, rect.bottom() - 2.0));
         let button = panel.interact(place, id.with(words), if building { egui::Sense::click() } else { egui::Sense::hover() });
         let button = button.on_hover_text(if building { hint } else { RESET_FIRST });
@@ -4766,7 +4776,7 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
         (button.clicked(), place, if building { text } else { muted.gamma_multiply(0.6) })
     };
     if row.kind == RowKind::Model {
-        let (clicked, place, colour) = button(panel, "New folder", "New folder");
+        let (clicked, place, colour) = button(panel, right, "New folder", "New folder");
         paint_folder(&painter, place.center() - egui::vec2(3.0, 0.0), colour);
         let plus = place.center() + egui::vec2(8.0, -3.0);
         for reach in [egui::vec2(3.0, 0.0), egui::vec2(0.0, 3.0)] {
@@ -4778,10 +4788,23 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
         right = place.left() - 4.0;
     }
     if matches!(row.kind, RowKind::Library { editing: Editing::Draft, .. }) {
-        let (clicked, place, colour) = button(panel, "Throw the draft away", DISCARD_DRAFT);
+        let (clicked, place, colour) = button(panel, right, "Throw the draft away", DISCARD_DRAFT);
         paint_bin(&painter, place.center(), colour);
         if clicked {
             asked = Some(LibraryAsk::DiscardDraft(row.path.clone()));
+        }
+        right = place.left() - 2.0;
+    }
+    let publishes = match &row.kind {
+        RowKind::Library { editing: Editing::Draft, .. } => Some(("Publish the draft", PUBLISH_DRAFT, LibraryAsk::Publish(row.path.clone()))),
+        RowKind::Module { publishes: true, .. } => Some(("Publish as a library", PUBLISH_MODULE, LibraryAsk::PublishModule(row.name.clone()))),
+        _ => None,
+    };
+    if let Some((words, hint, ask)) = publishes {
+        let (clicked, place, colour) = button(panel, right, words, hint);
+        paint_publish(&painter, place.center(), colour);
+        if clicked {
+            asked = Some(ask);
         }
         right = place.left() - 4.0;
     }
@@ -4806,7 +4829,7 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
     };
     let start = left + 33.0;
     let colour = match &row.kind {
-        RowKind::Module { problem: Some(_) } if !on => c32(palette.problem),
+        RowKind::Module { problem: Some(_), .. } if !on => c32(palette.problem),
         RowKind::MoreFiles => muted,
         _ => text,
     };
@@ -4911,8 +4934,9 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
                 Editing::Offered | Editing::No => {}
             }
         }
-        RowKind::Module { problem: Some(problem) } => lines.push(problem.clone()),
-        RowKind::Module { problem: None } => {}
+        RowKind::Module { problem: Some(problem), .. } => lines.push(problem.clone()),
+        RowKind::Module { publishes: true, .. } => lines.push("This model's own code. Published as a library, other models can use it too.".to_string()),
+        RowKind::Module { .. } => {}
         RowKind::File(_) => lines.push("Open it read-only in a code window.".to_string()),
         RowKind::Folder { .. } if row.path != row.name => lines.push(row.path.clone()),
         RowKind::Model => lines.push("This model's own classes, MU classes and code.".to_string()),
@@ -4922,6 +4946,12 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
     }
     lines
 }
+
+/// What publishing a library's draft does, for its hover.
+const PUBLISH_DRAFT: &str = "Make this model's draft the library's next version, which other models can then use. It asks first";
+
+/// What publishing a module of the model's own does, for its hover.
+const PUBLISH_MODULE: &str = "Publish this code as a library, which other models can then use. It asks for the library's name first";
 
 /// What throwing a library's draft away does, for its hover.
 const DISCARD_DRAFT: &str = "Throw this model's draft of the library away, and use the version it was begun from again. It asks first";
@@ -4980,12 +5010,13 @@ fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, buil
                 items.push(("New folder\u{2026}".into(), "A folder at the library's top, in this model's draft of it", LibraryAsk::NewFolder(Some(path()))));
             }
             if *editing == Editing::Draft {
-                items.push(("Publish the draft\u{2026}".into(), "Make this model's draft the library's next version. It asks first", LibraryAsk::Publish(path())));
+                items.push(("Publish the draft\u{2026}".into(), PUBLISH_DRAFT, LibraryAsk::Publish(path())));
                 items.push(("Throw the draft away\u{2026}".into(), DISCARD_DRAFT, LibraryAsk::DiscardDraft(path())));
             }
             items.push((format!("Export v{version}\u{2026}"), "Write this version, and what it builds on, as one file for another crabsim", LibraryAsk::Export(row.name.clone(), *version)));
             items
         }
+        RowKind::Module { publishes: true, .. } => vec![("Publish as a library\u{2026}".into(), PUBLISH_MODULE, LibraryAsk::PublishModule(row.name.clone()))],
         _ => return None,
     };
     let mut asked = None;
@@ -5056,6 +5087,15 @@ fn paint_bin(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32)
     }
 }
 
+/// An arrow up out of a tray, about 12 points high, for what is published.
+fn paint_publish(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32) {
+    let stroke = egui::Stroke::new(1.4, colour);
+    let at = |x: f32, y: f32| centre + egui::vec2(x, y);
+    painter.line_segment([at(0.0, 2.5), at(0.0, -6.0)], stroke);
+    painter.line(vec![at(-3.0, -3.0), at(0.0, -6.0), at(3.0, -3.0)], stroke);
+    painter.line(vec![at(-5.5, 2.0), at(-5.5, 6.0), at(5.5, 6.0), at(5.5, 2.0)], stroke);
+}
+
 /// Does what the Libraries panel or the class window asked for.
 fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
     match asked {
@@ -5105,6 +5145,7 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
             let overtaken = ui.workspace.overtaken(&library);
             ui.library_dialog = Some(LibraryDialog::Publish { library, version, overtaken });
         }
+        LibraryAsk::PublishModule(module) => ui.library_dialog = Some(LibraryDialog::PublishModule(ui.workspace.module_publishing(&module))),
         LibraryAsk::DiscardDraft(library) => {
             let to = ui.workspace.model().library_version(&library);
             ui.library_dialog = Some(LibraryDialog::DiscardDraft { library, to });
@@ -5129,6 +5170,7 @@ enum LibraryDialog {
     Export { library: String, version: u32, file: String, refused: Option<String>, from_list: bool },
     /// `overtaken` as `Workspace::overtaken` gives it, read once.
     Publish { library: String, version: u32, overtaken: Option<(u32, u32)> },
+    PublishModule(ModulePublishing),
     /// Whether to throw the model's draft away, which goes back to version `to`.
     DiscardDraft { library: String, to: Option<u32> },
 }
@@ -5218,6 +5260,7 @@ fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
             }
             None
         }
+        LibraryDialog::PublishModule(publishing) => publish_module_dialog(ctx, ui, publishing),
         LibraryDialog::DiscardDraft { library, to } => {
             let answer = library_question(ctx, &format!("Throw away the draft of {library}?"), "Throw away", |modal| {
                 let to = to.map_or_else(String::new, |to| format!(" v{to}"));
@@ -5370,7 +5413,7 @@ fn installed_dialog(ctx: &egui::Context, ui: &mut Ui, list: Result<Vec<Installed
                 prose_in(modal, why, c32(pal().problem));
             }
             Ok(list) if list.is_empty() => {
-                modal.weak("None yet. Import one from a .crablib file, or ask an agent to propose publishing one from a model.");
+                modal.weak("None yet. Import one from a .crablib file, or publish the code of a model: the arrow beside its module in the Libraries panel, or an agent can propose it.");
             }
             Ok(list) => {
                 egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(modal, |modal| {
@@ -5499,6 +5542,55 @@ fn import_dialog(ctx: &egui::Context, ui: &mut Ui, mut file: String, offered: Ve
             Err(why) => LibraryDialog::Import { file, offered, clashes, refused: Some(why) },
         },
     });
+}
+
+/// Asks what the library is called that a module of the model's own code is published as, saying
+/// what that makes.
+fn publish_module_dialog(ctx: &egui::Context, ui: &mut Ui, mut publishing: ModulePublishing) -> Option<Building> {
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::new("publish module")).show(ctx, |modal| {
+        modal.set_max_width(440.0);
+        modal.heading(format!("Publish {} as a library", publishing.module));
+        modal.label("Its code as it is now becomes a version that never changes again, which any model can use. This model keeps its own module and goes on running with that.");
+        modal.add_space(4.0);
+        let name = modal.label("The library's name");
+        let field = modal.add(egui::TextEdit::singleline(&mut publishing.name).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY)).labelled_by(name.id);
+        let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
+        if !entered && modal.memory(|memory| memory.focused().is_none()) {
+            field.request_focus();
+        }
+        let version = publishing.version();
+        modal.scope(|words| {
+            // Room for the longest, so the buttons stay where they are while a name is typed.
+            words.set_min_height(2.0 * words.text_style_height(&egui::TextStyle::Body) + 4.0);
+            match (&version, publishing.becomes()) {
+                (Err(why), _) => prose_in(words, why, c32(pal().problem)),
+                (_, becomes) => prose_in(words, &becomes.unwrap_or_default(), c32(pal().text)),
+            }
+        });
+        let faint = modal.visuals().weak_text_color();
+        prose_in(modal, &format!("To use the library in this model too, call it something other than {}: a model can't have a module and a library of one name.", publishing.module), faint);
+        prose_in(modal, "Undo doesn't take a version back. Add library\u{2026} lists it, where it can be deleted.", faint);
+        modal.add_space(8.0);
+        modal.horizontal(|row| {
+            let named = version.as_ref().ok().map(|version| (publishing.library().to_string(), *version));
+            let words = named.as_ref().map_or_else(|| "Publish".to_string(), |(_, version)| format!("Publish v{version}"));
+            if (row.add_enabled(named.is_some(), egui::Button::new(words)).on_disabled_hover_text("Give the library a name first").clicked() || entered) && named.is_some() {
+                answer = Some(named);
+            }
+            if row.button("Cancel").clicked() {
+                answer = Some(None);
+            }
+        });
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(None);
+    }
+    let Some(named) = answer else {
+        ui.library_dialog = Some(LibraryDialog::PublishModule(publishing));
+        return None;
+    };
+    named.map(|(library, version)| Building::PublishModule { module: publishing.module, library, version })
 }
 
 /// Asks where to write a version, saying when a file is there already.

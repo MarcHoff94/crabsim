@@ -4,8 +4,8 @@
 //! in the other UI tests.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::history::{summary, touched, Entry, History, HistoryRow, Jump, Kind};
-use crabsim_ui::workspace::{Refusal, Workspace};
+use crabsim_window::history::{summary, touched, Entry, History, HistoryRow, Jump, Kind};
+use crabsim_window::workspace::{Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

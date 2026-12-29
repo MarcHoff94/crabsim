@@ -5,7 +5,7 @@ mod common;
 use common::{Watched, SOURCE, STATION_1, STATION_2};
 use crabsim::{demo, FailureProfile, ModelDescription, ObjectKind, Position, SimTime, Dimensions};
 use crabsim::random_numbers::Distribution;
-use crabsim_ui::view::{Intervention, Point, StepBack, ViewState};
+use crabsim_window::view::{Intervention, Point, StepBack, ViewState};
 use std::time::Duration;
 
 fn secs(s: u64) -> SimTime {

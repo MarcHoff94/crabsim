@@ -1,7 +1,7 @@
 //! The bottom dock (spec issue 297, PR 4): its tabs, folding, maximizing, its height and keeping
 //! them in `window.json`.
 
-use crabsim_ui::dock::{BottomDock, DockTab};
+use crabsim_window::dock::{BottomDock, DockTab};
 
 #[test]
 fn a_click_on_the_open_tab_folds_the_dock_and_another_tab_opens_it() {
@@ -79,7 +79,7 @@ fn the_dock_is_kept_in_window_json_and_never_opens_maximized() {
 
 #[test]
 fn each_tabs_question_mark_says_what_it_is_for_in_one_or_two_sentences() {
-    use crabsim_ui::dock::DockTab;
+    use crabsim_window::dock::DockTab;
     for tab in DockTab::ALL {
         let about = tab.about();
         let sentences = about.matches(". ").count() + usize::from(about.ends_with('.'));

@@ -1,23 +1,14 @@
-//! crabsim's UI: a Bevy application with egui panels (ADR 0006). It runs a model in a live session
-//! and draws it in 2D, as flat meshes under an orthographic 3D camera, the way a 3D view will draw
-//! it too. What to draw comes from `crabsim_ui::view`, and what the window works on from
-//! `crabsim_ui::workspace`, both tested without a window. UI stage 1 is described in
-//! docs/agents/handoff.md, "UI design", and stage 2 in spec issue 63.
+//! crabsim's window: its state, a frame of it, and everything egui draws. It needs no Bevy, so a
+//! test can open it and use it as a person does (ADR 0050, `window/gestures.rs`). The program,
+//! `crabsim-ui`, opens the same window, hands it the mouse and the keyboard, and draws the canvas's
+//! shapes and lines with Bevy. What to draw comes from `crate::view`, and what the window works on
+//! from `crate::workspace`.
 //!
-//! cargo run -p crabsim-ui --profile ui -- --models <folder>
-//!
-//! The window lists the folder's model files and runs the one clicked. The repository's `models`
-//! folder holds the demo model, `demo.json`. Without `--models` it opens `crabsim-models` in the
-//! user's Documents, made on the first start with the demo in it.
-//!
-//! Drag with any mouse button to pan, and use the wheel to zoom. Before Init or after Reset, a
-//! left drag on an object moves it, saved to the model file when let go.
+//! A frame is `before_panels`, then `panels` in egui's pass, in that order.
 
-mod drawing_scene;
 mod expectation_rows;
 mod expected_section;
 mod finding_window;
-mod hall_scene;
 mod hall_section;
 mod layout_windows;
 mod must_do;
@@ -28,122 +19,59 @@ mod csv_dialog;
 mod table_window;
 
 use must_do::{status_in_dock, StatusAsk};
-use bevy::{
-    camera::RenderTarget,
-    ecs::schedule::ScheduleLabel,
-    input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
-    log::LogPlugin,
-    prelude::*,
-    window::{ExitCondition, ExitSystems, Monitor, MonitorSelection, OnMonitor, PrimaryWindow, RequestRedraw, WindowCloseRequested, WindowPosition, WindowRef, WindowResolution},
-    winit::{EventLoopProxyWrapper, UpdateMode, WinitSettings, WinitUserEvent},
-};
-use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiSchedule, egui, input::egui_wants_any_pointer_input};
-use clap::Parser;
+use egui::Vec2;
 use crabsim::figures::Figure;
 use crabsim::{LiveSession, SessionStatus, Side, SimTime, TimeMode, WallClock};
-use crabsim_top_view::look;
-use crabsim_ui::camera::Camera as ViewCamera;
-use crabsim_ui::logo;
-use crabsim_ui::theme::{self, Theme};
-use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, SPINNER_FRAME};
-use crabsim_ui::view::{
+use crate::camera::Camera as ViewCamera;
+use crate::logo;
+use crate::theme::{self, Theme};
+use crate::pace::SPINNER_FRAME;
+use crate::view::{
     Change, Control, DEFAULT_SPEED, Deletion, Details, EndTimeProblem, GoingOn, Inspection, Intervention, Interval, JumpProblem, Labels, MarkedOn, MAX_SPEED,
     MIN_PERIODS, MIN_SPEED, Mark, PERIOD_FAILURE_FACTOR, Point, Shade, StepBack, ViewState, format_time, format_time_exact, label_size, parse_time, rgb,
     wall_time_roughly,
 };
-use crabsim_ui::keys::{Command, Direction, Key, Keys, Opens, PromptKind};
+use crate::keys::{Command, Direction, Key, Keys, Opens, PromptKind};
 use crabsim_catalogue::macros::{Author, Macro};
-use crabsim_ui::paths::{Paths, Strategy, Weigh};
-use crabsim_ui::dock::{BottomDock, DockTab};
-use crabsim_ui::palette::{Action as PaletteAction, Enter as PaletteEnter, Opening, Palette};
-use crabsim_ui::rail::{LeftPanel, Place, RAIL_WIDTH};
-use crabsim_ui::runs::{RunRow, Runs, Shown, Table};
-use crabsim_ui::badges::{Badge, Standing, VerdictBadges};
-use crabsim_ui::code_writes::CodeWrites;
-use crabsim_ui::stored::StoredRun;
-use crabsim_ui::at_object::{About, What};
-use crabsim_ui::attributes::{BetweenKind, Form, GivenBy, RepairKind};
-use crabsim_ui::table_lookup::LookupForm;
-use crabsim_ui::entry_rows::{EntryRows, Of};
-use crabsim_ui::pick::{shown_as, Entries, Entry as Offered};
-use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
-use crabsim_ui::value_types::{Drawn, Part};
+use crate::paths::{Paths, Strategy, Weigh};
+use crate::dock::{BottomDock, DockTab};
+use crate::palette::{Action as PaletteAction, Enter as PaletteEnter, Opening, Palette};
+use crate::rail::{LeftPanel, Place, RAIL_WIDTH};
+use crate::runs::{RunRow, Runs, Shown, Table};
+use crate::badges::{Badge, Standing, VerdictBadges};
+use crate::code_writes::CodeWrites;
+use crate::stored::StoredRun;
+use crate::at_object::{About, What};
+use crate::attributes::{BetweenKind, Form, GivenBy, RepairKind};
+use crate::table_lookup::LookupForm;
+use crate::entry_rows::{EntryRows, Of};
+use crate::pick::{shown_as, Entries, Entry as Offered};
+use crate::rule_rows::{Gives, RuleRow, RuleRows, DEFAULT};
+use crate::value_types::{Drawn, Part};
 use pick_field::{name_and_type, part_field, pick_field, type_tag, PickField};
-use crabsim_ui::figures;
-use crabsim_ui::groups::{Folds, Group};
-use crabsim_ui::editing::{ActRefusal, Claim, EditAction, Editors};
-use crabsim_ui::help;
-use crabsim_ui::inspector::{AttributeChange, Inspector, Inspectors, ReadValues, Refused, Section, Unapplied};
-use crabsim_ui::own_values::{self, OwnNow};
-use crabsim_ui::history::{Entry, History, HistoryRow, Jump};
-use crabsim_ui::status::{line_parts, Question, RequestLine, Status, StatusAction, StatusTab};
-use crabsim_chat::{AgentCommand, Entry as ChatEntry, Phase, Waker};
-use crabsim_ui::chat::{ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
-use crabsim_ui::window_bar::{BarWindow, Open as BarOpen, WindowBar};
+use crate::figures;
+use crate::groups::{Folds, Group};
+use crate::editing::{ActRefusal, Claim, EditAction, Editors};
+use crate::help;
+use crate::inspector::{AttributeChange, Inspector, Inspectors, ReadValues, Refused, Section, Unapplied};
+use crate::own_values::{self, OwnNow};
+use crate::history::{Entry, History, HistoryRow, Jump};
+use crate::status::{line_parts, Question, RequestLine, Status, StatusAction, StatusTab};
+use crabsim_chat::{Entry as ChatEntry, Phase, Waker};
+use crate::chat::{ChatPanel, Escape, Remembered, WindowPlace};
+use crate::window_bar::{BarWindow, Open as BarOpen, WindowBar};
 use crabsim_model::{folder_of, own_name, MeetingChoice, NoKind};
-use crabsim_ui::libraries::{self, Editing, RowKind, Whose};
-use crabsim_ui::several::Several;
-use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, ModulePublishing, Offer, RequestChoices};
-use crabsim_ui::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
-use crabsim_ui::flaws::{placeholder_label, why_placeholder, Issue};
-use crabsim_ui::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, Stepped, ValueFrom, Workspace};
+use crate::libraries::{self, Editing, RowKind, Whose};
+use crate::several::Several;
+use crate::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, ModulePublishing, Offer, RequestChoices};
+use crate::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
+use crate::flaws::{placeholder_label, why_placeholder, Issue};
+use crate::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, Stepped, ValueFrom, Workspace};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Parser)]
-#[command(
-    name = "crabsim-ui",
-    about = "crabsim's window: runs model files live and draws them in 2D",
-    after_help = "Example: crabsim-ui --models models"
-)]
-struct Opts {
-    /// The models folder whose model files to list and run, such as the repository's `models`.
-    /// It must not hold source code. Left out, `crabsim-models` in your Documents, made with the
-    /// demo model in it the first time.
-    #[arg(long)]
-    models: Option<PathBuf>,
-    /// The agent the chat hosts over the Agent Client Protocol, as a command started in the models
-    /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
-    /// and the agent's own login, instead of the one you chose in the chat. Left out, the chat
-    /// starts the agent you chose from the ACP registry, and offers the registry's agents until
-    /// you have. Nothing starts until the chat is opened (t9).
-    #[arg(long)]
-    agent: Option<String>,
-    /// The folder crabsim installs agents into and keeps the one you chose in, when not crabsim's
-    /// own folder for you (`crabsim` in your local application data), such as to try the picker.
-    #[arg(long, hide = true)]
-    agents: Option<PathBuf>,
-    /// Where the chat reads the agents it offers from, when not the ACP registry, such as a
-    /// `file://` address of a registry of one's own, to try the picker.
-    #[arg(long, hide = true)]
-    registry: Option<String>,
-    /// The `crabsim-mcp` the chat's agent starts on the models folder, when not the one built
-    /// beside the window (`cargo build --release -p crabsim-mcp`).
-    #[arg(long)]
-    mcp: Option<PathBuf>,
-    /// Records the chat's session, every line both ways, to this file, which crabsim-chat's fake
-    /// agent replays in tests.
-    #[arg(long)]
-    chat_log: Option<PathBuf>,
-}
-
-/// The models folder used when none is given.
-const DEFAULT_MODELS_FOLDER: &str = "crabsim-models";
-
-/// The canvas's ground, the same in both themes, so a state keeps its colour (`theme::CANVAS`).
-const BACKGROUND: Color = Color::srgb_u8(theme::CANVAS[0], theme::CANVAS[1], theme::CANVAS[2]);
-const CONNECTION: Color = seen_through(look::CONNECTION);
-
-const fn seen_through([r, g, b, solid]: look::Colour) -> Color {
-    Color::srgba(r, g, b, solid)
-}
-
-fn shade_colour(shade: Shade) -> Color {
-    let [r, g, b] = rgb(shade);
-    Color::srgb(r, g, b)
-}
 
 fn shade_colour32(shade: Shade) -> egui::Color32 {
     let [r, g, b] = rgb(shade).map(|channel| (channel * 255.0).round() as u8);
@@ -192,32 +120,6 @@ fn logo_texture(ctx: &egui::Context, theme: Theme, at: Logo) -> (egui::TextureHa
     kept
 }
 
-/// Gives each window crabsim's icon, in its title bar and the taskbar, once winit has made it:
-/// Bevy has no setting for it. Runs on the main thread, where winit's windows are.
-fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows: Query<Entity, With<Window>>, mut given: Local<std::collections::HashSet<Entity>>) {
-    for entity in &windows {
-        if given.contains(&entity) {
-            continue;
-        }
-        bevy::winit::WINIT_WINDOWS.with_borrow(|winit_windows| {
-            let Some(window) = winit_windows.get_window(entity) else { return };
-            let icon = logo::decode(logo::ICON).and_then(|pixels| winit::window::Icon::from_rgba(pixels.rgba, pixels.width, pixels.height).map_err(|error| error.to_string()));
-            match icon {
-                Ok(icon) => {
-                    #[cfg(windows)]
-                    {
-                        use winit::platform::windows::WindowExtWindows;
-                        window.set_taskbar_icon(Some(icon.clone()));
-                    }
-                    window.set_window_icon(Some(icon));
-                }
-                Err(error) => warn!("crabsim's icon: {error}"),
-            }
-            given.insert(entity);
-        });
-    }
-}
-
 /// A theme's colour as egui takes it.
 fn c32(colour: theme::Rgb) -> egui::Color32 {
     egui::Color32::from_rgb(colour[0], colour[1], colour[2])
@@ -233,8 +135,8 @@ fn style_context(ctx: &egui::Context, theme: Theme) {
     }
     if ctx.data(|data| data.get_temp::<bool>(id)).is_none() {
         let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("Inter".into(), Arc::new(egui::FontData::from_static(include_bytes!("../fonts/Inter-Regular.ttf"))));
-        fonts.font_data.insert("JetBrains Mono".into(), Arc::new(egui::FontData::from_static(include_bytes!("../fonts/JetBrainsMono-Regular.ttf"))));
+        fonts.font_data.insert("Inter".into(), Arc::new(egui::FontData::from_static(include_bytes!("../../fonts/Inter-Regular.ttf"))));
+        fonts.font_data.insert("JetBrains Mono".into(), Arc::new(egui::FontData::from_static(include_bytes!("../../fonts/JetBrainsMono-Regular.ttf"))));
         // First, with egui's own after them for what they lack, such as emoji.
         fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".into());
         fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "JetBrains Mono".into());
@@ -301,403 +203,9 @@ fn visuals(theme: Theme) -> egui::Visuals {
     visuals
 }
 
-const SHADES: [Shade; 12] = [
-    Shade::Unknown,
-    Shade::Idle,
-    Shade::Busy,
-    Shade::Loading,
-    Shade::Unloading,
-    Shade::Table,
-    Shade::Holding,
-    Shade::Blocked,
-    Shade::Receiving,
-    Shade::Paused,
-    Shade::Failed,
-    Shade::Stopped,
-];
-
-fn main() {
-    let opts = Opts::parse();
-    let agent = match opts.agent.as_deref().map(AgentCommand::parse) {
-        Some(Ok(command)) => Some(command),
-        Some(Err(why)) => {
-            eprintln!("The agent's command can't be read: {why}");
-            std::process::exit(2);
-        }
-        None => None,
-    };
-    let mut workspace = match opts.models {
-        Some(models) => Workspace::open(&models),
-        None => match dirs::document_dir() {
-            Some(documents) => Workspace::open_or_create(&documents.join(DEFAULT_MODELS_FOLDER)),
-            None => {
-                eprintln!("Your Documents folder can't be found, so give a models folder with --models.");
-                std::process::exit(2);
-            }
-        },
-    };
-    if let Some(agent) = agent {
-        workspace.set_agent(agent, None);
-    }
-    workspace.set_chat_log(opts.chat_log);
-    // The agents the user installs and the one they chose are theirs, not a models folder's
-    // (spec issue 174, PR 3). Without a folder for them, the chat starts Claude through npx.
-    let home = opts.agents.or_else(|| dirs::data_local_dir().map(|data| data.join("crabsim")));
-    if let Some(home) = &home {
-        workspace.set_agents(crabsim_chat::install::Home::new(home), Arc::new(crabsim_ui::fetch::Https::default()));
-    }
-    // Whether the chat was out in a window of its own, and where that window was, kept beside the
-    // agents (spec issue 174, PR 4).
-    let remembered_file = home.map(|home| home.join(crabsim_ui::chat::REMEMBERED_FILE));
-    // The theme the user chose, dark until they choose (ADR 0037).
-    let theme = remembered_file.as_deref().map(Theme::read).unwrap_or_default();
-    // The rail's open place and its panel's width (spec issue 297, PR 3).
-    let left = remembered_file.as_deref().map(LeftPanel::read).unwrap_or_default();
-    let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
-    // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
-    // The bottom dock's open tab, fold and height (spec issue 297, PR 4).
-    let bottom = remembered_file.as_deref().map(BottomDock::read).unwrap_or_default();
-    let verdicts = remembered_file.as_deref().map(VerdictBadges::read).unwrap_or_default();
-    let expected = Expected { chosen: remembered_file.as_deref().map(crabsim_ui::at_object::Chosen::read).unwrap_or_default(), ..Expected::default() };
-    // And the Performance window's (spec issue 156, PR 4b).
-    let performance_place = remembered_file.as_deref().and_then(|file| crabsim_ui::chat::read_place(file, PERFORMANCE_REMEMBERED));
-    if let Some(registry) = opts.registry {
-        workspace.chat_agent_mut().set_registry_url(registry);
-    }
-    if let Some(mcp) = opts.mcp {
-        workspace.set_mcp(mcp);
-    }
-    let mut view = ViewState::new(workspace.description());
-    view.set_shapes(workspace.shapes());
-    view.set_exit_lists(workspace.exit_lists());
-    view.set_end_fits(workspace.end_fits());
-    let session = workspace.session(WallClock::new());
-    session.set_speed(DEFAULT_SPEED).expect("a positive speed");
-    let seed_text = workspace.seed().to_string();
-    let period_text = format_time(workspace.measuring_period());
-
-    App::new()
-        .insert_resource(ClearColor(BACKGROUND))
-        .add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "crabsim".into(),
-                        // Narrower than this, the top bar's rows no longer fit.
-                        resize_constraints: bevy::window::WindowResizeConstraints {
-                            min_width: 1000.0,
-                            min_height: 500.0,
-                            ..default()
-                        },
-                        ..default()
-                    }),
-                    // `close_windows` closes them, the main one once every change is saved.
-                    close_when_requested: false,
-                    // crabsim ends with its main window, the chat's own window with it.
-                    exit_condition: ExitCondition::OnPrimaryClosed,
-                    ..default()
-                })
-                // The engine logs every event at info level, which Bevy's logger would print, the
-                // graphics driver's Vulkan loader warns about duplicate layers on every start, and
-                // Bevy warns of the events winit still sends a window it has closed, as the chat's
-                // own window, every time it closes.
-                .set(LogPlugin { filter: "warn,crabsim=warn,wgpu_hal=error,bevy_winit::state=error,egui_extras::loaders=error".into(), ..default() }),
-        )
-        .add_plugins(EguiPlugin::default())
-        .insert_resource(WinitSettings::desktop_app())
-        .insert_resource(Ui {
-            view,
-            camera: None,
-            camera_moved: false,
-            canvas: None,
-            jump_text: String::new(),
-            press: None,
-            pending: None,
-            long_trip: None,
-            workspace,
-            seed_text,
-            period_text,
-            end_text: String::new(),
-            replacing: None,
-            rebuild_scene: false,
-            windows: Inspectors::default(),
-            last_click: None,
-            left,
-            left_unsaved: false,
-            paths_open: false,
-            bottom,
-            bottom_unsaved: false,
-            editors: None,
-            editors_stamp: None,
-            editors_read: Duration::ZERO,
-            editors_note: None,
-            confirm_take: None,
-            moving: None,
-            confirm_move: None,
-            unsaved_moves: Vec::new(),
-            unsaved_adds: Vec::new(),
-            unsaved_counted: 0,
-            reads_counted: 0,
-            windows_read: 0,
-            save_refused: false,
-            released: std::collections::VecDeque::new(),
-            opens_next: None,
-            run_waits: None,
-            closing: false,
-            to_group: false,
-            keep_changes: false,
-            confirm_reset: None,
-            results_sort: SortBy::Model,
-            log_saved: None,
-            performance_open: false,
-            performance_place,
-            breakpoints: Vec::new(),
-            row_breaks: Vec::new(),
-            performance_asked: false,
-            log_while_racing: false,
-            confirm_building: None,
-            new_model: None,
-            duplicating: None,
-            class_selected: None,
-            dragging: None,
-            tree: LibraryTree::default(),
-            library_dialog: None,
-            csv: csv_dialog::CsvAsk::default(),
-            select_name: None,
-            open_name: None,
-            connecting: None,
-            pointer_floor: None,
-            boxing: None,
-            description_text: (None, String::new()),
-            asking: None,
-            confirm_removal: None,
-            class_window: None,
-            several: Several::default(),
-            build_error: None,
-            validation: None,
-            validate_again: false,
-            servers: crabsim_ui::mcp_servers::McpServers::default(),
-            tables: table_window::TableViews::default(),
-            code_writes: CodeWrites::default(),
-            layouts: crabsim_ui::layouts::Layouts::default(),
-            out_of_place: crabsim_ui::hall::OutOfPlace::default(),
-            layouts_drawn: 0,
-            alone_shown: None,
-            model_camera: None,
-            placing_from: None,
-            window_bar: WindowBar::default(),
-            code: Code { editor: remembered_file.as_deref().and_then(crabsim_ui::code_window::read_editor), ..Code::default() },
-            paths: Paths::default(),
-            model_generation: 0,
-            overlay: None,
-            right_press: None,
-            canvas_menu: None,
-            over_egui: false,
-            keys: Keys::default(),
-            key_note: None,
-            labels: Labels::default(),
-            search: (Vec::new(), 0),
-            steps_pending: (0, 0),
-            keys_help: false,
-            palette: Palette::default(),
-            palette_chosen: None,
-            dock_explained: false,
-            field_had_keyboard: false,
-            cursor: None,
-            confirm_line: None,
-            macros: Vec::new(),
-            macros_stamp: None,
-            recording: None,
-            seen_macros: std::collections::HashSet::new(),
-            confirm_macro: None,
-            pending_lines: std::collections::VecDeque::new(),
-            history: None,
-            history_open: Vec::new(),
-            runs: Runs::default(),
-            verdicts,
-            runs_read: None,
-            status: None,
-            status_tab: StatusTab::new(),
-            confirm_undo: None,
-            select_names: None,
-            grouping: false,
-            chat,
-            markdown: egui_commonmark::CommonMarkCache::default(),
-            waker: None,
-            clock: std::time::Instant::now(),
-            main_wanted: false,
-            theme,
-            expected,
-            remembered_file,
-        })
-        .insert_resource(Session(Mutex::new(session)))
-        .init_resource::<drawing_scene::DrawingScene>()
-        .init_resource::<hall_scene::HallScene>()
-        .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
-        .init_resource::<ChatWindow>()
-        .init_resource::<PerformanceWindowOwn>()
-        .init_resource::<EguiRepaint>()
-        .add_systems(Startup, (setup, watch_the_open_file, set_the_repaint_alarm))
-        .add_systems(First, cap_frames.before(bevy::time::TimeSystems))
-        .add_systems(PostUpdate, (read_egui_repaints.after(EguiPostUpdateSet::EndPass).before(EguiPostUpdateSet::ProcessOutput), honour_egui_repaints.after(EguiPostUpdateSet::ProcessOutput)))
-        .add_systems(
-            Update,
-            (
-                pick_up_changes,
-                rebuild_scene,
-                drawing_scene::draw_drawings,
-                drain_session,
-                request_details,
-                apply_shades,
-                canvas_input.run_if(not(egui_wants_any_pointer_input)),
-                leave_the_press.run_if(egui_wants_any_pointer_input),
-                place_camera,
-                hall_scene::draw_hall,
-                judge_the_hall,
-                draw_connections,
-                place_mus,
-            )
-                .chain(),
-        )
-        .add_systems(Update, (chat_window, drop_a_drawing))
-        // After what reads that a window is closing, in the same frame.
-        .add_systems(Last, close_windows.before(ExitSystems))
-        .add_systems(Update, give_windows_the_icon)
-        .add_systems(Update, performance_window)
-        .add_systems(EguiPrimaryContextPass, panels)
-        .add_systems(ChatWindowPass, chat_window_pass)
-        .add_systems(PerformanceWindowPass, performance_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
-        .run();
-    // The window is gone, and its chat with it: an agent that doesn't end by itself is ended
-    // before crabsim's threads end.
-    crabsim_chat::wait_for_ended_agents();
-}
-
-/// The schedule the chat's own window's egui context runs in, as bevy_egui's `two_windows` example
-/// runs a second window's (spec issue 174, PR 4).
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct ChatWindowPass;
-
-/// The chat's own window and the camera its egui context is on, while it is open.
-#[derive(Resource, Default)]
-struct ChatWindow(Option<(Entity, Entity)>);
-
-/// The chat's own window's size the first time it pops out, in logical points.
-const CHAT_WINDOW_SIZE: (f32, f32) = (480.0, 800.0);
-
-/// The least height the chat's own window may be made, enough for its header and field.
-const CHAT_WINDOW_LOWEST: f32 = 320.0;
-
-/// Opens and closes the chat's own window as the chat pops out, hides and docks, docks it back when
-/// the user closes that window, keeps where it is, and brings it or the main window to the front.
-/// The window has a 2D camera, which draws none of the model's 3D meshes, carrying the egui context
-/// `chat_window_pass` draws the chat in.
-fn chat_window(
-    mut commands: Commands,
-    mut ui: ResMut<Ui>,
-    mut own: ResMut<ChatWindow>,
-    mut closing: MessageReader<WindowCloseRequested>,
-    mut windows: Query<(Entity, &mut Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
-    monitors: Query<(Entity, &Monitor)>,
-) {
-    let ui = &mut *ui;
-    // Closing its window docks the chat back, the conversation going on. Bevy closes the window
-    // itself; its camera goes with it.
-    for request in closing.read() {
-        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
-            commands.entity(camera).despawn();
-            own.0 = None;
-            if ui.chat.window_open() {
-                ui.chat.dock();
-                ui.chat.want_keyboard();
-            }
-        }
-    }
-    let screens: Vec<(Entity, Screen)> = monitors
-        .iter()
-        .map(|(entity, monitor)| {
-            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
-            (entity, screen)
-        })
-        .collect();
-    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
-    // Where its window is now, on which screen, kept for the next time it opens.
-    if let Some((window, _)) = own.0
-        && let Ok((_, window, on, _)) = windows.get(window)
-        && let WindowPosition::At(at) = window.position
-        && let Some(screen) = screen_of(on)
-    {
-        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
-        if ui.chat.place() != Some(&place) {
-            ui.chat.moved_to(place);
-        }
-    }
-    match (ui.chat.window_open(), own.0) {
-        (true, None) => {
-            let main = windows.iter().find(|(.., primary)| *primary).and_then(|(_, _, on, _)| screen_of(on));
-            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
-            let position = match crabsim_ui::chat::placement(ui.chat.place(), &listed, main) {
-                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
-                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
-                Placement::Automatic => WindowPosition::Automatic,
-            };
-            let (width, height) = ui.chat.place().map_or(CHAT_WINDOW_SIZE, |place| (place.width, place.height));
-            let window = commands
-                .spawn(Window {
-                    title: "crabsim: chat".into(),
-                    position,
-                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
-                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: CHAT_NARROWEST, min_height: CHAT_WINDOW_LOWEST, ..default() },
-                    // Brought to the front once it is there, below, as `t9` brings it later: Bevy
-                    // takes a new window as focused already, so it would never ask to focus it.
-                    focused: false,
-                    ..default()
-                })
-                .id();
-            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(ChatWindowPass))).id();
-            own.0 = Some((window, camera));
-        }
-        // Hidden, or docked with Dock.
-        (false, Some((window, camera))) => {
-            commands.entity(camera).despawn();
-            commands.entity(window).despawn();
-            own.0 = None;
-        }
-        _ => {}
-    }
-    // t9, Pop out, Dock or closing its own window: the window the chat is in comes to the front, as
-    // soon as there is one, a window opened this frame being there the next. Esc in its own window
-    // gives the keys back to the canvas, in the main window.
-    let primary = windows.iter().find(|(.., primary)| *primary).map(|(entity, ..)| entity);
-    let chat_in = if ui.chat.window_open() { own.0.map(|(window, _)| window) } else { primary.filter(|_| ui.chat.docked()) };
-    let mut to_front = None;
-    match chat_in {
-        Some(window) if windows.contains(window) => to_front = ui.chat.take_to_front().then_some(window),
-        Some(_) => {}
-        // Hidden, it has no window to come to the front.
-        None => {
-            ui.chat.take_to_front();
-        }
-    }
-    if std::mem::take(&mut ui.main_wanted) {
-        to_front = primary;
-    }
-    if let Some(entity) = to_front
-        && let Ok((_, mut window, _, _)) = windows.get_mut(entity)
-        && !window.focused
-    {
-        window.focused = true;
-    }
-}
-
 /// Draws the chat in its own window's egui context, when it is out.
-fn chat_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<ChatWindow>, mut ui: ResMut<Ui>) -> Result {
-    let Some((_, camera)) = own.0 else { return Ok(()) };
-    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
-    let ctx = context.get_mut().clone();
-    style_context(&ctx, ui.theme);
-    let ui = &mut *ui;
+pub fn chat_window_pass(ctx: &egui::Context, ui: &mut Ui) {
+    style_context(ctx, ui.theme);
     let mut root = egui::Ui::new(ctx.clone(), "chat window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
     let asked = {
         let selected = selected_names(&ui.view);
@@ -705,31 +213,9 @@ fn chat_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<ChatWindow>,
         chat_in_window(&mut root, workspace, &selected, chat, markdown)
     };
     if let Some(asked) = asked {
-        chat_asked(&ctx, ui, asked);
-    }
-    Ok(())
-}
-
-/// Writes what crabsim remembers of the chat into crabsim's own folder for the user: as it pops out
-/// or docks, once its own window has closed, and as crabsim ends with it open, so moving that window
-/// isn't written on every step of the move.
-fn remember_the_chat(ui: Res<Ui>, mut saved: Local<Option<Remembered>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
-    let Some(file) = &ui.remembered_file else { return };
-    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
-    let now = ui.chat.remembered();
-    let saved = saved.get_or_insert_with(|| now.clone());
-    if *saved != now && (ending || saved.out != now.out || !ui.chat.window_open()) {
-        if let Err(why) = now.write(file) {
-            warn!("{why}");
-        }
-        *saved = now;
+        chat_asked(ctx, ui, asked);
     }
 }
-
-
-
-
-
 
 /// A breakpoint's call in words: its function, where and which MU, as " at Fork" and ", MU 12", and
 /// for an observer's row its attribute with its old and new value.
@@ -753,95 +239,14 @@ fn break_words(view: &ViewState, workspace: &Workspace, hit: &crabsim::BreakHit)
     (function, at, mu)
 }
 
-/// The schedule the Performance window's egui context runs in (spec issue 156, PR 4).
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct PerformanceWindowPass;
-
-/// The Performance window and the camera its egui context is on, while it is open.
-#[derive(Resource, Default)]
-struct PerformanceWindowOwn(Option<(Entity, Entity)>);
-
-/// Opens and closes the Performance window, a window of its own on the system for a second
-/// screen, there the first time if there is one. Closing it only closes it.
-fn performance_window(
-    mut commands: Commands,
-    mut ui: ResMut<Ui>,
-    mut own: ResMut<PerformanceWindowOwn>,
-    mut closing: MessageReader<WindowCloseRequested>,
-    windows: Query<(Entity, &Window, Option<&OnMonitor>, Has<PrimaryWindow>)>,
-    monitors: Query<(Entity, &Monitor)>,
-) {
-    for request in closing.read() {
-        if let Some((_, camera)) = own.0.filter(|(window, _)| *window == request.window) {
-            commands.entity(camera).despawn();
-            own.0 = None;
-            ui.performance_open = false;
-            ui.main_wanted = true;
-        }
-    }
-    let screens: Vec<(Entity, Screen)> = monitors
-        .iter()
-        .map(|(entity, monitor)| {
-            let screen = Screen { name: monitor.name.clone(), x: monitor.physical_position.x, y: monitor.physical_position.y, width: monitor.physical_width, height: monitor.physical_height };
-            (entity, screen)
-        })
-        .collect();
-    let screen_of = |on: Option<&OnMonitor>| on.and_then(|on| screens.iter().position(|(entity, _)| *entity == on.0));
-    // Where it is now, as the Status window keeps its own.
-    if let Some((window, _)) = own.0
-        && let Ok((_, window, on, _)) = windows.get(window)
-        && let WindowPosition::At(at) = window.position
-        && let Some(screen) = screen_of(on)
-    {
-        let place = WindowPlace::on(&screens[screen].1, at.x, at.y, window.width(), window.height());
-        if ui.performance_place.as_ref() != Some(&place) {
-            ui.performance_place = Some(place);
-        }
-    }
-    match (ui.performance_open, own.0) {
-        (true, None) => {
-            // Where it was, else the first time on a screen other than the main window's.
-            let main_screen = windows.iter().find(|(.., primary)| *primary).and_then(|(_, _, on, _)| screen_of(on));
-            let listed: Vec<Screen> = screens.iter().map(|(_, screen)| screen.clone()).collect();
-            let position = match crabsim_ui::chat::placement_or(ui.performance_place.as_ref(), &listed, main_screen, Placement::Automatic) {
-                Placement::At { x, y } => WindowPosition::At(IVec2::new(x, y)),
-                Placement::CentredOn(at) => WindowPosition::Centered(MonitorSelection::Entity(screens[at].0)),
-                Placement::Automatic => WindowPosition::Automatic,
-            };
-            let (width, height) = ui.performance_place.as_ref().map_or((620.0, 520.0), |place| (place.width, place.height));
-            let window = commands
-                .spawn(Window {
-                    title: "crabsim: performance".into(),
-                    position,
-                    resolution: WindowResolution::new(width.round() as u32, height.round() as u32),
-                    resize_constraints: bevy::window::WindowResizeConstraints { min_width: 380.0, min_height: 260.0, ..default() },
-                    focused: false,
-                    ..default()
-                })
-                .id();
-            let camera = commands.spawn((Camera2d, RenderTarget::Window(WindowRef::Entity(window)), EguiSchedule::new(PerformanceWindowPass))).id();
-            own.0 = Some((window, camera));
-        }
-        (false, Some((window, camera))) => {
-            commands.entity(camera).despawn();
-            commands.entity(window).despawn();
-            own.0 = None;
-        }
-        _ => {}
-    }
-}
-
 /// The functions the Performance window lists at most, the slowest.
 const PERFORMANCE_FUNCTIONS: usize = 50;
 
 /// Draws the Performance window: how fast the run computes over the latest seconds, how far it
 /// has computed ahead of shown time, the model's code's share of the computing time apart from
 /// crabsim's own, and each hook function's calls at each object.
-fn performance_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<PerformanceWindowOwn>, ui: Res<Ui>) -> Result {
-    let Some((_, camera)) = own.0 else { return Ok(()) };
-    let Ok(mut context) = contexts.get_mut(camera) else { return Ok(()) };
-    let ctx = context.get_mut().clone();
-    style_context(&ctx, ui.theme);
+pub fn performance_window_pass(ctx: &egui::Context, ui: &Ui) {
+    style_context(ctx, ui.theme);
     let view = &ui.view;
     let mut root = egui::Ui::new(ctx.clone(), "performance window".into(), egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()));
     egui::Frame::new().fill(root.visuals().panel_fill).inner_margin(12.0).show(&mut root, |panel| {
@@ -905,30 +310,12 @@ fn performance_window_pass(mut contexts: Query<&mut EguiContext>, own: Res<Perfo
     if view.status() == SessionStatus::Advancing {
         ctx.request_repaint_after(Duration::from_millis(250));
     }
-    Ok(())
 }
 
 
-
-/// Writes where the Performance window was, as the Status window's is written: once it closed, or
-/// as crabsim ends with it open.
-fn remember_the_performance_window(ui: Res<Ui>, mut saved: Local<Option<Option<WindowPlace>>>, mut exits: MessageReader<AppExit>, mut closing: MessageReader<WindowCloseRequested>, primary: Query<(), With<PrimaryWindow>>) {
-    let Some(file) = &ui.remembered_file else { return };
-    let ending = exits.read().count() > 0 || closing.read().any(|request| primary.contains(request.window));
-    let now = ui.performance_place.clone();
-    let saved = saved.get_or_insert_with(|| now.clone());
-    if *saved != now && (ending || !ui.performance_open) {
-        if let Some(place) = &now
-            && let Err(why) = crabsim_ui::chat::write_place(file, PERFORMANCE_REMEMBERED, place)
-        {
-            warn!("{why}");
-        }
-        *saved = now;
-    }
-}
 
 /// Where `window.json` keeps the Performance window's place.
-const PERFORMANCE_REMEMBERED: &str = "performance";
+pub const PERFORMANCE_REMEMBERED: &str = "performance";
 
 /// Does what the Status window asked: an action, asking first where it must, the answer to its
 /// question, or giving the keys back to the main window.
@@ -1031,7 +418,7 @@ fn status_act(ui: &mut Ui, action: StatusAction, confirmed: bool, take_over: boo
 
 /// Moves the view over the selected objects, further out where they don't all fit in it as it is.
 fn bring_into_view(ui: &mut Ui) {
-    let corners = |object: &crabsim_ui::view::ObjectView| {
+    let corners = |object: &crate::view::ObjectView| {
         let reach = object.length.hypot(object.width) / 2.0;
         (Point { x: object.centre.x - reach, y: object.centre.y - reach }, Point { x: object.centre.x + reach, y: object.centre.y + reach })
     };
@@ -1040,7 +427,7 @@ fn bring_into_view(ui: &mut Ui) {
     });
     let (Some((min, max)), Some(canvas), Some(camera)) = (around, ui.canvas, ui.camera.as_mut()) else { return };
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
-    let fitted = ViewCamera::fitting(crabsim_ui::view::Rect { min, max }, size);
+    let fitted = ViewCamera::fitting(crate::view::Rect { min, max }, size);
     *camera = ViewCamera { centre: fitted.centre, pixels_per_metre: camera.pixels_per_metre.min(fitted.pixels_per_metre) };
     ui.camera_moved = true;
 }
@@ -1192,7 +579,7 @@ fn status_came(ui: &mut Ui, session: &Session, wall: Duration) {
             }
             Came::Ran(Err(why)) => {
                 ui.status_tab.starting.clear();
-                ui.status_tab.say(crabsim_ui::status::capitalised(&why));
+                ui.status_tab.say(crate::status::capitalised(&why));
                 continue;
             }
         };
@@ -1200,7 +587,7 @@ fn status_came(ui: &mut Ui, session: &Session, wall: Duration) {
             ui.status_tab.follow_check(status);
             ui.expected.settings.retain(|_, setting| !setting.arrived(status));
         } else {
-            ui.expected.settings.retain(|_, setting| !matches!(setting.saving, crabsim_ui::at_object::Saving::Saved(_)));
+            ui.expected.settings.retain(|_, setting| !matches!(setting.saving, crate::at_object::Saving::Saved(_)));
         }
         ui.status = Some((status, wall));
     }
@@ -1260,14 +647,14 @@ fn work_out_facts(ui: &mut Ui) {
     }
     ui.status_tab.facts_asked = Some(of.clone());
     let read = of.clone();
-    let work = move |workspace: &Workspace| crabsim_ui::scenarios::Facts::worked_out(workspace.latest(), Some(&read));
+    let work = move |workspace: &Workspace| crate::scenarios::Facts::worked_out(workspace.latest(), Some(&read));
     read_behind(ui, work, move |ui, facts| {
         if ui.status_tab.facts_asked.take_if(|asked| *asked == of).is_none() {
             return;
         }
         ui.status_tab.facts = facts;
         // The likely mistakes follow, which take longest on a large model.
-        let work = move |workspace: &Workspace| (workspace.file_hash() == Some(&of)).then(|| (of, crabsim_ui::scenario_table::likely_mistakes(workspace.latest())));
+        let work = move |workspace: &Workspace| (workspace.file_hash() == Some(&of)).then(|| (of, crate::scenario_table::likely_mistakes(workspace.latest())));
         read_behind(ui, work, |ui, found| {
             if let Some((of, mistakes)) = found
                 && ui.status_tab.facts.is_of(Some(&of))
@@ -1286,11 +673,11 @@ fn read_orders_in_scenarios(ui: &mut Ui) {
         return;
     }
     ui.tables.in_scenarios.0 = of.clone();
-    if !crabsim_ui::orders::InScenarios::any(ui.workspace.latest()) {
-        ui.tables.in_scenarios.1 = crabsim_ui::orders::InScenarios::default();
+    if !crate::orders::InScenarios::any(ui.workspace.latest()) {
+        ui.tables.in_scenarios.1 = crate::orders::InScenarios::default();
         return;
     }
-    read_behind(ui, |workspace| crabsim_ui::orders::InScenarios::of(workspace.latest()), move |ui, read| {
+    read_behind(ui, |workspace| crate::orders::InScenarios::of(workspace.latest()), move |ui, read| {
         if ui.tables.in_scenarios.0 == of {
             ui.tables.in_scenarios.1 = read;
         }
@@ -1337,14 +724,14 @@ fn selected_names(view: &ViewState) -> Vec<String> {
     view.selection().iter().map(|&id| view.objects()[id as usize].name.clone()).collect()
 }
 
-/// What the window knows beyond the session: the view state, and where the canvas is.
-#[derive(Resource)]
-struct Ui {
-    view: ViewState,
+/// What the window knows beyond the session: the view state, and where the canvas is. What is `pub`
+/// in it is what the program draws with Bevy or keeps its other windows by.
+pub struct Ui {
+    pub view: ViewState,
     /// The folder's layouts and the drawings the canvas shows (`layout_windows`).
-    layouts: crabsim_ui::layouts::Layouts,
+    pub layouts: crate::layouts::Layouts,
     /// The objects that don't fit in the hall of the open model's layout.
-    out_of_place: crabsim_ui::hall::OutOfPlace,
+    pub out_of_place: crate::hall::OutOfPlace,
     /// `Layouts::revision` as the last frame left it.
     layouts_drawn: u64,
     /// The layout shown alone when the camera was last set for it, and the camera and whether it
@@ -1354,12 +741,12 @@ struct Ui {
     /// Where the pointer was last while what is being placed in a layout is dragged.
     placing_from: Option<Point>,
     /// Set once the canvas's size is known, fitting the whole model.
-    camera: Option<ViewCamera>,
+    pub camera: Option<ViewCamera>,
     /// Whether the user has panned or zoomed. Until then the whole model stays fitted into the
     /// canvas, whose size can change over the first frames as the window settles.
     camera_moved: bool,
     /// The canvas between the panels, in logical pixels from the window's top-left corner.
-    canvas: Option<egui::Rect>,
+    pub canvas: Option<egui::Rect>,
     /// What has been typed into the field for going back to a time.
     jump_text: String,
     /// Where the left button went down on the canvas, and how far the pointer has moved since,
@@ -1381,7 +768,7 @@ struct Ui {
     /// A model chosen while a run is in progress, waiting for the user to confirm replacing it.
     replacing: Option<String>,
     /// The view changed model or seed, so the objects are drawn afresh.
-    rebuild_scene: bool,
+    pub rebuild_scene: bool,
     /// The object windows that are open (spec issue 116), each with what it keeps about its
     /// instance, named by the instance's stream.
     windows: Inspectors,
@@ -1448,9 +835,9 @@ struct Ui {
     /// What saving the log to a file last said.
     log_saved: Option<String>,
     /// Whether the Performance window is open.
-    performance_open: bool,
+    pub performance_open: bool,
     /// Where the Performance window is, or was when last open, kept in `window.json`.
-    performance_place: Option<WindowPlace>,
+    pub performance_place: Option<WindowPlace>,
     /// Where user code halts the run: at objects, from their windows.
     breakpoints: Vec<crabsim::Breakpoint>,
     /// The rows of observers among `breakpoints`, by object id and the row's attribute, which
@@ -1483,12 +870,12 @@ struct Ui {
     /// The object to open a window of once the model is drawn with it.
     open_name: Option<String>,
     /// The object a connection is being dragged from, by its connect handle.
-    connecting: Option<u32>,
+    pub connecting: Option<u32>,
     /// Where the pointer is on the floor while it is over the canvas, for the handle and the
     /// connection being dragged.
-    pointer_floor: Option<Point>,
+    pub pointer_floor: Option<Point>,
     /// Where a rectangle to select with began on the floor, while it is being dragged.
-    boxing: Option<Point>,
+    pub boxing: Option<Point>,
     /// What has been typed into the selected connection's description, and for which connection.
     description_text: (Option<(u32, u32)>, String),
     /// A name being asked for, such as for a new class, while its dialog is open.
@@ -1508,7 +895,7 @@ struct Ui {
     /// The Validate window looks again once every change is saved.
     validate_again: bool,
     /// The MCP servers agents get beside crabsim's own, and their windows (spec issue 417).
-    servers: crabsim_ui::mcp_servers::McpServers,
+    servers: crate::mcp_servers::McpServers,
     /// What the grids of tables keep, and the windows of tables that are attributes or lie in cells.
     tables: table_window::TableViews,
     /// The files the last run's code wrote, and writing them (spec issue 447).
@@ -1518,13 +905,13 @@ struct Ui {
     /// The code windows, the code listing and the builds from the window (spec issue 339, F2).
     code: Code,
     /// The Paths tab's views and routes.
-    paths: Paths,
+    pub paths: Paths,
     /// Counts the models the window has used, so what was worked out for an earlier one is
     /// worked out again.
     model_generation: u64,
     /// The Paths tab's weights and strategies on the canvas, and what they were worked out for:
     /// the model, the weight, and a live figure's values.
-    overlay: Option<Overlay>,
+    pub overlay: Option<Overlay>,
     /// Where the right button went down on the canvas and how far it has moved, so letting go
     /// where it went down opens the object's menu rather than ending a pan.
     right_press: Option<(Vec2, f32)>,
@@ -1533,14 +920,14 @@ struct Ui {
     /// The pointer was over a panel or window last frame, so a scroll there isn't the canvas's.
     over_egui: bool,
     /// What has been typed that isn't a command yet: a count, a sequence, a prompt.
-    keys: Keys,
+    pub keys: Keys,
     /// A word on what the last key did, such as why it did nothing, shown on the key line.
     key_note: Option<String>,
     /// Which text the canvas shows: names to start with, never a conveyor's; `i` goes on to names
     /// with annotations, then to none.
     labels: Labels,
     /// The last search's matches, by id, and which of them is selected.
-    search: (Vec<u32>, usize),
+    pub search: (Vec<u32>, usize),
     /// Steps forward and back still to go, asked for with a count.
     steps_pending: (u32, u32),
     /// Whether the panel listing every key is open.
@@ -1555,7 +942,7 @@ struct Ui {
     /// before a frame begins, so this is how Esc in a field is told from Esc on the canvas.
     field_had_keyboard: bool,
     /// The object the last key move landed on: in visual mode moves go from it.
-    cursor: Option<u32>,
+    pub cursor: Option<u32>,
     /// A command line that removes something, waiting for the user to confirm it.
     confirm_line: Option<(Building, Vec<String>)>,
     /// The macros in the models folder, and the macros file's size and time when they were read.
@@ -1595,22 +982,181 @@ struct Ui {
     grouping: bool,
     /// The chat panel (ADR 0031): shown or hidden, docked or out in a window of its own, and what
     /// is typed. Its conversation is the workspace's.
-    chat: ChatPanel,
+    pub chat: ChatPanel,
     /// What the agent's markdown needs between frames.
     markdown: egui_commonmark::CommonMarkCache,
     /// Wakes an idle window when the agent sends something, set on the first frame.
-    waker: Option<Waker>,
+    pub waker: Option<Waker>,
     /// The window's own clock, which every wall time the view state is given reads: Bevy's
     /// `Time<Real>` is the instant the render world finished the frame before, so for the first
     /// frame after an idle spell it is seconds old, and a settle or a light timed from it would
     /// begin that much early (issue 205).
-    clock: std::time::Instant,
+    pub clock: std::time::Instant,
     /// Esc in the popped-out chat's field: the main window comes to the front, the keys the canvas's.
-    main_wanted: bool,
+    pub main_wanted: bool,
     /// Where crabsim remembers the chat between windows, in its own folder for the user, if it has one.
-    remembered_file: Option<PathBuf>,
+    pub remembered_file: Option<PathBuf>,
     /// The window's theme, dark by default, kept in `remembered_file` (spec issue 297, PR 1).
     theme: Theme,
+}
+
+impl Ui {
+    /// The window on `workspace`, with nothing open in it yet, and the session of the model it
+    /// holds. What the user left the window like is read from `remembered_file`, if there is one.
+    pub fn open(workspace: Workspace, remembered_file: Option<PathBuf>) -> (Ui, Session) {
+        // The theme the user chose, dark until they choose (ADR 0037).
+        let theme = remembered_file.as_deref().map(Theme::read).unwrap_or_default();
+        // The rail's open place and its panel's width (spec issue 297, PR 3).
+        let left = remembered_file.as_deref().map(LeftPanel::read).unwrap_or_default();
+        let chat = ChatPanel::with_remembered(remembered_file.as_deref().map(Remembered::read).unwrap_or_default());
+        // Where the Status window was, kept beside the chat's (spec issue 172, PR 4).
+        // The bottom dock's open tab, fold and height (spec issue 297, PR 4).
+        let bottom = remembered_file.as_deref().map(BottomDock::read).unwrap_or_default();
+        let verdicts = remembered_file.as_deref().map(VerdictBadges::read).unwrap_or_default();
+        let expected = Expected { chosen: remembered_file.as_deref().map(crate::at_object::Chosen::read).unwrap_or_default(), ..Expected::default() };
+        // And the Performance window's (spec issue 156, PR 4b).
+        let performance_place = remembered_file.as_deref().and_then(|file| crate::chat::read_place(file, PERFORMANCE_REMEMBERED));
+        let mut view = ViewState::new(workspace.description());
+        view.set_shapes(workspace.shapes());
+        view.set_exit_lists(workspace.exit_lists());
+        view.set_end_fits(workspace.end_fits());
+        let session = workspace.session(WallClock::new());
+        session.set_speed(DEFAULT_SPEED).expect("a positive speed");
+        let seed_text = workspace.seed().to_string();
+        let period_text = format_time(workspace.measuring_period());
+        let ui = Ui {
+            view,
+            camera: None,
+            camera_moved: false,
+            canvas: None,
+            jump_text: String::new(),
+            press: None,
+            pending: None,
+            long_trip: None,
+            workspace,
+            seed_text,
+            period_text,
+            end_text: String::new(),
+            replacing: None,
+            rebuild_scene: false,
+            windows: Inspectors::default(),
+            last_click: None,
+            left,
+            left_unsaved: false,
+            paths_open: false,
+            bottom,
+            bottom_unsaved: false,
+            editors: None,
+            editors_stamp: None,
+            editors_read: Duration::ZERO,
+            editors_note: None,
+            confirm_take: None,
+            moving: None,
+            confirm_move: None,
+            unsaved_moves: Vec::new(),
+            unsaved_adds: Vec::new(),
+            unsaved_counted: 0,
+            reads_counted: 0,
+            windows_read: 0,
+            save_refused: false,
+            released: std::collections::VecDeque::new(),
+            opens_next: None,
+            run_waits: None,
+            closing: false,
+            to_group: false,
+            keep_changes: false,
+            confirm_reset: None,
+            results_sort: SortBy::Model,
+            log_saved: None,
+            performance_open: false,
+            performance_place,
+            breakpoints: Vec::new(),
+            row_breaks: Vec::new(),
+            performance_asked: false,
+            log_while_racing: false,
+            confirm_building: None,
+            new_model: None,
+            duplicating: None,
+            class_selected: None,
+            dragging: None,
+            tree: LibraryTree::default(),
+            library_dialog: None,
+            csv: csv_dialog::CsvAsk::default(),
+            select_name: None,
+            open_name: None,
+            connecting: None,
+            pointer_floor: None,
+            boxing: None,
+            description_text: (None, String::new()),
+            asking: None,
+            confirm_removal: None,
+            class_window: None,
+            several: Several::default(),
+            build_error: None,
+            validation: None,
+            validate_again: false,
+            servers: crate::mcp_servers::McpServers::default(),
+            tables: table_window::TableViews::default(),
+            code_writes: CodeWrites::default(),
+            layouts: crate::layouts::Layouts::default(),
+            out_of_place: crate::hall::OutOfPlace::default(),
+            layouts_drawn: 0,
+            alone_shown: None,
+            model_camera: None,
+            placing_from: None,
+            window_bar: WindowBar::default(),
+            code: Code { editor: remembered_file.as_deref().and_then(crate::code_window::read_editor), ..Code::default() },
+            paths: Paths::default(),
+            model_generation: 0,
+            overlay: None,
+            right_press: None,
+            canvas_menu: None,
+            over_egui: false,
+            keys: Keys::default(),
+            key_note: None,
+            labels: Labels::default(),
+            search: (Vec::new(), 0),
+            steps_pending: (0, 0),
+            keys_help: false,
+            palette: Palette::default(),
+            palette_chosen: None,
+            dock_explained: false,
+            field_had_keyboard: false,
+            cursor: None,
+            confirm_line: None,
+            macros: Vec::new(),
+            macros_stamp: None,
+            recording: None,
+            seen_macros: std::collections::HashSet::new(),
+            confirm_macro: None,
+            pending_lines: std::collections::VecDeque::new(),
+            history: None,
+            history_open: Vec::new(),
+            runs: Runs::default(),
+            verdicts,
+            runs_read: None,
+            status: None,
+            status_tab: StatusTab::new(),
+            confirm_undo: None,
+            select_names: None,
+            grouping: false,
+            chat,
+            markdown: egui_commonmark::CommonMarkCache::default(),
+            waker: None,
+            clock: std::time::Instant::now(),
+            main_wanted: false,
+            theme,
+            expected,
+            remembered_file,
+        };
+        (ui, Session(Mutex::new(session)))
+    }
+
+    /// What wakes an idle window, for the agent and the threads behind the window.
+    pub fn set_waker(&mut self, waker: Waker) {
+        self.workspace.set_waker(waker.clone());
+        self.waker = Some(waker);
+    }
 }
 
 /// An undo or redo the user is asked about first.
@@ -1629,10 +1175,10 @@ struct StepAsk {
 type OverlayKey = (u64, Weigh, Option<Vec<Option<f64>>>);
 
 /// The Paths tab's weights and strategies, by object id, and what they were worked out for.
-struct Overlay {
+pub struct Overlay {
     made_for: OverlayKey,
     weights: Vec<Option<f64>>,
-    strategies: Vec<Option<Strategy>>,
+    pub strategies: Vec<Option<Strategy>>,
 }
 
 /// A dialog asking for a name, and what the name is for.
@@ -1780,8 +1326,8 @@ enum Building {
     /// The layout the model stands in, and where, or none.
     UseLayout { layout: Option<crabsim_model::LayoutUse> },
     /// A change to a layout itself, whatever model is open.
-    Layout(crabsim_ui::layouts::LayoutChange),
-    Table(crabsim_ui::tables::TableChange),
+    Layout(crate::layouts::LayoutChange),
+    Table(crate::tables::TableChange),
 }
 
 impl Building {
@@ -1911,7 +1457,7 @@ struct ClassWindow {
     class: String,
     /// Its Statistics section is open or closed, once the user said so.
     statistics: Option<bool>,
-    widening: crabsim_ui::inspector::Widening,
+    widening: crate::inspector::Widening,
     /// Its values as last read, none until they are.
     values: Option<Result<Vec<AttributeView>, String>>,
     /// They are to be read, as when it opens and after the model changed.
@@ -2011,7 +1557,7 @@ fn save_change<T: Send + 'static, E: Send + 'static>(
     work: impl FnOnce(&mut Workspace) -> Result<T, E> + Send + 'static,
     then: impl FnOnce(&mut Ui, Result<T, E>) + Send + 'static,
 ) {
-    let work = move |workspace: &mut Workspace| -> crabsim_ui::saving::Answer {
+    let work = move |workspace: &mut Workspace| -> crate::saving::Answer {
         let came = work(workspace);
         Box::new(Then(Box::new(move |ui: &mut Ui| {
             // One confirmed and made is no refusal any more.
@@ -2036,25 +1582,11 @@ fn read_behind<T: Send + 'static>(ui: &mut Ui, work: impl FnOnce(&Workspace) -> 
 }
 
 /// Reads something of the folder's layouts away from the drawing thread.
-fn read_layouts_behind(ui: &mut Ui, next: crabsim_ui::layouts::Next) {
+fn read_layouts_behind(ui: &mut Ui, next: crate::layouts::Next) {
     ui.workspace.read_results_behind(move |catalogue| {
-        let read = crabsim_ui::layouts::read(catalogue, &next);
+        let read = crate::layouts::read(catalogue, &next);
         Box::new(Then(Box::new(move |ui: &mut Ui| ui.layouts.came(read))))
     });
-}
-
-/// A DXF dropped on the window is added to the layout shown, or to a new one.
-fn drop_a_drawing(mut dropped: MessageReader<bevy::window::FileDragAndDrop>, mut ui: ResMut<Ui>) {
-    for drop in dropped.read() {
-        let bevy::window::FileDragAndDrop::DroppedFile { path_buf, .. } = drop else { continue };
-        let ending = path_buf.extension().map(|ending| ending.to_string_lossy().to_lowercase());
-        if !matches!(ending.as_deref(), Some("dxf" | "dwg")) || !ui.workspace.has_folder() {
-            continue;
-        }
-        show_place(&mut ui, Place::Layout);
-        ui.layouts.begin_adding();
-        ui.layouts.choose_path(&path_buf.display().to_string());
-    }
 }
 
 /// Does `then` once every change asked for until now is saved or refused.
@@ -2116,38 +1648,6 @@ fn asked_about_a_change(ui: &Ui) -> bool {
     ui.confirm_move.is_some() || ui.confirm_building.is_some() || matches!(ui.confirm_reset, Some(ResetAsk::Keep(..)))
 }
 
-/// Closes a window the user closes: the chat's own at once, and the main one, with which crabsim
-/// ends, once every change is saved. One refused, or that needs an answer, keeps it open, since
-/// closing it would lose the change unsaid.
-fn close_windows(mut commands: Commands, mut ui: ResMut<Ui>, mut requests: MessageReader<WindowCloseRequested>, primary: Query<Entity, With<PrimaryWindow>>, session: Res<Session>) {
-    for request in requests.read() {
-        if primary.contains(request.window) {
-            ui.closing = true;
-            if table_window::may_have_changed(&ui) {
-                let wall = ui.clock.elapsed();
-                table_window::reset_and_keep(&mut ui, &session, wall);
-            }
-        } else if let Ok(mut window) = commands.get_entity(request.window) {
-            window.try_despawn();
-        }
-    }
-    if !ui.closing {
-        return;
-    }
-    if asked_about_a_change(&ui) {
-        ui.closing = false;
-    } else if ui.confirm_line.is_some() || ui.confirm_macro.is_some() {
-        // The rest of a macro waits for an answer, as before it was closed.
-        ui.closing = false;
-    } else if !ui.workspace.saving() && ui.pending_lines.is_empty() {
-        write_codes_files(&mut ui);
-        ui.code_writes.finish();
-        for window in &primary {
-            commands.entity(window).despawn();
-        }
-    }
-}
-
 /// How often the Status window reads the status again while it is open, quicker while a check
 /// runs.
 const STATUS_READ_AGAIN: Duration = Duration::from_secs(3);
@@ -2180,88 +1680,129 @@ enum GoingBack {
 }
 
 /// How close to a connect handle a press must be to grip it, in logical pixels.
-const HANDLE_PIXELS: f64 = 9.0;
+pub const HANDLE_PIXELS: f64 = 9.0;
 /// How close to a connection's line a click must be to select it, in logical pixels.
 const CLICK_PIXELS: f64 = 6.0;
-const PLACEHOLDER: Color = seen_through(look::PLACEHOLDER);
-const HANDLE_COLOUR: Color = Color::srgb(0.45, 0.75, 1.0);
-/// Objects matching a search.
-const SEARCHED: Color = Color::srgb(0.95, 0.85, 0.3);
-/// What an agent changed, lit for a moment.
-const LIT: Color = Color::srgb(0.45, 0.95, 0.75);
 /// How often the window draws while something lit fades.
 const LIT_FRAME: Duration = Duration::from_millis(33);
-/// The highlighted route in the Paths tab.
-const ROUTE: Color = Color::srgb(1.0, 0.62, 0.2);
-/// How long a dash of a route's step is that depends on the run, in metres.
-const ROUTE_DASH: f32 = 0.3;
-/// A weighted object's preferred successors in the Paths tab's Strategies view.
-const PREFERRED: Color = Color::srgb(0.55, 0.9, 0.55);
-
 /// A press that moves less than this, in logical pixels, is a click rather than a drag.
 const CLICK_SLOP: f32 = 4.0;
-const SELECTION: Color = Color::srgb(1.0, 1.0, 1.0);
 /// How long a frame may judge objects against the hall. A few hundred take one frame.
 const JUDGING: std::time::Duration = std::time::Duration::from_millis(4);
-const MISFIT: Color = seen_through(look::MISFIT);
-const BELT_DIRECTION: Color = seen_through(look::BELT_DIRECTION);
-const STRAIGHT_WAY: Color = seen_through(look::STRAIGHT_WAY);
-const TABLE_GRID: Color = seen_through(look::TABLE_GRID);
-
-/// The model file open and the edit state, which a thread of its own watches while the window is
-/// idle.
-#[derive(Resource)]
-struct WatchedFile(Arc<Mutex<Vec<PathBuf>>>);
-
-/// How often the watcher looks at the open file while the window is idle.
-const WATCH_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Wakes the window when the open model file's size or modified time changes, such as when an
-/// agent edits it, or the edit state's does, such as when an agent claims a model, so a halted
-/// window stays idle until then. While the window draws frames, it checks them itself, each frame.
-fn watch_the_open_file(watched: Res<WatchedFile>, proxy: Res<EventLoopProxyWrapper>) {
-    let file = watched.0.clone();
-    let proxy = (**proxy).clone();
-    std::thread::spawn(move || {
-        let mut seen = None;
-        loop {
-            std::thread::sleep(WATCH_INTERVAL);
-            let paths = file.lock().expect("the watched paths' lock is never poisoned").clone();
-            let stamp: Vec<_> = paths.iter().map(|path| stamp_of(path)).collect();
-            let stamp = Some(stamp);
-            if stamp != seen {
-                seen = stamp;
-                if proxy.send_event(WinitUserEvent::WakeUp).is_err() {
-                    return;
-                }
-            }
-        }
-    });
-}
-
 /// How long a shown claim may go unread, since it can end without the edit state file changing.
 const CLAIMS_READ_AGAIN: Duration = Duration::from_secs(3);
 
 /// A file's size and modified time, which change whenever it is written.
-fn stamp_of(path: &std::path::Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+pub fn stamp_of(path: &std::path::Path) -> Option<(u64, Option<std::time::SystemTime>)> {
     std::fs::metadata(path).ok().map(|metadata| (metadata.len(), metadata.modified().ok()))
+}
+
+/// The mouse over the window, as the canvas reads it, since the frame before.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mouse {
+    /// Where it is, in logical pixels from the window's top-left corner, or nowhere in the window.
+    pub at: Option<Vec2>,
+    /// How far it moved, in the device's own units, also past the window's edge.
+    pub moved: Vec2,
+    /// How many notches the wheel was turned, up being positive.
+    pub notches: f32,
+    pub left: MouseButton,
+    pub right: MouseButton,
+    pub middle: MouseButton,
+    /// Ctrl held, or pressed or let go this frame, as a quick Ctrl+click can be.
+    pub ctrl: bool,
+}
+
+/// One button of the mouse.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MouseButton {
+    /// Down as the frame begins.
+    pub held: bool,
+    /// Went down since the frame before.
+    pub pressed: bool,
+    /// Came up since the frame before.
+    pub released: bool,
+}
+
+/// The first part of a frame, before egui's pass: takes in what was saved and read and what the
+/// session sent, then what the mouse did on the canvas. `egui_has_the_mouse` is whether egui wanted
+/// it in the last pass, for a panel or a window. Answers the objects dragged, and where to.
+pub fn before_panels(ui: &mut Ui, session: &Session, mouse: &Mouse, egui_has_the_mouse: bool) -> Vec<(u32, Point)> {
+    pick_up_changes(ui, session);
+    drain_session(ui, session);
+    request_details(ui, session);
+    let dragged = if egui_has_the_mouse {
+        leave_the_press(ui);
+        Vec::new()
+    } else {
+        canvas_input(ui, mouse)
+    };
+    fit_the_model(ui);
+    judge_the_hall(ui);
+    dragged
+}
+
+/// The files to watch, whose change is something new to draw: the open model's, and the open code
+/// windows' too, so one changed by an agent shows at once (spec issue 339, F2).
+pub fn watched_files(ui: &Ui) -> Vec<PathBuf> {
+    let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
+    ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).chain(ui.layouts.watched()).collect()
+}
+
+/// Fits the whole model into the canvas until the user pans or zooms.
+fn fit_the_model(ui: &mut Ui) {
+    let Some(canvas) = ui.canvas else { return };
+    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
+    if ui.camera_moved || size.x < 1.0 || size.y < 1.0 {
+        return;
+    }
+    // Drawings are fitted only where there is no model: under one they may be far larger.
+    let drawings = if ui.layouts.alone().is_some() || ui.view.objects().is_empty() { ui.layouts.extent(None) } else { None };
+    ui.camera = Some(ViewCamera::fitting(drawings.unwrap_or_else(|| ui.view.bounds()), size));
+}
+
+/// Goes on closing the window, `asked` when the user just closed it. Whether it may close: once
+/// every change is saved. One refused, or that needs an answer, keeps it open, since closing it
+/// would lose the change unsaid.
+pub fn may_close(ui: &mut Ui, session: &Session, asked: bool) -> bool {
+    if asked {
+        ui.closing = true;
+        if table_window::may_have_changed(ui) {
+            let wall = ui.clock.elapsed();
+            table_window::reset_and_keep(ui, session, wall);
+        }
+    }
+    if !ui.closing {
+        return false;
+    }
+    if asked_about_a_change(ui) {
+        ui.closing = false;
+    } else if ui.confirm_line.is_some() || ui.confirm_macro.is_some() {
+        // The rest of a macro waits for an answer, as before it was closed.
+        ui.closing = false;
+    } else if !ui.workspace.saving() && ui.pending_lines.is_empty() {
+        write_codes_files(ui);
+        ui.code_writes.finish();
+        return true;
+    }
+    false
+}
+
+/// A file dropped on the window: a DXF is added to the layout shown, or to a new one.
+pub fn file_dropped(ui: &mut Ui, path: &std::path::Path) {
+    let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase());
+    if !matches!(ending.as_deref(), Some("dxf" | "dwg")) || !ui.workspace.has_folder() {
+        return;
+    }
+    show_place(ui, Place::Layout);
+    ui.layouts.begin_adding();
+    ui.layouts.choose_path(&path.display().to_string());
 }
 
 /// Notices that the open model file changed. With no run in progress the window uses the new
 /// model at once, and otherwise it says that Reset will.
-fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<WatchedFile>) {
+fn pick_up_changes(ui: &mut Ui, session: &Session) {
     let wall = ui.clock.elapsed();
-    let ui = &mut *ui;
-    {
-        // The open code windows' files too, so one changed by an agent shows at once (spec issue
-        // 339, F2).
-        let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
-        let files: Vec<PathBuf> = ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).chain(ui.layouts.watched()).collect();
-        let mut watching = watched.0.lock().expect("the watched paths' lock is never poisoned");
-        if *watching != files {
-            *watching = files;
-        }
-    }
     // A drag holds what it started on by its place in the model drawn, so what was saved
     // meanwhile waits until it is let go.
     if ui.moving.is_none() && ui.connecting.is_none() && ui.boxing.is_none() {
@@ -2272,10 +1813,10 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
         if ui.workspace.take_cant_be_undone() {
             // After what else the change has to say, such as the lines a rename didn't reach.
             let note = ui.key_note.take().filter(|note| said.as_ref() != Some(note)).map(|note| format!("{note}. ")).unwrap_or_default();
-            ui.key_note = Some(format!("{note}{}", crabsim_ui::history::CANT_BE_UNDONE));
+            ui.key_note = Some(format!("{note}{}", crate::history::CANT_BE_UNDONE));
         }
         if !ui.workspace.saving() && let Some(path) = ui.opens_next.take() {
-            open_model(ui, &session, &path, wall);
+            open_model(ui, session, &path, wall);
         }
     }
     let change = ui.workspace.check();
@@ -2284,13 +1825,13 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
         Some(ModelChange::Changed) if ui.view.reloads_now() => {
             // What an agent's change touched lights up for a moment (spec issue 174, PR 2).
             let touched = ui.workspace.apply_pending();
-            replace_session(ui, &session, false, wall);
+            replace_session(ui, session, false, wall);
             ui.view.light_up(&touched, ui.clock.elapsed());
             // Nothing else wakes an idle window while the light fades, and egui's delayed repaint
             // doesn't either: the event loop is woken for each frame, as the chat's agent wakes it.
             if !touched.is_empty() && let Some(waker) = ui.waker.clone() {
                 std::thread::spawn(move || {
-                    let until = std::time::Instant::now() + crabsim_ui::view::LIT_FOR;
+                    let until = std::time::Instant::now() + crate::view::LIT_FOR;
                     while std::time::Instant::now() < until {
                         std::thread::sleep(LIT_FRAME);
                         waker();
@@ -2327,166 +1868,17 @@ fn pick_up_changes(mut ui: ResMut<Ui>, session: Res<Session>, watched: Res<Watch
 }
 
 /// A `LiveSession` holds a `Receiver`, which can be sent between threads but not shared.
-#[derive(Resource)]
-struct Session(Mutex<LiveSession>);
-
-/// The entity drawing each object, by id, and the shade it shows, so only changes touch the ECS.
-#[derive(Resource)]
-struct Scene {
-    entities: Vec<Entity>,
-    drawn: Vec<Shade>,
-    materials: HashMap<Shade, Handle<StandardMaterial>>,
-}
-
-#[derive(Component)]
-struct WorldCamera;
-
-/// Entities drawing MUs, each a square of a metre scaled to the MU's footprint, reused from frame
-/// to frame: the first `shown` are visible.
-#[derive(Resource)]
-struct MuPool {
-    entities: Vec<Entity>,
-    shown: usize,
-    /// A framed square for each of `theme::MU_COLOURS`, for the MU kinds in turn.
-    meshes: Vec<Handle<Mesh>>,
-    material: Handle<StandardMaterial>,
-}
-
-/// A square of a metre in an MU colour, framed in `theme::MU_FRAME` so it shows on any state's
-/// colour (spec issue 297, PR 1), its colours as the mesh's own, so one material serves all.
-fn mu_mesh(colour: theme::Rgb) -> Mesh {
-    const INNER: f32 = 0.38;
-    let linear = |rgb: theme::Rgb| Color::srgb_u8(rgb[0], rgb[1], rgb[2]).to_linear().to_f32_array();
-    let mut positions = Vec::with_capacity(8);
-    let mut colours = Vec::with_capacity(8);
-    for (half, z, rgb) in [(0.5, 0.0, theme::MU_FRAME), (INNER, 0.001, colour)] {
-        positions.extend([[-half, -half, z], [half, -half, z], [half, half, z], [-half, half, z]]);
-        colours.extend([linear(rgb); 4]);
-    }
-    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; 8])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; 8])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colours)
-        .with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]))
-}
-
-fn setup(
-    mut commands: Commands,
-    ui: Res<Ui>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut material_assets: ResMut<Assets<StandardMaterial>>,
-) {
-    commands.spawn((
-        Camera3d::default(),
-        Projection::Orthographic(OrthographicProjection::default_3d()),
-        Transform::from_xyz(0.0, 0.0, 100.0).looking_at(Vec3::ZERO, Vec3::Y),
-        // The states' colours as `view::rgb` gives them, which their contrast is tested on, not
-        // shifted by a tone curve.
-        bevy::core_pipeline::tonemapping::Tonemapping::None,
-        WorldCamera,
-    ));
-    let materials: HashMap<Shade, Handle<StandardMaterial>> = SHADES
-        .iter()
-        .map(|&shade| {
-            (shade, material_assets.add(StandardMaterial { base_color: shade_colour(shade), unlit: true, ..default() }))
-        })
-        .collect();
-    let entities = spawn_objects(&mut commands, &ui.view, &mut meshes, &materials);
-    let count = ui.view.objects().len();
-    commands.insert_resource(Scene { entities, drawn: vec![Shade::Unknown; count], materials });
-    commands.insert_resource(MuPool {
-        entities: Vec::new(),
-        shown: 0,
-        meshes: theme::MU_COLOURS.iter().map(|&colour| meshes.add(mu_mesh(colour))).collect(),
-        material: material_assets.add(StandardMaterial { base_color: Color::WHITE, unlit: true, ..default() }),
-    });
-}
-
-/// An entity for each object of the view, unshaded. Objects of the same size share a mesh, and a
-/// conveyor has one of its own, a band along its path.
-fn spawn_objects(
-    commands: &mut Commands,
-    view: &ViewState,
-    meshes: &mut Assets<Mesh>,
-    materials: &HashMap<Shade, Handle<StandardMaterial>>,
-) -> Vec<Entity> {
-    let mut sizes: HashMap<(u64, u64), Handle<Mesh>> = HashMap::new();
-    view.objects()
-        .iter()
-        .map(|object| {
-            let (mesh, rotation) = match &object.shape {
-                Some(shape) => (meshes.add(band_mesh(shape)), 0.0),
-                None => {
-                    let mesh = sizes
-                        .entry((object.length.to_bits(), object.width.to_bits()))
-                        .or_insert_with(|| meshes.add(Rectangle::new(object.length as f32, object.width as f32)))
-                        .clone();
-                    (mesh, object.rotation_degrees)
-                }
-            };
-            let transform = Transform::from_xyz(object.centre.x as f32, object.centre.y as f32, 0.0).with_rotation(Quat::from_rotation_z((rotation as f32).to_radians()));
-            // One whose class can't be worked out is only an outline (`draw_connections`).
-            let shows = if view.placeholder(object.id).is_some() { Visibility::Hidden } else { Visibility::Inherited };
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(materials[&Shade::Unknown].clone()), transform, shows)).id()
-        })
-        .collect()
-}
-
-/// A flat band as wide as a conveyor along its path, relative to its centre: two triangles
-/// between each two points of its centreline.
-fn band_mesh(shape: &crabsim_ui::view::Shape) -> Mesh {
-    let half = shape.width / 2.0;
-    let mut positions = Vec::with_capacity(shape.points.len() * 2);
-    for point in &shape.points {
-        let (sin, cos) = point.heading_degrees.to_radians().sin_cos();
-        for sign in [1.0, -1.0] {
-            positions.push([(point.at.x - sin * half * sign) as f32, (point.at.y + cos * half * sign) as f32, 0.0]);
-        }
-    }
-    let count = positions.len();
-    let mut indices = Vec::with_capacity(shape.points.len().saturating_sub(1) * 6);
-    for piece in 0..shape.points.len().saturating_sub(1) as u32 {
-        let (left, right, next_left, next_right) = (piece * 2, piece * 2 + 1, piece * 2 + 2, piece * 2 + 3);
-        indices.extend([left, right, next_right, left, next_right, next_left]);
-    }
-    Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, bevy::asset::RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0f32, 0.0, 1.0]; count])
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32, 0.0]; count])
-        .with_inserted_indices(bevy::mesh::Indices::U32(indices))
-}
-
-/// Draws the objects afresh after the view changed model or seed: the old entities and MUs go.
-fn rebuild_scene(
-    mut commands: Commands,
-    mut ui: ResMut<Ui>,
-    mut scene: ResMut<Scene>,
-    mut pool: ResMut<MuPool>,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
-    if !ui.rebuild_scene {
-        return;
-    }
-    ui.rebuild_scene = false;
-    for entity in scene.entities.drain(..).chain(pool.entities.drain(..)) {
-        commands.entity(entity).despawn();
-    }
-    pool.shown = 0;
-    let entities = spawn_objects(&mut commands, &ui.view, &mut meshes, &scene.materials);
-    scene.drawn = vec![Shade::Unknown; entities.len()];
-    scene.entities = entities;
-}
+pub struct Session(Mutex<LiveSession>);
 
 /// Reads every output waiting, every frame: past a backlog the session stops releasing.
-fn drain_session(session: Res<Session>, mut ui: ResMut<Ui>) {
+fn drain_session(ui: &mut Ui, session: &Session) {
     let wall = ui.clock.elapsed();
     let session = session.0.lock().expect("the session lock is never poisoned");
     for output in session.outputs().try_iter() {
         ui.view.observe(&output, wall);
     }
     drop(session);
-    write_codes_files(&mut ui);
+    write_codes_files(ui);
 }
 
 /// Has the files that code wrote by now written away from the drawing thread, and says which
@@ -2502,58 +1894,34 @@ fn write_codes_files(ui: &mut Ui) {
     }
 }
 
-fn apply_shades(ui: Res<Ui>, mut scene: ResMut<Scene>, mut drawn: Query<&mut MeshMaterial3d<StandardMaterial>>) {
-    let scene = &mut *scene;
-    for object in ui.view.objects() {
-        let id = object.id as usize;
-        let shade = ui.view.shade(object.id);
-        if scene.drawn[id] != shade {
-            scene.drawn[id] = shade;
-            if let Ok(mut material) = drawn.get_mut(scene.entities[id]) {
-                material.0 = scene.materials[&shade].clone();
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn canvas_input(
-    mut ui: ResMut<Ui>,
-    keys: Res<ButtonInput<KeyCode>>,
-    motion: Res<AccumulatedMouseMotion>,
-    scroll: Res<AccumulatedMouseScroll>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    scene: Res<Scene>,
-    mut transforms: Query<&mut Transform>,
-) {
-    let Some(canvas) = ui.canvas else { return };
+fn canvas_input(ui: &mut Ui, mouse: &Mouse) -> Vec<(u32, Point)> {
+    let mut dragged = Vec::new();
+    let Some(canvas) = ui.canvas else { return dragged };
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
-    let ui = &mut *ui;
-    let Some(camera) = ui.camera else { return };
+    let Some(camera) = ui.camera else { return dragged };
     let floor = |at: Vec2| camera.to_world(Point { x: (at.x - canvas.min.x) as f64, y: (at.y - canvas.min.y) as f64 }, size);
     // A handle or a line is as easy to hit however close the view is.
     let within = |pixels: f64| pixels / camera.pixels_per_metre;
-    ui.pointer_floor = window.cursor_position().filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(floor);
+    ui.pointer_floor = mouse.at.filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(floor);
     // With a layout alone on it, or something being placed under the model, the canvas is theirs:
     // a press reaches no object.
     if ui.layouts.alone().is_some() || ui.layouts.moving().is_some() {
-        ui.press = ui.press.take().filter(|_| buttons.pressed(MouseButton::Left)).map(|(at, travelled)| (at, travelled + motion.delta.length()));
-        if buttons.just_pressed(MouseButton::Left)
+        ui.press = ui.press.take().filter(|_| mouse.left.held).map(|(at, travelled)| (at, travelled + mouse.moved.length()));
+        if mouse.left.pressed
             && let Some(at) = ui.pointer_floor
         {
             if ui.layouts.hall_is_held() {
                 ui.layouts.press(at, within(CLICK_PIXELS));
             }
             if ui.layouts.moving().is_some() || ui.layouts.holds() {
-                ui.press = window.cursor_position().map(|at| (at, 0.0));
+                ui.press = mouse.at.map(|at| (at, 0.0));
                 ui.placing_from = Some(at);
                 // The view stays where it is, or it would follow what is dragged.
                 ui.camera_moved = true;
             }
         }
-        if let (Some(from), Some(to)) = (ui.placing_from, window.cursor_position().map(floor))
-            && motion.delta != Vec2::ZERO
+        if let (Some(from), Some(to)) = (ui.placing_from, mouse.at.map(floor))
+            && mouse.moved != Vec2::ZERO
         {
             if !ui.layouts.holds() {
                 ui.layouts.move_by(Point { x: to.x - from.x, y: to.y - from.y });
@@ -2564,32 +1932,30 @@ fn canvas_input(
             ui.placing_from = Some(to);
         }
         // Let go over a panel too, as a drag of an object.
-        if !buttons.pressed(MouseButton::Left) && ui.placing_from.take().is_some() {
+        if !mouse.left.held && ui.placing_from.take().is_some() {
             layout_windows::placed(ui);
         }
         ui.pointer_floor = None;
-        pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
-        return;
+        pan_and_zoom(ui, canvas, mouse);
+        return dragged;
     }
-    // Ctrl held, or pressed or let go this frame, as a quick Ctrl+click can be.
-    let control = [KeyCode::ControlLeft, KeyCode::ControlRight];
-    let ctrl = keys.any_pressed(control) || keys.any_just_pressed(control) || keys.any_just_released(control);
+    let ctrl = mouse.ctrl;
     // Right-clicking an object, without moving, opens its menu. Moving pans instead.
-    if buttons.just_pressed(MouseButton::Right) {
-        ui.right_press = window.cursor_position().filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(|at| (at, 0.0));
+    if mouse.right.pressed {
+        ui.right_press = mouse.at.filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(|at| (at, 0.0));
     }
     if let Some((_, travelled)) = ui.right_press.as_mut() {
-        *travelled += motion.delta.length();
+        *travelled += mouse.moved.length();
     }
-    if buttons.just_released(MouseButton::Right)
+    if mouse.right.released
         && let Some((at, travelled)) = ui.right_press.take()
     {
         ui.canvas_menu = (travelled < CLICK_SLOP).then(|| ui.view.object_at(floor(at))).flatten().map(|id| (id, egui::pos2(at.x, at.y)));
     }
-    if buttons.just_pressed(MouseButton::Left) && ui.confirm_move.is_none() {
+    if mouse.left.pressed && ui.confirm_move.is_none() {
         // Only a press on the canvas is the canvas's: one on a panel, which egui may not have
         // claimed yet when the pointer arrived and pressed within one frame, leaves it alone.
-        ui.press = window.cursor_position().filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(|at| (at, 0.0));
+        ui.press = mouse.at.filter(|at| canvas.contains(egui::pos2(at.x, at.y))).map(|at| (at, 0.0));
         // Pressing on an object's connect handle starts a connection from it.
         ui.connecting = ui.press.filter(|_| ui.workspace.opened().is_some()).and_then(|(at, _)| ui.view.handle_at(floor(at), within(HANDLE_PIXELS)));
         // Pressing on empty canvas starts a rectangle to select with.
@@ -2615,11 +1981,11 @@ fn canvas_input(
         });
     }
     if let Some((_, travelled)) = ui.press.as_mut() {
-        *travelled += motion.delta.length();
+        *travelled += mouse.moved.length();
     }
-    if let (Some(moving), Some((_, travelled)), Some(cursor)) = (ui.moving.as_mut(), ui.press, window.cursor_position())
+    if let (Some(moving), Some((_, travelled)), Some(cursor)) = (ui.moving.as_mut(), ui.press, mouse.at)
         && travelled >= CLICK_SLOP
-        && motion.delta != Vec2::ZERO
+        && mouse.moved != Vec2::ZERO
     {
         moving.dragged = true;
         let pointer = floor(cursor);
@@ -2628,14 +1994,14 @@ fn canvas_input(
         for (id, start) in moving.all() {
             let at = Point { x: start.x + dx, y: start.y + dy };
             ui.view.move_object(id, at);
-            place_object(&scene, &mut transforms, id, at);
+            dragged.push((id, at));
         }
         if moving.others.is_empty() {
             ui.view.select(Some(moving.id));
         }
     }
     // A connection dragged from a handle ends on the object let go over, if any.
-    if !buttons.pressed(MouseButton::Left)
+    if !mouse.left.held
         && let Some(from) = ui.connecting.take()
     {
         ui.press = None;
@@ -2657,7 +2023,7 @@ fn canvas_input(
         }
     }
     // A release over a panel never reaches the canvas, so a drag ends whenever the button is up.
-    if !buttons.pressed(MouseButton::Left)
+    if !mouse.left.held
         && let Some(moving) = ui.moving.take().filter(|moving| moving.dragged)
     {
         ui.press = None;
@@ -2666,11 +2032,11 @@ fn canvas_input(
     }
     // So does a rectangle, or it would stay on the canvas, such as when a press beside a window's
     // edge began one and resized the window too.
-    if !buttons.pressed(MouseButton::Left) && !buttons.just_released(MouseButton::Left) {
+    if !mouse.left.held && !mouse.left.released {
         ui.press = None;
         ui.boxing = None;
     }
-    if buttons.just_released(MouseButton::Left)
+    if mouse.left.released
         && let Some((at, travelled)) = ui.press.take()
     {
         let started = ui.boxing.take();
@@ -2706,13 +2072,14 @@ fn canvas_input(
             }
         }
     }
-    pan_and_zoom(ui, canvas, &motion, &scroll, &buttons, &window);
+    pan_and_zoom(ui, canvas, mouse);
+    dragged
 }
 
 /// Ends what a press began on the canvas that was a window's or a panel's after all, as one is that
 /// comes in the frame the pointer arrives in. It would last until the pointer is back on the canvas,
 /// and nothing saved is taken in meanwhile (`pick_up_changes`).
-fn leave_the_press(mut ui: ResMut<Ui>) {
+fn leave_the_press(ui: &mut Ui) {
     if ui.boxing.is_some() || ui.connecting.is_some() || ui.moving.as_ref().is_some_and(|moving| !moving.dragged) {
         (ui.press, ui.boxing, ui.connecting) = (None, None, None);
         ui.moving.take_if(|moving| !moving.dragged);
@@ -2720,36 +2087,23 @@ fn leave_the_press(mut ui: ResMut<Ui>) {
 }
 
 /// Pans the canvas by dragging with the right or middle button, and zooms it with the wheel.
-fn pan_and_zoom(ui: &mut Ui, canvas: egui::Rect, motion: &AccumulatedMouseMotion, scroll: &AccumulatedMouseScroll, buttons: &ButtonInput<MouseButton>, window: &Window) {
+fn pan_and_zoom(ui: &mut Ui, canvas: egui::Rect, mouse: &Mouse) {
     let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
     let Some(camera) = ui.camera.as_mut() else { return };
     // The left button selects with a rectangle on empty canvas, so panning is on the others.
-    let dragging = [MouseButton::Right, MouseButton::Middle].iter().any(|&b| buttons.pressed(b));
-    if dragging && motion.delta != Vec2::ZERO {
-        camera.pan(Point { x: motion.delta.x as f64, y: motion.delta.y as f64 });
+    let dragging = mouse.right.held || mouse.middle.held;
+    if dragging && mouse.moved != Vec2::ZERO {
+        camera.pan(Point { x: mouse.moved.x as f64, y: mouse.moved.y as f64 });
         ui.camera_moved = true;
     }
-    let notches = match scroll.unit {
-        MouseScrollUnit::Line => scroll.delta.y,
-        MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
-    };
     // Only a scroll over the canvas zooms it: one over a panel or a window on top scrolls that.
-    if notches != 0.0
+    if mouse.notches != 0.0
         && !ui.over_egui
-        && let Some(cursor) = window.cursor_position().filter(|at| canvas.contains(egui::pos2(at.x, at.y)))
+        && let Some(cursor) = mouse.at.filter(|at| canvas.contains(egui::pos2(at.x, at.y)))
     {
         let pointer = Point { x: (cursor.x - canvas.min.x) as f64, y: (cursor.y - canvas.min.y) as f64 };
-        camera.zoom_at(1.15f64.powf(notches as f64), pointer, size);
+        camera.zoom_at(1.15f64.powf(mouse.notches as f64), pointer, size);
         ui.camera_moved = true;
-    }
-}
-
-/// Draws the object at `centre`, keeping its rotation.
-fn place_object(scene: &Scene, transforms: &mut Query<&mut Transform>, id: u32, centre: Point) {
-    if let Some(&entity) = scene.entities.get(id as usize)
-        && let Ok(mut transform) = transforms.get_mut(entity)
-    {
-        transform.translation = Vec3::new(centre.x as f32, centre.y as f32, transform.translation.z);
     }
 }
 
@@ -2820,47 +2174,8 @@ fn draw_at(ui: &mut Ui, places: HashMap<&str, Point>) {
     }
 }
 
-/// Points the Bevy camera so that the view camera's centre sits in the middle of the canvas. The
-/// camera covers the whole window, and the panels cover the rest.
-fn place_camera(
-    mut ui: ResMut<Ui>,
-    window: Single<&Window, With<PrimaryWindow>>,
-    camera: Single<(&mut Transform, &mut Projection), With<WorldCamera>>,
-) {
-    let Some(canvas) = ui.canvas else { return };
-    let size = Point { x: canvas.width() as f64, y: canvas.height() as f64 };
-    if size.x < 1.0 || size.y < 1.0 {
-        return;
-    }
-    if !ui.camera_moved {
-        // Drawings are fitted only where there is no model: under one they may be far larger.
-        let drawings = if ui.layouts.alone().is_some() || ui.view.objects().is_empty() { ui.layouts.extent(None) } else { None };
-        let fitted = ViewCamera::fitting(drawings.unwrap_or_else(|| ui.view.bounds()), size);
-        if ui.camera != Some(fitted) {
-            ui.camera = Some(fitted);
-        }
-    }
-    let Some(view_camera) = ui.camera else { return };
-    let (mut transform, mut projection) = camera.into_inner();
-    let ppm = view_camera.pixels_per_metre;
-    let offset = Vec2::new(
-        (canvas.center().x - window.width() / 2.0) / ppm as f32,
-        -(canvas.center().y - window.height() / 2.0) / ppm as f32,
-    );
-    let at = Vec2::new(view_camera.centre.x as f32, view_camera.centre.y as f32) - offset;
-    if transform.translation.truncate() != at {
-        transform.translation = at.extend(100.0);
-    }
-    if let Projection::Orthographic(ortho) = &mut *projection {
-        let scale = (1.0 / ppm) as f32;
-        if ortho.scale != scale {
-            ortho.scale = scale;
-        }
-    }
-}
-
 /// Asks the session for a full state when the view wants one for the inspector.
-fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
+fn request_details(ui: &mut Ui, session: &Session) {
     let wall = ui.clock.elapsed();
     // An open Performance window has the session report how fast it computes.
     if ui.performance_open != ui.performance_asked {
@@ -2889,60 +2204,10 @@ fn request_details(session: Res<Session>, mut ui: ResMut<Ui>) {
 }
 
 
-/// Draws each MU, when the view state says MUs are shown, as a rectangle of its footprint where it
-/// is, the same shape wherever it is, reusing the entities from the frame before. Only what
-/// changed touches the ECS.
-fn place_mus(
-    mut commands: Commands,
-    ui: Res<Ui>,
-    mut pool: ResMut<MuPool>,
-    mut drawn: Query<(&mut Transform, &mut Visibility, &mut Mesh3d)>,
-) {
-    let markers = ui.camera.map(|camera| ui.view.mu_markers(&camera)).unwrap_or_default();
-    let pool = &mut *pool;
-    for (index, marker) in markers.iter().enumerate() {
-        let wanted = Transform {
-            // A carried MU a little above its carrier (ADR 0036), at most 16 levels up, all under
-            // the outlines drawn over MUs from 0.22 (lit, the visual cursor, the box select).
-            translation: Vec3::new(marker.at.x as f32, marker.at.y as f32, 0.2 + 0.001 * marker.depth.min(16) as f32),
-            rotation: Quat::from_rotation_z((marker.rotation_degrees as f32).to_radians()),
-            // A little short of its footprint, so MUs closed up still show apart.
-            scale: Vec3::new((marker.length as f32 * 0.94).max(0.05), (marker.width as f32 * 0.94).max(0.05), 1.0),
-        };
-        // Its MU class's colour, by its kind.
-        let mesh = &pool.meshes[marker.kind % pool.meshes.len()];
-        match pool.entities.get(index) {
-            Some(&entity) => {
-                if let Ok((mut transform, mut visibility, mut drawn_mesh)) = drawn.get_mut(entity) {
-                    if drawn_mesh.0 != *mesh {
-                        drawn_mesh.0 = mesh.clone();
-                    }
-                    if *transform != wanted {
-                        *transform = wanted;
-                    }
-                    if *visibility != Visibility::Inherited {
-                        *visibility = Visibility::Inherited;
-                    }
-                }
-            }
-            None => {
-                let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(pool.material.clone()), wanted)).id();
-                pool.entities.push(entity);
-            }
-        }
-    }
-    for &entity in pool.entities.iter().take(pool.shown).skip(markers.len()) {
-        if let Ok((_, mut visibility, _)) = drawn.get_mut(entity) {
-            *visibility = Visibility::Hidden;
-        }
-    }
-    pool.shown = markers.len();
-}
 /// Finds the objects that don't fit in the hall as they are drawn now: every one after a change of
 /// the model or the hall, and otherwise only those dragged.
-fn judge_the_hall(mut ui: ResMut<Ui>) {
-    let ui = &mut *ui;
-    let drawn = crabsim_ui::hall::Drawn {
+fn judge_the_hall(ui: &mut Ui) {
+    let drawn = crate::hall::Drawn {
         model: ui.workspace.model(),
         description: ui.workspace.description(),
         objects: ui.view.objects(),
@@ -2952,160 +2217,9 @@ fn judge_the_hall(mut ui: ResMut<Ui>) {
     ui.out_of_place.follow(drawn, &ui.layouts, JUDGING);
 }
 
-fn draw_connections(mut gizmos: Gizmos, ui: Res<Ui>) {
-    for (start, end) in ui.view.top().grids() {
-        gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), TABLE_GRID);
-    }
-    // Each conveyor's direction, along its middle.
-    for (start, end) in ui.view.top().belt_directions() {
-        gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(0.3);
-    }
-    // Each cross conveyor's outline, so it stands out from the conveyors it meets in the same
-    // colour, its entries and exits, and its ways straight across.
-    for object in ui.view.objects().iter().filter(|object| object.sides.is_some()) {
-        let outline = object.outline(0.0);
-        gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.05)), BELT_DIRECTION);
-    }
-    // Each Indexing table as a ring, with its places round it, those it loads or unloads at ringed
-    // twice.
-    for (centre, radius) in ui.view.top().table_rings() {
-        gizmos.circle(Isometry3d::from_translation(Vec3::new(centre.x as f32, centre.y as f32, 0.05)), radius as f32, BELT_DIRECTION);
-    }
-    for (spot, radius, role) in ui.view.top().table_places() {
-        let at = Vec3::new(spot.x as f32, spot.y as f32, 0.05);
-        gizmos.circle(Isometry3d::from_translation(at), radius as f32, STRAIGHT_WAY);
-        if role != crabsim_ui::view::PlaceRole::Work {
-            gizmos.circle(Isometry3d::from_translation(at), (radius * 0.8) as f32, BELT_DIRECTION);
-        }
-    }
-    for (start, end) in ui.view.top().straight_ways() {
-        gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.04), Vec3::new(end.x as f32, end.y as f32, 0.04), STRAIGHT_WAY);
-    }
-    for (start, end) in ui.view.top().side_arrows() {
-        let tip = (((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt() * 0.6) as f32;
-        gizmos.arrow(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), BELT_DIRECTION).with_tip_length(tip);
-    }
-    // An object whose class can't be worked out, as a dashed outline.
-    for &(id, _) in ui.view.placeholders() {
-        for (start, end) in ui.view.objects()[id as usize].dashed_outline() {
-            gizmos.line(Vec3::new(start.x as f32, start.y as f32, 0.05), Vec3::new(end.x as f32, end.y as f32, 0.05), PLACEHOLDER);
-        }
-    }
-    for connection in ui.view.connections() {
-        let start = Vec3::new(connection.start.x as f32, connection.start.y as f32, 0.0);
-        let end = Vec3::new(connection.end.x as f32, connection.end.y as f32, 0.0);
-        gizmos.arrow(start, end, CONNECTION).with_tip_length(0.4);
-    }
-    // What doesn't fit in the hall, close around it, inside the outline of what is selected.
-    for object in ui.out_of_place.ids().filter_map(|id| ui.view.objects().get(id as usize)) {
-        let outline = object.outline(0.0);
-        gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.06)), MISFIT);
-    }
-    for &id in ui.view.selection() {
-        let outline = ui.view.objects()[id as usize].outline(0.15);
-        let corner = |point: Point| Vec3::new(point.x as f32, point.y as f32, 0.1);
-        gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| corner(point)), SELECTION);
-    }
-    if let (Some(start), Some(end)) = (ui.boxing, ui.pointer_floor) {
-        let corners = [start, Point { x: end.x, y: start.y }, end, Point { x: start.x, y: end.y }, start];
-        gizmos.linestrip(corners.map(|point| Vec3::new(point.x as f32, point.y as f32, 0.3)), HANDLE_COLOUR);
-    }
-    let at = |point: Point, z: f32| Vec3::new(point.x as f32, point.y as f32, z);
-    if let Some((from, to)) = ui.view.selected_connection()
-        && let Some(connection) = ui.view.connections().iter().find(|connection| connection.from == from && connection.to == to)
-    {
-        gizmos.arrow(at(connection.start, 0.1), at(connection.end, 0.1), SELECTION).with_tip_length(0.5);
-    }
-    // The visual selection's cursor, where the next move starts.
-    if ui.keys.visual()
-        && let Some(object) = ui.cursor.and_then(|id| ui.view.objects().get(id as usize))
-    {
-        let outline = object.outline(0.3);
-        gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.25)), HANDLE_COLOUR);
-    }
-    // What an agent changed, lit for a moment and fading.
-    for (id, left) in ui.view.lit(ui.clock.elapsed()) {
-        if let Some(object) = ui.view.objects().get(id as usize) {
-            let outline = object.outline(0.45);
-            gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.22)), LIT.with_alpha(left));
-        }
-    }
-    // What a search found.
-    for &id in &ui.search.0 {
-        if let Some(object) = ui.view.objects().get(id as usize) {
-            let outline = object.outline(0.35);
-            gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| Vec3::new(point.x as f32, point.y as f32, 0.2)), SEARCHED);
-        }
-    }
-    // The Paths tab's highlighted route, and each weighted object's preferred successors.
-    let between = |from: u32, to: u32| ui.view.connections().iter().find(|connection| connection.from == from && connection.to == to).copied();
-    if let Some(route) = ui.paths.highlighted() {
-        for pair in route.windows(2) {
-            let Some(connection) = between(pair[0], pair[1]) else { continue };
-            let (start, end) = (at(connection.start, 0.15), at(connection.end, 0.15));
-            if ui.paths.depends_on_run(pair[0], pair[1]).is_some() {
-                // Dashed: MUs take this step only when the run lets a rule's line hold.
-                let length = start.distance(end);
-                let dashes = (length / ROUTE_DASH).floor().max(1.0) as usize;
-                for dash in (0..dashes).step_by(2) {
-                    let (a, b) = (dash as f32 / dashes as f32, (dash + 1) as f32 / dashes as f32);
-                    gizmos.line(start.lerp(end, a), start.lerp(end, b), ROUTE);
-                }
-                let tip = start.lerp(end, (1.0 - 0.5 / length.max(0.5)).max(0.0));
-                gizmos.arrow(tip, end, ROUTE).with_tip_length(0.5);
-            } else {
-                gizmos.arrow(start, end, ROUTE).with_tip_length(0.5);
-            }
-        }
-        for &id in route {
-            let outline = ui.view.objects()[id as usize].outline(0.25);
-            gizmos.linestrip(outline.iter().chain(outline.first()).map(|&point| at(point, 0.15)), ROUTE);
-        }
-    }
-    if ui.paths.strategies_on
-        && let Some(Overlay { strategies, .. }) = &ui.overlay
-    {
-        for (from, strategy) in strategies.iter().enumerate() {
-            let Some(strategy) = strategy.as_ref().filter(|strategy| strategy.weighted) else { continue };
-            for &(to, place) in &strategy.places {
-                if let (1, Some(connection)) = (place, between(from as u32, to)) {
-                    // Three lines side by side read as one thick arrow.
-                    for offset in [-0.04, 0.0, 0.04] {
-                        let shift = |point: Point| Point { x: point.x + offset, y: point.y + offset };
-                        gizmos.arrow(at(shift(connection.start), 0.12), at(shift(connection.end), 0.12), PREFERRED).with_tip_length(0.45);
-                    }
-                }
-            }
-        }
-    }
-    let Some(camera) = ui.camera else { return };
-    let radius = (HANDLE_PIXELS / camera.pixels_per_metre) as f32 * 0.6;
-    // The handle of the object under the pointer, or of the one a connection is dragged from.
-    let hovered = ui.connecting.or_else(|| {
-        let pointer = ui.pointer_floor?;
-        ui.view.object_at(pointer).or_else(|| ui.view.handle_at(pointer, HANDLE_PIXELS / camera.pixels_per_metre))
-    });
-    if let Some(handle) = hovered.and_then(|id| ui.view.handle_of(id)) {
-        gizmos.circle(Isometry3d::from_translation(at(handle, 0.2)), radius, HANDLE_COLOUR);
-        if ui.connecting.is_some()
-            && let Some(pointer) = ui.pointer_floor
-        {
-            gizmos.arrow(at(handle, 0.2), at(pointer, 0.2), HANDLE_COLOUR).with_tip_length(0.4);
-        }
-    }
-}
-
-fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>, proxy: Res<EventLoopProxyWrapper>) -> Result {
-    let ctx = contexts.ctx_mut()?.clone();
+pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
+    let ctx = ctx.clone();
     style_context(&ctx, ui.theme);
-    if ui.waker.is_none() {
-        let proxy = (**proxy).clone();
-        let waker: Waker = Arc::new(move || {
-            let _ = proxy.send_event(WinitUserEvent::WakeUp);
-        });
-        ui.workspace.set_waker(waker.clone());
-        ui.waker = Some(waker);
-    }
     // What the chat's agent sent since the last frame, and its requests as cards.
     if ui.workspace.poll_chat() | ui.workspace.sync_requests() {
         ctx.request_repaint();
@@ -3121,7 +2235,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ctx.request_repaint();
     }
     if runs_going {
-        ctx.request_repaint_after(crabsim_ui::workspace::RUN_READ_EVERY);
+        ctx.request_repaint_after(crate::workspace::RUN_READ_EVERY);
     }
 
     let mut root = egui::Ui::new(
@@ -3129,9 +2243,8 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         "root".into(),
         egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()),
     );
-    let ui = &mut *ui;
     let wall = ui.clock.elapsed();
-    status_came(ui, &session, wall);
+    status_came(ui, session, wall);
     layout_windows::follow(ui);
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
     // dialog is open. Keys are taken before anything is drawn, so egui's own handling of Tab,
@@ -3172,7 +2285,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         let mut asked = None;
         for command in commands {
-            asked = run_key(&ctx, ui, &session, command, wall).or(asked);
+            asked = run_key(&ctx, ui, session, command, wall).or(asked);
         }
         asked
     } else {
@@ -3185,7 +2298,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
     // What the palette asked for last frame, as its key would.
     let key_request = match ui.palette_chosen.take() {
-        Some(enter) => palette_asked(&ctx, ui, &session, enter, wall).or(key_request),
+        Some(enter) => palette_asked(&ctx, ui, session, enter, wall).or(key_request),
         None => key_request,
     };
     // Steps asked for with a count go one a frame, each once the one before allows it.
@@ -3200,7 +2313,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                     ui.workspace.begin_group();
                     ui.grouping = true;
                 }
-                run_line(ui, &session, &line, wall)
+                run_line(ui, session, &line, wall)
             }
             None => {
                 // The macro's last line has gone: what follows is its own step of undo again.
@@ -3271,7 +2384,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
                 // Empty until it comes, so that it is asked for once.
                 ui.verdicts.judged.insert(run.clone(), HashMap::new());
                 ui.workspace.read_results_behind(move |catalogue| {
-                    let judged = crabsim_ui::badges::read_judged(catalogue, &run).unwrap_or_default();
+                    let judged = crate::badges::read_judged(catalogue, &run).unwrap_or_default();
                     Box::new(Then(Box::new(move |ui: &mut Ui| {
                         ui.verdicts.judged.insert(run, judged);
                     })))
@@ -3678,7 +2791,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let class_window_asked = class_window(&ctx, ui, canvas_right_for_windows(&ctx));
     // A change in the class window is refused at its field, as in an object window.
     if let Some((class, asked)) = class_window_asked {
-        class_window_does(ui, &session, class, asked, wall);
+        class_window_does(ui, session, class, asked, wall);
     }
     if let (Some(asked), Some((from, to))) = (connection_asked, shown_connection) {
         let (from, to) = (ui.view.objects()[from as usize].name.clone(), ui.view.objects()[to as usize].name.clone());
@@ -3749,7 +2862,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         layout_windows::does(&ctx, ui, asked);
     }
     place_dragged_class(&ctx, ui, canvas);
-    csv_dialog::csv_dialog(&ctx, ui, &session, wall);
+    csv_dialog::csv_dialog(&ctx, ui, session, wall);
     if let Some(building) = library_dialog(&ctx, ui) {
         ui.view.commanded(wall);
         build(ui, building);
@@ -3812,11 +2925,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     // windows under it.
     ui.window_bar.follow(open_windows(ui));
     let bar_shows = ui.window_bar.shows() && !ui.bottom.maximized();
-    let windows_room = if bar_shows { canvas.with_max_y(canvas.max.y - crabsim_ui::window_bar::HEIGHT) } else { canvas };
-    object_windows(&ctx, ui, &session, windows_room, wall);
+    let windows_room = if bar_shows { canvas.with_max_y(canvas.max.y - crate::window_bar::HEIGHT) } else { canvas };
+    object_windows(&ctx, ui, session, windows_room, wall);
     code_windows(&ctx, ui, windows_room);
     server_windows::windows(&ctx, ui, windows_room);
-    table_window::windows(&ctx, ui, &session, windows_room, wall);
+    table_window::windows(&ctx, ui, session, windows_room, wall);
     if let Some(asked) = finding_window::window(&ctx, ui, windows_room) {
         layout_windows::does(&ctx, ui, asked);
     }
@@ -3832,7 +2945,7 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.confirm_macro = None;
         if run {
             ui.seen_macros.extend(unseen.into_iter().map(|(name, _, _)| name));
-            let asked = run_line(ui, &session, &line, wall);
+            let asked = run_line(ui, session, &line, wall);
             // A window command it holds goes next frame, with the others.
             if let Some(Request::GoTo(_) | Request::Speed(_) | Request::Seed(_)) = asked {
                 ui.pending_lines.push_front(line);
@@ -3923,11 +3036,11 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         if ui.view.run_in_progress() {
             ui.replacing = Some(path);
         } else {
-            open_model(ui, &session, &path, wall);
+            open_model(ui, session, &path, wall);
         }
     }
     if let Some(path) = confirm_replacing(&ctx, ui) {
-        open_model(ui, &session, &path, wall);
+        open_model(ui, session, &path, wall);
     }
     // Reset with values changed during the run keeps them, saved to the model file, or names those
     // it drops first.
@@ -3949,17 +3062,17 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
     let request = match request {
         Some(Request::Seed(seed)) => {
             ui.workspace.set_seed(seed);
-            replace_session(ui, &session, false, wall);
+            replace_session(ui, session, false, wall);
             None
         }
         Some(Request::Play(scenario)) => {
             ui.workspace.play(scenario.as_deref());
-            replace_session(ui, &session, false, wall);
+            replace_session(ui, session, false, wall);
             None
         }
         Some(Request::MeasuringPeriod(length)) => {
             ui.workspace.set_measuring_period(length);
-            replace_session(ui, &session, false, wall);
+            replace_session(ui, session, false, wall);
             None
         }
         Some(Request::Validate) => {
@@ -3968,14 +3081,14 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         }
         // What code made of the tables that keep it goes into the model with Reset.
         Some(Request::Control(Control::Reset)) if !ui.workspace.saving() && table_window::may_have_changed(ui) => {
-            table_window::reset_and_keep(ui, &session, wall);
+            table_window::reset_and_keep(ui, session, wall);
             None
         }
         // Reset uses a model that changed during the run, such as by keeping its changes: a new
         // session is at its default state.
         Some(Request::Control(Control::Reset)) if ui.workspace.has_pending() => {
             ui.workspace.apply_pending();
-            replace_session(ui, &session, false, wall);
+            replace_session(ui, session, false, wall);
             None
         }
         other => other,
@@ -4119,7 +3232,6 @@ fn panels(mut contexts: EguiContexts, mut ui: ResMut<Ui>, session: Res<Session>,
         ui.layouts_drawn = ui.layouts.revision();
         ctx.request_repaint();
     }
-    Ok(())
 }
 
 /// What a run asked for waits for, when libraries its model uses have code to build first.
@@ -4584,7 +3696,7 @@ fn several_view(
     if let Some(waited) = waited {
         ui.ctx().request_repaint_after(SEVERAL_BEHIND.saturating_sub(waited));
     }
-    let crabsim_ui::several::Drawn { built_in, values, current, forms, folds, unapplied } = several.drawn();
+    let crate::several::Drawn { built_in, values, current, forms, folds, unapplied } = several.drawn();
     let Some(values) = values else { return asked };
     if !current {
         // Those of the objects selected before keep their place for the frames that reading takes,
@@ -4601,7 +3713,7 @@ fn several_view(
         return asked;
     }
     ui.label(egui::RichText::new("Empty where they differ. A value applied is set on every one of them.").weak());
-    let mut groups = crabsim_ui::groups::grouped(values, built_in);
+    let mut groups = crate::groups::grouped(values, built_in);
     groups.retain(|(_, views)| !views.is_empty());
     step_through_groups(ui, &groups, folds);
     for (group, views) in groups {
@@ -5825,7 +4937,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                 }
                 let is_table = crabsim_model::is_table(built_in) && !broken;
                 if is_table {
-                    problem_lines(inside, &problems.iter().copied().filter(|problem| problem.attribute().is_some_and(|attribute| crabsim_ui::groups::IN_THE_GRID.contains(&attribute.as_str()))).collect::<Vec<_>>());
+                    problem_lines(inside, &problems.iter().copied().filter(|problem| problem.attribute().is_some_and(|attribute| crate::groups::IN_THE_GRID.contains(&attribute.as_str()))).collect::<Vec<_>>());
                     let source = table_window::Source::new(&ui.workspace, &ui.view, ui.model_generation);
                     let room = table_window::room(ctx.content_rect());
                     if let Some(ask) = table_window::section(inside, &mut ui.tables, &source, &window.class, read_only.as_deref(), room).into_iter().next() {
@@ -5841,7 +4953,7 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
                     }
                     let checked = shown_expected.checked.clone();
                     let kind = if ui.workspace.model().is_mu_class(&window.class) { None } else { help::kind_of(built_in) };
-                    if let Some(ask) = expected_section::section(section, &mut shown_expected, kind, crabsim_ui::at_object::Values::ClassCheck(checked.as_deref()), false) {
+                    if let Some(ask) = expected_section::section(section, &mut shown_expected, kind, crate::at_object::Values::ClassCheck(checked.as_deref()), false) {
                         asked = Some(ClassWindowAsk::Expected(ask));
                     }
                     if let Some(checked) = checked.filter(|checked| checked.objects > 1) {
@@ -5871,15 +4983,15 @@ fn class_window(ctx: &egui::Context, ui: &mut Ui, canvas_right: f32) -> Option<(
 #[derive(Default)]
 struct Expected {
     /// The scenario shown, for each model.
-    chosen: crabsim_ui::at_object::Chosen,
-    checks: crabsim_ui::at_object::Checks,
+    chosen: crate::at_object::Chosen,
+    checks: crate::at_object::Checks,
     /// The expectations of each open window, and what they were worked out from.
-    lines: HashMap<About, (LinesOf, Arc<Vec<crabsim_ui::at_object::Line>>)>,
+    lines: HashMap<About, (LinesOf, Arc<Vec<crate::at_object::Line>>)>,
     /// What is being set, by the window it is set in.
-    settings: HashMap<About, crabsim_ui::at_object::Setting>,
+    settings: HashMap<About, crate::at_object::Setting>,
     /// The window whose new fields take the keyboard.
     wish: Option<About>,
-    typed: crabsim_ui::status::LineChecks,
+    typed: crate::status::LineChecks,
 }
 
 /// What a window's expectations are worked out from: when the status was read, the scenario, the
@@ -5934,7 +5046,7 @@ impl Expected {
                 match self.lines.get(of) {
                     Some((of, lines)) if *of == worked_out_of => lines.clone(),
                     _ => {
-                        let lines = Arc::new(crabsim_ui::at_object::lines(of, &worked_out_of.scenario, status, model, checked.as_deref()));
+                        let lines = Arc::new(crate::at_object::lines(of, &worked_out_of.scenario, status, model, checked.as_deref()));
                         self.lines.insert(of.clone(), (worked_out_of, lines.clone()));
                         lines
                     }
@@ -5969,7 +5081,7 @@ fn expected_key(ui: &Ui) -> String {
 
 /// Reads the figures of last checks away from the drawing thread, each run and object once.
 fn read_checks(ui: &mut Ui, wanted: Vec<(String, About)>) {
-    use crabsim_ui::at_object::Checked;
+    use crate::at_object::Checked;
     for (run, of) in wanted {
         ui.workspace.read_results_behind(move |catalogue| {
             let read = catalogue.call("run_results", Checked::question(&run, &of)).map(|answer| Checked::read(&answer)).map_err(|error| error.message);
@@ -5980,14 +5092,14 @@ fn read_checks(ui: &mut Ui, wanted: Vec<(String, About)>) {
 
 /// Does what the Statistics section of an object's or a class's window asked for.
 fn expected_does(ui: &mut Ui, of: About, asked: expected_section::Ask) {
-    use crabsim_ui::at_object::{Saving, Setting};
+    use crate::at_object::{Saving, Setting};
     use expected_section::Ask;
     let scenario = |ui: &Ui| {
         let names: Vec<&str> = ui.workspace.latest().scenarios.iter().map(|scenario| scenario.name.as_str()).collect();
         let played = (!ui.view.reloads_now()).then(|| ui.workspace.playing().map(|playing| playing.name.as_str())).flatten();
         ui.expected.chosen.shown(&expected_key(ui), &names, played).name().map(str::to_string)
     };
-    let refused = |refusal: Refusal| (crabsim_ui::status::capitalised(&refusal.to_string()), matches!(refusal, Refusal::NotEditor(_)));
+    let refused = |refusal: Refusal| (crate::status::capitalised(&refusal.to_string()), matches!(refusal, Refusal::NotEditor(_)));
     match asked {
         Ask::Choose(name) => {
             let key = expected_key(ui);
@@ -7214,7 +6326,7 @@ fn send_intervention(ui: &mut Ui, session: &Session, id: u32, intervention: Inte
 
 /// Pause and Stop, as buttons. `window` is the stream of the window they are in, so
 /// the keyboard can be sent to them there. Returns the intervention asked for.
-fn intervention_buttons(ui: &mut egui::Ui, offered: crabsim_ui::view::Offered, window: Option<u64>) -> Option<Intervention> {
+fn intervention_buttons(ui: &mut egui::Ui, offered: crate::view::Offered, window: Option<u64>) -> Option<Intervention> {
     let mut asked = None;
     let key = |field: &str| window.map(|stream| Section::focus_key(stream, field));
     ui.horizontal_wrapped(|row| {
@@ -7298,7 +6410,7 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         let decisions = inspection
             .as_ref()
             .and_then(|inspection| inspector.mu_shown_in(&inspection.contents))
-            .map(|mu| (mu, crabsim_ui::decisions::shown(view.picture().decisions_of(mu), workspace.decision_names())));
+            .map(|mu| (mu, crate::decisions::shown(view.picture().decisions_of(mu), workspace.decision_names())));
         let name = object.name.clone();
         let of = About::Object(name.clone());
         let status = status.as_ref().and_then(|(status, read)| Some((status.as_ref().ok()?, *read)));
@@ -7306,8 +6418,8 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
         // Its own attributes as the run has them (ADR 0044): none before Init.
         let now = view.full_state().filter(|state| running && state.initialised).map(|state| own_values::now(workspace.attribute_table(), state, id)).unwrap_or_default();
         let orders = view.full_state().filter(|state| running && state.initialised).and_then(|state| {
-            let run = crabsim_ui::run_tables::Run { model: workspace.model(), texts: workspace.attribute_table(), state };
-            crabsim_ui::orders::Progress::of_source(&run, id)
+            let run = crate::run_tables::Run { model: workspace.model(), texts: workspace.attribute_table(), state };
+            crate::orders::Progress::of_source(&run, id)
         });
         let configured = |name: &str| workspace.model().resolve(id as usize)?.own(name).map(|own| own.value.clone());
         let own = OwnLive { table: workspace.attribute_table(), now: &now, configured: &configured };
@@ -7338,9 +6450,9 @@ fn object_windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: e
             let offset = |corner: egui::Pos2| (corner.x - first_place.x, corner.y - first_place.y);
             let others: Vec<(f32, f32)> = corners.iter().filter(|(other, _)| *other != stream).map(|&(_, corner)| offset(corner)).collect();
             let remembered = corners.iter().find(|(other, _)| *other == stream).map(|&(_, corner)| offset(corner));
-            let covered = remembered.is_some_and(|mine| others.iter().any(|&other| crabsim_ui::inspector::near(other, mine)));
+            let covered = remembered.is_some_and(|mine| others.iter().any(|&other| crate::inspector::near(other, mine)));
             if remembered.is_none() || covered {
-                let (dx, dy) = crabsim_ui::inspector::free_place(&others);
+                let (dx, dy) = crate::inspector::free_place(&others);
                 let wider = if crabsim_model::is_table(built_in) { table_window::WIDTH - WINDOW_WIDTH } else { 0.0 };
                 let place = first_place + egui::vec2(dx - wider, dy);
                 window = if covered { window.current_pos(place) } else { window.default_pos(place) };
@@ -7467,7 +6579,7 @@ fn table_object_contents(
     for line in what.in_play {
         window.add(egui::Label::new(egui::RichText::new(line).color(c32(pal().note))).wrap()).on_hover_text("The scenario the run plays sets it. The attributes below are the model's own.");
     }
-    let in_grid = |problem: &&Issue| problem.attribute().is_none_or(|attribute| crabsim_ui::groups::IN_THE_GRID.contains(&attribute.as_str()));
+    let in_grid = |problem: &&Issue| problem.attribute().is_none_or(|attribute| crate::groups::IN_THE_GRID.contains(&attribute.as_str()));
     problem_lines(window, &what.problems.iter().copied().filter(in_grid).collect::<Vec<_>>());
     asked.extend(table_window::section(window, tables, source, name, None, room).into_iter().map(WindowAsk::Table));
     window.add_space(4.0);
@@ -7519,7 +6631,7 @@ fn class_line(window: &mut egui::Ui, what: WhatItIs) -> Option<WindowAsk> {
 
 /// An object window's title row: its name, and from the right close, Maximize or Restore, and ?,
 /// which shows what the object is under it (spec issue 297, PR 7). Says whether close was clicked.
-fn object_window_title(window: &mut egui::Ui, name: &str, built_in: Option<&str>, inspector: &mut crabsim_ui::inspector::Inspector) -> bool {
+fn object_window_title(window: &mut egui::Ui, name: &str, built_in: Option<&str>, inspector: &mut crate::inspector::Inspector) -> bool {
     let mut close = false;
     window.horizontal(|row| {
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
@@ -7573,7 +6685,7 @@ struct WhatItIs<'a> {
     /// What the scenario the run plays changes about it.
     in_play: &'a [String],
     /// How far a Source is with its orders in the run.
-    orders: Option<&'a crabsim_ui::orders::Progress>,
+    orders: Option<&'a crate::orders::Progress>,
 }
 
 /// An object's own attributes during a run (ADR 0044), for reading and setting them.
@@ -7616,7 +6728,7 @@ fn own_now(ui: &mut egui::Ui, own: OwnLive, forms: &HashMap<String, Form>, typed
                 let button = row
                     .add_enabled(ready.is_ok(), egui::Button::new("Set"))
                     .on_hover_text("From now on, in this run. Code may change it again")
-                    .on_disabled_hover_text(ready.err().map_or_else(String::new, |why| crabsim_ui::status::capitalised(&why)));
+                    .on_disabled_hover_text(ready.err().map_or_else(String::new, |why| crate::status::capitalised(&why)));
                 done = button.clicked() || (left && row.input(|input| input.key_pressed(egui::Key::Enter)));
             }
             if done && let Ok(set) = set() {
@@ -7636,7 +6748,7 @@ fn object_window_contents(
     inspector: &mut Inspector,
     inspection: Option<&Inspection>,
     what: WhatItIs,
-    decisions: Option<&(u32, Vec<crabsim_ui::decisions::Shown>)>,
+    decisions: Option<&(u32, Vec<crate::decisions::Shown>)>,
     editable: bool,
     running: bool,
     breakpoint: Option<bool>,
@@ -7855,7 +6967,7 @@ fn object_window_contents(
     let open = inspector.is_open(Section::Statistics, running || !expected.lines.is_empty() || expected.setting.is_some());
     let widens = inspector.statistics.widens(open);
     if section_header(window, Section::Statistics, open, |section| {
-        use crabsim_ui::at_object::Values;
+        use crate::at_object::Values;
         if widens {
             section.set_min_width(STATISTICS_WIDTH);
         }
@@ -7984,7 +7096,7 @@ fn plural(count: usize) -> &'static str {
 }
 
 
-use crabsim_ui::view::HOLDS_LISTED;
+use crate::view::HOLDS_LISTED;
 
 /// What an object window lists of the MUs an object holds: how many when more than one, the MUs
 /// listed, at most `HOLDS_LISTED` so the list stays short for a Buffer holding thousands, each a
@@ -7998,12 +7110,12 @@ fn held(contents: &[u32]) -> (Option<String>, &[u32], Option<String>) {
 
 /// Draws the decisions of the MU an object window shows (ADR 0030's decision record), the latest
 /// first, or why there are none.
-fn mu_decisions(section: &mut egui::Ui, mu: u32, shown: &[crabsim_ui::decisions::Shown]) {
+fn mu_decisions(section: &mut egui::Ui, mu: u32, shown: &[crate::decisions::Shown]) {
     section.add_space(4.0);
     section.label(egui::RichText::new(format!("What decided for MU {mu}")).strong())
         .on_hover_text("Each decision by rules, a Station's process-time lines or code, the latest first: the line that held, what it read and its answer");
     if shown.is_empty() {
-        section.label(egui::RichText::new(crabsim_ui::decisions::none(mu)).weak().small());
+        section.label(egui::RichText::new(crate::decisions::none(mu)).weak().small());
     }
     for decision in shown {
         section.label(egui::RichText::new(&decision.heading).small().strong());
@@ -8021,7 +7133,7 @@ fn mu_decisions(section: &mut egui::Ui, mu: u32, shown: &[crabsim_ui::decisions:
 
 /// A Buffer's fill histogram as bars, the time at each number of MUs, each named on hover.
 fn fill_histogram(ui: &mut egui::Ui, fill: &crabsim::FillStatistics) {
-    let bars = crabsim_ui::view::fill_bars(fill);
+    let bars = crate::view::fill_bars(fill);
     if bars.is_empty() {
         return;
     }
@@ -8286,7 +7398,7 @@ enum Chosen {
 /// The files the last run's code wrote, over the Log's lines, with why one couldn't be: code goes on
 /// without knowing, since the run is computed ahead of shown time (spec issue 447).
 fn codes_files(window: &mut egui::Ui, ui: &mut Ui) {
-    let Some(folder) = ui.workspace.models_folder().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| crabsim_ui::code_window::plain_path(&folder.display().to_string())) else { return };
+    let Some(folder) = ui.workspace.models_folder().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| crate::code_window::plain_path(&folder.display().to_string())) else { return };
     let files = ui.code_writes.files();
     let failed = files.iter().filter(|written| written.why_not.is_some()).count();
     let mut open = false;
@@ -8411,7 +7523,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
 }
 
 /// What a gridlock is, worded for the user.
-use crabsim_ui::status::GRIDLOCK_HOVER;
+use crate::status::GRIDLOCK_HOVER;
 
 /// MUs by id, as "MU 4 and MU 7".
 fn mus_words(mus: &[u32]) -> String {
@@ -8425,8 +7537,8 @@ fn mus_words(mus: &[u32]) -> String {
 
 /// What Results opens with while a scenario plays: which, how far its run is, and each figure its
 /// expectations name in the run beside its last check (ADR 0043). Returns the object clicked.
-fn scenario_results(ui: &mut egui::Ui, beside: &crabsim_ui::playing::Beside) -> Option<Chosen> {
-    use crabsim_ui::playing::Live;
+fn scenario_results(ui: &mut egui::Ui, beside: &crate::playing::Beside) -> Option<Chosen> {
+    use crate::playing::Live;
     let mut chosen = None;
     ui.horizontal_wrapped(|row| {
         row.label(egui::RichText::new(&beside.heading).strong().size(theme::TEXT_SIZE + 2.0));
@@ -8492,7 +7604,7 @@ fn scenario_results(ui: &mut egui::Ui, beside: &crabsim_ui::playing::Beside) -> 
     chosen
 }
 
-fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Results)>, sort: &mut SortBy) -> Option<Chosen> {
+fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crate::view::Results)>, sort: &mut SortBy) -> Option<Chosen> {
     let Some((at, results)) = results else {
         ui.label(egui::RichText::new("Start the model, or go to a time such as 8:00:00, and its results show here.").weak());
         return None;
@@ -8614,8 +7726,8 @@ fn results_view(ui: &mut egui::Ui, results: Option<(&str, &crabsim_ui::view::Res
     ui.add_space(8.0);
 
     ui.label(egui::RichText::new("Stations").strong());
-    let mut stations: Vec<&crabsim_ui::view::StationResult> = results.stations.iter().collect();
-    let key = |station: &crabsim_ui::view::StationResult| match *sort {
+    let mut stations: Vec<&crate::view::StationResult> = results.stations.iter().collect();
+    let key = |station: &crate::view::StationResult| match *sort {
         SortBy::Model => 0.0,
         SortBy::Busy => station.busy,
         SortBy::Full => station.busy_full,
@@ -8973,7 +8085,7 @@ fn history_section(ui: &mut egui::Ui, history: Option<&Result<History, String>>,
         if row.clicked() {
             *clicked = Some(entry.number);
         }
-        ui.label(egui::RichText::new(format!("{}, {}", entry.author, crabsim_ui::status::when(&entry.at))).weak().small());
+        ui.label(egui::RichText::new(format!("{}, {}", entry.author, crate::status::when(&entry.at))).weak().small());
     };
     for row in history.rows() {
         let activity = match row {
@@ -9072,7 +8184,7 @@ fn marked(ui: &egui::Ui, text: &str, colour: egui::Color32) -> egui::text::Layou
 /// The same after what `job` holds already, `space` points from it.
 fn marked_after(ui: &egui::Ui, job: &mut egui::text::LayoutJob, text: &str, mut space: f32, colour: egui::Color32) {
     let style = ui.style();
-    for span in crabsim_ui::markdown::spans(text) {
+    for span in crate::markdown::spans(text) {
         let format = egui::TextFormat {
             font_id: if span.code { egui::TextStyle::Monospace.resolve(style) } else { egui::TextStyle::Body.resolve(style) },
             color: colour,
@@ -9117,7 +8229,7 @@ fn stepped_history(ui: &mut Ui, redo: bool, steps: usize, take_over: bool, stepp
     ui.history = None;
     match stepped {
         Ok(stepped) => {
-            ui.key_note = Some(crabsim_ui::history::summary(done, &stepped.entries));
+            ui.key_note = Some(crate::history::summary(done, &stepped.entries));
             if !stepped.touched.is_empty() {
                 ui.select_names = Some(stepped.touched);
                 ui.class_selected = None;
@@ -9353,7 +8465,7 @@ const STEP_TIME: f32 = 52.0;
 /// empty for the Station's own, Up, Down and Remove, then Add step. A plan may have thousands of
 /// steps: only those in view are drawn. Returns whether to apply it now, as when a place is
 /// picked, a time left or a row moved.
-fn plan_fields(ui: &mut egui::Ui, plan: &mut crabsim_ui::attributes::PlanRows, places: &Entries, key: &str) -> bool {
+fn plan_fields(ui: &mut egui::Ui, plan: &mut crate::attributes::PlanRows, places: &Entries, key: &str) -> bool {
     let mut commit = false;
     let mut action = None;
     let count = plan.rows().len();
@@ -9509,7 +8621,7 @@ const AS_BELOW: &str = "as below";
 /// A cross conveyor's exits: for each side, the names it lists, each with Remove, and a list to
 /// add one of the model's `places`. An MU whose next destination a side lists turns
 /// there. Returns whether to apply them now, as when a name is added or removed.
-fn exit_fields(ui: &mut egui::Ui, exits: &mut crabsim_ui::attributes::ExitLists, places: &Entries, salt: &str) -> bool {
+fn exit_fields(ui: &mut egui::Ui, exits: &mut crate::attributes::ExitLists, places: &Entries, salt: &str) -> bool {
     let mut commit = false;
     let about = ui.label(egui::RichText::new("MUs going to a destination a side lists leave by it, turning at the centre; others go straight across.").weak().small());
     // Opened at this field, it is scrolled to.
@@ -9685,7 +8797,7 @@ fn step_through_groups(ui: &egui::Ui, groups: &[(Group, Vec<&AttributeView>)], f
 }
 
 /// Every attribute of the selected instance, its value and where it comes from, in groups by what
-/// they are about (`crabsim_ui::groups`), each folded until opened, its header saying what is set
+/// they are about (`crate::groups`), each folded until opened, its header saying what is set
 /// in it. Before Init or after Reset each can be changed, saved to the model file, and each set on
 /// the instance can be restored on its own. While they are `locked`, as during a run, one line
 /// says why. `grouping` is the built-in class, which names the groups, and which
@@ -9715,7 +8827,7 @@ fn attributes_section(
     };
     let (built_in, folds) = grouping;
     let (mut refused, unapplied) = gone_wrong;
-    let groups = crabsim_ui::groups::grouped(attributes, built_in);
+    let groups = crate::groups::grouped(attributes, built_in);
     step_through_groups(ui, &groups, folds);
     // Going to a field, by Enter or `e`, opens its group.
     let wanted: Option<String> = ui.data(|data| data.get_temp::<(String, f64)>(egui::Id::new("focus wanted"))).map(|(key, _)| key);
@@ -9723,7 +8835,7 @@ fn attributes_section(
         && let Some(field) = wanted.strip_prefix(salt)
         && let Some(view) = attributes.iter().find(|view| view.attribute == field)
     {
-        let group = crabsim_ui::groups::group_of(&view.attribute, built_in);
+        let group = crate::groups::group_of(&view.attribute, built_in);
         if !folds.is_open(group) {
             folds.open(group);
         }
@@ -9801,7 +8913,7 @@ fn attributes_section(
                             Some(form) => name_and_type(row, &view.attribute, &form.label),
                             None => drop(row.label(egui::RichText::new(&view.attribute).strong())),
                         }
-                        row.label(crabsim_ui::groups::value_words(&view.attribute, value));
+                        row.label(crate::groups::value_words(&view.attribute, value));
                     });
                 }
                 return;
@@ -9910,7 +9022,7 @@ fn attributes_section(
                             }
                         }
                         Err(missing) if form.unfinished() => {
-                            ui.label(egui::RichText::new(crabsim_ui::status::capitalised(&missing)).weak());
+                            ui.label(egui::RichText::new(crate::status::capitalised(&missing)).weak());
                         }
                         Err(problem) => {
                             ui.colored_label(c32(pal().problem), problem);
@@ -9987,7 +9099,7 @@ fn group_header(ui: &mut egui::Ui, group: Group, built_in: &str, views: &[&Attri
     job.append(arrow, 0.0, egui::TextFormat::simple(body.clone(), weak));
     job.append(group.title(built_in), 0.0, egui::TextFormat::simple(body.clone(), strong));
     // Marked before the summary, which may be cut, when a value in it is set on the object itself.
-    let set_here = crabsim_ui::groups::set_here(views);
+    let set_here = crate::groups::set_here(views);
     if set_here {
         job.append("\u{2022}", 6.0, egui::TextFormat::simple(body.clone(), c32(pal().accent)));
     }
@@ -9996,7 +9108,7 @@ fn group_header(ui: &mut egui::Ui, group: Group, built_in: &str, views: &[&Attri
     }
     if !open {
         let small = egui::TextStyle::Small.resolve(ui.style());
-        job.append(&crabsim_ui::groups::summary(views), 8.0, egui::TextFormat::simple(small, weak));
+        job.append(&crate::groups::summary(views), 8.0, egui::TextFormat::simple(small, weak));
     }
     let header = ui.push_id((salt, group), |ui| ui.add(egui::Button::new(job).frame(false).truncate()));
     let hover = if set_here { format!("{}. The dot: a value here is set on this object itself", group.about()) } else { group.about().to_string() };
@@ -10005,7 +9117,7 @@ fn group_header(ui: &mut egui::Ui, group: Group, built_in: &str, views: &[&Attri
 
 /// What a row of the path editor asks for besides its typed values.
 enum RowAction {
-    Kind(usize, crabsim_ui::attributes::SegmentKind),
+    Kind(usize, crate::attributes::SegmentKind),
     /// Swap the row with the one after it.
     Down(usize),
     Remove(usize),
@@ -10015,8 +9127,8 @@ enum RowAction {
 /// Down and Remove, what is wrong with it beneath, Add segment, a field for the whole path in its
 /// short form, and the path's figures. `limits` are the conveyor's width, min_radius and
 /// max_incline. Returns whether to apply it now, as when a field is left or a row changed.
-fn path_fields(ui: &mut egui::Ui, rows: &mut crabsim_ui::attributes::PathRows, limits: (f64, Option<f64>, f64), salt: &str) -> bool {
-    use crabsim_ui::attributes::SegmentKind;
+fn path_fields(ui: &mut egui::Ui, rows: &mut crate::attributes::PathRows, limits: (f64, Option<f64>, f64), salt: &str) -> bool {
+    use crate::attributes::SegmentKind;
     let mut commit = false;
     let mut action = None;
     let problems = rows.problems(limits.0, limits.1, limits.2);
@@ -10352,32 +9464,32 @@ fn prompt_candidates(ui: &Ui, kind: PromptKind, text: &str) -> Vec<String> {
     let names = object_names(ui);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     match kind {
-        PromptKind::Search => crabsim_ui::keys::matches(&names, text).into_iter().map(|index| names[index].to_string()).collect(),
+        PromptKind::Search => crate::keys::matches(&names, text).into_iter().map(|index| names[index].to_string()).collect(),
         PromptKind::Command => {
             let names: Vec<String> = ui.macros.iter().map(|r#macro| r#macro.name.clone()).collect();
             crabsim_catalogue::commands::complete(text, ui.workspace.model(), &names)
         }
         PromptKind::Open => {
             let paths: Vec<&str> = ui.workspace.models().iter().map(|entry| entry.path.as_str()).collect();
-            crabsim_ui::keys::matches(&paths, text).into_iter().map(|index| paths[index].to_string()).collect()
+            crate::keys::matches(&paths, text).into_iter().map(|index| paths[index].to_string()).collect()
         }
         PromptKind::Edit => {
-            let address = crabsim_ui::keys::address(text);
+            let address = crate::keys::address(text);
             let targets = match address.object {
-                Some(object) => match crabsim_ui::keys::matches(&names, object).as_slice() {
+                Some(object) => match crate::keys::matches(&names, object).as_slice() {
                     [only] => edit_targets(ui, *only as u32),
                     several => return several.iter().map(|&index| format!("{}.", names[index])).collect(),
                 },
                 None => match selected_targets(ui) {
                     Some(targets) => targets,
                     // Nothing selected: the prompt names an object first.
-                    None => return crabsim_ui::keys::matches(&names, text).into_iter().map(|index| format!("{}.", names[index])).collect(),
+                    None => return crate::keys::matches(&names, text).into_iter().map(|index| format!("{}.", names[index])).collect(),
                 },
             };
             let prefix = address.object.map_or(String::new(), |object| format!("{object}."));
             targets
                 .iter()
-                .filter(|name| address.attribute.is_empty() || crabsim_ui::keys::attribute_matches(address.attribute, name))
+                .filter(|name| address.attribute.is_empty() || crate::keys::attribute_matches(address.attribute, name))
                 .map(|name| format!("{prefix}{name}"))
                 .collect()
         }
@@ -10387,11 +9499,11 @@ fn prompt_candidates(ui: &Ui, kind: PromptKind, text: &str) -> Vec<String> {
 /// What the `e` prompt answered asks for: select the object it names, if any, and put the
 /// keyboard in the value it names.
 fn answer_edit(ctx: &egui::Context, ui: &mut Ui, text: &str) {
-    let address = crabsim_ui::keys::address(text);
+    let address = crate::keys::address(text);
     if let Some(object) = address.object {
         let names = object_names(ui);
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        match crabsim_ui::keys::matches(&names, object).first() {
+        match crate::keys::matches(&names, object).first() {
             Some(&index) => select_and_follow(ui, index as u32),
             None => {
                 ui.key_note = Some(format!("No object is called anything like {object}"));
@@ -10406,7 +9518,7 @@ fn answer_edit(ctx: &egui::Context, ui: &mut Ui, text: &str) {
         ui.key_note = Some("Select an object first, or type its name and a dot, such as Station 3.proc".to_string());
         return;
     };
-    match targets.iter().find(|name| crabsim_ui::keys::attribute_matches(address.attribute, name)) {
+    match targets.iter().find(|name| crate::keys::attribute_matches(address.attribute, name)) {
         Some(name) => match ui.view.selected() {
             Some(id) => {
                 let name = name.clone();
@@ -10436,7 +9548,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
     }
     // What is moved of a layout is taken back and removed there, not in the model.
     match command {
-        Command::Undo(times) | Command::Redo(times) if ui.layouts.alone().is_some() || ui.layouts.hall_is_held() || matches!(ui.layouts.moving(), Some(crabsim_ui::layouts::Moving::Drawing(_))) => {
+        Command::Undo(times) | Command::Redo(times) if ui.layouts.alone().is_some() || ui.layouts.hall_is_held() || matches!(ui.layouts.moving(), Some(crate::layouts::Moving::Drawing(_))) => {
             if let Some(change) = ui.layouts.step(matches!(command, Command::Undo(_)), times as usize) {
                 build(ui, Building::Layout(change));
             }
@@ -10479,7 +9591,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             };
             let centres: Vec<Point> = ui.view.objects().iter().map(|object| object.centre).collect();
             for _ in 0..times {
-                match crabsim_ui::keys::nearest(&centres, at as usize, direction) {
+                match crate::keys::nearest(&centres, at as usize, direction) {
                     Some(next) => {
                         at = next as u32;
                         select_and_follow(ui, at);
@@ -10624,7 +9736,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
             }
         }
         Command::Tab(place) => {
-            match crabsim_ui::keys::t_key(place) {
+            match crate::keys::t_key(place) {
                 Opens::Place(place) => show_place(ui, place),
                 Opens::Tab(DockTab::MustDo) => open_status(ui),
                 Opens::Tab(tab) => show_tab(ui, tab),
@@ -10635,7 +9747,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
                 }
             }
             // For one release, the line at the foot of the canvas says where a key's old place went.
-            ui.key_note = crabsim_ui::keys::t_key_moved(place).map(str::to_string);
+            ui.key_note = crate::keys::t_key_moved(place).map(str::to_string);
         }
         // With an instance selected, Enter opens its window at its first field.
         Command::Edit if ui.view.selected().is_some() && ui.view.selected_connection().is_none() => {
@@ -10664,7 +9776,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         Command::Prompted(PromptKind::Search, text) => {
             let names = object_names(ui);
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            ui.search = (crabsim_ui::keys::matches(&names, &text).into_iter().map(|index| index as u32).collect(), 0);
+            ui.search = (crate::keys::matches(&names, &text).into_iter().map(|index| index as u32).collect(), 0);
         }
         Command::Prompted(..) => {}
         Command::Complete(kind, text) => {
@@ -10675,7 +9787,7 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         Command::Answered(PromptKind::Search, text) => {
             let names = object_names(ui);
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            ui.search = (crabsim_ui::keys::matches(&names, &text).into_iter().map(|index| index as u32).collect(), 0);
+            ui.search = (crate::keys::matches(&names, &text).into_iter().map(|index| index as u32).collect(), 0);
             match ui.search.0.first().copied() {
                 Some(first) => select_and_follow(ui, first),
                 None => ui.key_note = Some(format!("No object is called anything like {text}")),
@@ -10706,11 +9818,11 @@ fn run_key(ctx: &egui::Context, ui: &mut Ui, session: &Session, command: Command
         Command::Prefill(prefill) => {
             let selected = ui.view.selected().map(|id| ui.view.objects()[id as usize].name.clone());
             let text = match (prefill, selected) {
-                (crabsim_ui::keys::Prefill::Add, _) => "add ".to_string(),
-                (crabsim_ui::keys::Prefill::Connect, Some(name)) => format!("connect {name} > "),
-                (crabsim_ui::keys::Prefill::Rename, Some(name)) => format!("rename {name} to "),
-                (crabsim_ui::keys::Prefill::Connect, None) => "connect ".to_string(),
-                (crabsim_ui::keys::Prefill::Rename, None) => "rename ".to_string(),
+                (crate::keys::Prefill::Add, _) => "add ".to_string(),
+                (crate::keys::Prefill::Connect, Some(name)) => format!("connect {name} > "),
+                (crate::keys::Prefill::Rename, Some(name)) => format!("rename {name} to "),
+                (crate::keys::Prefill::Connect, None) => "connect ".to_string(),
+                (crate::keys::Prefill::Rename, None) => "rename ".to_string(),
             };
             ui.keys.open_prompt(PromptKind::Command, text);
         }
@@ -10859,7 +9971,7 @@ fn run_line(ui: &mut Ui, session: &Session, line: &str, wall: Duration) -> Optio
                     match own_values::set_to(table, attribute, &change["value"], configured.as_ref()) {
                         Ok(set) => changes.push((object.id, Intervention::SetOwn(set))),
                         Err(why) => {
-                            ui.view.show_error(crabsim_ui::status::capitalised(&why));
+                            ui.view.show_error(crate::status::capitalised(&why));
                             return None;
                         }
                     }
@@ -11067,11 +10179,11 @@ fn canvas_with_bar(ui: &Ui) -> Option<egui::Rect> {
 fn above_the_bar<'w>(ctx: &egui::Context, window: egui::Window<'w>, id: egui::Id, canvas: Option<egui::Rect>) -> egui::Window<'w> {
     let Some(canvas) = canvas else { return window };
     let screen = ctx.content_rect();
-    let floor = canvas.max.y - crabsim_ui::window_bar::HEIGHT;
+    let floor = canvas.max.y - crate::window_bar::HEIGHT;
     let window_at = ctx.memory(|memory| memory.area_rect(id)).map(|rect| (rect.min.y, rect.max.y));
     // Let go counts as pressed still, since egui takes the last drag's size on the next frame.
     let pointer = ctx.input(|input| input.pointer.latest_pos().filter(|_| input.pointer.primary_down() || input.pointer.primary_released()));
-    let highest = crabsim_ui::window_bar::highest(window_at, floor, canvas.min.y, screen.min.y, pointer.map(|pointer| pointer.y));
+    let highest = crate::window_bar::highest(window_at, floor, canvas.min.y, screen.min.y, pointer.map(|pointer| pointer.y));
     window.constrain_to(egui::Rect::from_min_max(egui::pos2(screen.min.x, highest), egui::pos2(screen.max.x, floor)))
 }
 
@@ -11109,7 +10221,7 @@ fn close_bar_window(ui: &mut Ui, window: BarWindow) {
 /// middle-click closes it, and a right-click offers Close and Close the others.
 fn window_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
     let front = front_window(ctx, ui);
-    let height = crabsim_ui::window_bar::HEIGHT;
+    let height = crate::window_bar::HEIGHT;
     let room = egui::Rect::from_min_max(egui::pos2(canvas.min.x, canvas.max.y - height), canvas.max);
     let mut raise = None;
     let mut close = Vec::new();
@@ -11121,7 +10233,7 @@ fn window_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
         egui::ScrollArea::horizontal().id_salt("window bar buttons").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut inside, |row| {
             row.horizontal(|row| {
                 for open in ui.window_bar.windows() {
-                    let button = row.selectable_label(front == Some(open.window), open.label()).on_hover_text(crabsim_ui::window_bar::hover(&open.title));
+                    let button = row.selectable_label(front == Some(open.window), open.label()).on_hover_text(crate::window_bar::hover(&open.title));
                     if button.clicked() {
                         raise = Some(open.window);
                     }
@@ -11300,7 +10412,7 @@ fn editor_setting(panel: &mut egui::Ui, ui: &mut Ui) {
         if command != ui.code.editor {
             ui.code.editor = command;
             if let Some(file) = &ui.remembered_file
-                && let Err(error) = crabsim_ui::code_window::write_editor(file, ui.code.editor.as_deref())
+                && let Err(error) = crate::code_window::write_editor(file, ui.code.editor.as_deref())
             {
                 ui.build_error = Some(format!("The editor command couldn't be kept for next time: {error}"));
             }
@@ -11312,7 +10424,7 @@ fn editor_setting(panel: &mut egui::Ui, ui: &mut Ui) {
 fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
     let path = ui.workspace.code_path(key).ok_or("the file's place isn't known: open its model first")?;
     let line = ui.code.windows.get(key).and_then(|window| window.marked).map_or(1, |line| line + 1);
-    let (program, words) = crabsim_ui::code_window::editor_command(ui.code.editor.as_deref(), &path, line)?;
+    let (program, words) = crate::code_window::editor_command(ui.code.editor.as_deref(), &path, line)?;
     start_program(&program, &words).map_err(|error| format!("{error}. Set the editor command in Settings"))?;
     Ok(match &ui.code.editor {
         Some(_) => format!("Opened in {program}"),
@@ -11322,9 +10434,9 @@ fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
 
 /// Opens `folder` in the system's file manager, saying why it can't on the banner.
 fn open_folder(ui: &mut Ui, folder: &str) {
-    let (program, words) = crabsim_ui::code_window::system_opener(folder.to_string());
+    let (program, words) = crate::code_window::system_opener(folder.to_string());
     if let Err(error) = start_program(&program, &words) {
-        ui.build_error = Some(format!("{error}. The folder is {}", crabsim_ui::code_window::plain_path(folder)));
+        ui.build_error = Some(format!("{error}. The folder is {}", crate::code_window::plain_path(folder)));
     }
 }
 
@@ -11514,7 +10626,7 @@ fn code_window_title(area: &mut egui::Ui, window: &mut CodeWindow, building: Opt
         });
     }
     if let Some(built) = built {
-        let here: Vec<&crabsim_ui::code_window::Problem> = built.problems_in(&window.key.file).collect();
+        let here: Vec<&crate::code_window::Problem> = built.problems_in(&window.key.file).collect();
         let elsewhere = built.problems.iter().filter(|problem| problem.file.as_deref() != Some(window.key.file.as_str())).count();
         let mut go = None;
         egui::ScrollArea::vertical().id_salt(("code problems", window.id)).max_height(110.0).auto_shrink([false, true]).show(area, |list| {
@@ -11563,8 +10675,8 @@ fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, jobs: &mut HashMap<u64, 
     let background = [fill.r(), fill.g(), fill.b()];
     let whole = egui_extras::syntax_highlighting::highlight(area.ctx(), style, &theme, window.text(), window.key.language().extension());
     let ranges: Vec<std::ops::Range<usize>> = whole.sections.iter().map(|section| section.byte_range.start.0..section.byte_range.end.0).collect();
-    let by_line = crabsim_ui::code_window::sections_by_line(&whole.text, &ranges);
-    let line_ranges = crabsim_ui::code_window::line_ranges(&whole.text);
+    let by_line = crate::code_window::sections_by_line(&whole.text, &ranges);
+    let line_ranges = crate::code_window::line_ranges(&whole.text);
     let lines: Vec<egui::text::LayoutJob> = line_ranges
         .iter()
         .zip(by_line)
@@ -11576,7 +10688,7 @@ fn code_line_jobs(area: &egui::Ui, window: &CodeWindow, jobs: &mut HashMap<u64, 
                 let mut format = whole.sections[index].format.clone();
                 format.font_id = font.clone();
                 if format.color.a() == 255 {
-                    let [r, g, b] = crabsim_ui::code_window::readable([format.color.r(), format.color.g(), format.color.b()], background, crabsim_ui::code_window::code_contrast(dark));
+                    let [r, g, b] = crate::code_window::readable([format.color.r(), format.color.g(), format.color.b()], background, crate::code_window::code_contrast(dark));
                     format.color = egui::Color32::from_rgb(r, g, b);
                 }
                 job.sections.push(egui::text::LayoutSection { leading_space: 0.0, byte_range: egui::text::ByteIndex(part.start)..egui::text::ByteIndex(part.end), format });
@@ -11617,7 +10729,7 @@ fn code_lines(area: &mut egui::Ui, window: &mut CodeWindow, built: Option<&Built
     let digit = area.ctx().fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
     let digits = window.line_count().max(1).to_string().len() as f32;
     let gutter = 10.0 + digits * digit + 8.0 + 16.0;
-    let problems: Vec<&crabsim_ui::code_window::Problem> = built.map(|built| built.problems_in(&window.key.file).filter(|problem| problem.line.is_some()).collect()).unwrap_or_default();
+    let problems: Vec<&crate::code_window::Problem> = built.map(|built| built.problems_in(&window.key.file).filter(|problem| problem.line.is_some()).collect()).unwrap_or_default();
     let rows = window.rows();
     let mut toggled = None;
     let mut scroll_to = window.scroll_to.take();
@@ -11625,7 +10737,7 @@ fn code_lines(area: &mut egui::Ui, window: &mut CodeWindow, built: Option<&Built
     egui::ScrollArea::both().id_salt(("code lines", window.id)).auto_shrink([false, false]).show(area, |body| {
         body.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         for &number in &rows {
-            let at_line: Vec<&&crabsim_ui::code_window::Problem> = problems.iter().filter(|problem| problem.line == Some(number + 1)).collect();
+            let at_line: Vec<&&crate::code_window::Problem> = problems.iter().filter(|problem| problem.line == Some(number + 1)).collect();
             let top = body.cursor().min;
             let rect = egui::Rect::from_min_size(top, egui::vec2(body.available_width().max(1.0), row_height));
             if scroll_to == Some(number) {
@@ -11664,7 +10776,7 @@ fn code_lines(area: &mut egui::Ui, window: &mut CodeWindow, built: Option<&Built
                     }
                     // A folded block marks the worst problem in the lines it hides too.
                     let last = fold.filter(|_| window.is_folded(number)).map_or(number, |fold| fold.last);
-                    let marked: Vec<&&crabsim_ui::code_window::Problem> = problems.iter().filter(|problem| problem.line.is_some_and(|line| line > number && line <= last + 1) || problem.line == Some(number + 1)).collect();
+                    let marked: Vec<&&crate::code_window::Problem> = problems.iter().filter(|problem| problem.line.is_some_and(|line| line > number && line <= last + 1) || problem.line == Some(number + 1)).collect();
                     let worst = marked.iter().find(|problem| problem.error).or(marked.first());
                     if let Some(problem) = worst {
                         let colour = if problem.error { pal().problem } else { pal().note };
@@ -11817,24 +10929,24 @@ fn palette_window(ctx: &egui::Context, ui: &mut Ui) {
         let _ = code_listing(ui);
     }
     let model = ui.workspace.model();
-    let objects: Vec<crabsim_ui::palette::Placed> = ui
+    let objects: Vec<crate::palette::Placed> = ui
         .view
         .objects()
         .iter()
-        .map(|object| crabsim_ui::palette::Placed { id: object.id, name: &object.name, class: model.instances.get(object.id as usize).map_or("", |instance| own_name(&instance.class)) })
+        .map(|object| crate::palette::Placed { id: object.id, name: &object.name, class: model.instances.get(object.id as usize).map_or("", |instance| own_name(&instance.class)) })
         .collect();
     let classes = ui.workspace.classes();
     let paths: Vec<&str> = classes.iter().filter(|class| !class.built_in).map(|class| class.name.as_str()).collect();
     let labels = ui.workspace.names_apart(&paths);
     let class_names: Vec<(&str, &str)> = paths.iter().copied().zip(labels.iter().map(String::as_str)).collect();
     let results = ui.view.results();
-    let mut entries = crabsim_ui::palette::entries(&objects, &class_names, results.as_ref());
+    let mut entries = crate::palette::entries(&objects, &class_names, results.as_ref());
     let files: Vec<CodeKey> = match ui.code.listing.as_ref() {
         Some(Ok(listed)) => listed.iter().flat_map(|module| module.files().into_iter().map(|file| module.key(file))).collect(),
         _ => Vec::new(),
     };
-    entries.extend(crabsim_ui::palette::code_entries(&files));
-    let listed = crabsim_ui::palette::ranked(&entries, &ui.palette.text);
+    entries.extend(crate::palette::code_entries(&files));
+    let listed = crate::palette::ranked(&entries, &ui.palette.text);
     // Its keys, taken before the field sees them.
     let (up, down, enter, escape) = ctx.input_mut(|input| {
         (
@@ -12001,7 +11113,7 @@ fn keys_help(ctx: &egui::Context, ui: &mut Ui) {
 
 /// The Paths tab: switches for its three views, and the route view's choices and routes. It
 /// changes `paths`, and `find_paths` finds the routes once the panels are drawn.
-fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::ObjectView], live: bool, workspace: &Workspace) {
+fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crate::view::ObjectView], live: bool, workspace: &Workspace) {
     ui.label(egui::RichText::new("See the model's routes, weights and strategies on the canvas. Values change in an object's window.").weak());
     ui.add_space(6.0);
     // What routes and weights are weighed by, shared by both views.
@@ -12014,8 +11126,8 @@ fn paths_tab(ui: &mut egui::Ui, paths: &mut Paths, objects: &[crabsim_ui::view::
             Weigh::Figure(name) => format!("figure {name}"),
         };
         let offered = || {
-            let attributes = crabsim_ui::attributes::weighable().map(|name| (Weigh::Attribute(name), "attribute"));
-            let figures = crabsim_ui::paths::FIGURES.into_iter().filter(|_| live).map(|name| (Weigh::Figure(name), Figure::named(name).map_or("of the run so far", figures::says)));
+            let attributes = crate::attributes::weighable().map(|name| (Weigh::Attribute(name), "attribute"));
+            let figures = crate::paths::FIGURES.into_iter().filter(|_| live).map(|name| (Weigh::Figure(name), Figure::named(name).map_or("of the run so far", figures::says)));
             std::iter::once((Weigh::Connections, "each counts one")).chain(attributes).chain(figures).collect::<Vec<_>>()
         };
         let value = key(&paths.weigh);
@@ -12135,8 +11247,8 @@ fn find_paths(ui: &mut Ui) {
     let key = (ui.model_generation, ui.paths.weigh.clone(), values.clone());
     let wanted = ui.paths.weights_on || ui.paths.strategies_on;
     if wanted && ui.overlay.as_ref().is_none_or(|overlay| overlay.made_for != key) && ui.workspace.opened().is_some() {
-        let weights = crabsim_ui::paths::weights(ui.workspace.model(), &ui.paths.weigh, values.as_deref());
-        let strategies = crabsim_ui::paths::strategies(ui.workspace.model(), ui.workspace.description());
+        let weights = crate::paths::weights(ui.workspace.model(), &ui.paths.weigh, values.as_deref());
+        let strategies = crate::paths::strategies(ui.workspace.model(), ui.workspace.description());
         ui.overlay = Some(Overlay { made_for: key, weights, strategies });
     }
 }
@@ -12279,7 +11391,7 @@ fn validation_window(ctx: &egui::Context, ui: &mut Ui) -> Option<Issue> {
     // Under the Paths bar, so the count that opened it and the model's name stay in sight.
     let screen = ctx.content_rect();
     let at = ui.canvas.map_or(egui::pos2(16.0, 110.0), |canvas| canvas.min + egui::vec2(10.0, 56.0));
-    let foot = canvas_with_bar(ui).map_or(screen.max.y, |canvas| canvas.max.y - crabsim_ui::window_bar::HEIGHT);
+    let foot = canvas_with_bar(ui).map_or(screen.max.y, |canvas| canvas.max.y - crate::window_bar::HEIGHT);
     let below = egui::Rect::from_min_max(egui::pos2(screen.min.x, at.y), egui::pos2(screen.max.x, foot));
     egui::Window::new(title).id(egui::Id::new("validation")).default_pos(at).constrain_to(below).open(&mut open).collapsible(false).default_width(420.0).show(ctx, |window| match found {
         Validation::Checking => {
@@ -12419,7 +11531,7 @@ fn lookup_fields(ui: &mut egui::Ui, lookup: &mut LookupForm, key: &str) -> bool 
 /// A distribution's choices: how it is given (ADR 0044), a function, lines or a strategy, and what
 /// decides where a function doesn't. A strategy is Round robin or Weighted, and for Weighted what
 /// it weighs, which totals come first, what it ranks, and the Drains it counts.
-fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::DistributionChoice, ways: &[GivenBy], salt: &str) -> bool {
+fn distribution_fields(ui: &mut egui::Ui, choice: &mut crate::attributes::DistributionChoice, ways: &[GivenBy], salt: &str) -> bool {
     let mut commit = false;
     if let Some(way) = given_by_field(ui, "given by", "distribution", choice.given_by(), ways, salt, Some(salt)) {
         choice.give_by(way);
@@ -12433,7 +11545,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
                 if menu.selectable_label(code.asked_on_entry.is_none(), "when it wants to leave").clicked() {
                     code.asked_on_entry = None;
                 }
-                for name in crabsim_ui::attributes::TRIGGER_POINTS {
+                for name in crate::attributes::TRIGGER_POINTS {
                     if menu.selectable_label(code.asked_on_entry.as_deref() == Some(name), format!("on entry, at its {name}")).clicked() {
                         code.asked_on_entry = Some(name.to_string());
                     }
@@ -12468,7 +11580,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
     egui::Grid::new(("distribution", salt)).num_columns(2).spacing([8.0, 2.0]).show(ui, |grid| {
         grid.label("by");
         let field = PickField { value: &choice.by, shown: &choice.by, hint: "", hover: "The attribute each object weighs by", width: 140.0, height: 0.0, focus: None };
-        let picked = pick_field(grid, ("weigh by", salt), &field, || Arc::new(crabsim_ui::attributes::weighable().map(Offered::from).to_vec()));
+        let picked = pick_field(grid, ("weigh by", salt), &field, || Arc::new(crate::attributes::weighable().map(Offered::from).to_vec()));
         if let Some(by) = picked {
             choice.by = by;
         }
@@ -12499,7 +11611,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crabsim_ui::attributes::D
 /// models folder's modules declare, or none, a field per parameter it declares with its type, and
 /// for a hook on entry or exit the trigger points it is called at. Returns whether to apply it
 /// now, as when a field is left or a choice made.
-fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, salt: &str) -> bool {
+fn hook_fields(ui: &mut egui::Ui, hook: &mut crate::attributes::HookForm, salt: &str) -> bool {
     let mut commit = false;
     let none = if hook.optional { "none" } else { "choose a function" };
     let shown = hook.shown();
@@ -12550,7 +11662,7 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
     if let Some(at) = hook.at.as_mut() {
         ui.horizontal(|row| {
             row.label("at").on_hover_text("Where the MU is when it's called: on a conveyor, as its front, booking point or rear crosses; between objects without one, all are the one instant");
-            for (ticked, name) in at.iter_mut().zip(crabsim_ui::attributes::TRIGGER_POINTS) {
+            for (ticked, name) in at.iter_mut().zip(crate::attributes::TRIGGER_POINTS) {
                 commit |= row.checkbox(ticked, name).changed();
             }
         });
@@ -12564,7 +11676,7 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crabsim_ui::attributes::HookForm, s
 /// off with Off or replaced by changing it, and a replaced or switched-off row restored. Add a row
 /// offers the attributes no row observes yet. In an object window each calling row has its
 /// breakpoint (`breaks`). Returns the change to one row asked for.
-fn observer_fields(ui: &mut egui::Ui, table: &mut crabsim_ui::observer::ObserverTable, mut breaks: Option<&mut RowBreaks>, salt: &str) -> Option<AttributeChange> {
+fn observer_fields(ui: &mut egui::Ui, table: &mut crate::observer::ObserverTable, mut breaks: Option<&mut RowBreaks>, salt: &str) -> Option<AttributeChange> {
     use crabsim_model::Applies;
     let mut asked = None;
     if table.rows.is_empty() && table.adding.is_none() {
@@ -12608,7 +11720,7 @@ fn observer_fields(ui: &mut egui::Ui, table: &mut crabsim_ui::observer::Observer
             ui.indent(("row", &key), |fields| {
                 let commit = hook_fields(fields, &mut row.code, &key);
                 // A function the file names that takes another change, or none.
-                let takes = |function: &crabsim_ui::attributes::CodeFunction| change.is_none() || function.observes == change;
+                let takes = |function: &crate::attributes::CodeFunction| change.is_none() || function.observes == change;
                 if all_functions.iter().any(|function| function.function == row.code.function && !takes(function)) {
                     let wants = change.as_deref().unwrap_or("change");
                     fields.colored_label(c32(pal().problem), format!("`{}` doesn't take the {wants} a row on `{}` gives.", row.code.function, row.attribute));
@@ -12693,11 +11805,11 @@ fn no_function_words(change: Option<&str>) -> String {
 
 /// An observer's rows as they show during a run: each attribute, its function and `with`, where
 /// it comes from and, in an object window, its breakpoint.
-fn observer_rows_shown(ui: &mut egui::Ui, table: &crabsim_ui::observer::ObserverTable, mut breaks: Option<&mut RowBreaks>) {
+fn observer_rows_shown(ui: &mut egui::Ui, table: &crate::observer::ObserverTable, mut breaks: Option<&mut RowBreaks>) {
     for row in &table.rows {
         ui.horizontal_wrapped(|line| {
             line.label(egui::RichText::new(&row.attribute).monospace().strong());
-            line.label(crabsim_ui::observer::row_words(&row.given));
+            line.label(crate::observer::row_words(&row.given));
             line.label(egui::RichText::new(row.source()).weak().small());
             if row.calls()
                 && let Some(breaks) = breaks.as_deref_mut()
@@ -12770,48 +11882,10 @@ fn labels(ctx: &egui::Context, view: &ViewState, camera: &ViewCamera, canvas: eg
     }
 }
 
-/// When the egui contexts want their next frame, read from their output before bevy_egui takes it.
-#[derive(Resource, Default)]
-struct EguiRepaint(Repaint);
-
-/// Wakes the window when egui wants a frame later, such as for a text cursor's blink.
-#[derive(Resource)]
-struct RepaintAlarm(Alarm);
-
-fn set_the_repaint_alarm(mut commands: Commands, proxy: Res<EventLoopProxyWrapper>) {
-    let proxy = (**proxy).clone();
-    commands.insert_resource(RepaintAlarm(Alarm::new(move || proxy.send_event(WinitUserEvent::WakeUp).is_ok())));
-}
-
-/// Reads when each egui context, the main window's and the chat's and Status window's, wants its
-/// next frame.
-fn read_egui_repaints(outputs: Query<&EguiFullOutput>, mut repaint: ResMut<EguiRepaint>) {
-    let delays = outputs.iter().filter_map(|output| output.0.as_ref()).flat_map(|output| output.viewport_output.values().map(|viewport| viewport.repaint_delay));
-    repaint.0 = crabsim_ui::pace::soonest(delays);
-}
-
-/// bevy_egui asks for a redraw at once whenever egui wants a frame, however much later, and Bevy
-/// draws one at once: a blinking cursor in a field, the chat's above all, had the window drawing
-/// thousands of frames a second (`crabsim_ui::pace`). So unless egui wants a frame now, its redraw
-/// goes, and the alarm wakes the window when egui wants it. Only bevy_egui asks for redraws here:
-/// crabsim's own threads wake the window with `WinitUserEvent::WakeUp`.
-fn honour_egui_repaints(repaint: Res<EguiRepaint>, mut redraws: ResMut<Messages<RequestRedraw>>, alarm: Option<Res<RepaintAlarm>>) {
-    match repaint.0 {
-        Repaint::Now => {}
-        Repaint::After(delay) => {
-            redraws.clear();
-            if let Some(alarm) = alarm {
-                alarm.0.ask(std::time::Instant::now() + delay);
-            }
-        }
-        Repaint::Never => redraws.clear(),
-    }
-}
-
 /// A spinner that turns a step a `SPINNER_FRAME`, asking for its next frame then rather than at
 /// once, as egui's `Spinner` does: drawn as egui draws it, about ten steps a second rather than
 /// sixty while an agent works.
-fn spinner(ui: &mut egui::Ui) -> egui::Response {
+pub fn spinner(ui: &mut egui::Ui) -> egui::Response {
     let size = ui.style().spacing.interact_size.y;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -12832,35 +11906,9 @@ fn spinner(ui: &mut egui::Ui) -> egui::Response {
     response
 }
 
-/// No two frames begin less than `FRAME_INTERVAL` apart, whatever asks for them: a spinner, egui's
-/// animations, or the chat's agent waking the window for every line it sends. Vsync doesn't cap
-/// them on the owner's PC.
-fn cap_frames(mut frames: Local<Frames>) {
-    let wait = frames.wait_before(std::time::Instant::now());
-    if !wait.is_zero() {
-        std::thread::sleep(wait);
-    }
-}
-
-/// Draws a steady stream of frames while anything can change, and otherwise only on input, so a
-/// halted window costs nothing. Asking for vsync didn't cap the frame rate on the owner's PC, so
-/// the stream is capped here, and input still draws a frame at once.
-fn pace_frames(ui: Res<Ui>, mut winit: ResMut<WinitSettings>, mut streaming: Local<bool>) {
-    let wanted = ui.view.wants_frames(ui.clock.elapsed());
-    if wanted != *streaming {
-        *streaming = wanted;
-        *winit = if wanted {
-            let frame = UpdateMode::reactive(FRAME_INTERVAL);
-            WinitSettings { focused_mode: frame, unfocused_mode: frame }
-        } else {
-            WinitSettings::desktop_app()
-        };
-    }
-}
-
 /// The chat panel's width to start with, and the narrowest and widest it may be dragged to.
 const CHAT_WIDTH: f32 = 380.0;
-const CHAT_NARROWEST: f32 = 280.0;
+pub const CHAT_NARROWEST: f32 = 280.0;
 const CHAT_WIDEST: f32 = 760.0;
 
 /// The least the canvas keeps beside the chat, the tabs and the models list.
@@ -13090,10 +12138,10 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
             Err(why) => chat_refused(ui, why),
         },
         ChatAsk::MoreConversations => {
-            let shown = ui.chat.listed.max(crabsim_ui::chat::LISTED);
-            ui.chat.listed = shown + crabsim_ui::chat::LISTED;
+            let shown = ui.chat.listed.max(crate::chat::LISTED);
+            ui.chat.listed = shown + crate::chat::LISTED;
             if let Some(chat) = ui.workspace.chat_mut()
-                && chat.conversation().earlier().len() < shown + crabsim_ui::chat::LISTED
+                && chat.conversation().earlier().len() < shown + crate::chat::LISTED
             {
                 chat.list_more();
             }
@@ -13309,13 +12357,13 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |row| {
             where_the_chat_shows(row, state, &mut asked);
             if conversation.lists_earlier() {
-                let across = state.list() == crabsim_ui::chat::List::Across;
+                let across = state.list() == crate::chat::List::Across;
                 let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this models folder, to carry one on, and a new one, with what fills the agent's context beside the conversation" };
                 if row.selectable_label(across, "Conversations").on_hover_text(hover).clicked() {
                     asked = Some(ChatAsk::Conversations);
                 }
             } else if header.context.is_some() {
-                let side = state.list() == crabsim_ui::chat::List::Side;
+                let side = state.list() == crate::chat::List::Side;
                 if row.selectable_label(side, "Context").on_hover_text("What fills the agent's context, in a sidebar beside the conversation").clicked() {
                     asked = Some(ChatAsk::Sidebar);
                 }
@@ -13401,7 +12449,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
     });
     panel.separator();
     let lists = conversation.lists_earlier();
-    if state.list() == crabsim_ui::chat::List::Side && (lists || header.context.is_some()) {
+    if state.list() == crate::chat::List::Side && (lists || header.context.is_some()) {
         conversations_sidebar(panel, conversation, state, markdown, &mut asked);
     }
     egui::Panel::bottom("chat field").show(panel, |foot| {
@@ -13521,7 +12569,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         });
         foot.add_space(4.0);
     });
-    if lists && state.list() == crabsim_ui::chat::List::Across {
+    if lists && state.list() == crate::chat::List::Across {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(panel, |list| conversations_list(list, conversation, state, false, &mut asked));
         return asked;
     }
@@ -13715,12 +12763,12 @@ fn context_section(list: &mut egui::Ui, conversation: &crabsim_chat::Conversatio
     } else if let Some(breakdown) = conversation.breakdown() {
         // Its tables as the conversation draws them, their cells wrapping, so the breakdown fits
         // the sidebar (issue 291).
-        for block in crabsim_ui::markdown::blocks(breakdown) {
+        for block in crate::markdown::blocks(breakdown) {
             match block {
-                crabsim_ui::markdown::Block::Text(text) => {
+                crate::markdown::Block::Text(text) => {
                     egui_commonmark::CommonMarkViewer::new().show(list, markdown, &text);
                 }
-                crabsim_ui::markdown::Block::Table { header, rows } => chat_table(list, &header, &rows),
+                crate::markdown::Block::Table { header, rows } => chat_table(list, &header, &rows),
             }
         }
     }
@@ -13741,7 +12789,7 @@ fn conversations_list(list: &mut egui::Ui, conversation: &crabsim_chat::Conversa
     let width = list.available_width();
     list.add_sized([width, 0.0], egui::Button::selectable(true, open.clone()).truncate()).on_hover_text(format!("{open}\n\nThe one open"));
     let earlier = conversation.earlier();
-    let shown = state.listed.max(crabsim_ui::chat::LISTED);
+    let shown = state.listed.max(crate::chat::LISTED);
     for one in earlier.iter().take(shown) {
         let name = one.name();
         let ago = one.ago(now).unwrap_or_default();
@@ -13786,31 +12834,31 @@ enum Linked {
 /// The agent's Markdown in its blocks, the open model's objects and the runs linked: the link
 /// clicked, if one was. Its links are egui_commonmark's link hooks, so none opens a browser and
 /// none shows crabsim's own address on hover.
-fn linked_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, blocks: &[(crabsim_ui::markdown::Block, Vec<String>)]) -> Option<Linked> {
+fn linked_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMarkCache, blocks: &[(crate::markdown::Block, Vec<String>)]) -> Option<Linked> {
     let mut clicked = None;
     for (block, names) in blocks {
         match block {
-            crabsim_ui::markdown::Block::Text(text) => {
-                let runs = crabsim_ui::markdown::linked_runs(text);
+            crate::markdown::Block::Text(text) => {
+                let runs = crate::markdown::linked_runs(text);
                 for name in names {
-                    markdown.add_link_hook(crabsim_ui::markdown::object_link(name));
+                    markdown.add_link_hook(crate::markdown::object_link(name));
                 }
                 for run in &runs {
-                    markdown.add_link_hook(crabsim_ui::markdown::run_link(run));
+                    markdown.add_link_hook(crate::markdown::run_link(run));
                 }
                 egui_commonmark::CommonMarkViewer::new().show(list, markdown, text);
                 for name in names {
-                    if markdown.get_link_hook(&crabsim_ui::markdown::object_link(name)) == Some(true) {
+                    if markdown.get_link_hook(&crate::markdown::object_link(name)) == Some(true) {
                         clicked = Some(Linked::Object(name.clone()));
                     }
                 }
                 for run in runs {
-                    if markdown.get_link_hook(&crabsim_ui::markdown::run_link(&run)) == Some(true) {
+                    if markdown.get_link_hook(&crate::markdown::run_link(&run)) == Some(true) {
                         clicked = Some(Linked::Run(run));
                     }
                 }
             }
-            crabsim_ui::markdown::Block::Table { header, rows } => chat_table(list, header, rows),
+            crate::markdown::Block::Table { header, rows } => chat_table(list, header, rows),
         }
     }
     clicked
@@ -13820,7 +12868,7 @@ fn linked_markdown(list: &mut egui::Ui, markdown: &mut egui_commonmark::CommonMa
 fn cell_text(ui: &egui::Ui, cell: &str, header: bool) -> egui::text::LayoutJob {
     let style = ui.style();
     let mut job = egui::text::LayoutJob::default();
-    for span in crabsim_ui::markdown::spans(cell) {
+    for span in crate::markdown::spans(cell) {
         let strong = header || span.bold;
         let format = egui::TextFormat {
             font_id: if span.code { egui::TextStyle::Monospace.resolve(style) } else { egui::TextStyle::Body.resolve(style) },
@@ -14136,8 +13184,8 @@ fn profile_menu(row: &mut egui::Ui, workspace: &Workspace, asked: &mut Option<Ch
         .on_hover_text("Which agent, skills and tools the chat's agent has, and its first message. Profiles are files in agent/profiles/");
 }
 
-fn agent_picker(panel: &mut egui::Ui, agent: &crabsim_ui::agents::ChatAgent, state: &mut ChatPanel) -> Option<ChatAsk> {
-    use crabsim_ui::agents::RegistryShown;
+fn agent_picker(panel: &mut egui::Ui, agent: &crate::agents::ChatAgent, state: &mut ChatPanel) -> Option<ChatAsk> {
+    use crate::agents::RegistryShown;
     let refused = c32(pal().problem);
     let mut asked = None;
     panel.add_space(4.0);
@@ -14519,7 +13567,7 @@ fn runs_list_row(left: &mut egui::Ui, runs: &mut Runs, row: &RunRow, hash: Optio
         let text = format!("{}{}{model}  {}, {}", if indent { "    " } else { "" }, run.name(), run.state, run.observations_words());
         let response = left
             .horizontal(|line| {
-                let response = line.selectable_label(chosen, text).on_hover_text(format!("Started {}. Right-click to label, cancel or forget it", crabsim_ui::status::when(&run.started)));
+                let response = line.selectable_label(chosen, text).on_hover_text(format!("Started {}. Right-click to label, cancel or forget it", crate::status::when(&run.started)));
                 quick_mark(line, run.quick && !indent);
                 draft_mark(line, if indent { "" } else { &run.drafts });
                 // A variant runs the model changed by its commands, so only its base tells.
@@ -14627,11 +13675,11 @@ fn stored_verdict_mark(verdict: &str) -> (&'static str, egui::Color32) {
 
 /// The CSV files a stored run's code read and wrote (spec issue 447): one read that changed since
 /// says so, and `open` gets the folder to show.
-fn stored_files(ui: &mut egui::Ui, files: &crabsim_ui::stored::Files, open: &mut Option<String>) {
+fn stored_files(ui: &mut egui::Ui, files: &crate::stored::Files, open: &mut Option<String>) {
     ui.horizontal(|row| {
         row.label(egui::RichText::new("Files").strong()).on_hover_text("The CSV files the model's code read and wrote");
         if let Some(folder) = &files.folder
-            && row.small_button("Open folder").on_hover_text(format!("Where each observation's files are: {}", crabsim_ui::code_window::plain_path(folder))).clicked()
+            && row.small_button("Open folder").on_hover_text(format!("Where each observation's files are: {}", crate::code_window::plain_path(folder))).clicked()
         {
             *open = Some(folder.clone());
         }
@@ -14667,7 +13715,7 @@ fn stored_files(ui: &mut egui::Ui, files: &crabsim_ui::stored::Files, open: &mut
 /// how far it got, failed observations, verdicts, gridlocks, the likely bottleneck and a table per
 /// kind of object, `older` when it ran an earlier version of the open model. A name of the open
 /// model's objects selects it on a click and opens its window on a double-click.
-fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older: bool, objects: &HashMap<String, u32>, folder: &mut Option<String>) -> Option<Chosen> {
+fn stored_run_view(ui: &mut egui::Ui, run: &crate::stored::StoredRun, older: bool, objects: &HashMap<String, u32>, folder: &mut Option<String>) -> Option<Chosen> {
     let mut chosen = None;
     let pick = |ui: &mut egui::Ui, name: &str, chosen: &mut Option<Chosen>| match objects.get(name) {
         Some(&id) => {
@@ -14781,7 +13829,7 @@ fn stored_run_view(ui: &mut egui::Ui, run: &crabsim_ui::stored::StoredRun, older
 
 /// One kind's table of a stored run: a row per object, a column per figure any of them has, each
 /// its mean ± half its 95% interval over the observations.
-fn stored_table(ui: &mut egui::Ui, table: &crabsim_ui::stored::KindTable, pick: &impl Fn(&mut egui::Ui, &str, &mut Option<Chosen>), chosen: &mut Option<Chosen>) {
+fn stored_table(ui: &mut egui::Ui, table: &crate::stored::KindTable, pick: &impl Fn(&mut egui::Ui, &str, &mut Option<Chosen>), chosen: &mut Option<Chosen>) {
     ui.label(egui::RichText::new(table.heading).strong());
     egui::ScrollArea::horizontal().id_salt(("stored", table.heading)).show(ui, |ui| {
         egui::Grid::new(("stored table", table.heading)).num_columns(table.columns.len() + 1).spacing([10.0, 2.0]).striped(true).show(ui, |grid| {
@@ -15329,7 +14377,7 @@ fn verdict_badges(ctx: &egui::Context, ui: &Ui, camera: &ViewCamera, canvas: egu
         _ => &[],
     };
     let names: HashSet<&str> = ui.view.objects().iter().map(|object| object.name.as_str()).collect();
-    let badges = crabsim_ui::badges::badges(lines, &ui.verdicts.judged, &ui.status_tab.rules, &names);
+    let badges = crate::badges::badges(lines, &ui.verdicts.judged, &ui.status_tab.rules, &names);
     if badges.is_empty() {
         return None;
     }
@@ -15443,6 +14491,9 @@ fn paths_bar(ctx: &egui::Context, ui: &mut Ui, canvas: egui::Rect) {
 
 
 #[cfg(test)]
+mod gestures;
+
+#[cfg(test)]
 pub(crate) mod tests {
     /// A context with crabsim's fonts and look, as every pass gives its own.
     /// The rail and the left panel at its widest, as the window draws them beside the chat.
@@ -15463,7 +14514,7 @@ pub(crate) mod tests {
     #[test]
     fn a_window_stays_above_the_window_bar_however_it_is_dragged() {
         let canvas = egui::Rect::from_min_max(egui::pos2(300.0, 60.0), egui::pos2(1500.0, 730.0));
-        let floor = canvas.max.y - crabsim_ui::window_bar::HEIGHT;
+        let floor = canvas.max.y - crate::window_bar::HEIGHT;
         struct Stage {
             ctx: egui::Context,
             time: f64,
@@ -15556,100 +14607,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// Runs one frame of an app with bevy_egui's own output system and the window's handling of
-    /// repaints, on an egui context that has drawn `draw` for a few passes, and returns the
-    /// redraws left asked for and when egui wants its next frame.
-    fn redraws_after(draw: fn(&mut egui::Ui)) -> (usize, Repaint) {
-        let mut app = App::new();
-        app.add_message::<RequestRedraw>()
-            .init_resource::<EguiRepaint>()
-            .init_resource::<bevy_egui::EguiGlobalSettings>()
-            .init_resource::<bevy_egui::input::WindowToEguiContextMap>()
-            .init_resource::<bevy_egui::EguiClipboard>()
-            .configure_sets(PostUpdate, (EguiPostUpdateSet::EndPass, EguiPostUpdateSet::ProcessOutput).chain())
-            .add_systems(
-                PostUpdate,
-                (
-                    (move |mut contexts: Query<(&mut EguiContext, &mut EguiFullOutput)>| {
-                        for (mut context, mut output) in &mut contexts {
-                            let ctx = context.get_mut().clone();
-                            // egui draws a couple of frames at first, and one more after the
-                            // keyboard moves: the last is as an idle window's would be.
-                            for _ in 0..4 {
-                                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), ..Default::default() };
-                                output.0 = Some(ctx.run_ui(input, &draw));
-                            }
-                        }
-                    })
-                    .in_set(EguiPostUpdateSet::EndPass),
-                    bevy_egui::output::process_output_system.in_set(EguiPostUpdateSet::ProcessOutput),
-                    read_egui_repaints.after(EguiPostUpdateSet::EndPass).before(EguiPostUpdateSet::ProcessOutput),
-                    honour_egui_repaints.after(EguiPostUpdateSet::ProcessOutput),
-                ),
-            );
-        app.world_mut().spawn(EguiContext::default());
-        app.update();
-        (app.world().resource::<Messages<RequestRedraw>>().len(), app.world().resource::<EguiRepaint>().0)
-    }
-
-    /// The cursor in a field asks egui for a frame at its next blink, which bevy_egui asked Bevy to
-    /// draw at once, every frame: the window spun at thousands of frames a second with the cursor
-    /// in the chat. egui's spinner wants its frames at once, so crabsim's own asks for one a
-    /// `SPINNER_FRAME` instead.
-    #[test]
-    fn a_blinking_cursor_and_crabsims_spinner_ask_for_their_frames_later() {
-        fn field(root: &mut egui::Ui) {
-            let id = egui::Id::new("field");
-            root.memory_mut(|memory| memory.request_focus(id));
-            let mut text = String::from("Add a Buffer");
-            root.add(egui::TextEdit::singleline(&mut text).id(id));
-        }
-        let (redraws, repaint) = redraws_after(field);
-        assert!(matches!(repaint, Repaint::After(delay) if delay > Duration::from_millis(100)), "the next blink, not at once: {repaint:?}");
-        assert_eq!(redraws, 0, "so no redraw is asked for now");
-
-        let (redraws, repaint) = redraws_after(|root| {
-            root.spinner();
-        });
-        assert_eq!(repaint, Repaint::Now);
-        assert_eq!(redraws, 1, "egui's spinner asks for its next frame at once");
-
-        let (redraws, repaint) = redraws_after(|root| {
-            spinner(root);
-        });
-        assert!(matches!(repaint, Repaint::After(delay) if delay <= SPINNER_FRAME && delay > SPINNER_FRAME / 2), "crabsim's spinner turns a step a SPINNER_FRAME: {repaint:?}");
-        assert_eq!(redraws, 0, "so no redraw is asked for now");
-
-        let (redraws, repaint) = redraws_after(|root| {
-            root.label("crabsim");
-        });
-        assert_eq!((redraws, repaint), (0, Repaint::Never), "nothing moving asks for nothing");
-    }
-
-    /// Bevy's real time is the instant the render world finished the frame before, so the first
-    /// frame after an idle spell reads a time as old as the spell (issue 205). Every wall time the
-    /// view state is given reads the window's own clock instead, `Ui::clock`.
-    #[test]
-    fn bevys_real_time_lags_by_the_idle_spell_on_the_first_frame_after_it() {
-        let mut app = App::new();
-        app.add_plugins(bevy::time::TimePlugin);
-        let (sender, receiver) = bevy::time::create_time_channels();
-        app.insert_resource(receiver);
-        let clock = std::time::Instant::now();
-        sender.0.send(bevy::platform::time::Instant::now()).unwrap();
-        app.update();
-        let first = app.world().resource::<Time<Real>>().elapsed();
-        // The render world sends the time as it finishes a frame; the window then idles.
-        sender.0.send(bevy::platform::time::Instant::now()).unwrap();
-        let idle = Duration::from_millis(300);
-        std::thread::sleep(idle);
-        let woken = clock.elapsed();
-        app.update();
-        let real = app.world().resource::<Time<Real>>().elapsed();
-        assert!(real < first + idle / 3, "Bevy's real time is still that of the frame before the idle spell: {real:?} after {first:?}");
-        assert!(woken >= idle, "the window's own clock has moved on by the spell: {woken:?}");
-    }
-
     /// A workspace on a new folder whose chat's agent is a fake one replaying the first turn,
     /// waiting for its session.
     fn chatting(folder: &std::path::Path) -> Workspace {
@@ -15671,7 +14628,7 @@ pub(crate) mod tests {
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
-                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/first-turn.acp");
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat/tests/recordings/first-turn.acp");
                 let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
                 crabsim_chat::Chat::on(link, setup)
             }),
@@ -15935,7 +14892,7 @@ pub(crate) mod tests {
     /// the rest goes behind a ? (spec issue 297, PR 7, Marcus on 2026-12-13).
     #[test]
     fn every_hover_text_is_one_or_two_short_sentences() {
-        let source = include_str!("main.rs");
+        let source = include_str!("window.rs");
         let source = &source[..source.find("\n#[cfg(test)]").unwrap_or(source.len())];
         let mut long = Vec::new();
         let mut rest = source;
@@ -15960,7 +14917,7 @@ pub(crate) mod tests {
     #[test]
     fn the_dock_keeps_its_height_whatever_its_tab_shows_and_after_the_window_was_too_small() {
         let ctx = styled();
-        let mut dock = crabsim_ui::dock::BottomDock::default();
+        let mut dock = crate::dock::BottomDock::default();
         dock.set_height(340.0);
         // A tab with a line to show, as an empty Log has, then one that fills it, as Results does.
         let mut heights = Vec::new();
@@ -16024,7 +14981,7 @@ pub(crate) mod tests {
         }
 
         fn read(&mut self) {
-            self.forms = self.attributes.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &crabsim_ui::attributes::Names::default()))).collect();
+            self.forms = self.attributes.iter().map(|view| (view.attribute.clone(), Form::for_attribute(&view.attribute, view.value.as_ref(), &[], &crate::attributes::Names::default()))).collect();
         }
 
         /// Gives an attribute another value in the model file, which the window then reads again.
@@ -16269,7 +15226,7 @@ pub(crate) mod tests {
     #[test]
     fn the_docks_buttons_never_draw_over_its_tabs_when_it_is_narrow() {
         let ctx = styled();
-        let dock = crabsim_ui::dock::BottomDock::default();
+        let dock = crate::dock::BottomDock::default();
         for width in [390.0, 300.0, 1000.0] {
             let mut output = None;
             for _ in 0..3 {
@@ -16597,7 +15554,7 @@ pub(crate) mod tests {
     /// the tools out of sight cost no slow frame.
     #[test]
     fn mcp_servers_fit_the_panel_and_their_windows_however_many_tools() {
-        use crabsim_ui::mcp_servers::McpServers;
+        use crate::mcp_servers::McpServers;
         let folder = std::env::temp_dir().join(format!("crabsim-ui-servers-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("models")).unwrap();
@@ -16760,7 +15717,7 @@ pub(crate) mod tests {
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
-                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/breakdown.acp");
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat/tests/recordings/breakdown.acp");
                 let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
                 crabsim_chat::Chat::on(link, setup)
             }),
@@ -16874,7 +15831,7 @@ pub(crate) mod tests {
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
-                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/earlier.acp");
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat/tests/recordings/earlier.acp");
                 let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
                 crabsim_chat::Chat::on(link, setup)
             }),
@@ -16940,11 +15897,11 @@ pub(crate) mod tests {
             std::fs::create_dir_all(made).unwrap();
         }
         let mut workspace = Workspace::open(&folder);
-        workspace.set_agents(crabsim_chat::install::Home::new(&home), Arc::new(Serving(include_bytes!("../../chat/tests/registry/registry.json"))));
+        workspace.set_agents(crabsim_chat::install::Home::new(&home), Arc::new(Serving(include_bytes!("../../../chat/tests/registry/registry.json"))));
         workspace.chat_agent_mut().set_platform(Some("windows-x86_64"));
         assert!(!workspace.open_chat(Arc::new(|| {})));
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while !matches!(workspace.chat_agent().registry(), crabsim_ui::agents::RegistryShown::Read(_)) {
+        while !matches!(workspace.chat_agent().registry(), crate::agents::RegistryShown::Read(_)) {
             assert!(std::time::Instant::now() < deadline, "the registry was never read");
             workspace.poll_chat();
             std::thread::sleep(Duration::from_millis(5));
@@ -16958,7 +15915,7 @@ pub(crate) mod tests {
         // A login card, and the command shown when no window can be opened for it.
         struct NoWindow;
         impl crabsim_chat::login::Terminal for NoWindow {
-            fn open(&self, _: &AgentCommand, _: &std::path::Path, _: Waker) -> Result<Box<dyn crabsim_chat::login::LoginWindow>, String> {
+            fn open(&self, _: &crabsim_chat::AgentCommand, _: &std::path::Path, _: Waker) -> Result<Box<dyn crabsim_chat::login::LoginWindow>, String> {
                 Err("crabsim can't open a terminal window on this platform yet".to_string())
             }
         }
@@ -16968,9 +15925,9 @@ pub(crate) mod tests {
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
-                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings/login.acp");
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat/tests/recordings/login.acp");
                 let (_, link) = crabsim_chat::FakeAgent::start(crabsim_chat::Recording::read(&path).unwrap(), waker);
-                let agent = AgentCommand::parse(r"C:\Users\someone\AppData\Local\crabsim\node\26.13.1\node.exe C:\Users\someone\AppData\Local\crabsim\agents\claude-acp\0.113.0\node_modules\@agentclientprotocol\claude-agent-acp\dist\index.js").unwrap();
+                let agent = crabsim_chat::AgentCommand::parse(r"C:\Users\someone\AppData\Local\crabsim\node\26.13.1\node.exe C:\Users\someone\AppData\Local\crabsim\agents\claude-acp\0.113.0\node_modules\@agentclientprotocol\claude-agent-acp\dist\index.js").unwrap();
                 crabsim_chat::Chat::on(link, setup).with_agent(agent)
             }),
         );
@@ -17066,7 +16023,7 @@ pub(crate) mod tests {
     /// `status_in_dock` of `waiting_status` as it would be drawn, with Press selected.
     fn status_frame(root: &mut egui::Ui, status: &Result<Status, String>, model: &crabsim_model::Model, state: &mut StatusTab) -> Option<StatusAsk> {
         let press = ["Press".to_string()];
-        state.facts = crabsim_ui::scenarios::Facts::worked_out(model, Some("a hash"));
+        state.facts = crate::scenarios::Facts::worked_out(model, Some("a hash"));
         status_in_dock(root, must_do::Open { path: Some("line.json"), status: Some(status), model, hash: Some("a hash"), names: &press, selected: &press }, state)
     }
 
@@ -17144,7 +16101,7 @@ pub(crate) mod tests {
         let status = Ok(waiting_status());
         let model = waiting_model();
         let mut state = StatusTab::new();
-        state.unfolded.insert(crabsim_ui::status::line_key("mine", "With breakdowns"));
+        state.unfolded.insert(crate::status::line_key("mine", "With breakdowns"));
         // Every form open, with something typed that can't be right.
         state.want_scenario();
         state.want_line("With breakdowns");
@@ -17204,7 +16161,7 @@ pub(crate) mod tests {
     /// the field.
     #[test]
     fn a_cell_of_a_scenarios_table_is_changed_with_the_pointer_and_the_keys() {
-        use crabsim_ui::scenario_table::{Change, Named, To};
+        use crate::scenario_table::{Change, Named, To};
         let ctx = styled();
         let status = Ok(waiting_status());
         let model = waiting_model();
@@ -17358,7 +16315,7 @@ pub(crate) mod tests {
     fn layout_rules_stand_above_the_scenarios_with_their_verdicts() {
         let ctx = styled();
         let (status, model, mut state) = with_layout_rules();
-        state.unfolded.insert(crabsim_ui::status::rule_key("apart"));
+        state.unfolded.insert(crate::status::rule_key("apart"));
         state.want_rule();
         state.new_rule.as_mut().unwrap().fields.as_mut().unwrap().choose("cross_conveyors");
         judge_now(&model, &mut state);
@@ -17547,13 +16504,13 @@ pub(crate) mod tests {
     /// scenario stands on top, since it says which check the figures are of.
     #[test]
     fn during_a_run_the_figures_stand_above_the_scenario() {
-        use crabsim_ui::at_object::{InWhich, Values, What};
+        use crate::at_object::{InWhich, Values, What};
         let ctx = styled();
         let model = waiting_model();
         let of = About::Object("Out".to_string());
         let scenarios: Vec<String> = model.scenarios.iter().map(|scenario| scenario.name.clone()).collect();
         for running in [true, false] {
-            let mut checks = crabsim_ui::status::LineChecks::default();
+            let mut checks = crate::status::LineChecks::default();
             let mut drawn = Vec::new();
             for _ in 0..3 {
                 let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 600.0))), ..Default::default() };
@@ -17586,12 +16543,12 @@ pub(crate) mod tests {
 
     /// Measures what an object window and an MU class's window cost: made when it opens, and drawn
     /// each frame with every group open, over every object of a model. On demand:
-    /// `CRABSIM_MEASURE=<model file> cargo test -p crabsim-ui --profile ui -- --ignored --nocapture what_the_fields_cost`.
+    /// `CRABSIM_MEASURE=<model file> cargo test -p crabsim-window --profile ui -- --ignored --nocapture what_the_fields_cost`.
     #[test]
     #[ignore = "a measurement, on demand"]
     fn what_the_fields_cost() {
         let file = std::path::PathBuf::from(std::env::var("CRABSIM_MEASURE").expect("a model file in CRABSIM_MEASURE"));
-        let mut workspace = crabsim_ui::workspace::Workspace::open(file.parent().unwrap());
+        let mut workspace = crate::workspace::Workspace::open(file.parent().unwrap());
         assert!(workspace.open_model(file.file_name().unwrap().to_str().unwrap()));
         let ms = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1e3;
         let said = |what: &str, mut took: Vec<(f64, String)>| {
@@ -17604,7 +16561,7 @@ pub(crate) mod tests {
         let ctx = styled();
         let drawn = |name: &str, built_in: &str, attributes: Result<Vec<AttributeView>, String>, mut forms: HashMap<String, Form>| {
             let mut folds = Folds::default();
-            for (group, _) in crabsim_ui::groups::grouped(attributes.as_ref().unwrap(), built_in) {
+            for (group, _) in crate::groups::grouped(attributes.as_ref().unwrap(), built_in) {
                 if !folds.is_open(group) {
                     folds.toggle(group);
                 }
@@ -17631,7 +16588,7 @@ pub(crate) mod tests {
         // Some 200 of them, evenly, in a large model.
         for name in objects.iter().step_by(objects.len().div_ceil(200)) {
             let built_in = workspace.built_in_of(workspace.class_of(name).unwrap()).unwrap().to_string();
-            let mut window = crabsim_ui::inspector::Inspector::new(0);
+            let mut window = crate::inspector::Inspector::new(0);
             let started = std::time::Instant::now();
             window.read(&workspace, name, &built_in);
             made.push((ms(started), name.clone()));
@@ -17669,7 +16626,7 @@ pub(crate) mod tests {
             println!("{count} selected: the reading handed over in {:.2} ms", ms(started));
             let read = loop {
                 if let Some(Came::Read(read)) = workspace.came().pop() {
-                    break read.downcast::<Option<crabsim_ui::several::SharedValues>>().unwrap();
+                    break read.downcast::<Option<crate::several::SharedValues>>().unwrap();
                 }
                 std::thread::sleep(Duration::from_millis(1));
             };
@@ -17729,12 +16686,12 @@ pub(crate) mod tests {
         }
 
         /// Selects these, what is read for them not having come yet.
-        fn select(&mut self, selection: &[u32]) -> crabsim_ui::several::Question {
+        fn select(&mut self, selection: &[u32]) -> crate::several::Question {
             self.selection = selection.to_vec();
             self.several.follow(selection, |id| self.workspace.model().instances[id as usize].name.clone()).unwrap()
         }
 
-        fn read(&mut self, question: crabsim_ui::several::Question) {
+        fn read(&mut self, question: crate::several::Question) {
             self.several.came(question.number, question.read(&self.workspace));
             for _ in 0..3 {
                 self.frame(Vec::new());
@@ -17831,7 +16788,7 @@ pub(crate) mod tests {
     #[test]
     fn no_attributes_fields_run_past_the_windows_edge() {
         use serde_json::json;
-        let names = crabsim_ui::attributes::Names { mu_classes: vec!["Frame".into()].into(), instances: vec!["Paint booth 1".into()].into(), ..Default::default() };
+        let names = crate::attributes::Names { mu_classes: vec!["Frame".into()].into(), instances: vec!["Paint booth 1".into()].into(), ..Default::default() };
         let long = "when mu.colour = black and time > 14:00 then smallest working_share of Paint booth 1, Paint booth 2";
         let values = [
             ("distribution", json!({ "rules": ["when class = Frame then to Paint booth 1", long], "default": { "weighted": { "by": "process_time", "order": "smallest", "rank": "route" } } })),
@@ -17879,7 +16836,7 @@ pub(crate) mod tests {
     #[test]
     fn fields_in_a_grid_are_as_wide_as_they_ask_to_be() {
         let ctx = styled();
-        let names = crabsim_ui::attributes::Names { built_in: "MU".into(), ..Default::default() };
+        let names = crate::attributes::Names { built_in: "MU".into(), ..Default::default() };
         let mut form = Form::for_attribute("capacity", Some(&serde_json::json!({ "x": 2, "y": 1, "z": 1 })), &[], &names);
         let mut took = 0.0;
         for _ in 0..3 {

@@ -8,13 +8,13 @@ mod common;
 use common::{FakeClock, Watched};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::{Origin, OwnValue, Type};
-use crabsim_ui::attributes::Form;
-use crabsim_ui::scenario_table::Named;
-use crabsim_ui::orders::{attributes_to_give, rows_at, sources_of, InScenarios, Orders, Progress};
-use crabsim_ui::run_tables::Run;
-use crabsim_ui::tables::{cells_of, copy, paste, refused, row_with, Cell, Edit, Names, Opened, Row, Selection, TableChange};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
+use crabsim_window::attributes::Form;
+use crabsim_window::scenario_table::Named;
+use crabsim_window::orders::{attributes_to_give, rows_at, sources_of, InScenarios, Orders, Progress};
+use crabsim_window::run_tables::Run;
+use crabsim_window::tables::{cells_of, copy, paste, refused, row_with, Cell, Edit, Names, Opened, Row, Selection, TableChange};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -130,9 +130,9 @@ fn a_list_says_who_works_it_off_and_whose_columns_it_has() {
     assert_eq!(read("Shift orders"), (Origin::BuiltIn, true, vec![], true));
     assert_eq!(opened(&workspace, "Early").rows_from, Origin::Class("Shift orders".into()));
     assert_eq!(workspace.built_in_of("Shift orders"), Some("Order list"));
-    assert_eq!(crabsim_ui::help::what_it_is("Shift orders", workspace.built_in_of("Shift orders")), "Shift orders, Order list");
-    assert_eq!(crabsim_ui::libraries::family(workspace.model(), "Order list"), (Some("Table".to_string()), vec!["Shift orders".to_string()]));
-    assert_eq!(crabsim_ui::libraries::family(workspace.model(), "Table").1, ["Order list"]);
+    assert_eq!(crabsim_window::help::what_it_is("Shift orders", workspace.built_in_of("Shift orders")), "Shift orders, Order list");
+    assert_eq!(crabsim_window::libraries::family(workspace.model(), "Order list"), (Some("Table".to_string()), vec!["Shift orders".to_string()]));
+    assert_eq!(crabsim_window::libraries::family(workspace.model(), "Table").1, ["Order list"]);
 }
 
 /// Columns of its own come off again, which a plain table's can't.
@@ -142,7 +142,7 @@ fn a_list_gets_the_columns_every_list_has_back() {
     let to_give = |workspace: &Workspace, list: &str| attributes_to_give(workspace.latest(), &orders(workspace, list));
     assert_eq!(to_give(&workspace, "Orders"), [("weight".to_string(), Type::Float), ("colour".to_string(), Type::String)], "of every class an order can be of");
     let table = opened(&workspace, "Orders");
-    let mut form = crabsim_ui::table_columns::ColumnsForm::of(&table.columns);
+    let mut form = crabsim_window::table_columns::ColumnsForm::of(&table.columns);
     form.add_called("weight", &Type::Float);
     let columns = form.columns(&Names::new(workspace.latest())).unwrap();
     workspace.change_table(&TableChange::Columns { table: "Orders".into(), columns, from: form.from(), rows: None }, false).unwrap();
@@ -307,7 +307,7 @@ fn a_source_is_given_a_new_order_list_in_one_step() {
 #[test]
 fn a_scenario_offers_no_limit_for_a_source_with_orders() {
     let (_folder, workspace) = open("scenario");
-    let facts = crabsim_ui::scenarios::Facts::new(workspace.latest(), None);
+    let facts = crabsim_window::scenarios::Facts::new(workspace.latest(), None);
     let offers = |names: &[&str]| facts.whats(&names.iter().map(|name| Named::Object(name.to_string())).collect::<Vec<_>>()).iter().any(|what| what.label() == "limit");
     assert!(!offers(&["In"]) && !offers(&["Gate"]) && offers(&["Second"]) && offers(&["In", "Second"]));
 }
@@ -344,7 +344,7 @@ fn a_run_says_which_order_each_source_is_at() {
 
 /// The time each thing takes on a list of 100,000 orders in a model of 3,000 objects, 1,000 of them
 /// Sources: what is done on the drawing thread stays within a frame.
-/// `cargo test -p crabsim-ui --profile ui --test orders -- --nocapture long_list` prints them.
+/// `cargo test -p crabsim-window --profile ui --test orders -- --nocapture long_list` prints them.
 #[test]
 fn a_long_list_in_a_large_model_keeps_the_window_smooth() {
     // One short of what a table may have, for the row typed.

@@ -4,9 +4,9 @@
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::{ChangedValue, Model};
-use crabsim_ui::scenario_table::{Change, Go, LineOf, Named, Nesting, Shows, Table, To};
-use crabsim_ui::scenarios::{row_json, typed_time, Facts, ScenarioEdit, What};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::scenario_table::{Change, Go, LineOf, Named, Nesting, Shows, Table, To};
+use crabsim_window::scenarios::{row_json, typed_time, Facts, ScenarioEdit, What};
+use crabsim_window::workspace::Workspace;
 use serde_json::json;
 
 /// A Source, three Stations of a class with 97% availability, one of them with a comma in its

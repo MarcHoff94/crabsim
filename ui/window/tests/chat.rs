@@ -4,8 +4,8 @@
 //! replaying `crabsim-chat`'s recorded sessions. The panel's own state and keys, with no window.
 
 use crabsim_chat::{Answer, Chat, Entry, FakeAgent, Phase, Recording, Sent, Setup};
-use crabsim_ui::chat::{self, ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::chat::{self, ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
+use crabsim_window::workspace::Workspace;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,7 +30,7 @@ impl Drop for Folder {
 }
 
 fn recording(name: &str) -> Recording {
-    Recording::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings").join(name)).unwrap()
+    Recording::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat/tests/recordings").join(name)).unwrap()
 }
 
 /// What the starter saw: the setups it was given, and the fake agents it started.
@@ -463,7 +463,7 @@ fn at_offers_the_objects_by_name_and_writes_the_one_chosen() {
     assert_eq!(panel.at_candidates(&names), ["Mill"], "a part of a name");
     let many: Vec<String> = (1..=20).map(|n| format!("Station {n}")).collect();
     panel.draft = "@st".to_string();
-    assert_eq!(panel.at_candidates(&many).len(), crabsim_ui::chat::AT_OFFERED);
+    assert_eq!(panel.at_candidates(&many).len(), crabsim_window::chat::AT_OFFERED);
 }
 
 /// `/` at the start of the chat's field offers the agent's own commands, such as Copilot's `/model`,
@@ -491,7 +491,7 @@ fn a_slash_offers_the_agents_commands_and_writes_the_one_chosen() {
     assert!(panel.slash_candidates(&commands).is_empty());
     let many: Vec<_> = (1..=40).map(|n| command(&format!("command{n}"), None)).collect();
     panel.draft = "/".to_string();
-    assert_eq!(panel.slash_candidates(&many).len(), crabsim_ui::chat::SLASH_OFFERED);
+    assert_eq!(panel.slash_candidates(&many).len(), crabsim_window::chat::SLASH_OFFERED);
 
     let selected = ["Press A".to_string()];
     panel.draft = "/model auto".to_string();
@@ -515,7 +515,7 @@ fn a_change_an_agent_makes_to_the_open_model_says_what_it_touched() {
     agent
         .call("set_instance_values", serde_json::json!({ "path": "line.json", "values": [{ "name": "Press A", "attribute": "process_time", "value": "12" }] }))
         .unwrap();
-    assert!(matches!(workspace.check(), Some(crabsim_ui::workspace::ModelChange::Changed)));
+    assert!(matches!(workspace.check(), Some(crabsim_window::workspace::ModelChange::Changed)));
     assert_eq!(workspace.apply_pending(), ["Press A"]);
 }
 
@@ -589,7 +589,7 @@ fn a_run_the_agent_started_shows_how_far_it_has_got() {
     let folder = Folder::new("runs");
     {
         let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
-        let demo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/demo.json")).unwrap();
+        let demo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/demo.json")).unwrap();
         user.call("write_model", serde_json::json!({ "path": "line.json", "text": demo })).unwrap();
         let started = user.call("start_run", serde_json::json!({ "model": "line.json", "length": "1h", "observations": 2 })).unwrap();
         assert_eq!(started["run"], "run-1");

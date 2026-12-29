@@ -5,16 +5,16 @@
 use crabsim::ObjectKind;
 use crabsim::figures::Figure;
 use crabsim_model::Attribute;
-use crabsim_ui::figures;
-use crabsim_ui::stored::StoredRun;
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::figures;
+use crabsim_window::stored::StoredRun;
+use crabsim_window::workspace::Workspace;
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
 /// The source of the window: every file it is drawn from, by name.
 fn sources() -> Vec<(String, String)> {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|end| end == "rs")).collect();
+    let mut files: Vec<_> = [folder.join("window"), folder].iter().flat_map(|folder| std::fs::read_dir(folder).unwrap()).map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|end| end == "rs")).collect();
     files.sort();
     files
         .iter()
@@ -112,9 +112,9 @@ fn every_figure_is_shown_by_its_name_in_statistics_and_a_run_s_tables() {
     for name in &stored {
         assert!(columns.contains(name), "{name} has no column");
     }
-    for name in crabsim_ui::paths::FIGURES {
+    for name in crabsim_window::paths::FIGURES {
         assert!(Figure::named(name).is_some_and(|figure| figure.kinds().len() == 6), "{name}: a figure of every object");
-        assert_eq!(crabsim_ui::paths::Weigh::Figure(name).label(), name);
+        assert_eq!(crabsim_window::paths::Weigh::Figure(name).label(), name);
     }
     for kind in [ObjectKind::Source, ObjectKind::Station, ObjectKind::Buffer, ObjectKind::Drain, ObjectKind::Conveyor, ObjectKind::CrossConveyor] {
         assert!(figures::shown(kind).iter().all(|figure| figure.applies_to(kind)), "{kind:?}");
@@ -124,7 +124,7 @@ fn every_figure_is_shown_by_its_name_in_statistics_and_a_run_s_tables() {
 #[test]
 fn every_attribute_is_shown_by_its_name() {
     let mut shown = Vec::new();
-    for built_in in crabsim_ui::stored::EVERY_OBJECT {
+    for built_in in crabsim_window::stored::EVERY_OBJECT {
         let model = json!({ "format_version": 5, "instances": [{ "name": "It", "class": built_in, "position": { "x": 0, "y": 0 } }], "connections": [] });
         let folder = std::env::temp_dir().join(format!("crabsim-names-{built_in}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -139,11 +139,11 @@ fn every_attribute_is_shown_by_its_name() {
         shown.extend(workspace.class_attributes(built_in).unwrap().into_iter().map(|view| view.attribute));
         std::fs::remove_dir_all(&folder).unwrap();
     }
-    for name in crabsim_ui::attributes::weighable() {
+    for name in crabsim_window::attributes::weighable() {
         assert!(Attribute::ALL.iter().any(|attribute| attribute.name() == name), "{name}");
     }
     for attribute in Attribute::ALL {
-        let of_an_object = crabsim_ui::stored::EVERY_OBJECT.iter().any(|built_in| attribute.applies_to(built_in));
+        let of_an_object = crabsim_window::stored::EVERY_OBJECT.iter().any(|built_in| attribute.applies_to(built_in));
         assert!(!of_an_object || shown.iter().any(|name| name == attribute.name()), "no window shows {}", attribute.name());
     }
 }

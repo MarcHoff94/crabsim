@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crabsim_ui::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, soonest};
+use crabsim_window::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint, soonest};
 
 #[test]
 fn frames_asked_for_at_once_begin_a_frame_interval_apart() {

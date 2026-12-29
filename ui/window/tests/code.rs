@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crabsim::{HookFigures, SessionPerformance, SimTime};
-use crabsim_ui::performance::PerformanceView;
+use crabsim_window::performance::PerformanceView;
 
 fn report(events: u64, computed_s: u64, shown_s: u64, computing_ms: u64, code_ms: u64) -> SessionPerformance {
     let code = vec![HookFigures { function: "routing.every_nth".into(), object: Some(2), calls: events / 10, fuel: events, wall: Duration::from_millis(code_ms) }];
@@ -39,7 +39,7 @@ fn going_back_starts_the_stretch_afresh() {
 fn the_view_knows_the_breakpoint_halted_at_until_the_run_goes_on() {
     use crabsim::hooks::{BreakHit, CallKind, HookCall};
     use crabsim::{SessionOutput, SessionStatus};
-    let mut view = crabsim_ui::view::ViewState::new(&crabsim::demo::model());
+    let mut view = crabsim_window::view::ViewState::new(&crabsim::demo::model());
     let hit = BreakHit { call: HookCall { function: 0, kind: CallKind::Timer { data: 1 } }, time: SimTime::from_secs(5), function: Some("routing.report".into()) };
     view.observe(&SessionOutput::Breakpoint(hit.clone()), Duration::ZERO);
     assert_eq!(view.break_hit(), Some(&hit));
@@ -49,8 +49,8 @@ fn the_view_knows_the_breakpoint_halted_at_until_the_run_goes_on() {
 
 mod fields {
     use crabsim_catalogue::{Catalogue, Settings, Source};
-    use crabsim_ui::attributes::{CodeFunction, Form, GivenBy, HookForm, Names};
-    use crabsim_ui::workspace::Workspace;
+    use crabsim_window::attributes::{CodeFunction, Form, GivenBy, HookForm, Names};
+    use crabsim_window::workspace::Workspace;
     use serde_json::json;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};

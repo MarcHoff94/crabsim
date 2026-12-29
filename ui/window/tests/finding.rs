@@ -8,10 +8,10 @@ mod desk;
 use crabsim_model::hall::PillarPlace;
 use crabsim_model::layout::Point as PlanPoint;
 use crabsim_model::Hall;
-use crabsim_ui::finding::{words, Shows};
-use crabsim_ui::hall::{self, Item};
-use crabsim_ui::layouts::{Layouts, Moving};
-use crabsim_ui::view::Point;
+use crabsim_window::finding::{words, Shows};
+use crabsim_window::hall::{self, Item};
+use crabsim_window::layouts::{Layouts, Moving};
+use crabsim_window::view::Point;
 use desk::Desk;
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -20,7 +20,7 @@ use std::time::Duration;
 const FILE: &str = "hall_r2018.dxf";
 
 fn dxf(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dxf/tests/files").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dxf/tests/files").join(name)
 }
 
 /// A desk whose model stands in a layout with this drawing, the hall being looked for in it.

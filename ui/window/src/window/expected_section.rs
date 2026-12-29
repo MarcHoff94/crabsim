@@ -1,16 +1,15 @@
 //! Drawing what is expected of an object or a class beside its figures, in the Statistics section
 //! of its window (ADR 0045): the scenario shown, the rows, and an expectation being set. What the
-//! rows say is worked out in `crabsim_ui::at_object`.
+//! rows say is worked out in `crate::at_object`.
 
-use crate::expectation_rows::{self, cell, Writing};
-use crate::must_do::tone_colour;
-use crate::{c32, figure_name, figures, pal, prose_in};
-use bevy_egui::egui;
+use crate::window::expectation_rows::{self, cell, Writing};
+use crate::window::must_do::tone_colour;
+use crate::window::{c32, figure_name, figures, pal, prose_in};
 use crabsim::figures::Figure;
 use crabsim_model::Model;
-use crabsim_ui::at_object::{About, Checked, InWhich, Line, Row, Saving, Setting, Values, What};
-use crabsim_ui::expecting::Said;
-use crabsim_ui::status::{LineChecks, ScenarioBlock};
+use crate::at_object::{About, Checked, InWhich, Line, Row, Saving, Setting, Values, What};
+use crate::expecting::Said;
+use crate::status::{LineChecks, ScenarioBlock};
 use std::sync::Arc;
 
 /// What the section is drawn from.
@@ -115,7 +114,7 @@ fn scenario(ui: &mut egui::Ui, shown: &Shown, running: bool) -> Option<Ask> {
                 })
                 .on_hover_text(&block.summary);
             } else {
-                row.weak(crabsim_ui::status::capitalised(&block.summary));
+                row.weak(crate::status::capitalised(&block.summary));
             }
             if !checking && (block.run.is_none() || !block.current) {
                 let run = row.add_enabled(block.problems.is_empty(), egui::Button::new("Run").small());
@@ -141,7 +140,7 @@ pub fn section(ui: &mut egui::Ui, shown: &mut Shown, kind: Option<crabsim::Objec
     let judged = !running || matches!(shown.in_which, InWhich::Played(_));
     let old = !running && shown.block.as_ref().is_some_and(|block| !block.current);
     // With several scenarios and none chosen there is nothing to say of the figures yet.
-    let rows = if running || shown.in_which != InWhich::Unsaid { crabsim_ui::at_object::rows(kind, values, &shown.lines) } else { Vec::new() };
+    let rows = if running || shown.in_which != InWhich::Unsaid { crate::at_object::rows(kind, values, &shown.lines) } else { Vec::new() };
     let columns = Columns::of(ui.available_width());
     if columns.wide && !rows.is_empty() {
         ui.horizontal(|row| {

@@ -108,7 +108,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 ### Architecture Overview
 
 #### Facts
-- Workspace: engine `crabsim` (root, library), `crabsim-model` (`model/`, model files, ADR 0009), `crabsim-catalogue` (`catalogue/`, operations, jobs, results store), `crabsim-cli` (`cli/`, binary `crabsim`), `crabsim-mcp` (`mcp/`, MCP server), `crabsim-ui` (`ui/`, Bevy + egui, ADR 0006), `crabsim-code` (`code-host/`, wasmtime host for user code, ADR 0029), `crabsim-guest` (`guest/`, bindings user code is written with), `crabsim-chat` (`chat/`, ACP client, ADR 0031); the UI and the MCP server are the non-default members; the engine depends on none of them
+- Workspace: engine `crabsim` (root, library), `crabsim-model` (`model/`, model files, ADR 0009), `crabsim-catalogue` (`catalogue/`, operations, jobs, results store), `crabsim-cli` (`cli/`, binary `crabsim`), `crabsim-mcp` (`mcp/`, MCP server), `crabsim-ui` (`ui/`, Bevy, ADR 0006), `crabsim-window` (`ui/window/`, the window without Bevy, tests open it, ADR 0050), `crabsim-code` (`code-host/`, wasmtime host for user code, ADR 0029), `crabsim-guest` (`guest/`, bindings user code is written with), `crabsim-chat` (`chat/`, ACP client, ADR 0031); the UI and the MCP server are the non-default members; the engine depends on none of them
 - A model file → `crabsim_model::load` → `Model` or every `Problem` → `to_description()` (or `to_description_in` with code) → `ModelDescription` → `build(seed)` / `build_deterministic(seed)`
 - Layers: front-ends (CLI, MCP server, UI and its chat) → operation catalogue → model files → optional live session + Picture → `SimulationRun` → material-flow objects (`enum ModelObject`: Source, Station, MultiStation, Buffer, Drain, Conveyor)
 - User code reaches a run only through the engine's `Hooks` trait
@@ -217,7 +217,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - Interventions act at shown time, after the rest of its instant (sent first), discard the computed future and go in an intervention log; Pause and a stop by hand reach the run through `schedule_event`
 - Checkpoint = clone of the run + log position; going back restores the nearest earlier one and replays with recording off; every 100,000 events within 256 MB, thinning the older half, Init's always kept
 - `Picture`: what the user knows at shown time, fed every output in order; contents, states, interruptions, MUs being received, conveyor motion, each MU in work with its completion time; statistics and waiting predecessors only from a full state; each MU's latest 20 decisions while it is in the run (`decisions_of`), a live session recording the decision record
-- UI (`ui/`, `ui/CLAUDE.md` has every detail): Bevy + egui; `--models <folder>`, else `crabsim-models` in Documents made with the demo; reaches the folder only through the catalogue as `Source::Ui` holding `.crabsim/user.lock`; Models and Libraries panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
+- UI (`ui/`, `ui/window/CLAUDE.md` has every detail): Bevy + egui; `--models <folder>`, else `crabsim-models` in Documents made with the demo; reaches the folder only through the catalogue as `Source::Ui` holding `.crabsim/user.lock`; Models and Libraries panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
 - Top bar: Play (the model as it is or one of its scenarios, chosen before Init), Init, Start, Halt, Reset (Keep changes), step back/forward, Go to, Animate, speed, time mode, seed, end time, measuring period; intervention marks under it
 - Object windows per instance (`inspector.rs`) and a docked Inspector summary; attributes edited via the change operations (`set_instance_values`) before Init or after Reset; building with no run in progress (drag classes, connect handles, move, rename, remove, make class, paths, attach), "Change anyway" while an agent holds the file
 - Keyboard (`keys.rs`): vim-like motions and run keys, `:` command line (`run_commands`), macros, `u`/Ctrl+R undo/redo (`history.rs`)
@@ -231,7 +231,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - Nothing in a UI may affect results
 
 #### Code locations
-- `src/live_session.rs`, `src/picture.rs`, `ui/src/view.rs`, `ui/src/main.rs`
+- `src/live_session.rs`, `src/picture.rs`, `ui/window/src/view.rs`, `ui/window/src/window.rs`
 
 ### Operation Catalogue
 
@@ -313,7 +313,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - Unit tests in `src/`: failures part way through an event (`RecordsThenFails`), session buffer limit and thinning
 - One file per feature beside it in `tests/` (buffer, station_capacity, conveyor, cross_conveyor, work_plans, distribution, rules, time_rules, watches, decisions, figures, measuring_periods, hooks)
 - `model/tests/` (rules, expectations, requests, bounds, overlaps, code, schema drift); `catalogue/tests/` (operations as JSON on temp folders, `Setup::new` user / `Setup::agent`); `code-host/tests/wasm.rs`; `chat/tests/` (replayed ACP recordings); `mcp/tests/stdio.rs`
-- `ui/tests/`: view state against a real session and workspace against a real catalogue, no window
+- `ui/window/tests/`: view state against a real session and workspace against a real catalogue, no window
 - Build models through `ModelDescription`; `availability = 1.0` unless testing failures; `Recording::ALL` to read occurrences
 
 #### Invariants

@@ -1,8 +1,8 @@
 //! The groups an object window splits its attributes into, folded until opened, with what each
 //! header says and the key that steps through them. No window.
 
-use crabsim_ui::groups::{group_of, grouped, set_here, summary, Folds, Group, SUMMARY_LENGTH};
-use crabsim_ui::workspace::{AttributeView, ValueFrom};
+use crabsim_window::groups::{group_of, grouped, set_here, summary, Folds, Group, SUMMARY_LENGTH};
+use crabsim_window::workspace::{AttributeView, ValueFrom};
 use serde_json::{json, Value};
 
 fn view(attribute: &str, value: Option<Value>, from: ValueFrom) -> AttributeView {
@@ -138,7 +138,7 @@ fn stepping_moves_on_from_the_group_opened_last_by_a_click() {
 
 #[test]
 fn an_assembly_and_disassembly_stations_entries_are_summed_up_in_words() {
-    use crabsim_ui::groups::value_words;
+    use crabsim_window::groups::value_words;
     assert_eq!(value_words("main", &json!({"class": "Pallet"})), "Pallet");
     assert_eq!(value_words("parts", &json!([{"entrance": 2, "count": 2}, {"class": "Trim set"}])), "2 by entrance 2, 1 Trim set");
     assert_eq!(value_words("unload", &json!([{"class": "Part", "exit": 1}])), "all Part to exit 1");

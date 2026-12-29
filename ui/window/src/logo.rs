@@ -1,21 +1,21 @@
 //! crabsim's logo in the window: the wordmark in the top bar and on an empty canvas, and the
 //! window's icon. The pictures are rendered from the brand kit's SVGs in `assets/` (how is in
 //! `ui/logo/README.md`), built into the binary and decoded here, so this module has no egui types
-//! and is tested without a window. `main.rs` draws them.
+//! and is tested without a window. `window.rs` draws them.
 
 use crate::theme::Theme;
 
 /// The window's icon: the mark on its dark rounded square, 128 pixels a side.
-pub const ICON: &[u8] = include_bytes!("../logo/icon.png");
+pub const ICON: &[u8] = include_bytes!("../../logo/icon.png");
 
 /// The wordmark with white "rab", for a dark ground, 44 pixels high.
-const WORDMARK_DARK: &[u8] = include_bytes!("../logo/wordmark-dark-44.png");
+const WORDMARK_DARK: &[u8] = include_bytes!("../../logo/wordmark-dark-44.png");
 
 /// The wordmark with dark "rab", for a light ground, 44 pixels high.
-const WORDMARK_LIGHT: &[u8] = include_bytes!("../logo/wordmark-light-44.png");
+const WORDMARK_LIGHT: &[u8] = include_bytes!("../../logo/wordmark-light-44.png");
 
 /// The wordmark on the canvas, which is dark in both themes, 144 pixels high.
-pub const CANVAS_WORDMARK: &[u8] = include_bytes!("../logo/wordmark-dark-144.png");
+pub const CANVAS_WORDMARK: &[u8] = include_bytes!("../../logo/wordmark-dark-144.png");
 
 /// The wordmark's height in the top bar, in points: half its pixels, so it stays sharp on a
 /// screen of two pixels a point.

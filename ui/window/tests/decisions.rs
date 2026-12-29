@@ -6,10 +6,10 @@ mod common;
 
 use common::FakeClock;
 use crabsim::Clock;
-use crabsim_ui::decisions::{none, shown};
-use crabsim_ui::inspector::Inspector;
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::decisions::{none, shown};
+use crabsim_window::inspector::Inspector;
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::Workspace;
 use std::path::PathBuf;
 use std::time::Duration;
 

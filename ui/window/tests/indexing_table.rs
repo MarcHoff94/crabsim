@@ -6,8 +6,8 @@ mod common;
 use common::{FakeClock, Watched};
 use crabsim::random_numbers::Distribution;
 use crabsim::{FailureProfile, Indexing, LiveSession, ModelDescription, Position, SimTime};
-use crabsim_ui::camera::Camera;
-use crabsim_ui::view::{PlaceRole, Point, ViewState, MU_MIN_PIXELS_PER_METRE};
+use crabsim_window::camera::Camera;
+use crabsim_window::view::{PlaceRole, Point, ViewState, MU_MIN_PIXELS_PER_METRE};
 
 const TABLE: u32 = 1;
 

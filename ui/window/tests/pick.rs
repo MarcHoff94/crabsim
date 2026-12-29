@@ -1,6 +1,6 @@
 //! The list one can pick from or type in (spec issue 408, V1), without a window.
 
-use crabsim_ui::pick::{matched, narrowed, shown_as, Entries, Entry, Leaving, Left, Picking};
+use crabsim_window::pick::{matched, narrowed, shown_as, Entries, Entry, Leaving, Left, Picking};
 use std::sync::Arc;
 
 fn list() -> Entries {

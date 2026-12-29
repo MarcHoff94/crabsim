@@ -1,8 +1,8 @@
 //! The window's keys (spec issue 99): what each typed key asks for, counts, two-key sequences,
 //! the prompts, and the helpers they need. No window.
 
-use crabsim_ui::keys::{address, attribute_matches, matches, nearest, Address, Command, Direction, Key, Keys, Prefill, PromptKind};
-use crabsim_ui::view::Point;
+use crabsim_window::keys::{address, attribute_matches, matches, nearest, Address, Command, Direction, Key, Keys, Prefill, PromptKind};
+use crabsim_window::view::Point;
 
 fn typed(keys: &mut Keys, text: &str) -> Vec<Command> {
     text.chars().flat_map(|c| keys.press(Key::Char(c))).collect()
@@ -205,9 +205,9 @@ fn at_runs_a_macro_and_q_records_one() {
 
 #[test]
 fn the_t_keys_open_the_rails_panels_the_docks_tabs_and_the_chat_and_say_where_the_old_ones_went() {
-    use crabsim_ui::dock::DockTab;
-    use crabsim_ui::keys::{t_key, t_key_moved, Opens};
-    use crabsim_ui::rail::Place;
+    use crabsim_window::dock::DockTab;
+    use crabsim_window::keys::{t_key, t_key_moved, Opens};
+    use crabsim_window::rail::Place;
     let opened: Vec<Opens> = (1..=9).map(t_key).collect();
     assert_eq!(
         opened,

@@ -1,7 +1,7 @@
 //! What the library dialogs show and ask (ADR 0040, spec issue 339, F4): the libraries installed
 //! and what a model could do with each version, where versions of a library meet, and the clashes
 //! of an import, each with its choices worded for the user. Plain Rust with no egui types, so it
-//! is tested without a window; `main.rs` draws the dialogs and `Workspace` does what they ask.
+//! is tested without a window; `window.rs` draws the dialogs and `Workspace` does what they ask.
 
 use crate::libraries::shown_library;
 use crabsim_catalogue::BUILT_IN_LIBRARY;

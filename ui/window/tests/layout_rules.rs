@@ -8,12 +8,12 @@ mod desk;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::expect::{Comparison, Verdict};
 use crabsim_model::{load, LayoutFigure, LayoutUse};
-use crabsim_ui::hall::corners_of;
-use crabsim_ui::layout_rules::{check_rule, is_rule, offered, subjects, Answer, RuleEdit, RuleFields, SaidRule};
-use crabsim_ui::layouts::Naming;
-use crabsim_ui::status::{check_line, rule_key, NextButton, StatusTab, Tone};
-use crabsim_ui::view::{Point, Rect};
-use crabsim_ui::workspace::{Came, Refusal};
+use crabsim_window::hall::corners_of;
+use crabsim_window::layout_rules::{check_rule, is_rule, offered, subjects, Answer, RuleEdit, RuleFields, SaidRule};
+use crabsim_window::layouts::Naming;
+use crabsim_window::status::{check_line, rule_key, NextButton, StatusTab, Tone};
+use crabsim_window::view::{Point, Rect};
+use crabsim_window::workspace::{Came, Refusal};
 use desk::Desk;
 use serde_json::json;
 
@@ -59,7 +59,7 @@ fn follow(desk: &mut Desk, state: &mut StatusTab) -> bool {
 
 /// Each agreed rule's text, verdict and what was found, as the block lists them.
 fn rows(state: &StatusTab) -> Vec<(String, String, Option<String>)> {
-    let row = |(line, judged): (&crabsim_ui::status::ExpectationLine, Option<&crabsim_ui::layout_rules::Judged>)| {
+    let row = |(line, judged): (&crabsim_window::status::ExpectationLine, Option<&crabsim_window::layout_rules::Judged>)| {
         (line.text.clone(), judged.map_or("judging".to_string(), |judged| judged.verdict_text().0), judged.and_then(|judged| judged.found.clone()))
     };
     state.rules.rows().into_iter().map(row).collect()

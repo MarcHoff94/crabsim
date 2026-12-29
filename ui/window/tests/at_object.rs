@@ -4,9 +4,9 @@ use crabsim::figures::Figure;
 use crabsim::ObjectKind;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::Model;
-use crabsim_ui::at_object::{lines, rows, About, Checked, Checks, Chosen, InWhich, Line, Row, Saving, Setting, Values, What};
-use crabsim_ui::expecting::Said;
-use crabsim_ui::status::{Status, Tone};
+use crabsim_window::at_object::{lines, rows, About, Checked, Checks, Chosen, InWhich, Line, Row, Saving, Setting, Values, What};
+use crabsim_window::expecting::Said;
+use crabsim_window::status::{Status, Tone};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 

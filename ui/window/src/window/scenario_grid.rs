@@ -1,18 +1,17 @@
 //! Drawing a scenario's changed values as one table (ADR 0044, spec issue 403, T17), in its block of
 //! What the model must do: a line for each object or class, a column for each attribute changed, only
 //! the lines in view. What a cell shows, what is typed in one and which rows of the file come of it
-//! are worked out in `crabsim_ui::scenario_table`.
+//! are worked out in `crate::scenario_table`.
 
-use crate::pick_field::{self, pick_in_a_row, OpenList, PickField};
-use crate::table_window::way_out;
-use crate::{c32, pal, prose_in, want_focus};
-use bevy_egui::egui;
+use crate::window::pick_field::{self, pick_in_a_row, OpenList, PickField};
+use crate::window::table_window::way_out;
+use crate::window::{c32, pal, prose_in, want_focus};
 use crabsim_model::Scenario;
-use crabsim_ui::pick::{Entry, Picking};
-use crabsim_ui::scenario_table::{At, Change, Go, Line, LineOf, Named, Table};
-use crabsim_ui::scenarios::{Facts, What};
-use crabsim_ui::status::{StatusAction, StatusTab};
-use crabsim_ui::tables;
+use crate::pick::{Entry, Picking};
+use crate::scenario_table::{At, Change, Go, Line, LineOf, Named, Table};
+use crate::scenarios::{Facts, What};
+use crate::status::{StatusAction, StatusTab};
+use crate::tables;
 use std::collections::HashMap;
 
 /// How high a line and the headings are.
@@ -130,7 +129,7 @@ fn under(ui: &mut egui::Ui, scenario: &str, table: &Table, facts: &Facts) {
     let (said, out_of_order) = table.said(scenario, facts);
     for said in said {
         let colour = c32(if said.problem { pal().problem } else { pal().note });
-        prose_in(ui, &format!("{}, {}: {}", crabsim_ui::scenario_table::lines_words(&said.lines), said.what.label(), said.words), colour);
+        prose_in(ui, &format!("{}, {}: {}", crate::scenario_table::lines_words(&said.lines), said.what.label(), said.words), colour);
     }
     if out_of_order {
         prose_in(ui, "The file changes a class in percent after one of its objects, which the table can't show in lines: the grey values are what holds.", c32(pal().note));
@@ -351,7 +350,7 @@ fn name_cell(ui: &egui::Ui, painter: &egui::Painter, table: &mut Table, line: &L
     let font = egui::TextStyle::Body.resolve(ui.style());
     let left = cell.left() + 6.0 + line.depth as f32 * STEP;
     let inside = painter.with_clip_rect(painter.clip_rect().intersect(cell));
-    let text = |at: f32, words: &str, colour: crabsim_ui::theme::Rgb| inside.text(egui::pos2(at, cell.center().y), egui::Align2::LEFT_CENTER, words, font.clone(), c32(colour)).right();
+    let text = |at: f32, words: &str, colour: crate::theme::Rgb| inside.text(egui::pos2(at, cell.center().y), egui::Align2::LEFT_CENTER, words, font.clone(), c32(colour)).right();
     let (of, words) = match &line.of {
         LineOf::Named(named) => {
             if let Some(open) = line.open {
@@ -416,7 +415,7 @@ fn pointer(ui: &egui::Ui, table: &mut Table, scenario: &str, facts: &Facts, colu
             (Some((said, _)), _) => said.clone(),
             (None, Some(shut)) => shut.clone(),
             _ if shows.in_model.is_empty() => return,
-            _ => format!("{} in the model", crabsim_ui::status::capitalised(&shows.in_model)),
+            _ => format!("{} in the model", crate::status::capitalised(&shows.in_model)),
         };
         response.clone().on_hover_text_at_pointer(words);
     }

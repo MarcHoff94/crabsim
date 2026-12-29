@@ -1,6 +1,6 @@
 //! The window's look (ADR 0037, spec issue 297, PR 1): its two themes as named colour roles, the
 //! MU classes' colours, the type sizes, and the contrast every pair of them is held to, with no
-//! egui types, so it is tested without a window. `main.rs` turns a palette into egui's visuals.
+//! egui types, so it is tested without a window. `window.rs` turns a palette into egui's visuals.
 //!
 //! Text meets WCAG AA (4.5:1) against every background it's drawn on, in both themes. A state's
 //! colour meets 3:1 against the canvas, which stays dark in both themes, so every state keeps one

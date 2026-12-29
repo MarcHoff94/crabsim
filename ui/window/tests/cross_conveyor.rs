@@ -6,8 +6,8 @@ mod common;
 
 use common::{FakeClock, Watched};
 use crabsim::{LiveSession, ModelDescription, MuKind, PlanStep, Position, Side, SimTime};
-use crabsim_ui::camera::Camera;
-use crabsim_ui::view::{Point, Shade, SideUse, ViewState, MU_MIN_PIXELS_PER_METRE};
+use crabsim_window::camera::Camera;
+use crabsim_window::view::{Point, Shade, SideUse, ViewState, MU_MIN_PIXELS_PER_METRE};
 
 const SOURCE: u32 = 0;
 const CROSS: u32 = 1;
@@ -256,7 +256,7 @@ fn a_click_on_a_cross_conveyor_between_conveyors_finds_it_and_not_the_conveyors_
 #[test]
 fn i_shows_names_then_names_with_annotations_then_none_and_never_a_conveyors_name() {
     use crabsim::ObjectKind;
-    use crabsim_ui::view::Labels;
+    use crabsim_window::view::Labels;
     let shown = Labels::default();
     assert_eq!(shown, Labels::Names);
     assert!(shown.shows_name(ObjectKind::Station));

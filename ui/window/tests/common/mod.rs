@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 
 use crabsim::{demo, Clock, LiveSession};
-use crabsim_ui::view::ViewState;
+use crabsim_window::view::ViewState;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

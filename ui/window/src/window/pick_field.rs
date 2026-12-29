@@ -1,13 +1,12 @@
 //! Drawing the list one can pick from or type in (ADR 0045), and the fields that fit a value's
 //! type (ADR 0044): a tick box, a menu of an enum's words, the list, or a text field with its
-//! unit. What a list offers and takes is worked out in `crabsim_ui::pick`, and what a field holds
-//! in `crabsim_ui::value_types`.
+//! unit. What a list offers and takes is worked out in `crate::pick`, and what a field holds
+//! in `crate::value_types`.
 
-use crate::{c32, focus_if_wanted, left, pal};
-use bevy_egui::egui;
+use crate::window::{c32, focus_if_wanted, left, pal};
 use crabsim_model::Type;
-use crabsim_ui::pick::{shown_as, Entries, Entry, Leaving, Left, Picking};
-use crabsim_ui::value_types::{how_typed, unit, Drawn, Part, TypeLabel};
+use crate::pick::{shown_as, Entries, Entry, Leaving, Left, Picking};
+use crate::value_types::{how_typed, unit, Drawn, Part, TypeLabel};
 use std::sync::Arc;
 
 /// How high an entry is, how many show before the list scrolls, and how wide the list is at least.
@@ -267,7 +266,7 @@ fn draw_entry(ui: &egui::Ui, rect: egui::Rect, entry: &Entry, typed: &str, marke
     let font = egui::TextStyle::Body.resolve(ui.style());
     let plain = egui::TextFormat::simple(font.clone(), visuals.text_color());
     let mut job = egui::text::LayoutJob::default();
-    match crabsim_ui::pick::matched(&entry.name, typed) {
+    match crate::pick::matched(&entry.name, typed) {
         Some(at) if !at.is_empty() => {
             job.append(&entry.name[..at.start], 0.0, plain.clone());
             job.append(&entry.name[at.clone()], 0.0, egui::TextFormat::simple(font, c32(pal().accent)));
@@ -429,7 +428,7 @@ mod tests {
     impl Stage {
         fn new(entries: Vec<Entry>, value: &str) -> Stage {
             let ctx = egui::Context::default();
-            crate::style_context(&ctx, crate::Theme::Dark);
+            crate::window::style_context(&ctx, crate::window::Theme::Dark);
             let mut stage = Stage { ctx, time: 0.0, entries: Arc::new(entries), value: value.into(), other: String::new(), asked: 0, text: String::new() };
             stage.frame(Vec::new());
             stage
@@ -454,7 +453,7 @@ mod tests {
                     panel.text_edit_singleline(other);
                 });
             });
-            self.text = crate::tests::drawn_text(&output);
+            self.text = crate::window::tests::drawn_text(&output);
         }
 
         /// The events, then a frame for what they lead to.
@@ -555,7 +554,7 @@ mod tests {
     }
 
     /// The list of 3,000 objects opens, narrows and scrolls without a slow frame (spec issue 408).
-    /// `cargo test -p crabsim-ui --profile ui -- --nocapture three_thousand` prints what each costs.
+    /// `cargo test -p crabsim-window --profile ui -- --nocapture three_thousand` prints what each costs.
     #[test]
     fn a_list_of_three_thousand_objects_costs_no_slow_frame() {
         // Three times, the least of each counted, since other tests run beside it.

@@ -1,7 +1,7 @@
 //! The code window's logic (spec issue 339, F2): lines, folds, go to line, build problems at their
 //! lines, the editor command and the listing, without a window.
 
-use crabsim_ui::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_on_disk, plain_path, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
+use crabsim_window::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_on_disk, plain_path, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
 use serde_json::json;
 use std::path::Path;
 
@@ -225,8 +225,8 @@ fn opening_an_open_file_brings_its_window_forward_without_reading_it_again() {
 
 mod through_the_catalogue {
     use crabsim_catalogue::{Catalogue, Settings, Source};
-    use crabsim_ui::code_window::CodeKey;
-    use crabsim_ui::workspace::Workspace;
+    use crabsim_window::code_window::CodeKey;
+    use crabsim_window::workspace::Workspace;
     use serde_json::json;
     use std::path::PathBuf;
 
@@ -284,7 +284,7 @@ mod through_the_catalogue {
         std::fs::create_dir_all(root.join("code/routing/src")).unwrap();
         std::fs::write(root.join("code/routing/Cargo.toml"), "[package]\nname = \"routing\"\n").unwrap();
         std::fs::write(root.join("code/routing/src/lib.rs"), source).unwrap();
-        let every_nth = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../code-examples/routing/every-nth.json")).unwrap();
+        let every_nth = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../code-examples/routing/every-nth.json")).unwrap();
         let settings = |source| {
             let mut settings = Settings::new(root, source);
             settings.home = Some(root.join("home"));

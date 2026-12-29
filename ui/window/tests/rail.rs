@@ -1,7 +1,7 @@
 //! The icon rail and the panel beside it (spec issue 297, PR 3): which place is open, folding,
 //! the panel's width, and keeping them in `window.json`.
 
-use crabsim_ui::rail::{LeftPanel, Place};
+use crabsim_window::rail::{LeftPanel, Place};
 
 #[test]
 fn the_models_panel_is_open_to_start_with_and_a_click_on_its_icon_folds_it() {

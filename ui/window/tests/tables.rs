@@ -8,14 +8,14 @@ use common::{FakeClock, Watched};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::tables::Columns;
 use crabsim_model::{Origin, OwnValue, Type};
-use crabsim_ui::attributes::{Form, GivenBy};
-use crabsim_ui::run_tables::{Run, Shown};
-use crabsim_ui::table_columns::{types_offered, ColumnsForm};
-use crabsim_ui::table_files::{no_csv, CsvForm};
-use crabsim_ui::table_search::{Search, Which, A_FRAME};
-use crabsim_ui::tables::{self, carry, cells_of, copied, copy, kept_columns, made_of, paste, read, refused, shown, Cell, Edit, Go, Names, Opened, RowPlaces, Row, Seen, Selection, SortBy, TableChange};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
+use crabsim_window::attributes::{Form, GivenBy};
+use crabsim_window::run_tables::{Run, Shown};
+use crabsim_window::table_columns::{types_offered, ColumnsForm};
+use crabsim_window::table_files::{no_csv, CsvForm};
+use crabsim_window::table_search::{Search, Which, A_FRAME};
+use crabsim_window::tables::{self, carry, cells_of, copied, copy, kept_columns, made_of, paste, read, refused, shown, Cell, Edit, Go, Names, Opened, RowPlaces, Row, Seen, Selection, SortBy, TableChange};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -147,7 +147,7 @@ fn a_table_is_read_with_where_its_columns_and_rows_come_from() {
 fn a_cell_is_shown_typed_and_copied_by_its_type() {
     let (_folder, workspace) = open("cells");
     let names = Names::new(workspace.latest());
-    let of = |kind: &str| crabsim_ui::table_columns::read_type(workspace.latest(), kind).unwrap();
+    let of = |kind: &str| crabsim_window::table_columns::read_type(workspace.latest(), kind).unwrap();
     for (kind, typed, is) in [
         ("Time", "47,5", "47.5 s"),
         ("Time", "50s", "50 s"),
@@ -487,7 +487,7 @@ fn time_form(workspace: &Workspace, object: &str) -> Form {
     Form::for_attribute("process_time", value.as_ref(), &[], &workspace.names_of_instance(object))
 }
 
-fn values(entries: &crabsim_ui::pick::Entries) -> Vec<&str> {
+fn values(entries: &crabsim_window::pick::Entries) -> Vec<&str> {
     entries.iter().map(|entry| entry.value.as_str()).collect()
 }
 
@@ -506,7 +506,7 @@ fn a_process_time_is_given_by_a_cell_of_a_table() {
     assert_eq!(values(&lookup.rows_offered(0)), ["mu.class", "Frame", "Door"]);
     let value = form.value().unwrap();
     assert_eq!(value, json!({ "table": "Cycle times[this, mu.class]", "default": "00:00:30" }));
-    assert_eq!(crabsim_ui::attributes::summary(&value), "from Cycle times[this, mu.class]; else its own 00:00:30");
+    assert_eq!(crabsim_window::attributes::summary(&value), "from Cycle times[this, mu.class]; else its own 00:00:30");
     // The way left comes back as it was.
     form.give_by(GivenBy::Value);
     assert!(form.value().unwrap().is_string());
@@ -540,7 +540,7 @@ fn a_lookup_goes_down_into_the_table_in_a_cell() {
     lookup.choose("this.times");
     assert_eq!(lookup.text().unwrap(), "this.times[Time, mu.class]");
     // One a list doesn't offer, as an agent wrote it, stays as it is.
-    let kept = crabsim_ui::table_lookup::LookupForm::read("Weld 2.times[Time, mu.class]", lookup.offers().clone());
+    let kept = crabsim_window::table_lookup::LookupForm::read("Weld 2.times[Time, mu.class]", lookup.offers().clone());
     assert_eq!((kept.text().unwrap().as_str(), kept.unfinished()), ("Weld 2.times[Time, mu.class]", false));
     assert_eq!(kept.tables_offered()[0].value, "Weld 2.times");
 }
@@ -673,26 +673,26 @@ fn a_table_has_no_figures_and_is_no_subject_of_an_expectation() {
     let (_folder, workspace) = open("subjects");
     let model = workspace.model();
     let counts = vec![("Line station".to_string(), 2), ("Seat times".to_string(), 1), ("Table".to_string(), 3)];
-    let offered = crabsim_ui::expecting::subjects(model, &counts);
+    let offered = crabsim_window::expecting::subjects(model, &counts);
     for name in ["Cycle times", "Seats", "Pauses", "Seat times", "every Table"] {
         assert!(offered.iter().all(|entry| !entry.value.contains(name)), "{name}");
     }
     assert!(offered.iter().any(|entry| entry.value == "Weld 1"));
     for name in ["Table", "List"] {
-        assert!(!crabsim_ui::help::about(name).is_empty(), "{name}");
+        assert!(!crabsim_window::help::about(name).is_empty(), "{name}");
     }
     let view = ViewState::new(workspace.description());
     let place = model.instances.iter().position(|instance| instance.name == "Pauses").unwrap() as u32;
     assert!(view.is_table(place) && !view.is_table(1));
-    assert_eq!(crabsim_ui::groups::value_words("own_attributes", &json!({ "times": { "type": "Table", "default": [["Frame", "20s"]] }, "pauses": { "type": "List<Time>" } })), "times Table 1 row, pauses List<Time>");
+    assert_eq!(crabsim_window::groups::value_words("own_attributes", &json!({ "times": { "type": "Table", "default": [["Frame", "20s"]] }, "pauses": { "type": "List<Time>" } })), "times Table 1 row, pauses List<Time>");
     for (value, words) in [(json!([["Frame", "20s"], ["Door", null]]), "2 rows"), (json!(["20s"]), "1 value"), (json!([]), "empty")] {
-        assert_eq!(crabsim_ui::groups::value_words("times", &value), words);
+        assert_eq!(crabsim_window::groups::value_words("times", &value), words);
     }
 }
 
 /// The time each thing takes on a table of 100,000 rows in a model of 3,000 objects: what is done on
 /// the drawing thread stays within a frame or two, and the rest is made beside it.
-/// `cargo test -p crabsim-ui --profile ui --test tables -- --nocapture long_table` prints them.
+/// `cargo test -p crabsim-window --profile ui --test tables -- --nocapture long_table` prints them.
 #[test]
 fn a_long_table_keeps_the_window_smooth() {
     const ROWS: usize = 100_000;

@@ -4,8 +4,8 @@
 mod common;
 
 use common::Watched;
-use crabsim_ui::keys::{Command, PromptKind};
-use crabsim_ui::palette::{commands, entries, ranked, score, Action, Enter, Kind, Palette, Placed, SHOWN};
+use crabsim_window::keys::{Command, PromptKind};
+use crabsim_window::palette::{commands, entries, ranked, score, Action, Enter, Kind, Palette, Placed, SHOWN};
 
 fn line() -> Vec<(u32, &'static str, &'static str)> {
     vec![(0, "Source", "Source"), (1, "Saw", "Station"), (2, "Mill", "Station"), (3, "Assembly", "Station"), (4, "Drain", "Drain")]

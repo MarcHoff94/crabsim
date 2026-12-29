@@ -1,17 +1,16 @@
 //! Drawing the Layout panel (ADR 0046, spec issue 416, L3): the folder's layouts, the drawings of
 //! the one shown with their layers, strength and place, the dialogs adding a drawing and naming a
 //! layout, and the strip over the canvas while a layout shows alone or something is being placed.
-//! What they say and do is worked out in `crabsim_ui::layouts`.
+//! What they say and do is worked out in `crate::layouts`.
 
-use crate::{answers, build, c32, focus_if_wanted, pal, plural, prose_in, read_layouts_behind, spinner, want_focus, Building, Ui, CLICK_PIXELS};
-use bevy_egui::egui;
+use crate::window::{answers, build, c32, focus_if_wanted, pal, plural, prose_in, read_layouts_behind, spinner, want_focus, Building, Ui, CLICK_PIXELS};
 use crabsim_model::layout::{LengthUnit, Scale};
 use crabsim_model::{Drawing, LayoutUse};
-use crabsim_ui::camera::Camera as ViewCamera;
-use crabsim_ui::drawing_files::{Contents, Standing};
-use crabsim_ui::layouts::{size_words, LayoutChange, Layouts, Moving, Naming, Row, Step, Whole};
-use crabsim_ui::rail::Place;
-use crabsim_ui::view::Point;
+use crate::camera::Camera as ViewCamera;
+use crate::drawing_files::{Contents, Standing};
+use crate::layouts::{size_words, LayoutChange, Layouts, Moving, Naming, Row, Step, Whole};
+use crate::rail::Place;
+use crate::view::Point;
 
 /// What the user asked for in the panel or on the strip.
 pub enum Ask {
@@ -81,7 +80,7 @@ pub fn follow(ui: &mut Ui) {
             (whole.max.x, whole.max.y) = (whole.max.x.max(model.max.x), whole.max.y.max(model.max.y));
         }
         // Beside the window that finds the hall in it, while that is open.
-        let taken = if ui.layouts.finding().is_some() { f64::from(crate::finding_window::takes(canvas)) } else { 0.0 };
+        let taken = if ui.layouts.finding().is_some() { f64::from(crate::window::finding_window::takes(canvas)) } else { 0.0 };
         let mut camera = ViewCamera::fitting(whole, Point { x: f64::from(canvas.width()) - taken, y: f64::from(canvas.height()) });
         camera.centre.x += taken / 2.0 / camera.pixels_per_metre;
         ui.camera = Some(camera);
@@ -114,7 +113,7 @@ pub fn does(ctx: &egui::Context, ui: &mut Ui, asked: Ask) {
         Ask::ShowWhole(whole) => ui.layouts.show_whole(whole),
         Ask::Find(file) => {
             ui.layouts.begin_finding(&file);
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, crate::finding_window::window_id()));
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, crate::window::finding_window::window_id()));
         }
         Ask::StopFinding => ui.layouts.stop_finding(),
         Ask::UseFound => {
@@ -231,7 +230,7 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
         }
         Some(Ok(layout)) => layout.drawings.iter().map(|drawing| drawing.file.clone()).collect(),
     };
-    asked = crate::hall_section::section(panel, ui).or(asked);
+    asked = crate::window::hall_section::section(panel, ui).or(asked);
     panel.separator();
     for file in &files {
         panel.add_space(6.0);
@@ -853,7 +852,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-layout-width-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("layouts/drawings")).unwrap();
-        let there = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dxf/tests/files");
+        let there = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dxf/tests/files");
         let files = ["hall_r2018.dxf", "site_plan_without_unit.dxf"];
         for file in files {
             std::fs::copy(there.join(file), folder.join("layouts/drawings").join(file)).unwrap();
@@ -872,13 +871,13 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the drawings are read");
             layouts.stand(Some(&folder), Some(&LayoutUse::new("hall".to_string())));
             while let Some(next) = layouts.next(true) {
-                layouts.came(crabsim_ui::layouts::read(&catalogue, &next));
+                layouts.came(crate::layouts::read(&catalogue, &next));
             }
             layouts.read_drawings(None);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let ctx = egui::Context::default();
-        crate::style_context(&ctx, crabsim_ui::theme::Theme::Dark);
+        crate::window::style_context(&ctx, crate::theme::Theme::Dark);
         // The panel at its least, less its margins, and as it opens.
         for width in [176.0, 260.0] {
             for file in files {

@@ -5,12 +5,12 @@
 use crabsim::Position;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::NoKind;
-use crabsim_ui::flaws::{fix_first, placeholder_label, why_placeholder};
-use crabsim_ui::table_columns::ColumnsForm;
-use crabsim_ui::run_tables::Shown;
-use crabsim_ui::tables::{self, copy, Cell, Opened, Selection};
-use crabsim_ui::view::{Control, JumpProblem, MarkedOn, ViewState};
-use crabsim_ui::workspace::{ModelChange, Refusal, Workspace};
+use crabsim_window::flaws::{fix_first, placeholder_label, why_placeholder};
+use crabsim_window::table_columns::ColumnsForm;
+use crabsim_window::run_tables::Shown;
+use crabsim_window::tables::{self, copy, Cell, Opened, Selection};
+use crabsim_window::view::{Control, JumpProblem, MarkedOn, ViewState};
+use crabsim_window::workspace::{ModelChange, Refusal, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -262,7 +262,7 @@ fn marks_stand_on_each_object_and_connection_with_a_problem_and_follow_them() {
     assert_eq!((line.x, line.y), ((drawn.start.x + drawn.end.x) / 2.0, (drawn.start.y + drawn.end.y) / 2.0), "halfway along it");
 
     let centre = view.objects()[2].centre;
-    view.move_object(2, crabsim_ui::view::Point { x: centre.x, y: centre.y + 4.0 });
+    view.move_object(2, crabsim_window::view::Point { x: centre.x, y: centre.y + 4.0 });
     assert_eq!(at(&view, MarkedOn::Object(2)).y, corner.y + 4.0, "it follows the object dragged");
     assert!(at(&view, MarkedOn::Connection(3, 2)).y > line.y, "and its line");
 }
@@ -628,10 +628,10 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
         }
         // What the window asks of it: panels, windows and the canvas.
         let _ = (workspace.names(), workspace.classes(), workspace.mu_classes(), workspace.drains(), workspace.destinations(), workspace.validate().unwrap());
-        let contents = crabsim_ui::libraries::Contents { model: Some(workspace.model()), code: &[], newest: &Default::default(), drafts: &Default::default(), opened: &Default::default() };
-        crabsim_ui::libraries::rows(&contents, &Default::default());
+        let contents = crabsim_window::libraries::Contents { model: Some(workspace.model()), code: &[], newest: &Default::default(), drafts: &Default::default(), opened: &Default::default() };
+        crabsim_window::libraries::rows(&contents, &Default::default());
         for class in &workspace.model().classes {
-            crabsim_ui::libraries::family(workspace.model(), &class.name);
+            crabsim_window::libraries::family(workspace.model(), &class.name);
             let _ = (workspace.built_in_of(&class.name), workspace.class_attributes(&class.name));
             read_table(&workspace, &format!("{}.times", class.name));
         }
@@ -644,17 +644,17 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
                 read_table(&workspace, &table);
             }
             if let Some(attribute) = workspace.attributes(&object.name).ok().as_ref().and_then(|all| all.first()) {
-                crabsim_ui::attributes::Form::for_attribute(&attribute.attribute, attribute.value.as_ref(), &[], &workspace.names());
+                crabsim_window::attributes::Form::for_attribute(&attribute.attribute, attribute.value.as_ref(), &[], &workspace.names());
             }
             if workspace.class_of(&object.name) == Some("Source") {
                 let (names, attributes) = (workspace.names_of_instance(&object.name), workspace.attributes(&object.name).unwrap_or_default());
                 for attribute in ["orders", "mu_class", "limit", "repeat_orders", "mu_values"] {
                     let value = attributes.iter().find(|view| view.attribute == attribute).and_then(|view| view.value.as_ref());
-                    let _ = crabsim_ui::attributes::Form::for_attribute(attribute, value, &[], &names).value();
+                    let _ = crabsim_window::attributes::Form::for_attribute(attribute, value, &[], &names).value();
                 }
             }
             if let Some(time) = workspace.attributes(&object.name).ok().and_then(|all| all.into_iter().find(|view| view.attribute == "process_time")) {
-                crabsim_ui::attributes::Form::for_attribute("process_time", time.value.as_ref(), &[], &workspace.names_of_instance(&object.name));
+                crabsim_window::attributes::Form::for_attribute("process_time", time.value.as_ref(), &[], &workspace.names_of_instance(&object.name));
             }
         }
     }

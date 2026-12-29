@@ -6,10 +6,10 @@
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::Applies;
 use crabsim_model::State;
-use crabsim_ui::attributes::{CodeFunction, Form};
-use crabsim_ui::inspector::AttributeChange;
-use crabsim_ui::observer::{row_words, summary, Observable, ObserverTable};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::attributes::{CodeFunction, Form};
+use crabsim_window::inspector::AttributeChange;
+use crabsim_window::observer::{row_words, summary, Observable, ObserverTable};
+use crabsim_window::workspace::Workspace;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -97,7 +97,7 @@ fn a_row_is_offered_only_the_functions_its_attribute_fits_and_adds_only_what_no_
 
 #[test]
 fn a_hook_is_never_offered_a_function_taking_a_change() {
-    let names = crabsim_ui::attributes::Names { functions: functions(), ..Default::default() };
+    let names = crabsim_window::attributes::Names { functions: functions(), ..Default::default() };
     let form = Form::for_attribute("on_exit", None, &[], &names);
     let hooks: Vec<&str> = form.hook.as_ref().unwrap().functions.iter().map(|function| function.function.as_str()).collect();
     assert_eq!(hooks, ["lines.route"]);

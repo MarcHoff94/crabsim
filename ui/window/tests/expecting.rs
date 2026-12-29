@@ -4,9 +4,9 @@
 use crabsim::figures::Figure;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::expect::{Check, Comparison};
-use crabsim_ui::expecting::{self, Fields, Said};
-use crabsim_ui::pick::Picking;
-use crabsim_ui::scenarios::Facts;
+use crabsim_window::expecting::{self, Fields, Said};
+use crabsim_window::pick::Picking;
+use crabsim_window::scenarios::Facts;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;

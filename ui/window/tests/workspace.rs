@@ -6,8 +6,8 @@ mod common;
 
 use common::{FakeClock, Watched};
 use crabsim::{ModelDescription, ObjectKind, Position, RunState, SessionOutput, SessionStatus, SimTime};
-use crabsim_ui::view::{Control, EndTimeProblem, ViewState, DEFAULT_MEASURING_PERIOD};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::view::{Control, EndTimeProblem, ViewState, DEFAULT_MEASURING_PERIOD};
+use crabsim_window::workspace::Workspace;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -80,7 +80,7 @@ const BROKEN: &str = r#"{"format_version":2,"instances":[
   {"from":"In","to":"Nowhere","exit":1,"entrance":1}]}"#;
 
 fn demo_text() -> String {
-    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../models/demo.json")).unwrap()
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/demo.json")).unwrap()
 }
 
 fn folder(name: &str) -> Folder {

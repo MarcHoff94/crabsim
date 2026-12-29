@@ -4,8 +4,8 @@
 //! own. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::editing::{ActRefusal, EditAction, Editors};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::editing::{ActRefusal, EditAction, Editors};
+use crabsim_window::workspace::Workspace;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

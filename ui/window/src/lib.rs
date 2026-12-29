@@ -1,5 +1,6 @@
-//! crabsim's UI logic, in plain Rust with no Bevy types, so it can be tested without a window.
-//! The binary in `main.rs` draws what this works out, with Bevy and egui.
+//! crabsim's window, in plain Rust with egui and no Bevy, so a test can open it (ADR 0050).
+//! `window` is the window itself, with everything it draws; the other modules work out what it
+//! shows, with no egui types. The program, `crabsim-ui`, puts it in a Bevy application.
 
 pub mod agents;
 pub mod at_object;
@@ -61,5 +62,6 @@ pub mod tables;
 pub mod theme;
 pub mod value_types;
 pub mod view;
+pub mod window;
 pub mod window_bar;
 pub mod workspace;

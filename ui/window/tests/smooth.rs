@@ -3,8 +3,8 @@
 
 use crabsim::{Position, WallClock};
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{ModelChange, Refusal, Workspace};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{ModelChange, Refusal, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -14,7 +14,7 @@ fn folder_with_a_long_plan(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("crabsim-ui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let mut model: Value = serde_json::from_str(include_str!("../../models/demo.json")).unwrap();
+    let mut model: Value = serde_json::from_str(include_str!("../../../models/demo.json")).unwrap();
     let station = model["instances"].as_array().unwrap().iter().find(|instance| instance["class"] != "Source").unwrap()["name"].clone();
     let plan: Vec<Value> = (0..65_535).map(|_| json!({ "at": station })).collect();
     let mut classes = model["classes"].as_array().cloned().unwrap_or_default();
@@ -41,7 +41,7 @@ fn picked_up(workspace: &mut Workspace) {
     workspace.apply_pending();
 }
 
-/// `cargo test -p crabsim-ui --profile ui --test smooth -- --nocapture` prints the times.
+/// `cargo test -p crabsim-window --profile ui --test smooth -- --nocapture` prints the times.
 #[test]
 fn a_change_on_a_large_model_reads_it_no_more_than_it_must() {
     let folder = folder_with_a_long_plan("smooth");
@@ -151,8 +151,8 @@ fn a_change_on_a_large_model_costs_the_drawing_thread_a_frame_or_two() {
 /// the drawing thread works out the lines and the cells in view, never what the scenario changes.
 #[test]
 fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
-    use crabsim_ui::scenario_table::{Change, Named, Table, To};
-    use crabsim_ui::scenarios::Facts;
+    use crabsim_window::scenario_table::{Change, Named, Table, To};
+    use crabsim_window::scenarios::Facts;
     let name = |station: usize| format!("Station {}", station + 1);
     // Each class with twenty attributes of the user's own.
     let own: serde_json::Map<String, serde_json::Value> = (0..20).map(|at| (format!("own_{at}"), serde_json::json!({ "type": if at == 0 { "Object" } else { "Time" } }))).collect();
@@ -168,7 +168,7 @@ fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
 
     // Beside the drawing thread.
     let behind = least(|| drop(Facts::worked_out(&model, Some("a hash"))));
-    let mistakes = least(|| drop(crabsim_ui::scenario_table::likely_mistakes(&model)));
+    let mistakes = least(|| drop(crabsim_window::scenario_table::likely_mistakes(&model)));
     let facts = Facts::worked_out(&model, Some("a hash"));
     let what = |label: &str| facts.whats(&[Named::All]).into_iter().find(|what| what.label() == label).unwrap();
     let change = Change::Set { lines: vec![Named::Object(name(1))], what: what("process_time"), to: To::Value(facts.read(&what("process_time"), "50s").unwrap()) };
@@ -228,7 +228,7 @@ fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
 /// them: each one's are read, since the window shows what they share.
 #[test]
 fn selecting_a_thousand_objects_costs_the_drawing_thread_a_frame_at_most() {
-    use crabsim_ui::several::Several;
+    use crabsim_window::several::Several;
     let instances: Vec<Value> = (0..3000).map(|at| json!({ "name": format!("Station {}", at + 1), "class": "Station", "position": { "x": (at % 60) * 3, "y": (at / 60) * 3 } })).collect();
     let folder = std::env::temp_dir().join(format!("crabsim-ui-smooth-several-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
@@ -249,8 +249,8 @@ fn selecting_a_thousand_objects_costs_the_drawing_thread_a_frame_at_most() {
         workspace.read_behind(move |workspace| Box::new(question.read(workspace)));
         handed_over = handed_over.min(from.elapsed().as_secs_f64() * 1000.0);
         let read = loop {
-            if let Some(crabsim_ui::workspace::Came::Read(read)) = workspace.came().pop() {
-                break read.downcast::<Option<crabsim_ui::several::SharedValues>>().unwrap();
+            if let Some(crabsim_window::workspace::Came::Read(read)) = workspace.came().pop() {
+                break read.downcast::<Option<crabsim_window::several::SharedValues>>().unwrap();
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         };

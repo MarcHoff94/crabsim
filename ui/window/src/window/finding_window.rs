@@ -1,15 +1,14 @@
 //! Drawing the window that finds a layout's hall in one of its drawings (ADR 0046, spec issue 416,
 //! L11): the drawing's layers, each with what it holds and ticks for what it shows, and what was
 //! found in them, to be taken into the hall or not. The canvas shows it meanwhile
-//! (`Layouts::hall_on_canvas`). What it says and does is worked out in `crabsim_ui::finding`.
+//! (`Layouts::hall_on_canvas`). What it says and does is worked out in `crate::finding`.
 
-use crate::hall_section::painted;
-use crate::layout_windows::Ask;
-use crate::{above_the_bar, c32, canvas_with_bar, focus_if_wanted, pal, prose_in, spinner, theme, Ui};
-use bevy_egui::egui;
+use crate::window::hall_section::painted;
+use crate::window::layout_windows::Ask;
+use crate::window::{above_the_bar, c32, canvas_with_bar, focus_if_wanted, pal, prose_in, spinner, theme, Ui};
 use crabsim_top_view::look;
-use crabsim_ui::finding::{words, Finding, Shows};
-use crabsim_ui::layouts::Layouts;
+use crate::finding::{words, Finding, Shows};
+use crate::layouts::Layouts;
 
 /// How wide the window is, and the columns of its layers beside their names.
 const WIDTH: f32 = 520.0;
@@ -99,7 +98,7 @@ pub fn contents(area: &mut egui::Ui, layouts: &mut Layouts, room: f32) -> Option
 }
 
 /// The list of layers under its heads, which stay in sight.
-fn layers(area: &mut egui::Ui, layouts: &mut Layouts, layers: &[crabsim_ui::drawing_files::LayerIn], height: f32) {
+fn layers(area: &mut egui::Ui, layouts: &mut Layouts, layers: &[crate::drawing_files::LayerIn], height: f32) {
     let wanted = if layers.len() >= MANY_LAYERS {
         let field = area.add(egui::TextEdit::singleline(&mut layouts.find_hall_layer).hint_text("Find a layer").desired_width(f32::INFINITY));
         focus_if_wanted(area, &field, "hall layer");
@@ -150,7 +149,7 @@ fn layers(area: &mut egui::Ui, layouts: &mut Layouts, layers: &[crabsim_ui::draw
                     let Some(holds) = holds else { return };
                     let words = egui::Label::new(egui::RichText::new(&holds.short).weak()).truncate().show_tooltip_when_elided(false).selectable(false);
                     cell.add(words).on_hover_ui(|hover| {
-                        hover.set_max_width(crate::HOVER_WIDTH);
+                        hover.set_max_width(crate::window::HOVER_WIDTH);
                         holds.all.iter().for_each(|line| drop(hover.label(line)));
                     });
                 });
@@ -272,7 +271,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-finding-window-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("layouts/drawings")).unwrap();
-        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dxf/tests/files/plant.dxf"), folder.join("layouts/drawings/plant.dxf")).unwrap();
+        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dxf/tests/files/plant.dxf"), folder.join("layouts/drawings/plant.dxf")).unwrap();
         let layout = r#"{ "layout_version": 1, "drawings": [{ "file": "plant.dxf" }], "hall": {
             "outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "pillars": [{ "size": [0.4, 0.4], "every": [12, 12], "from": [6, 6], "to": [30, 18] }],
             "keep_clear": [{ "name": "Charging", "area": [[50, 2], [58, 2], [58, 5], [50, 5]] }] } }"#;
@@ -288,7 +287,7 @@ mod tests {
                 assert!(Instant::now() < deadline, "{what}");
                 layouts.stand(Some(&folder), Some(&stands));
                 while let Some(next) = layouts.next(false) {
-                    layouts.came(crabsim_ui::layouts::read(&catalogue, &next));
+                    layouts.came(crate::layouts::read(&catalogue, &next));
                 }
                 layouts.read_drawings(None);
                 std::thread::sleep(Duration::from_millis(2));
@@ -299,7 +298,7 @@ mod tests {
         follow(&mut layouts, "what the layers hold", &|layouts| layouts.finding().unwrap().holds("A-COLS").is_some());
 
         let ctx = egui::Context::default();
-        crate::style_context(&ctx, crabsim_ui::theme::Theme::Dark);
+        crate::window::style_context(&ctx, crate::theme::Theme::Dark);
         ctx.enable_accesskit();
         // A frame of the window, with how wide it is and where its ticks are.
         let frame = |layouts: &mut Layouts, events: Vec<egui::Event>| {

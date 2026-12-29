@@ -2,11 +2,11 @@
 //! follow their instances through renames and removals, and the keys that open and close windows. No window, as in the other UI tests.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::inspector::{ReadValues, free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
-use crabsim_ui::keys::{Command, Key, Keys};
-use crabsim_ui::rule_rows::{Gives, RuleRows};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{Refusal, Workspace};
+use crabsim_window::inspector::{ReadValues, free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
+use crabsim_window::keys::{Command, Key, Keys};
+use crabsim_window::rule_rows::{Gives, RuleRows};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -351,7 +351,7 @@ fn w_opens_the_selections_window_and_w_and_gw_close_windows() {
     assert_eq!(keys.press(Key::Char('g')), vec![Command::First]);
     // In a prompt they are letters.
     keys.press(Key::Char(':'));
-    assert_eq!(keys.press(Key::Char('w')), vec![Command::Prompted(crabsim_ui::keys::PromptKind::Command, "w".to_string())]);
+    assert_eq!(keys.press(Key::Char('w')), vec![Command::Prompted(crabsim_window::keys::PromptKind::Command, "w".to_string())]);
     keys.press(Key::Escape);
     // A count before w is no count of anything: it opens the window.
     keys.press(Key::Char('3'));

@@ -1,6 +1,6 @@
 //! The icon rail at the window's left and the panel beside it (ADR 0037, spec issue 297, PR 3):
 //! which place is open, if any, and how wide the panel is, kept per user in `window.json`, with no
-//! egui types, so it is tested without a window. `main.rs` draws them.
+//! egui types, so it is tested without a window. `window.rs` draws them.
 //!
 //! The rail holds the places for finding things: the Study, the folder's Models, the Libraries
 //! of classes, MU classes and code, with the macros, the Layout with its drawings, the model's History, and Settings at its foot. Clicking the

@@ -5,8 +5,8 @@ mod common;
 
 use common::{Watched, SOURCE, STATION_1};
 use crabsim::{demo, SessionStatus, SimTime, SessionOutput};
-use crabsim_ui::camera::Camera;
-use crabsim_ui::view::{Point, ViewState, MU_MAX_SPEED, MU_MIN_PIXELS_PER_METRE};
+use crabsim_window::camera::Camera;
+use crabsim_window::view::{Point, ViewState, MU_MAX_SPEED, MU_MIN_PIXELS_PER_METRE};
 use std::time::Duration;
 
 fn camera(pixels_per_metre: f64) -> Camera {

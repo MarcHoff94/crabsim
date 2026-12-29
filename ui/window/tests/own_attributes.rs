@@ -8,12 +8,12 @@ use common::{FakeClock, Watched};
 use crabsim::LiveSession;
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::Type;
-use crabsim_ui::attributes::Form;
-use crabsim_ui::inspector::ReadValues;
-use crabsim_ui::marks::Intervention;
-use crabsim_ui::own_values::{self, OwnSet};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{AttributeView, ModelChange, ValueFrom, Workspace};
+use crabsim_window::attributes::Form;
+use crabsim_window::inspector::ReadValues;
+use crabsim_window::marks::Intervention;
+use crabsim_window::own_values::{self, OwnSet};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{AttributeView, ModelChange, ValueFrom, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -238,9 +238,9 @@ fn three_thousand_objects_with_their_own_attributes_cost_a_window_nothing_notice
     let window = least(&mut || drop(ReadValues::of(&workspace, "Press 2999", "Station")));
     let watched = run(&workspace, 1);
     let frame = least(&mut || assert_eq!(now(&workspace, &watched, 2_999).len(), 3));
-    let mut fields = crabsim_ui::expecting::Fields::about("Press 2999");
+    let mut fields = crabsim_window::expecting::Fields::about("Press 2999");
     fields.choose("tool_wear", workspace.model());
-    let offered = least(&mut || assert!(crabsim_ui::expecting::offered("Press 2999", workspace.model()).iter().any(|entry| entry.value == "tool_wear")));
+    let offered = least(&mut || assert!(crabsim_window::expecting::offered("Press 2999", workspace.model()).iter().any(|entry| entry.value == "tool_wear")));
     println!("the table {table:.2} ms once, a window's values {window:.2} ms, what a run has of one {frame:.4} ms, an expectation's figures {offered:.3} ms");
     if !cfg!(debug_assertions) {
         assert!(table + window < 50.0 && frame < 0.5 && offered < 2.0);
@@ -251,7 +251,7 @@ fn three_thousand_objects_with_their_own_attributes_cost_a_window_nothing_notice
 #[test]
 fn a_window_reads_every_field_of_an_object() {
     let (_folder, workspace) = open("window");
-    let mut window = crabsim_ui::inspector::Inspector::new(0);
+    let mut window = crabsim_window::inspector::Inspector::new(0);
     window.take(ReadValues::of(&workspace, "P2", "Station"));
     for name in ["tool_wear", "shift", "next", "operator", "worn", "setup"] {
         assert_eq!(window.forms[name].parts.len(), 1, "{name}");

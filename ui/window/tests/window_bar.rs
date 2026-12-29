@@ -1,7 +1,7 @@
 //! The window bar's order, what `gw` reaches and its labels (issue 336).
 
-use crabsim_ui::keys::{Command, Key, Keys};
-use crabsim_ui::window_bar::{BarWindow, MAX_LABEL, Open, WindowBar, highest, hover};
+use crabsim_window::keys::{Command, Key, Keys};
+use crabsim_window::window_bar::{BarWindow, MAX_LABEL, Open, WindowBar, highest, hover};
 
 fn open(windows: &[BarWindow]) -> Vec<Open> {
     windows.iter().map(|&window| Open::new(window, format!("{window:?}"))).collect()

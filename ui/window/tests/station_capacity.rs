@@ -6,7 +6,7 @@ mod common;
 use common::{FakeClock, Watched};
 use crabsim::random_numbers::Distribution;
 use crabsim::{Capacity, FailureProfile, LiveSession, ModelDescription, Position, SimTime, StartMode};
-use crabsim_ui::view::ViewState;
+use crabsim_window::view::ViewState;
 
 const OVEN: u32 = 1;
 

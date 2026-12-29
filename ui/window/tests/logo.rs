@@ -2,8 +2,8 @@
 //! the wordmark is seen on the top bar in both themes and on the canvas (WCAG's 3:1 for what
 //! isn't text).
 
-use crabsim_ui::logo::{self, BAR_HEIGHT, CANVAS_HEIGHT, CANVAS_WORDMARK, ICON, Pixels};
-use crabsim_ui::theme::{CANVAS, Rgb, Theme, contrast};
+use crabsim_window::logo::{self, BAR_HEIGHT, CANVAS_HEIGHT, CANVAS_WORDMARK, ICON, Pixels};
+use crabsim_window::theme::{CANVAS, Rgb, Theme, contrast};
 
 /// WCAG AA for what has to be seen but isn't text.
 const SEEN: f64 = 3.0;

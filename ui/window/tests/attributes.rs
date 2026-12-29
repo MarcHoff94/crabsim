@@ -7,11 +7,11 @@ use crabsim::{Position, SimTime};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_model::State;
 use crabsim::Side;
-use crabsim_ui::attributes::{mu_values_summary, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
-use crabsim_ui::pick::{Entries, Entry};
-use crabsim_ui::rule_rows::{Gives, RuleRows};
-use crabsim_ui::view::Change;
-use crabsim_ui::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
+use crabsim_window::attributes::{mu_values_summary, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
+use crabsim_window::pick::{Entries, Entry};
+use crabsim_window::rule_rows::{Gives, RuleRows};
+use crabsim_window::view::Change;
+use crabsim_window::workspace::{ModelChange, Refusal, ValueFrom, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -429,7 +429,7 @@ fn no_failures_is_an_empty_list_which_waits_for_nothing_and_a_profile_at_100_per
 
 #[test]
 fn a_list_of_profiles_reads_as_one_line_naming_each() {
-    use crabsim_ui::attributes::summary;
+    use crabsim_window::attributes::summary;
     let list = json!([
         { "name": "Tool wear", "availability": "90%", "repair_time": { "constant": "00:01:00" } },
         { "name": "Jam", "availability": "80%", "repair_time": { "constant": "00:00:20" } },
@@ -450,7 +450,7 @@ fn dimensions_go_round_and_leave_out_no_rotation() {
 
 #[test]
 fn a_value_reads_as_one_short_line_for_a_class_shown_in_the_inspector() {
-    use crabsim_ui::attributes::summary;
+    use crabsim_window::attributes::summary;
     assert_eq!(summary(&json!("00:00:45")), "00:00:45");
     assert_eq!(summary(&json!(0)), "0");
     assert_eq!(summary(&json!({ "length": 2.0, "width": 1.5, "height": 1.5 })), "2 × 1.5 × 1.5 m");
@@ -828,7 +828,7 @@ fn a_process_time_by_mu_reads_back_as_its_lines_and_its_own_time_and_is_saved_an
 
 #[test]
 fn code_reads_as_its_function_and_values() {
-    use crabsim_ui::attributes::summary;
+    use crabsim_window::attributes::summary;
     let distribution = serde_json::json!({"code": {"function": "routing.every_nth", "with": {"n": 3, "left": "Left"}}, "default": "round_robin"});
     assert_eq!(summary(&distribution), "code: routing.every_nth with n 3, left Left; else round robin");
     assert_eq!(summary(&serde_json::json!({"function": "routing.pass"})), "routing.pass");

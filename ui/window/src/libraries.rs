@@ -4,7 +4,7 @@
 //! It works out the rows, what folds, where a class dragged onto a folder lands, and the names
 //! that tell two classes of one name apart. A library the user edits, in this model's draft of it
 //! (F4), has its folders and classes changed as the model's own are. Plain Rust, tested without a
-//! window; `main.rs` draws the rows and does what is asked of them.
+//! window; `window.rs` draws the rows and does what is asked of them.
 
 use crate::code_window::{CodeKey, Listed};
 use crabsim_model::{built_in_parent, folder_of, own_name, Model, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, PATH_SEPARATOR, VERSION_MARK};

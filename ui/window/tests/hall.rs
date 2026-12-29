@@ -8,9 +8,9 @@ mod desk;
 use crabsim_model::hall::PillarPlace;
 use crabsim_model::layout::Point as PlanPoint;
 use crabsim_model::{load, Hall, LayoutUse};
-use crabsim_ui::hall::{self, Drawn, Item, NewPillars, OutOfPlace};
-use crabsim_ui::layouts::{Layouts, Moving, Naming, Whole};
-use crabsim_ui::view::{Point, Rect, ViewState};
+use crabsim_window::hall::{self, Drawn, Item, NewPillars, OutOfPlace};
+use crabsim_window::layouts::{Layouts, Moving, Naming, Whole};
+use crabsim_window::view::{Point, Rect, ViewState};
 use desk::Desk;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
@@ -335,7 +335,7 @@ fn an_area_of_any_shape_is_filled_once() {
     assert!((area - 997.0 * 5.0).abs() < 1e-6, "{area}");
 }
 
-/// `cargo test -p crabsim-ui --profile ui --test hall -- --nocapture` prints the times.
+/// `cargo test -p crabsim-window --profile ui --test hall -- --nocapture` prints the times.
 #[test]
 fn a_large_model_in_a_hall_of_many_pillars_is_judged_soon() {
     let stations: Vec<Value> = (0..5_000).map(|k| json!({ "name": format!("S{k}"), "class": "Station", "position": { "x": f64::from(k % 100) * 4.0, "y": f64::from(k / 100) * 4.0 }, "attributes": { "process_time": "60" } })).collect();

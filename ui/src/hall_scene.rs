@@ -3,7 +3,7 @@
 //! (`crabsim_top_view::look`), and what is chosen of it. Everything lies in the layout's own
 //! coordinates under one entity, so putting the layout elsewhere moves that entity only, and a
 //! hall that stays as it is costs nothing a frame. What it holds is worked out in
-//! `crabsim_ui::layouts` and `crabsim_ui::hall`.
+//! `crabsim_window::layouts` and `crabsim_window::hall`.
 
 use crate::{seen_through, Ui, SELECTION};
 use bevy::asset::RenderAssetUsages;
@@ -14,8 +14,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use crabsim_model::{Hall, LayoutUse};
 use crabsim_top_view::{look, PlacedHall};
-use crabsim_ui::hall::{self, Item};
-use crabsim_ui::view;
+use crabsim_window::hall::{self, Item};
+use crabsim_window::view;
 
 /// The layer of the scene the drawings are on too, which the camera sees also while a layout shows
 /// alone.

@@ -3,8 +3,8 @@
 
 use crabsim_catalogue::{Settings, Source};
 use crabsim_chat::{Chat, Entry, FakeAgent, Phase, Recording, SERVERS_CHANGED};
-use crabsim_ui::mcp_servers::{McpServers, Said, Server, Variable};
-use crabsim_ui::workspace::{Came, Workspace};
+use crabsim_window::mcp_servers::{McpServers, Said, Server, Variable};
+use crabsim_window::workspace::{Came, Workspace};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

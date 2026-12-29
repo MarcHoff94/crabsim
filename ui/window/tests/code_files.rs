@@ -6,11 +6,11 @@ mod common;
 
 use common::{FakeClock, Watched};
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::code_writes::CodeWrites;
-use crabsim_ui::runs::{Runs, Shown};
-use crabsim_ui::stored::{FileRead, FileWritten};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::code_writes::CodeWrites;
+use crabsim_window::runs::{Runs, Shown};
+use crabsim_window::stored::{FileRead, FileWritten};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::Workspace;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;

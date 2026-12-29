@@ -3,12 +3,12 @@
 
 use crabsim::Position;
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::workspace::{Came, ModelChange, Refusal, Workspace};
+use crabsim_window::workspace::{Came, ModelChange, Refusal, Workspace};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-const DEMO: &str = include_str!("../../models/demo.json");
+const DEMO: &str = include_str!("../../../models/demo.json");
 
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("crabsim-ui-saving-{name}-{}", std::process::id()));
@@ -165,7 +165,7 @@ fn what_waits_for_the_changes_comes_after_them_and_one_put_first_before_them() {
     let folder = folder("after");
     let mut workspace = opened(&folder);
     let (go, wait) = mpsc::channel::<()>();
-    let say = |word: &'static str| move |_: &mut Workspace| -> crabsim_ui::saving::Answer { Box::new(word) };
+    let say = |word: &'static str| move |_: &mut Workspace| -> crabsim_window::saving::Answer { Box::new(word) };
     workspace.save_behind("held", move |_| {
         wait.recv().unwrap();
         Box::new("held")

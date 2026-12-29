@@ -6,10 +6,10 @@
 //! played by a catalogue opened as `Source::Mcp`. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::layout_rules::Rules;
-use crabsim_ui::scenarios::ScenarioEdit;
-use crabsim_ui::status::{check_line, line_key, line_parts, mix_words, CheckSettings, LineChecks, LineEdit, NextButton, Row, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
-use crabsim_ui::workspace::{DraftRefusal, Refusal, Workspace};
+use crabsim_window::layout_rules::Rules;
+use crabsim_window::scenarios::ScenarioEdit;
+use crabsim_window::status::{check_line, line_key, line_parts, mix_words, CheckSettings, LineChecks, LineEdit, NextButton, Row, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
+use crabsim_window::workspace::{DraftRefusal, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -347,7 +347,7 @@ fn a_timer_finding_is_labelled_as_one_and_no_gridlock() {
     assert!(findings[0].hover().unwrap().contains("200"));
     assert_eq!(findings[1].label(), "Gridlock:");
     assert!(status.next_words().contains("`Press A`, `Press B` stuck for good"), "{}", status.next_words());
-    let unknown = crabsim_ui::status::FindingLine::from_json(&json!({ "kind": "later", "says": "something" }));
+    let unknown = crabsim_window::status::FindingLine::from_json(&json!({ "kind": "later", "says": "something" }));
     assert_eq!((unknown.label(), unknown.hover()), ("Note:", None));
 }
 

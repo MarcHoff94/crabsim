@@ -1,18 +1,17 @@
 //! Drawing the What the model must do tab (ADR 0043, spec issue 386): the next step, the requests
 //! waiting for the user as cards, the layout rules, which need no run (ADR 0046), a block for each
 //! scenario with its verdict, its changed values and the expectations that count in it, and the
-//! requests that stand or were set aside. What each says is worked out in `crabsim_ui::status`,
-//! `crabsim_ui::layout_rules` and `crabsim_ui::scenarios`.
+//! requests that stand or were set aside. What each says is worked out in `crate::status`,
+//! `crate::layout_rules` and `crate::scenarios`.
 
-use crate::expectation_rows::{self, cell, Columns as LineColumns, Writing};
-use crate::{c32, line_code, pal, prose, prose_in, request_choices, scenario_grid, spinner};
-use bevy_egui::egui;
+use crate::window::expectation_rows::{self, cell, Columns as LineColumns, Writing};
+use crate::window::{c32, line_code, pal, prose, prose_in, request_choices, scenario_grid, spinner};
 use crabsim_model::{Model, Scenario};
-use crabsim_ui::flaws::fix_first;
-use crabsim_ui::layout_rules::{self, Judged, RuleEdit};
-use crabsim_ui::scenarios::ScenarioEdit;
-use crabsim_ui::shared_libraries::AcceptedWith;
-use crabsim_ui::status::{line_key, rule_key, ExpectationLine, InScenario, LineEdit, NextButton, RequestLine, Row, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
+use crate::flaws::fix_first;
+use crate::layout_rules::{self, Judged, RuleEdit};
+use crate::scenarios::ScenarioEdit;
+use crate::shared_libraries::AcceptedWith;
+use crate::status::{line_key, rule_key, ExpectationLine, InScenario, LineEdit, NextButton, RequestLine, Row, ScenarioBlock, Status, StatusAction, StatusTab, ToDecide, Tone};
 
 /// What the tab asks of the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -636,7 +635,7 @@ fn expectation(ui: &mut egui::Ui, line: &ExpectationLine, inside: &InScenario, (
             for detail in line.details(inside, block.checked_at.as_deref()) {
                 prose(under, &detail);
             }
-            if crabsim_ui::status::is_needed_line(&line.text) {
+            if crate::status::is_needed_line(&line.text) {
                 if under.small_button("Check the mix").on_hover_text("Work out, without a run, the mix of MU classes the model sends to these Stations, and how many they need").clicked() {
                     acted = Some(StatusAction::CheckMix { id: line.id.clone(), text: line.text.clone() });
                 }
@@ -1163,15 +1162,15 @@ fn draft_row(card: &mut egui::Ui, request: &RequestLine, draft: &ExpectationLine
 /// What a line says now beside a draft that replaces it: only what it expects where they are about
 /// the same figure of the same object.
 fn now_says(now: &str, draft: &str) -> String {
-    use crabsim_ui::expecting::Said;
-    use crabsim_ui::layout_rules::SaidRule;
+    use crate::expecting::Said;
+    use crate::layout_rules::SaidRule;
     if let Some(rule) = SaidRule::of(now) {
         let same = SaidRule::of(draft).is_some_and(|other| (other.subject, other.figure) == (rule.subject.clone(), rule.figure));
         return if same { rule.expected } else { format!("{} {} {}", rule.subject, rule.figure.name(), rule.expected) };
     }
     match (Said::of(now), Said::of(draft)) {
         (Said::Columns { subject, figure, own, expected, .. }, Said::Columns { subject: of, figure: other, own: its, .. }) if (&subject, figure, &own) == (&of, other, &its) => expected,
-        (Said::Columns { subject, figure, own, expected, .. }, _) => format!("{subject} {} {expected}", crabsim_ui::expecting::measured(figure, &own)),
+        (Said::Columns { subject, figure, own, expected, .. }, _) => format!("{subject} {} {expected}", crate::expecting::measured(figure, &own)),
         (Said::Text(text), _) => text,
     }
 }

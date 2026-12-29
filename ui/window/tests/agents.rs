@@ -8,8 +8,8 @@
 use crabsim_chat::install::{Chosen, Fetch, Home};
 use crabsim_chat::login::{LoginWindow, Terminal};
 use crabsim_chat::{AgentCommand, Chat, Entry, FakeAgent, Phase, Recording, Sent, Waker, registry};
-use crabsim_ui::agents::RegistryShown;
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::agents::RegistryShown;
+use crabsim_window::workspace::Workspace;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
@@ -76,7 +76,7 @@ fn list_fake(fetch: &FakeFetch, version: &str, sha256_given: Option<&str>) {
         "id": "fake", "name": "Fake Agent", "version": version, "description": "Replays a recording", "license": "MIT",
         "distribution": { "binary": { PLATFORM: { "archive": url, "cmd": "./agent.exe", "sha256": sha } } }
     });
-    let claude: serde_json::Value = serde_json::from_str::<serde_json::Value>(include_str!("../../chat/tests/registry/registry.json")).unwrap()["agents"]
+    let claude: serde_json::Value = serde_json::from_str::<serde_json::Value>(include_str!("../../../chat/tests/registry/registry.json")).unwrap()["agents"]
         .as_array()
         .unwrap()
         .iter()
@@ -87,7 +87,7 @@ fn list_fake(fetch: &FakeFetch, version: &str, sha256_given: Option<&str>) {
 }
 
 fn recording(name: &str) -> Recording {
-    Recording::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../chat/tests/recordings").join(name)).unwrap()
+    Recording::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../chat/tests/recordings").join(name)).unwrap()
 }
 
 /// What the workspace started: each command, and the fake agents standing for them.
@@ -149,7 +149,7 @@ fn install_fake(workspace: &mut Workspace) {
 #[test]
 fn with_no_agent_chosen_the_chat_offers_the_registrys_agents_claude_first_and_starts_none() {
     let (models, home, fetch) = (Folder::new("offer"), Folder::new("offer-home"), Arc::new(FakeFetch::default()));
-    fetch.serve(registry::URL, include_bytes!("../../chat/tests/registry/registry.json").to_vec());
+    fetch.serve(registry::URL, include_bytes!("../../../chat/tests/registry/registry.json").to_vec());
     let (mut workspace, launched) = workspace(&models, &home, &fetch, "first-turn.acp");
     assert!(fetch.asked.lock().unwrap().is_empty(), "nothing is fetched before the chat opens");
     assert!(!workspace.open_chat(no_waker()), "no agent starts");

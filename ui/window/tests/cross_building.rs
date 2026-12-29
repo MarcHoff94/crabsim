@@ -4,8 +4,8 @@
 
 use crabsim::Side;
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{Refusal, SideChoice, Workspace};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{Refusal, SideChoice, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,7 +20,7 @@ impl Folder {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
-        user.call("write_model", json!({ "path": "cross-line.json", "text": include_str!("../../models/cross-line.json") })).unwrap();
+        user.call("write_model", json!({ "path": "cross-line.json", "text": include_str!("../../../models/cross-line.json") })).unwrap();
         Folder(path)
     }
 
@@ -139,7 +139,7 @@ fn a_work_plan_a_detour_and_exits_edited_in_their_forms_are_saved_as_given() {
 
     // The Housing's plan gets the Paint step, with a time, before Out.
     let plan = value_of(&workspace, Some("Housing"), "", "work_plan");
-    let mut form = crabsim_ui::attributes::Form::for_attribute("work_plan", plan.as_ref(), &[], &names);
+    let mut form = crabsim_window::attributes::Form::for_attribute("work_plan", plan.as_ref(), &[], &names);
     assert_eq!(form.choices, names.destinations);
     let rows = form.plan.as_mut().unwrap();
     rows.add("Paint");
@@ -151,7 +151,7 @@ fn a_work_plan_a_detour_and_exits_edited_in_their_forms_are_saved_as_given() {
     assert_eq!(saved, Some(json!([{ "at": "Saw" }, { "at": "Mill" }, { "at": "Paint", "process_time": "00:00:20" }, { "at": "Out" }])));
 
     // The Mill sends its MUs to Paint first.
-    let mut detour = crabsim_ui::attributes::Form::for_attribute("detour", None, &[], &names);
+    let mut detour = crabsim_window::attributes::Form::for_attribute("detour", None, &[], &names);
     detour.parts[0].text = "Paint".into();
     workspace.set_attribute("Mill", "detour", detour.value().unwrap(), false).unwrap();
     picked_up(&mut workspace);
@@ -159,7 +159,7 @@ fn a_work_plan_a_detour_and_exits_edited_in_their_forms_are_saved_as_given() {
 
     // The Fork's front lists Paint too.
     let exits = value_of(&workspace, None, "Fork", "exits");
-    let mut form = crabsim_ui::attributes::Form::for_attribute("exits", exits.as_ref(), &[], &names);
+    let mut form = crabsim_window::attributes::Form::for_attribute("exits", exits.as_ref(), &[], &names);
     let lists = form.exits.as_mut().unwrap();
     let front = Side::ALL.iter().position(|&side| side == Side::Front).unwrap();
     assert!(lists.add(front, "Paint".into()));

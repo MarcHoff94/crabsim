@@ -2,9 +2,9 @@
 //! drawing thread, and what the window has meanwhile. No window, as in the other UI tests.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::groups::Group;
-use crabsim_ui::several::{Question, Several};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::groups::Group;
+use crabsim_window::several::{Question, Several};
+use crabsim_window::workspace::Workspace;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -221,8 +221,8 @@ fn the_values_are_read_behind_the_window() {
     let number = question.number;
     workspace.read_behind(move |workspace| Box::new(question.read(workspace)));
     let read = loop {
-        if let Some(crabsim_ui::workspace::Came::Read(read)) = workspace.came().pop() {
-            break read.downcast::<Option<crabsim_ui::several::SharedValues>>().unwrap();
+        if let Some(crabsim_window::workspace::Came::Read(read)) = workspace.came().pop() {
+            break read.downcast::<Option<crabsim_window::several::SharedValues>>().unwrap();
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     };

@@ -2,8 +2,8 @@
 //! run through `query_model`, in words. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::status::is_needed_line;
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::status::is_needed_line;
+use crabsim_window::workspace::Workspace;
 use serde_json::json;
 
 #[test]

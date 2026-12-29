@@ -1,12 +1,11 @@
 //! Asks which CSV file to read into a table or write of one, and does it away from the drawing
-//! thread. What the files hold and what stands in the way is `crabsim_ui::table_files`.
+//! thread. What the files hold and what stands in the way is `crate::table_files`.
 
-use crate::{built, c32, pal, prose_in, save_change, Building, Session, Ui};
-use bevy_egui::egui;
-use crabsim_ui::run_tables::Run;
-use crabsim_ui::table_files::{CsvForm, SEPARATORS};
-use crabsim_ui::tables::{Opened, Rows, TableChange};
-use crabsim_ui::workspace::{Refusal, Workspace};
+use crate::window::{built, c32, pal, prose_in, save_change, Building, Session, Ui};
+use crate::run_tables::Run;
+use crate::table_files::{CsvForm, SEPARATORS};
+use crate::tables::{Opened, Rows, TableChange};
+use crate::workspace::{Refusal, Workspace};
 use std::time::Duration;
 
 /// How many of the models folder's files show before the list scrolls, as its height.

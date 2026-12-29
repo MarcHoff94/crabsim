@@ -7,7 +7,7 @@ mod common;
 use common::Watched;
 use crabsim::random_numbers::Distribution;
 use crabsim::{demo, FailureProfile, ModelDescription, SessionOutput, SessionStatus, SimTime};
-use crabsim_ui::view::{Results, ViewState, MIN_PERIODS};
+use crabsim_window::view::{Results, ViewState, MIN_PERIODS};
 use std::time::Duration;
 
 #[test]

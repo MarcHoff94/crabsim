@@ -6,8 +6,8 @@ mod common;
 use common::{FakeClock, Watched};
 use crabsim::random_numbers::Distribution;
 use crabsim::{Capacity, FailureProfile, LiveSession, ModelDescription, Position, SimTime};
-use crabsim_ui::camera::Camera;
-use crabsim_ui::view::{Point, Shade, ViewState, MU_MIN_PIXELS_PER_METRE};
+use crabsim_window::camera::Camera;
+use crabsim_window::view::{Point, Shade, ViewState, MU_MIN_PIXELS_PER_METRE};
 
 const SOURCE: u32 = 0;
 const STORE: u32 = 1;
@@ -103,7 +103,7 @@ fn the_inspector_and_results_say_how_full_a_buffer_was_with_its_histogram() {
     let value = |label: &str| rows.iter().find(|row| row.name() == label).unwrap().value.clone();
     assert_eq!((value("min_mus"), value("median_mus")), ("0".to_string(), "2".to_string()));
     let details = watched.view.inspection().unwrap().details.clone().unwrap();
-    let bars = crabsim_ui::view::fill_bars(details.fill.as_ref().unwrap());
+    let bars = crabsim_window::view::fill_bars(details.fill.as_ref().unwrap());
     let shown: Vec<(&str, String)> = bars.iter().map(|bar| (bar.mus.as_str(), format!("{:.3}", bar.share))).collect();
     assert_eq!(shown, [("0", "0.167".to_string()), ("1", "0.167".to_string()), ("2", "0.250".to_string()), ("3", "0.417".to_string())]);
 

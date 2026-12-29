@@ -6,8 +6,8 @@ mod common;
 use common::{Watched, STATION_1};
 use crabsim::ObjectKind;
 use crabsim_model::State;
-use crabsim_ui::help::states;
-use crabsim_ui::view::{rgb, Shade};
+use crabsim_window::help::states;
+use crabsim_window::view::{rgb, Shade};
 use serde_json::json;
 
 #[test]
@@ -72,10 +72,10 @@ fn hovering_an_object_names_it_and_its_state() {
 #[test]
 fn every_kind_of_object_is_explained_in_one_or_two_sentences() {
     for built_in in crabsim_model::BUILT_IN_OBJECT_CLASSES {
-        let about = crabsim_ui::help::about(built_in);
+        let about = crabsim_window::help::about(built_in);
         let sentences = about.matches(". ").count() + usize::from(about.ends_with('.'));
         assert!((1..=2).contains(&sentences), "{built_in}: {about}");
-        let words = crabsim_ui::help::in_words(built_in);
+        let words = crabsim_window::help::in_words(built_in);
         assert!(about.starts_with(&format!("A {words}")) || about.starts_with(&format!("An {words}")), "{built_in} names itself first: {about}");
     }
 }
@@ -86,14 +86,14 @@ fn an_assembly_or_disassembly_station_is_not_explained_as_a_station() {
     let assembly: Vec<State> = states("AssemblyStation", None).iter().map(|help| help.state).collect();
     assert!(assembly.contains(&State::WaitingForParts), "{assembly:?}");
     assert!(!states("Station", None).iter().any(|help| help.state == State::WaitingForParts));
-    assert_ne!(crabsim_ui::help::about("DisassemblyStation"), crabsim_ui::help::about("Station"));
-    assert_ne!(crabsim_ui::help::about("IndexingTable"), crabsim_ui::help::about("Station"));
-    assert_eq!(crabsim_ui::help::kind_of("DisassemblyStation"), Some(ObjectKind::Station));
+    assert_ne!(crabsim_window::help::about("DisassemblyStation"), crabsim_window::help::about("Station"));
+    assert_ne!(crabsim_window::help::about("IndexingTable"), crabsim_window::help::about("Station"));
+    assert_eq!(crabsim_window::help::kind_of("DisassemblyStation"), Some(ObjectKind::Station));
 }
 
 #[test]
 fn a_window_says_which_class_an_object_is_and_what_its_built_on() {
-    use crabsim_ui::help::what_it_is;
+    use crabsim_window::help::what_it_is;
     assert_eq!(what_it_is("Trim unload station", Some("DisassemblyStation")), "Trim unload station, Disassembly station");
     assert_eq!(what_it_is("Seat marriage", Some("AssemblyStation")), "Seat marriage, Assembly station");
     assert_eq!(what_it_is("Turntable", Some("IndexingTable")), "Turntable, Indexing table");

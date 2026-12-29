@@ -33,7 +33,7 @@ harness = false
 # of them (ADR 0009).
 [workspace]
 exclude = ["code-examples", "code-host/tests/modules"]
-members = ["model", "catalogue", "cli", "mcp", "ui", "ui/dxf", "ui/top-view", "code-host", "guest", "chat"]
+members = ["model", "catalogue", "cli", "mcp", "ui", "ui/window", "ui/dxf", "ui/top-view", "code-host", "guest", "chat"]
 default-members = [".", "model", "catalogue", "cli", "code-host", "guest", "chat", "ui/dxf", "ui/top-view"]
 
 # Measured with the reference benchmark: about 11% less time than the default on the demo model
@@ -56,3 +56,8 @@ incremental = true
 # dependencies are small, so its tests barely notice.
 [profile.dev.package."*"]
 opt-level = 3
+
+# egui takes the textures of a frame nobody draws for a mistake, which every test of drawing makes.
+[profile.dev.package.epaint]
+opt-level = 3
+debug-assertions = false

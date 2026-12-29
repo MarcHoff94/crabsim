@@ -1,10 +1,9 @@
 //! Drawing the MCP servers agents in crabsim's chat get beside crabsim's own (spec issue 417, PR
 //! M2): their list in Settings and each one's window. What they say and do is worked out in
-//! `crabsim_ui::mcp_servers`.
+//! `crate::mcp_servers`.
 
-use crate::{above_the_bar, answers, c32, canvas_with_bar, focus_if_wanted, pal, plural, prose_in, spinner, theme, want_focus, Ui};
-use bevy_egui::egui;
-use crabsim_ui::mcp_servers::{McpServers, Said, Server, ServerWindow, Variable};
+use crate::window::{above_the_bar, answers, c32, canvas_with_bar, focus_if_wanted, pal, plural, prose_in, spinner, theme, want_focus, Ui};
+use crate::mcp_servers::{McpServers, Said, Server, ServerWindow, Variable};
 
 /// What the user asked for about the servers.
 #[derive(Debug, Clone, PartialEq)]

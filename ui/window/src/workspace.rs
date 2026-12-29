@@ -59,7 +59,7 @@ pub const LOGS_FOLDER: &str = "logs";
 
 /// The demo model, saved in a models folder made on a first start. Built in, so a downloaded
 /// program has it without the repository.
-const DEMO: &str = include_str!("../../models/demo.json");
+const DEMO: &str = include_str!("../../../models/demo.json");
 
 /// One class of the model, with where it is in the tree by inheritance.
 #[derive(Debug, Clone, PartialEq, Eq)]

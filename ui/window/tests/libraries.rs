@@ -4,12 +4,12 @@
 //! moving classes and folders, copying a library's class in and upgrading. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::code_window::Listed;
+use crabsim_window::code_window::Listed;
 use crabsim_model::{ClashAnswer, MeetingChoice};
-use crabsim_ui::libraries::{dropped_on, family, names_apart, rows, takes, typed_path, typed_path_in, Contents, Editing, Folds, Node, Row, RowKind, Whose};
-use crabsim_ui::shared_libraries::{clashes_answered, meetings_answered, ImportOutcome, Offer, RequestChoices};
-use crabsim_ui::status::StatusTab;
-use crabsim_ui::workspace::{LibrariesChanged, Refusal, Workspace};
+use crabsim_window::libraries::{dropped_on, family, names_apart, rows, takes, typed_path, typed_path_in, Contents, Editing, Folds, Node, Row, RowKind, Whose};
+use crabsim_window::shared_libraries::{clashes_answered, meetings_answered, ImportOutcome, Offer, RequestChoices};
+use crabsim_window::status::StatusTab;
+use crabsim_window::workspace::{LibrariesChanged, Refusal, Workspace};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -230,7 +230,7 @@ fn classes_of_one_name_show_as_much_as_tells_them_apart() {
     assert_eq!(names_apart(model, &["Welding/Robot", "robots/Cells/Robot"]), vec!["Robot (this model)", "Robot (robots)"]);
     // The Source's menu of MU classes says them the same way.
     let names = workspace.names();
-    assert_eq!(crabsim_ui::pick::shown_as(&names.mu_classes, "conveyors/Pallet"), "Pallet");
+    assert_eq!(crabsim_window::pick::shown_as(&names.mu_classes, "conveyors/Pallet"), "Pallet");
 }
 
 #[test]

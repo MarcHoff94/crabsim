@@ -1,19 +1,18 @@
 //! Drawing the hall in the Layout panel (ADR 0046, spec issue 416, L6): its walls, its pillars and
 //! the areas kept clear as one list, the values of the one chosen, and the objects that don't fit
 //! in it; and on the canvas the areas' names. What it sets shows at once and is saved when the
-//! gesture ends. What is worked out of it is in `crabsim_ui::hall` and `crabsim_ui::layouts`.
+//! gesture ends. What is worked out of it is in `crate::hall` and `crate::layouts`.
 
-use crate::layout_windows::{ended, move_button, Ask};
-use crate::{c32, focus_if_wanted, pal, plural, prose_in, want_focus, Ui};
-use bevy_egui::egui;
+use crate::window::layout_windows::{ended, move_button, Ask};
+use crate::window::{c32, focus_if_wanted, pal, plural, prose_in, want_focus, Ui};
 use crabsim_model::hall::PillarPlace;
 use crabsim_model::layout::Point as PlanPoint;
 use crabsim_model::Hall;
 use crabsim_top_view::look;
-use crabsim_ui::camera::Camera as ViewCamera;
-use crabsim_ui::hall::{self, Item, NewPillars};
-use crabsim_ui::layouts::{in_layout, Layouts, Moving, Whole};
-use crabsim_ui::view::{Point, Rect};
+use crate::camera::Camera as ViewCamera;
+use crate::hall::{self, Item, NewPillars};
+use crate::layouts::{in_layout, Layouts, Moving, Whole};
+use crate::view::{Point, Rect};
 
 /// How tall the list of pillars and areas gets before it scrolls, and that of the objects that
 /// don't fit.
@@ -492,7 +491,7 @@ fn out_of_place(section: &mut egui::Ui, ui: &mut Ui) {
         for &id in &ids[rows] {
             let button = egui::Button::selectable(ui.view.selection().contains(&id), &ui.view.objects()[id as usize].name).truncate();
             let row = list.add(button).on_hover_ui(|hover| {
-                hover.set_max_width(crate::HOVER_WIDTH);
+                hover.set_max_width(crate::window::HOVER_WIDTH);
                 for why in ui.out_of_place.why(ui.workspace.model(), id) {
                     prose_in(hover, &why, c32(pal().note));
                 }
@@ -503,7 +502,7 @@ fn out_of_place(section: &mut egui::Ui, ui: &mut Ui) {
         }
     });
     if let Some(id) = clicked {
-        crate::select_and_follow(ui, id);
+        crate::window::select_and_follow(ui, id);
     }
 }
 
@@ -535,7 +534,7 @@ pub fn names(ctx: &egui::Context, layouts: &Layouts, camera: &ViewCamera, canvas
         }
         let count = corners.len() as f64;
         let middle = corners.iter().fold(Point::default(), |sum, corner| Point { x: sum.x + corner.x / count, y: sum.y + corner.y / count });
-        let name = painter.layout_no_wrap(area.name.clone(), egui::FontId::proportional(crabsim_ui::theme::TEXT_SIZE), colour);
+        let name = painter.layout_no_wrap(area.name.clone(), egui::FontId::proportional(crate::theme::TEXT_SIZE), colour);
         if f64::from(name.size().x) <= max.x - min.x && f64::from(name.size().y) <= max.y - min.y {
             let at = canvas.min + egui::vec2(middle.x as f32, middle.y as f32) - name.size() / 2.0;
             painter.galley(at, name, colour);
@@ -568,10 +567,10 @@ mod tests {
         let mut layouts = Layouts::default();
         layouts.stand(Some(&folder), Some(&crabsim_model::LayoutUse::new("hall".to_string())));
         while let Some(next) = layouts.next(true) {
-            layouts.came(crabsim_ui::layouts::read(&catalogue, &next));
+            layouts.came(crate::layouts::read(&catalogue, &next));
         }
         let ctx = egui::Context::default();
-        crate::style_context(&ctx, crabsim_ui::theme::Theme::Dark);
+        crate::window::style_context(&ctx, crate::theme::Theme::Dark);
         // The panel at its least, less its margins, and as it opens.
         for width in [160.0, 244.0] {
             for shown in 0..3 {

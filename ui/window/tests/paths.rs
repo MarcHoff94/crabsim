@@ -5,9 +5,9 @@
 mod common;
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::paths::{strategies, weights, Paths, Strategy, Weigh};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::paths::{strategies, weights, Paths, Strategy, Weigh};
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::Workspace;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

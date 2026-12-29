@@ -5,9 +5,9 @@
 
 use crabsim_model::layout::{LengthUnit, Scale};
 use crabsim_model::LayoutUse;
-use crabsim_ui::drawing_files::Standing;
-use crabsim_ui::layouts::{size_words, Moving, Naming, Step};
-use crabsim_ui::view::Point;
+use crabsim_window::drawing_files::Standing;
+use crabsim_window::layouts::{size_words, Moving, Naming, Step};
+use crabsim_window::view::Point;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -18,7 +18,7 @@ mod desk;
 use desk::Desk;
 
 fn dxf(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dxf/tests/files").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../dxf/tests/files").join(name)
 }
 
 #[test]

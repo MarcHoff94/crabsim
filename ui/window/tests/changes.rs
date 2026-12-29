@@ -7,7 +7,7 @@ mod common;
 
 use common::Watched;
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::workspace::{ModelChange, Workspace};
+use crabsim_window::workspace::{ModelChange, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};

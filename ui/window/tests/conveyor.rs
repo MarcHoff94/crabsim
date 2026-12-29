@@ -6,9 +6,9 @@ mod common;
 
 use common::{FakeClock, Watched};
 use crabsim::{LiveSession, ModelDescription, MuKind, Position, SimTime};
-use crabsim_ui::attributes::{summary, Form};
-use crabsim_ui::camera::Camera;
-use crabsim_ui::view::{Point, Shade, ViewState, MU_MIN_PIXELS_PER_METRE};
+use crabsim_window::attributes::{summary, Form};
+use crabsim_window::camera::Camera;
+use crabsim_window::view::{Point, Shade, ViewState, MU_MIN_PIXELS_PER_METRE};
 use serde_json::json;
 
 const SOURCE: u32 = 0;
@@ -78,7 +78,7 @@ fn what_receives_from_a_conveyor_has_its_own_colour() {
     let watched = halted_at(29_700);
     assert_eq!(watched.view.shade(OUT), Shade::Receiving);
     assert_eq!(watched.view.hover_text(OUT), "Out: Receiving");
-    assert_ne!(crabsim_ui::view::rgb(Shade::Receiving), crabsim_ui::view::rgb(Shade::Idle));
+    assert_ne!(crabsim_window::view::rgb(Shade::Receiving), crabsim_window::view::rgb(Shade::Idle));
     let after = halted_at(30_500);
     assert_eq!(after.view.shade(OUT), Shade::Idle);
     let _ = SOURCE;
@@ -177,7 +177,7 @@ fn the_object_window_and_the_statistics_window_show_a_conveyors_figures() {
     let parts = ["working_full_share", "working_not_full_share", "working_partly_blocked_share"].map(value);
     assert!(parts.iter().all(|part| part.ends_with('%')), "{parts:?}");
     let details = inspection.details.clone().unwrap();
-    assert!(!crabsim_ui::view::fill_bars(details.fill.as_ref().unwrap()).is_empty(), "its fill histogram, as a Buffer's");
+    assert!(!crabsim_window::view::fill_bars(details.fill.as_ref().unwrap()).is_empty(), "its fill histogram, as a Buffer's");
 
     watched.view.set_statistics_open(true);
     watched.details();
@@ -229,7 +229,7 @@ fn curved_at(millis: u64, out: (f64, f64, f64)) -> Watched {
     let model = crabsim_model::load(&curved_text(out)).unwrap();
     let description = model.to_description();
     let mut view = ViewState::new(&description);
-    view.set_shapes(crabsim_ui::workspace::shapes_of(&model));
+    view.set_shapes(crabsim_window::workspace::shapes_of(&model));
     view.set_end_fits((0..model.instances.len()).map(|index| (index as u32, model.end_fits(index))).collect());
     let clock = FakeClock::default();
     let session = LiveSession::new(move || description.build(0), clock.clone());
@@ -279,9 +279,9 @@ fn a_curved_conveyor_is_found_on_its_band_connects_at_its_ends_and_points_its_wa
     // Before Init, its handle is just past its end, the way MUs leave.
     let model = crabsim_model::load(&curved_text((4.0, 2.5, 0.5))).unwrap();
     let mut building = ViewState::new(&model.to_description());
-    building.set_shapes(crabsim_ui::workspace::shapes_of(&model));
+    building.set_shapes(crabsim_window::workspace::shapes_of(&model));
     let handle = building.handle_of(BELT).unwrap();
-    assert!(near(handle, Point { x: 4.0, y: 2.0 + crabsim_ui::view::HANDLE_GAP }, 1e-9), "{handle:?}");
+    assert!(near(handle, Point { x: 4.0, y: 2.0 + crabsim_window::view::HANDLE_GAP }, 1e-9), "{handle:?}");
     // One arrow along its 5.1 m, across its middle, pointing up and to the right.
     let [(from, to)] = view.top().belt_directions()[..] else { panic!("one arrow") };
     assert!(to.x > from.x && to.y > from.y, "{from:?} {to:?}");
@@ -312,7 +312,7 @@ fn a_conveyors_ends_say_how_they_sit_against_their_neighbours() {
 
 #[test]
 fn a_path_is_rows_of_segments_each_saying_what_is_wrong_with_it() {
-    use crabsim_ui::attributes::{PathRows, SegmentKind};
+    use crabsim_window::attributes::{PathRows, SegmentKind};
     let mut form = Form::new("path", Some(&json!([{ "straight": 4.0 }, { "arc": { "radius": 1.5, "angle": 90.0 } }])));
     let rows = form.path.as_mut().unwrap();
     assert_eq!(rows.text, "4, arc 1.5 90");

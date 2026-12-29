@@ -3,9 +3,9 @@
 //! it. No window.
 
 use crabsim_catalogue::{Settings, Source};
-use crabsim_ui::code_window::BuildRefused;
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{Came, Workspace};
+use crabsim_window::code_window::BuildRefused;
+use crabsim_window::view::ViewState;
+use crabsim_window::workspace::{Came, Workspace};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,7 +71,7 @@ impl Place {
         let root = std::env::temp_dir().join(format!("crabsim-ui-building-to-run-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&root);
         let place = Place(root);
-        let lib = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../code-examples/routing/src/lib.rs")).unwrap();
+        let lib = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../code-examples/routing/src/lib.rs")).unwrap();
         for folder in ["home", "models"] {
             let version = place.0.join(folder).join(VERSION);
             std::fs::create_dir_all(version.join("routing/src")).unwrap();

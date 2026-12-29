@@ -1,24 +1,23 @@
 //! Drawing a table or list (ADR 0044, spec issue 403, T12): its grid of cells, only the rows in
 //! view, in the window of the object or class it is, unfolded under the row it lies in, or in a
 //! window of its own, and the form its columns are changed in. What a cell shows and takes, what a
-//! paste does and what a change is are worked out in `crabsim_ui::tables`, `crabsim_ui::run_tables`
-//! and `crabsim_ui::table_columns`.
+//! paste does and what a change is are worked out in `crate::tables`, `crate::run_tables`
+//! and `crate::table_columns`.
 
-use crate::pick_field::{pick_field, pick_in_a_row, PickField};
-use crate::{above_the_bar, built, c32, canvas_with_bar, own_name, pal, prose_in, save_change, show_class, step_history, Building, Session, Ui, RESET_FIRST};
-use bevy_egui::egui;
+use crate::window::pick_field::{pick_field, pick_in_a_row, PickField};
+use crate::window::{above_the_bar, built, c32, canvas_with_bar, own_name, pal, prose_in, save_change, show_class, step_history, Building, Session, Ui, RESET_FIRST};
 use crabsim::TableId;
 use crabsim_model::tables::Columns;
 use crabsim_model::{Attribute, Model, Origin, OwnValue, Type};
-use crabsim_ui::orders::{self, InScenarios, Orders, Progress};
-use crabsim_ui::pick::Entries;
-use crabsim_ui::run_tables::{inner, Run, Shown};
-use crabsim_ui::table_columns::{types_offered, ColumnsForm};
-use crabsim_ui::table_files::no_csv;
-use crabsim_ui::table_search::{Search, Which, A_FRAME};
-use crabsim_ui::tables::{self, cells_of, copy, count_words, made_of, name_inside, paste, read, refused, row_with, typed_as, Cell, Edit, Go, MadeOf, Names, Opened, Row, RowPlaces, Rows, Seen, Selection, SortBy, TableChange};
-use crabsim_ui::view::ViewState;
-use crabsim_ui::workspace::{Refusal, Workspace};
+use crate::orders::{self, InScenarios, Orders, Progress};
+use crate::pick::Entries;
+use crate::run_tables::{inner, Run, Shown};
+use crate::table_columns::{types_offered, ColumnsForm};
+use crate::table_files::no_csv;
+use crate::table_search::{Search, Which, A_FRAME};
+use crate::tables::{self, cells_of, copy, count_words, made_of, name_inside, paste, read, refused, row_with, typed_as, Cell, Edit, Go, MadeOf, Names, Opened, Row, RowPlaces, Rows, Seen, Selection, SortBy, TableChange};
+use crate::view::ViewState;
+use crate::workspace::{Refusal, Workspace};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1522,7 +1521,7 @@ pub fn windows(ctx: &egui::Context, ui: &mut Ui, session: &Session, canvas: egui
 
 /// Why a table of a library's class can't be changed here, where the library isn't being edited.
 pub fn locked_in_library(ui: &Ui, table: &str) -> Option<String> {
-    use crabsim_ui::libraries::{editing, Editing};
+    use crate::libraries::{editing, Editing};
     let model = ui.workspace.latest();
     let owner = model.open_table(table).ok().filter(|open| !open.instance)?.owner;
     let library = ui.workspace.library_at(&owner)?;
@@ -1543,10 +1542,10 @@ pub fn does(ui: &mut Ui, session: &Session, asked: Ask, wall: Duration) {
     ui.view.commanded(wall);
     match asked {
         Ask::Open(table) => ui.tables.open(&table),
-        Ask::OpenObject(name) => crate::open_object(ui, &name),
+        Ask::OpenObject(name) => crate::window::open_object(ui, &name),
         Ask::OpenClass(class) => show_class(ui, class),
-        Ask::Csv { table, writes } => crate::csv_dialog::ask(ui, &table, writes),
-        Ask::ReadAgain { table, file } => crate::csv_dialog::read(ui, table, file),
+        Ask::Csv { table, writes } => crate::window::csv_dialog::ask(ui, &table, writes),
+        Ask::ReadAgain { table, file } => crate::window::csv_dialog::read(ui, table, file),
         Ask::Step { redo } => step_history(ui, redo, 1, false),
         Ask::Edit { table, edit, run: Some((id, seen)) } => edit_in_run(ui, session, table, edit, (id, seen), wall),
         Ask::Edit { table, edit, run: None } => save_edit(ui, table, edit),
@@ -1622,7 +1621,7 @@ fn restore(ui: &mut Ui, table: &str, attribute: Attribute) {
     let attribute = if opened.is_own() { opened.attribute.clone() } else { attribute.name().to_string() };
     let owner = opened.owner;
     let building = if opened.instance { Building::RestoreAttribute { name: owner, attribute } } else { Building::RestoreClassAttribute { class: owner, attribute } };
-    crate::build(ui, building);
+    crate::window::build(ui, building);
 }
 
 /// Shows an edit at once and saves it behind, with those made while another is being saved together.
@@ -1681,7 +1680,7 @@ fn sort(ui: &mut Ui, table: String, by: SortBy) {
     let Some(rows) = ui.tables.views.get(&table).map(|view| view.rows.0.clone()) else { return };
     let (of, now) = (table.clone(), rows.clone());
     let work = move |workspace: &Workspace| tables::sorted(workspace.latest(), &of, &now, by);
-    crate::read_behind(ui, work, move |ui, sorted| {
+    crate::window::read_behind(ui, work, move |ui, sorted| {
         if ui.view.run_in_progress() {
             return ui.tables.say(&table, RESET_FIRST.to_string(), true);
         }
@@ -1768,9 +1767,9 @@ pub fn reset_and_keep(ui: &mut Ui, session: &Session, wall: Duration) -> bool {
     }
     let keeps = !kept.is_empty();
     ui.workspace.apply_pending();
-    crate::replace_session(ui, session, false, wall);
+    crate::window::replace_session(ui, session, false, wall);
     if keeps {
-        crate::build(ui, Building::Table(TableChange::Keep { tables: kept }));
+        crate::window::build(ui, Building::Table(TableChange::Keep { tables: kept }));
     }
     keeps
 }
@@ -1852,7 +1851,7 @@ mod tests {
             let mut workspace = Workspace::open(&folder);
             assert!(workspace.open_model("line.json"), "{:?}", workspace.flaws().map(|flaws| flaws.issues.iter().map(|issue| issue.words()).collect::<Vec<_>>()));
             let view = ViewState::new(workspace.description());
-            let mut hands = Hands { ctx: crate::tests::styled(), time: 0.0, workspace, view, views: TableViews::default(), drawn: Vec::new(), asked: Vec::new(), folder };
+            let mut hands = Hands { ctx: crate::window::tests::styled(), time: 0.0, workspace, view, views: TableViews::default(), drawn: Vec::new(), asked: Vec::new(), folder };
             for _ in 0..3 {
                 hands.frame(Vec::new(), egui::Modifiers::NONE);
             }

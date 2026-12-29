@@ -7,7 +7,7 @@ mod common;
 use common::{Watched, SOURCE, STATION_1, STATION_2};
 use crabsim::{FailureProfile, ModelDescription, Position, SimTime};
 use crabsim::random_numbers::Distribution;
-use crabsim_ui::view::{Deletion, Point, ViewState};
+use crabsim_window::view::{Deletion, Point, ViewState};
 
 /// In → A → Out, and In → B, with A and B side by side, B not passing anything on.
 fn fork() -> ModelDescription {

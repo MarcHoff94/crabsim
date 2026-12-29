@@ -1,16 +1,15 @@
 //! Drawing expectations (ADR 0045): the columns a scenario's table and a request's drafts share,
 //! and the fields a row turns into, or its text. What a row says and what fields offer and write is
-//! worked out in `crabsim_ui::expecting`.
+//! worked out in `crate::expecting`.
 
-use crate::pick_field::{pick_in_a_row, PickField};
-use crate::{c32, focus_if_wanted, line_code, pal, prose_in, want_focus};
-use bevy_egui::egui;
+use crate::window::pick_field::{pick_in_a_row, PickField};
+use crate::window::{c32, focus_if_wanted, line_code, pal, prose_in, want_focus};
 use crabsim::figures::{ScopeKind, Unit};
 use crabsim_model::{Model, Type};
-use crabsim_ui::expecting::{self, Fields, Said, Unready};
-use crabsim_ui::layout_rules::{self, RuleFields, Rules, SaidRule};
-use crabsim_ui::pick::Entries;
-use crabsim_ui::status::LineChecks;
+use crate::expecting::{self, Fields, Said, Unready};
+use crate::layout_rules::{self, RuleFields, Rules, SaidRule};
+use crate::pick::Entries;
+use crate::status::LineChecks;
 use std::sync::Arc;
 
 /// The height of a field, as high as the list beside it.
@@ -119,7 +118,7 @@ pub fn said_cells(row: &mut egui::Ui, text: &str, columns: Columns, names: &[Str
 
 /// A list's few words as a sentence for a hover.
 fn sentence(words: &str) -> String {
-    format!("{}.", crabsim_ui::status::capitalised(words))
+    format!("{}.", crate::status::capitalised(words))
 }
 
 /// What a line about no single object is about, for a hover.

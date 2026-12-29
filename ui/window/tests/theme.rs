@@ -1,8 +1,8 @@
 //! The window's look meets WCAG AA (spec issue 297, PR 1): every text role against every ground
 //! it's drawn on, in both themes, and every state against the canvas.
 
-use crabsim_ui::theme::{self, CANVAS, CANVAS_TEXT, MU_COLOURS, MU_FRAME, Palette, Theme, contrast};
-use crabsim_ui::view::{Shade, rgb};
+use crabsim_window::theme::{self, CANVAS, CANVAS_TEXT, MU_COLOURS, MU_FRAME, Palette, Theme, contrast};
+use crabsim_window::view::{Shade, rgb};
 
 /// WCAG AA for text.
 const TEXT: f64 = 4.5;

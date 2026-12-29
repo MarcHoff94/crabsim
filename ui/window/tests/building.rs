@@ -5,7 +5,7 @@
 
 use crabsim::Position;
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::workspace::{ClassEntry, ConnectionView, Dependents, End, Refusal, Workspace};
+use crabsim_window::workspace::{ClassEntry, ConnectionView, Dependents, End, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -314,7 +314,7 @@ fn a_classs_own_values_are_set_and_restored_and_read_as_set_here() {
     picked_up(&mut workspace);
     let values = workspace.class_attributes("Fast mill").unwrap();
     let process_time = values.iter().find(|view| view.attribute == "process_time").unwrap();
-    assert_eq!(process_time.from, crabsim_ui::workspace::ValueFrom::Instance, "set on the class shown reads as set here");
+    assert_eq!(process_time.from, crabsim_window::workspace::ValueFrom::Instance, "set on the class shown reads as set here");
 }
 
 #[test]
@@ -327,10 +327,10 @@ fn a_built_in_classs_values_are_this_models_own_and_reach_everything_built_on_it
     assert!(model.class("Station").unwrap().refines_built_in());
     let station = workspace.class_attributes("Station").unwrap();
     let description = station.iter().find(|view| view.attribute == "description").unwrap();
-    assert_eq!((description.value.clone(), description.from.clone()), (Some(json!("ours")), crabsim_ui::workspace::ValueFrom::Instance));
+    assert_eq!((description.value.clone(), description.from.clone()), (Some(json!("ours")), crabsim_window::workspace::ValueFrom::Instance));
     let mill = workspace.attributes("Station 1").unwrap();
     let description = mill.iter().find(|view| view.attribute == "description").unwrap();
-    assert_eq!(description.from, crabsim_ui::workspace::ValueFrom::Class("Station".into()), "a Mill inherits it");
+    assert_eq!(description.from, crabsim_window::workspace::ValueFrom::Class("Station".into()), "a Mill inherits it");
     // The panel shows it as the built-in class, once.
     let names: Vec<String> = workspace.classes().into_iter().map(|entry| entry.name).collect();
     assert_eq!(names, ["Source", "Station", "Mill", "Fast mill", "Buffer", "Store", "Drain", "Conveyor", "CrossConveyor", "IndexingTable", "AssemblyStation", "DisassemblyStation", "Table", "Order list", "List", "MU"]);
@@ -441,20 +441,20 @@ fn a_buffer_is_placed_from_the_classes_panel_with_no_limit_and_takes_its_values(
     };
     let names: Vec<String> = workspace.attributes("Buffer 1").unwrap().into_iter().map(|view| view.attribute).collect();
     assert_eq!(names, ["failures", "starting_mus", "capacity", "dwelling_time", "exit_strategy", "histogram_bar_width", "stop_freezes_dwelling", "dimensions", "description", "state_notes", "distribution", "on_entry", "on_exit", "on_change"]);
-    assert_eq!(value(&workspace, "Buffer 1", "capacity"), (Some(json!("unlimited")), crabsim_ui::workspace::ValueFrom::BuiltIn));
-    assert_eq!(value(&workspace, "Buffer 1", "exit_strategy"), (Some(json!("first_in_first_out")), crabsim_ui::workspace::ValueFrom::BuiltIn));
+    assert_eq!(value(&workspace, "Buffer 1", "capacity"), (Some(json!("unlimited")), crabsim_window::workspace::ValueFrom::BuiltIn));
+    assert_eq!(value(&workspace, "Buffer 1", "exit_strategy"), (Some(json!("first_in_first_out")), crabsim_window::workspace::ValueFrom::BuiltIn));
 
     // One of the model's own Buffer class takes that class's capacity.
     let shelf = workspace.add_instance("Store", Position { x: 7.0, y: 8.0, z: 0.0 }, false).unwrap();
-    assert_eq!(value(&workspace, &shelf, "capacity"), (Some(json!(4)), crabsim_ui::workspace::ValueFrom::Class("Store".into())));
+    assert_eq!(value(&workspace, &shelf, "capacity"), (Some(json!(4)), crabsim_window::workspace::ValueFrom::Class("Store".into())));
 
     // Values typed in the inspector, as its fields give them.
     for (attribute, typed) in [("capacity", "-1"), ("dwelling_time", "0:30"), ("exit_strategy", "last_in_first_out")] {
-        let mut form = crabsim_ui::attributes::Form::new(attribute, None);
+        let mut form = crabsim_window::attributes::Form::new(attribute, None);
         form.parts[0].text = typed.to_string();
         workspace.set_attribute(&shelf, attribute, form.value().unwrap(), false).unwrap();
     }
-    assert_eq!(value(&workspace, &shelf, "capacity"), (Some(json!("unlimited")), crabsim_ui::workspace::ValueFrom::Instance));
+    assert_eq!(value(&workspace, &shelf, "capacity"), (Some(json!("unlimited")), crabsim_window::workspace::ValueFrom::Instance));
     assert_eq!(value(&workspace, &shelf, "dwelling_time").0, Some(json!("00:00:30")));
     assert_eq!(value(&workspace, &shelf, "exit_strategy").0, Some(json!("last_in_first_out")));
     // It can be connected and the model still runs.

@@ -6,8 +6,8 @@ use crabsim::{
     SessionError, SessionStatus, SimTime, TimeMode,
 };
 use crabsim::random_numbers::Distribution;
-use crabsim_ui::camera::Camera;
-use crabsim_ui::view::{
+use crabsim_window::camera::Camera;
+use crabsim_window::view::{
     label_size, wall_time_roughly, Control, GoingOn, JumpProblem, Point, Rect, Shade, ViewState,
     DEFAULT_SPEED, LIT_FOR, MAX_LABEL_PIXELS, MAX_SPEED, MIN_LABEL_PIXELS, MIN_SPEED,
 };

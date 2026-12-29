@@ -2,8 +2,8 @@
 //! grouped under it, and the experiment's table as the window shows it. No window.
 
 use crabsim_catalogue::{Catalogue, Settings, Source};
-use crabsim_ui::runs::{grouped, Runs, Shown};
-use crabsim_ui::workspace::Workspace;
+use crabsim_window::runs::{grouped, Runs, Shown};
+use crabsim_window::workspace::Workspace;
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -120,7 +120,7 @@ fn the_runs_list_groups_an_experiments_variants_under_it_newest_first() {
     assert_eq!((alone.label.as_deref(), alone.model.as_str()), (Some("alone"), "line.json"));
     // The observations ended are counted by the list's own query (issue 292): all of them, once done.
     assert_eq!((alone.ended, alone.observations_words().as_str()), (3, "3 obs."));
-    let going = crabsim_ui::runs::RunRow { ended: 1, ..alone.clone() };
+    let going = crabsim_window::runs::RunRow { ended: 1, ..alone.clone() };
     assert_eq!(going.observations_words(), "1/3 obs.");
 
     // Folding and opening, as the tab does.

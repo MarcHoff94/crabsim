@@ -3,11 +3,11 @@
 //! of entries. No window, as in the other UI tests.
 
 use crabsim_model::{Attribute, Type};
-use crabsim_ui::attributes::{mu_values_summary, Form, Names};
-use crabsim_ui::entry_rows::OwnField;
-use crabsim_ui::pick::{Entries, Entry};
-use crabsim_ui::rule_rows::{Gives, RuleRow, RuleRows};
-use crabsim_ui::value_types::{read, shown, type_label, Drawn, Part};
+use crabsim_window::attributes::{mu_values_summary, Form, Names};
+use crabsim_window::entry_rows::OwnField;
+use crabsim_window::pick::{Entries, Entry};
+use crabsim_window::rule_rows::{Gives, RuleRow, RuleRows};
+use crabsim_window::value_types::{read, shown, type_label, Drawn, Part};
 use serde_json::{json, Value};
 use std::sync::Arc;
 

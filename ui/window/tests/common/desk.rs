@@ -5,8 +5,8 @@
 
 use crabsim_catalogue::{Settings, Source};
 use crabsim_model::{Drawing, LayoutUse};
-use crabsim_ui::layouts::{read, Answered, LayoutChange, Layouts, Step};
-use crabsim_ui::workspace::{Came, Refusal, Workspace};
+use crabsim_window::layouts::{read, Answered, LayoutChange, Layouts, Step};
+use crabsim_window::workspace::{Came, Refusal, Workspace};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

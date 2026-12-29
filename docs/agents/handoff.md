@@ -679,7 +679,12 @@ Built on 2026-12-28 in the catalogue, the model crate and the chat's words, then
 - **Publishing an overtaken draft** (`settled`): where a version later than the one the draft started from moved a class, the published version and the model have it where it moved to, and `answer_request`'s `published.moved` lists those. A class the draft moved itself stays where the draft put it. The new version's `moves` are written from the newest version's names, so models on any earlier version can upgrade to it. Refused with what to rename where the draft has another class in that place.
 - **Choices made here:** the other changes of the later version, such as values, are not merged into the draft's; an agent holding the claim may still delete a model that has a draft.
 - **In the window:** a bin at the end of a draft's row, and Throw the draft away… in its menu, ask first; a refusal is shown as it is, and one undo brings the draft back. The publish dialog says moved classes are taken over and the later version's other changes aren't, a refused publish no longer speaks of a waiting request, and an open class window follows `published.moved` (`follow_libraries`). Tested in `ui/tests/libraries.rs`.
-- **Known gap, there before:** the first file written into a draft's code changes its `library.json` outside the history, so the draft's steps before it can't be undone.
+- **Undo, mended on 2026-12-29** (bugs found while checking Gemini's architecture review):
+  - Publishing a draft sets its folder aside as throwing it away does, so undoing the publishing brings the draft back with its code; the published version stays installed.
+  - The first file written into a draft's code is a step of the model's history (`add the code module of library …`), since it changes the draft's `library.json`; the steps before it undo. So is a draft made by writing code or accepting a grant after one that went (`library_drafts::follows_one_gone`).
+  - An undo or redo changes every file of its step or none (`History::step`), the model file last.
+  - `use_library`, and accepting a request for it, read the model with its library drafts.
+  - Waiting requests are told when an upgrade, a publishing, or a draft's change on a model with problems renames what their lines name.
 - **Budget:** unchanged, the new entry paid for by shorter words in `add_request` and `delete_model`.
 - **Tests:** `catalogue/tests/library_classes.rs`.
 

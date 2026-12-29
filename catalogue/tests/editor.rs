@@ -218,6 +218,26 @@ fn every_change_an_agent_makes_needs_a_claim_and_the_users_never_do() {
     agent.ok("copy_model", json!({ "from": "line.json", "to": "copy.json" }));
 }
 
+#[test]
+fn a_copy_goes_nowhere_someone_else_holds_and_a_blocked_agent_makes_none() {
+    let folder = Folder::new("copies");
+    let (a, b, user) = (folder.agent(), folder.agent(), folder.user());
+    a.ok("claim_model", json!({ "path": "new.json", "goal": "a variant", "doing": "writing it" }));
+    let copy = |to: &str| json!({ "from": "line.json", "to": to });
+    let held = b.err("copy_model", copy("new.json"));
+    assert_eq!(held["kind"], "not_editor", "{held}");
+    assert!(message(&held).contains(&a.id()), "{held}");
+    assert_eq!(user.err("copy_model", copy("new.json"))["kind"], "not_editor");
+    assert!(!folder.folder.join("new.json").exists());
+    // The one that holds it copies there, and its next change goes through.
+    a.ok("copy_model", copy("new.json"));
+    a.ok("set_model_description", json!({ "path": "new.json", "description": "a variant" }));
+
+    user.ok("block_agent", json!({ "agent": b.id() }));
+    assert_eq!(b.err("copy_model", copy("other.json"))["kind"], "blocked");
+    assert!(!folder.folder.join("other.json").exists());
+}
+
 // ---------- How a claim ends ----------
 
 #[test]

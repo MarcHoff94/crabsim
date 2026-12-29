@@ -263,6 +263,11 @@ impl History {
             .optional()
     }
 
+    /// The hash of the text the history ends at.
+    fn head_hash(&mut self, path: &str) -> rusqlite::Result<Option<String>> {
+        Ok(History::head(&self.connection.transaction()?, path)?.map(|(_, hash)| hash))
+    }
+
     fn clear(transaction: &Transaction<'_>, path: &str) -> rusqlite::Result<()> {
         transaction.execute("DELETE FROM entries WHERE path = ?1", [path])?;
         transaction.execute("DELETE FROM versions WHERE path = ?1", [path])?;
@@ -390,12 +395,14 @@ impl History {
         Ok((rows, more))
     }
 
-    /// Undoes or redoes up to `steps` steps of `path`, whose text now has the hash `current`. A
+    /// Undoes or redoes up to `steps` steps of `path`, whose text now is `current`. A
     /// step is every entry of one group. An agent, given as its process, steps only through its
-    /// own entries, and the user, given as none, through anyone's. `write` saves the file's new text, and nothing is kept unless it succeeds.
+    /// own entries, and the user, given as none, through anyone's. `check` may refuse the file's
+    /// new text, and `write` saves it.
     /// A step that changed other files too, a model's draft of a library with it (spec issue
     /// 353, PR E6), puts them back with `others`, which reads such a file's text now by its key
-    /// or saves its new one, refused if one isn't as the step left it.
+    /// or saves its new one, refused if one isn't as the step left it. All of it happens or none:
+    /// where one file can't be written, those written before it get their texts back.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
@@ -404,14 +411,15 @@ impl History {
         steps: usize,
         agent: Option<&str>,
         current: &str,
-        write: impl FnOnce(&str) -> Result<(), OperationError>,
+        check: impl FnOnce(&str) -> Result<(), OperationError>,
+        write: impl Fn(&str) -> Result<(), OperationError>,
         others: &dyn Others,
     ) -> Result<Stepped, OperationError> {
         let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let nothing = |what: &str| OperationError::new(ErrorKind::NothingToUndo, what.to_string());
         match History::head(&transaction, path).map_err(failed)? {
             None => return Err(nothing(if way == Way::Undo { "there is nothing to undo: this model file's history is empty" } else { "there is nothing to redo" })),
-            Some((_, hash)) if hash != current => {
+            Some((_, hash)) if hash != crate::edit::hash(current) => {
                 History::clear(&transaction, path).map_err(failed)?;
                 transaction.commit().map_err(failed)?;
                 return Err(nothing("this model file's history didn't match the file any more, so it was dropped: there is nothing to undo"));
@@ -484,12 +492,12 @@ impl History {
         let version_text = |id: i64| -> Result<(String, String), OperationError> { transaction.query_row("SELECT hash, text FROM versions WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).map_err(failed) };
         let mut putting = Vec::new();
         for (other, now, gets, _) in &also {
-            let (expected, _) = version_text(*now)?;
+            let (expected, has) = version_text(*now)?;
             if others.read(other).map(|text| crate::edit::hash(&text)) != Some(expected) {
                 let what = if way == Way::Undo { "undone" } else { "redone" };
                 return Err(OperationError::new(ErrorKind::ChangedOutside, format!("`{other}`, which this step changed too, changed since, so the step can't be {what}")));
             }
-            putting.push((other.clone(), version_text(*gets)?.1));
+            putting.push((other.clone(), has, version_text(*gets)?.1));
         }
         for entry in &taken {
             transaction.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), entry.id)).map_err(failed)?;
@@ -499,11 +507,34 @@ impl History {
                 transaction.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), id)).map_err(failed)?;
             }
         }
-        write(&text)?;
-        for (other, text) in &putting {
-            others.write(other, text)?;
+        check(&text)?;
+        // The file itself goes last, so where another can't be written it was never touched.
+        let mut touched = false;
+        let written = putting
+            .iter()
+            .try_for_each(|(other, _, gets)| others.write(other, gets))
+            .and_then(|()| {
+                touched = true;
+                write(&text)
+            })
+            .and_then(|()| transaction.commit().map_err(failed));
+        if let Err(mut error) = written {
+            let mut left: Vec<String> = Vec::new();
+            if touched && write(current).is_err() {
+                left.push(path.to_string());
+            }
+            for (other, has, _) in putting.iter().rev() {
+                if others.read(other).as_ref() != Some(has) && others.write(other, has).is_err() {
+                    left.push(other.clone());
+                }
+            }
+            let what = if way == Way::Undo { "undone" } else { "redone" };
+            error.message = match left.is_empty() {
+                true => format!("{}. Nothing was {what}", error.message),
+                false => format!("{}. Nothing was {what}, but {} couldn't be put back as it was: look at it before you go on", error.message, crate::edit::quoted(&left)),
+            };
+            return Err(error);
         }
-        transaction.commit().map_err(failed)?;
         Ok(Stepped { entries: taken, text, stopped })
     }
 }
@@ -624,7 +655,15 @@ pub(crate) fn keep_at(catalogue: &Catalogue, editing: &Editing, key: &str, chang
     }
 }
 
-/// Forgets the history of a model's code file at `key`, which is new.
+/// Whether the history of the file at `key` ends with the file gone, as a library draft's
+/// `library.json` does once the draft was thrown away or published.
+pub(crate) fn ends_gone(catalogue: &Catalogue, key: &str) -> bool {
+    let head = catalogue.with_history(|history| history.head_hash(key).map_err(failed)).ok().flatten();
+    head.is_some_and(|hash| hash == crate::edit::hash(""))
+}
+
+/// Forgets the history of a model's code file at `key`, which is new, or of a library draft's file,
+/// which goes with its model.
 pub(crate) fn forget_at(catalogue: &Catalogue, key: &str) {
     if let Err(error) = catalogue.with_history(|history| history.forget(key).map_err(failed)) {
         log::warn!("the history of `{key}` wasn't dropped: {error}");
@@ -752,17 +791,20 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
     let (_, current) = read_file(catalogue, &input.path)?;
     let key = crate::editing::key_of(catalogue, &input.path)?;
     let (_, agent) = editing.author();
-    let write = |text: &str| {
+    let check = |text: &str| {
         crate::agreeing::guard(catalogue, &input.path, Some(&current), Some(text))?;
         if !catalogue.source().is_user() {
             // With the model's drafts of libraries as they are: they are put back after it.
             let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
             crate::layout_rules::guard(catalogue, &input.path, &read(&current), &read(text), |_| None)?;
         }
+        Ok(())
+    };
+    let write = |text: &str| {
         std::fs::write(&file, text).map_err(|error| OperationError::run_error(format!("`{}` can't be written: {error}", input.path)))
     };
     let others = InModelsFolder::new(catalogue);
-    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &crate::edit::hash(&current), write, &others))?;
+    let stepped = catalogue.with_history(|history| history.step(way, &key, steps, agent.as_deref(), &current, check, write, &others))?;
     editing.record(&stepped.text);
     for draft in others.brought_back.take() {
         crate::libraries::record_sources(&mut editing, &catalogue.folder().subfolder(&draft)?, &draft);
@@ -839,5 +881,62 @@ impl Operation for RedoModel {
     fn run(catalogue: &Catalogue, input: StepInput) -> Result<RedoModelOutput, OperationError> {
         let (redone, file_hash, stopped) = step(catalogue, Way::Redo, &input)?;
         Ok(RedoModelOutput { path: input.path, file_hash, redone, stopped })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+
+    /// Files in memory, one of which may refuse to be written.
+    #[derive(Default)]
+    struct Files {
+        texts: RefCell<BTreeMap<String, String>>,
+        stuck: RefCell<Option<&'static str>>,
+    }
+
+    impl Others for Files {
+        fn read(&self, key: &str) -> Option<String> {
+            Some(self.texts.borrow().get(key).cloned().unwrap_or_default())
+        }
+
+        fn write(&self, key: &str, text: &str) -> Result<(), OperationError> {
+            // As a full disk leaves it: cut short, once.
+            let stuck = self.stuck.borrow_mut().take_if(|stuck| *stuck == key).is_some();
+            self.texts.borrow_mut().insert(key.to_string(), if stuck { String::new() } else { text.to_string() });
+            if stuck { Err(OperationError::run_error(format!("`{key}` can't be written: the disk is full"))) } else { Ok(()) }
+        }
+    }
+
+    #[test]
+    fn a_step_puts_every_file_back_when_one_cant_be_written() {
+        let folder = std::env::temp_dir().join(format!("crabsim-step-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut history = History::open(&folder).unwrap();
+        let by = By { author: "the user", process: None, doing: None, at: 0 };
+        let change = |before: &'static str, after: &'static str| Change { before: Before::Text(before), after, kind: Kind::Change, wording: "x".to_string() };
+        let (model, library, moves) = (change("model 1", "model 2"), change("library 1", "library 2"), change("", "moves 2"));
+        history.append_together(&[("line.json", &model), ("library.json", &library), ("moves.json", &moves)], &by, None, 200, 1 << 20).unwrap();
+
+        let files = Files::default();
+        let now = [("line.json", "model 2"), ("library.json", "library 2"), ("moves.json", "moves 2")];
+        let set = |texts: &[(&str, &str)]| *files.texts.borrow_mut() = texts.iter().map(|(key, text)| (key.to_string(), text.to_string())).collect();
+        let is = |texts: &[(&str, &str)]| texts.iter().all(|(key, text)| files.read(key).as_deref() == Some(*text));
+        set(&now);
+        let mut step = |way, current: &str| history.step(way, "line.json", 1, None, current, |_| Ok(()), |text| files.write("line.json", text), &files);
+        for stuck in ["line.json", "library.json", "moves.json"] {
+            *files.stuck.borrow_mut() = Some(stuck);
+            let Err(error) = step(Way::Undo, "model 2") else { panic!("{stuck} can't be written") };
+            assert!(error.message.ends_with("the disk is full. Nothing was undone"), "{}", error.message);
+            assert!(is(&now), "{stuck}: {:?}", files.texts.borrow());
+        }
+        // The history wasn't stepped, so it undoes and redoes as ever.
+        step(Way::Undo, "model 2").unwrap();
+        assert!(is(&[("line.json", "model 1"), ("library.json", "library 1"), ("moves.json", "")]));
+        step(Way::Redo, "model 1").unwrap();
+        assert!(is(&now));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -3,8 +3,8 @@
 //!
 //! A draft thrown away takes the model back to the version it started from: the classes it renamed
 //! are called what they were again, and it is refused while the model uses something only the draft
-//! has. Its files are set aside in `.crabsim/discarded-drafts/`, so undoing the step puts back the
-//! very draft, built module and all. The history holds the texts of its `library.json` and moves,
+//! has. Its files are set aside in `.crabsim/discarded-drafts/`, as a published draft's are, so
+//! undoing the step puts back the very draft, built module and all. The history holds the texts of its `library.json` and moves,
 //! which is how a step finds it.
 
 use crate::edit::{carry_into_model, start_of, Change, Start};
@@ -22,7 +22,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<DiscardLibraryDraft>()]
 }
 
-/// The folder in `.crabsim` the drafts thrown away are kept in, for undo.
+/// The folder in `.crabsim` the drafts thrown away or published are kept in, for undo.
 const DISCARDED_FOLDER: &str = "discarded-drafts";
 
 /// What a draft's folder there is called, before its number.
@@ -128,8 +128,9 @@ pub(crate) fn text_without_draft(catalogue: &Catalogue, path: &str, text: &str, 
             crate::agreeing::note_changes(&start.read, &mut model, crabsim_model::agree::USER, at);
             model.save()
         }
-        Err(_) => {
+        Err(problems) => {
             crate::edit::assign_streams(&mut json);
+            crate::edit::note_changes_in(&mut json, &problems, &start.read, crabsim_model::agree::USER, at);
             crabsim_model::fixed_form(json)
         }
     })
@@ -154,15 +155,6 @@ fn remove_empty(folder: &Path) {
             break;
         }
     }
-}
-
-/// Removes the draft in `folder`, published.
-pub(crate) fn remove(folder: &Path) -> std::io::Result<()> {
-    for entry in own_entries(folder)? {
-        if entry.is_dir() { std::fs::remove_dir_all(&entry)? } else { std::fs::remove_file(&entry)? }
-    }
-    remove_empty(folder);
-    Ok(())
 }
 
 /// Moves the draft's own entries from `from` into `to`, all or none.
@@ -198,9 +190,21 @@ fn set_aside_there(catalogue: &Catalogue, relative: &str) -> (PathBuf, Vec<u32>)
     (folder, numbers)
 }
 
-/// Whether a draft in `relative` was thrown away before.
-pub(crate) fn was_set_aside(catalogue: &Catalogue, relative: &str) -> bool {
-    !set_aside_there(catalogue, relative).1.is_empty()
+/// Whether the last draft in `relative`, as the model's history has it, was thrown away or
+/// published: one made there now follows on from its being gone, so undoing goes back past both.
+pub(crate) fn follows_one_gone(catalogue: &Catalogue, relative: &str) -> bool {
+    crate::history::ends_gone(catalogue, &format!("{relative}/{LIBRARY_FILE}"))
+}
+
+/// Keeps a change to the `library.json` of the model at `path`'s draft in `relative`, saved already
+/// and `before` until now, as a step of the model's history that leaves the model's file as it is.
+pub(crate) fn keep_library_file(catalogue: &Catalogue, editing: &crate::editing::Editing, path: &str, relative: &str, before: &str, wording: String) -> Result<(), OperationError> {
+    use crate::history::{Before, Change, Kind};
+    let (_, model) = crate::model_files::read_file(catalogue, path)?;
+    let Some((key, now)) = kept_texts(catalogue, relative)?.into_iter().next() else { return Ok(()) };
+    let others = [(key, Change { before: Before::Text(before), after: &now, kind: Kind::Change, wording: wording.clone() })];
+    crate::history::keep_together(catalogue, editing, path, Change { before: Before::Text(&model), after: &model, kind: Kind::Change, wording }, &others);
+    Ok(())
 }
 
 /// Sets the draft in `relative` aside, out of the models a run or the window reads, without what
@@ -225,7 +229,7 @@ pub(crate) fn bring_back(catalogue: &Catalogue, relative: &str, text: &str) -> R
     let named = |number: &u32| aside.join(format!("{DISCARDED}{number}"));
     let same = |number: &&u32| std::fs::read_to_string(named(number).join(LIBRARY_FILE)).is_ok_and(|kept| kept == text);
     let Some(number) = numbers.iter().rev().find(same).or(numbers.last()) else {
-        return Err(OperationError::not_found(format!("the draft `{relative}`, which was thrown away, isn't in `.crabsim/{DISCARDED_FOLDER}` any more, so it can't be brought back")));
+        return Err(OperationError::not_found(format!("the draft `{relative}`, which was thrown away or published, isn't in `.crabsim/{DISCARDED_FOLDER}` any more, so it can't be brought back")));
     };
     move_draft(&named(number), &folder).map_err(|error| OperationError::run_error(format!("the draft `{relative}` can't be brought back: {error}")))
 }
@@ -271,7 +275,11 @@ pub(crate) fn set_all_aside(catalogue: &Catalogue, path: &str) -> Result<Vec<Str
     drafts_of(catalogue.folder().root(), path)
         .into_iter()
         .map(|(library, _)| {
-            set_aside(catalogue, &draft_folder(path, &library))?;
+            let relative = draft_folder(path, &library);
+            set_aside(catalogue, &relative)?;
+            for file in [LIBRARY_FILE, DRAFT_MOVES] {
+                crate::history::forget_at(catalogue, &format!("{relative}/{file}"));
+            }
             Ok(library)
         })
         .collect()

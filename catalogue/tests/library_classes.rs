@@ -584,3 +584,218 @@ fn an_overtaken_draft_with_another_class_where_one_moved_to_says_what_to_rename(
     assert_eq!(names(&published(&place, 3)["classes"]), ["Lines/Belt", "Fast belt", "Lines/Other belt"]);
     assert_eq!(place.model()["instances"][1]["class"], "conveyors/Lines/Belt");
 }
+
+// --- Undo across a published draft, and drafts beside other libraries ---
+
+fn undo(user: &Catalogue) -> Value {
+    ok(user, "undo_model", json!({ "path": "line.json" }))
+}
+
+/// Whether the model has no problems but that no Rust is installed to build the draft's code.
+fn valid(user: &Catalogue) -> bool {
+    let found = ok(user, "validate_model", json!({ "path": "line.json" }));
+    let problems: Vec<&str> = found["problems"].as_array().unwrap().iter().filter_map(|problem| problem["message"].as_str()).filter(|message| !message.contains("built")).collect();
+    println!("{problems:?}");
+    problems.is_empty()
+}
+
+fn with_robots(place: &Place) {
+    let robots = json!({ "format_version": 1, "name": "robots", "version": 1, "classes": [{ "name": "Cell", "parent": "Station" }] });
+    place.home.write("libraries/robots/v1/library.json", &robots.to_string());
+}
+
+#[test]
+fn undoing_the_publishing_of_a_draft_brings_the_draft_back() {
+    let place = Place::new("undo-publish");
+    let user = place.open(Source::Cli);
+    in_draft(&user, "add_classes", json!({ "classes": [{ "name": "Roller", "parent": "Station" }] }));
+    in_draft(&user, "rename_class", json!({ "name": "Belt", "to": "Slow belt" }));
+    ok(&user, "write_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "text": "// speeds\n", "library": "conveyors" }));
+    ok(&user, "change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "conveyors/Roller" }] }));
+    let (draft, moves) = (place.folder.read(DRAFT), place.folder.read(MOVES));
+    publish(&user).unwrap();
+    let after = place.folder.read("line.json");
+    assert!(!place.folder.join("libraries/conveyors/drafts").exists());
+
+    for _ in 0..2 {
+        undo(&user);
+        assert!(valid(&user));
+        assert_eq!((place.folder.read(DRAFT), place.folder.read(MOVES)), (draft.clone(), moves.clone()));
+        assert_eq!(place.folder.read(&format!("{DRAFT_FOLDER}/conveyors/src/lib.rs")), "// speeds\n");
+        assert_eq!(place.model()["libraries"], json!({ "conveyors": 1 }));
+        ok(&user, "redo_model", json!({ "path": "line.json" }));
+        assert!(valid(&user));
+        assert_eq!(place.folder.read("line.json"), after);
+        assert!(!place.folder.join(DRAFT).exists());
+    }
+
+    // A draft made again after it goes with its step, and the undo goes on past the publishing: the
+    // answer, the request, the class, the code module, the rename and the new class.
+    in_draft(&user, "add_classes", json!({ "classes": [{ "name": "Second", "parent": "Station" }] }));
+    undo(&user);
+    assert!(!place.folder.join(DRAFT).exists());
+    for _ in 0..6 {
+        undo(&user);
+        assert!(valid(&user));
+    }
+    assert_eq!(names(&place.draft()["classes"]), ["Belt", "Fast belt"]);
+    assert!(place.draft().get("code").is_none(), "{}", place.draft());
+    // Published again, the versions there already stay.
+    ok(&user, "redo_model", json!({ "path": "line.json", "steps": 4 }));
+    assert_eq!(publish(&user).unwrap()["published"]["version"], 3);
+}
+
+#[test]
+fn a_draft_made_by_its_code_or_a_grant_after_one_was_published_undoes_past_it() {
+    for by_grant in [false, true] {
+        let place = Place::new(if by_grant { "undo-grant" } else { "undo-code" });
+        let user = place.open(Source::Cli);
+        in_draft(&user, "add_classes", json!({ "classes": [{ "name": "Roller", "parent": "Station" }] }));
+        publish(&user).unwrap();
+        if by_grant {
+            let agent = place.open(Source::Mcp);
+            ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "y" }));
+            ok(&agent, "add_request", json!({ "path": "line.json", "reason": "x", "grant": "conveyors" }));
+            ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));
+            ok(&user, "take_model", json!({ "path": "line.json" }));
+        } else {
+            ok(&user, "write_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "text": "// a\n", "library": "conveyors" }));
+        }
+        assert_eq!(place.draft()["version"], 2);
+        for _ in 0..10 {
+            if place.folder.join(DRAFT).exists() && place.draft()["version"] == 1 {
+                break;
+            }
+            undo(&user);
+            assert!(valid(&user));
+        }
+        assert_eq!(names(&place.draft()["classes"]), ["Belt", "Fast belt", "Roller"]);
+    }
+}
+
+#[test]
+fn an_undo_that_cant_finish_leaves_the_model_as_it_was() {
+    let place = Place::new("undo-half");
+    let user = place.open(Source::Cli);
+    in_draft(&user, "rename_class", json!({ "name": "Belt", "to": "Slow belt" }));
+    discard(&user);
+    std::fs::remove_dir_all(place.folder.join(".crabsim/discarded-drafts")).unwrap();
+    let before = place.folder.read("line.json");
+    let refusal = refused(&user, "undo_model", json!({ "path": "line.json" }));
+    assert!(message(&refusal).contains("can't be brought back") && message(&refusal).ends_with("Nothing was undone"), "{refusal}");
+    assert_eq!(place.folder.read("line.json"), before);
+    assert!(!place.folder.join("libraries/conveyors/drafts").exists());
+    // The history still ends at the file, so work goes on.
+    ok(&user, "set_model_description", json!({ "path": "line.json", "description": "x" }));
+    undo(&user);
+    assert_eq!(place.folder.read("line.json"), before);
+}
+
+#[test]
+fn the_first_code_of_a_draft_is_a_step_and_the_steps_before_it_undo() {
+    let place = Place::new("undo-first-code");
+    let user = place.open(Source::Cli);
+    in_draft(&user, "add_classes", json!({ "classes": [{ "name": "Roller", "parent": "Station" }] }));
+    let write = |text: &str| ok(&user, "write_code", json!({ "path": "line.json", "module": "conveyors", "file": "src/lib.rs", "text": text, "library": "conveyors" }));
+    write("// one\n");
+    write("// two\n");
+    let history = ok(&user, "get_history", json!({ "path": "line.json" }));
+    assert_eq!(history["entries"].as_array().unwrap().len(), 2, "only the module's first file: {history}");
+    assert_eq!(history["entries"][0]["what"], "add the code module of library conveyors", "{history}");
+    undo(&user);
+    assert!(place.draft().get("code").is_none());
+    undo(&user);
+    assert_eq!(names(&place.draft()["classes"]), ["Belt", "Fast belt"]);
+    ok(&user, "redo_model", json!({ "path": "line.json", "steps": 2 }));
+    assert_eq!(place.draft()["code"], json!(["conveyors"]));
+    // Undone and written again, the library lists it again.
+    undo(&user);
+    write("// three\n");
+    assert_eq!(place.draft()["code"], json!(["conveyors"]));
+}
+
+#[test]
+fn a_model_on_a_draft_uses_another_library() {
+    for by_request in [false, true] {
+        let place = Place::new(if by_request { "use-asked" } else { "use-beside" });
+        with_robots(&place);
+        let user = place.open(Source::Cli);
+        in_draft(&user, "add_classes", json!({ "classes": [{ "name": "Roller", "parent": "Station" }] }));
+        ok(&user, "change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "conveyors/Roller" }] }));
+        if by_request {
+            ok(&user, "add_request", json!({ "path": "line.json", "words": "x", "use_library": { "library": "robots", "version": 1 } }));
+            ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
+        } else {
+            ok(&user, "use_library", json!({ "path": "line.json", "library": "robots", "version": 1 }));
+        }
+        assert_eq!(place.model()["libraries"], json!({ "conveyors": 1, "robots": 1 }));
+        assert!(valid(&user));
+        // Another version of the drafted library hasn't what only the draft has.
+        moved(&place, 2, json!([{ "name": "Belt", "parent": "Station" }]), &[]);
+        let refusal = refused(&user, "use_library", json!({ "path": "line.json", "library": "conveyors", "version": 2 }));
+        assert!(refusal.to_string().contains("conveyors/Roller"), "{refusal}");
+    }
+}
+
+/// A waiting request of an agent's whose line is about `every conveyors/Belt`.
+fn asked_about_belts(place: &Place) {
+    let agent = place.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "y" }));
+    ok(&agent, "add_request", json!({ "path": "line.json", "reason": "belts work", "drafts": [{ "id": "busy", "text": "every conveyors/Belt.working_share since start >= 10%", "scenarios": ["With breakdowns"] }] }));
+    ok(&agent, "release_model", json!({ "path": "line.json" }));
+}
+
+/// The last thing said in the first request's thread, and its line.
+fn told(place: &Place) -> (String, String) {
+    let request = &place.model()["requests"][0];
+    let said = request["thread"].as_array().and_then(|thread| thread.last()).map(|said| said["comment"].as_str().unwrap_or_default().to_string());
+    (said.unwrap_or_default(), request["drafts"][0]["text"].as_str().unwrap_or_default().to_string())
+}
+
+#[test]
+fn a_waiting_request_says_when_a_library_renames_what_its_line_names() {
+    let break_it = |place: &Place, user: &Catalogue| {
+        let mut model = place.model();
+        model["instances"][1]["attributes"]["capacity"] = json!(0);
+        ok(user, "write_model", json!({ "path": "line.json", "text": model.to_string(), "overwrite": true }));
+        assert!(!valid(user));
+    };
+    type Rename = fn(&Place, &Catalogue);
+    let upgrade: Rename = |place, user| {
+        moved(place, 2, json!([{ "name": "Lines/Belt", "parent": "Station" }, { "name": "Fast belt", "parent": "Lines/Belt" }]), &[("Belt", "Lines/Belt")]);
+        ok(user, "use_library", json!({ "path": "line.json", "library": "conveyors", "version": 2 }));
+    };
+    let publishing: Rename = |place, user| {
+        in_draft(user, "add_classes", json!({ "classes": [{ "name": "Roller", "parent": "Station" }] }));
+        moved(place, 2, json!([{ "name": "Lines/Belt", "parent": "Station" }, { "name": "Fast belt", "parent": "Lines/Belt" }]), &[("Belt", "Lines/Belt")]);
+        publish(user).unwrap();
+    };
+    let in_the_draft: Rename = |_, user| {
+        in_draft(user, "rename_class", json!({ "name": "Belt", "to": "Lines/Belt" }));
+    };
+    for (name, rename, broken) in [("told-upgrade", upgrade, false), ("told-publish", publishing, false), ("told-draft", in_the_draft, false), ("told-broken", in_the_draft, true)] {
+        let place = Place::new(name);
+        let user = place.open(Source::Cli);
+        asked_about_belts(&place);
+        if broken {
+            break_it(&place, &user);
+        }
+        rename(&place, &user);
+        let (said, line) = told(&place);
+        assert_eq!(line, "every conveyors/Lines/Belt.working_share since start >= 10%", "{name}");
+        assert!(said.contains("changed `busy` from `every conveyors/Belt."), "{name}: {said}");
+    }
+    // Thrown away on a model with problems, the class gets its name back, said too.
+    let place = Place::new("told-discard");
+    let user = place.open(Source::Cli);
+    in_the_draft(&place, &user);
+    let agent = place.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "y" }));
+    ok(&agent, "add_request", json!({ "path": "line.json", "reason": "belts work", "drafts": [{ "id": "busy", "text": "every conveyors/Lines/Belt.working_share since start >= 10%", "scenarios": ["With breakdowns"] }] }));
+    ok(&agent, "release_model", json!({ "path": "line.json" }));
+    break_it(&place, &user);
+    discard(&user);
+    let (said, line) = told(&place);
+    assert_eq!(line, "every conveyors/Belt.working_share since start >= 10%");
+    assert!(said.contains("changed `busy` from"), "{said}");
+}

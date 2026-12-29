@@ -103,7 +103,11 @@ impl CodeFile {
         match &self.draft {
             Some(library) => {
                 editing.may_change_draft(&model_key, library)?;
-                crate::libraries::make_draft(catalogue, editing, &self.model, library)?;
+                let (relative, made) = crate::libraries::make_draft(catalogue, editing, &self.model, library)?;
+                // Made again after one that went, it is a step, so undoing goes back past it to that one.
+                if made && crate::library_drafts::follows_one_gone(catalogue, &relative) {
+                    crate::library_drafts::keep_library_file(catalogue, editing, &self.model, &relative, "", format!("draft library {library} again"))?;
+                }
                 Ok(())
             }
             None => editing.may_change(&model_key),
@@ -191,10 +195,14 @@ fn save(catalogue: &Catalogue, code: &CodeFile, mut editing: crate::editing::Edi
             std::fs::write(&lib, &start).map_err(|error| OperationError::run_error(format!("the module's src/lib.rs can't be written: {error}")))?;
             editing.record_at(format!("{}/{}/src/lib.rs", code.folder, code.module), &start);
         }
-        // A draft's library lists its code module (ADR 0040).
-        if code.draft.is_some() {
-            crate::libraries::note_module(catalogue, &code.folder, &code.module)?;
-        }
+    }
+    // A draft's library lists its code module (ADR 0040), a step of the model's history as every
+    // change to the draft's `library.json` is, or the steps before it couldn't be undone. Undone,
+    // it leaves the sources there, so the next write lists the module again.
+    if let Some(library) = &code.draft
+        && let Some(before) = crate::libraries::note_module(catalogue, &code.folder, &code.module)?
+    {
+        crate::library_drafts::keep_library_file(catalogue, &editing, &code.model, &code.folder, &before, format!("add the code module of library {library}"))?;
     }
     code.write(text)?;
     editing.record_at(code.key.clone(), text);
@@ -363,7 +371,7 @@ impl Operation for UndoCode {
         let (_, agent) = editing.author();
         let way = if input.redo { crate::history::Way::Redo } else { crate::history::Way::Undo };
         let write = |text: &str| code.write(text);
-        let stepped = catalogue.with_history(|history| history.step(way, &code.key, steps as usize, agent.as_deref(), &crate::edit::hash(&current), write, &crate::history::InModelsFolder::new(catalogue)))?;
+        let stepped = catalogue.with_history(|history| history.step(way, &code.key, steps as usize, agent.as_deref(), &current, |_| Ok(()), write, &crate::history::InModelsFolder::new(catalogue)))?;
         editing.record_at(code.key.clone(), &stepped.text);
         Ok(CodeStepped { file: code.key, file_hash: crate::edit::hash(&stepped.text), stepped: stepped.entries.iter().map(|row| row.stepped_view(agent.as_deref())).collect(), stopped: stepped.stopped })
     }

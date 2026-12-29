@@ -1,6 +1,7 @@
 # Tests, clippy and formatting on every pull request and on master.
 # The toolchain comes from rust-toolchain.toml (with the wasm32 target the code host's tests need).
-# The UI (Bevy) isn't built here: it isn't a default member, and it needs a desktop's libraries.
+# The window's own crate is tested without Bevy or a screen (ADR 0050); the program around it, which
+# needs Bevy and a desktop's libraries, is only compiled.
 name: CI
 
 on:
@@ -49,6 +50,39 @@ jobs:
         run: cargo test -p crabsim-catalogue --lib saving
       - name: Files other programs have open
         run: cargo test -p crabsim-catalogue --test saving -- --nocapture
+
+  # Opens crabsim's window without a screen and uses it as a person does (ADR 0050).
+  window:
+    name: Window
+    runs-on: ubuntu-latest
+    env:
+      # Each of its more than 60 test programs takes 650 MB with debug information.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test -p crabsim-window
+        run: cargo test -p crabsim-window --no-fail-fast
+      - name: cargo clippy -p crabsim-window
+        run: cargo clippy -p crabsim-window --all-targets -- -D warnings
+
+  # The program puts the window on the screen with Bevy: it must compile.
+  program:
+    name: Window's program
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Install what Bevy builds against
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy -p crabsim-ui
+        run: cargo clippy -p crabsim-ui --all-targets -- -D warnings
 
   clippy:
     name: Clippy

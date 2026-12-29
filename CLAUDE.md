@@ -109,8 +109,9 @@ cargo bench -p crabsim-code --bench calls
 # Run the UI (a Bevy application, ADR 0006) on a models folder, optimised without LTO so it rebuilds quickly
 cargo run -p crabsim-ui --profile ui -- --models models
 
-# Run the UI's tests, which builds Bevy (about 5 minutes the first time)
-cargo test -p crabsim-ui --profile ui
+# Run the window's tests, the ones that open it and use it too, without Bevy or a screen; optimised (--profile ui) its speed is judged as well
+CARGO_PROFILE_DEV_DEBUG=0 cargo test -p crabsim-window
+cargo test -p crabsim-window --profile ui
 
 # What crabsim draws of a DXF drawing: what it holds, how long reading took, and a picture of it
 cargo run --release -p crabsim-dxf --example look -- hall.dxf hall.svg
@@ -141,7 +142,7 @@ The design already agreed for this, including what isn't built yet, is in `docs/
 
 ## Architecture
 
-This is a Rust discrete-event material-flow simulator: the engine is a library (`src/`) at the root of a Cargo workspace, with member crates for model files (`model/`, `crabsim-model`), the operation catalogue (`catalogue/`, `crabsim-catalogue`), the headless CLI (`cli/`, `crabsim-cli`, binary `crabsim`), the MCP server (`mcp/`, `crabsim-mcp`), the UI (`ui/`, `crabsim-ui`) with its reader of DXF drawings (`ui/dxf/`, `crabsim-dxf`) and what a view from above draws (`ui/top-view/`, `crabsim-top-view`), both of which the catalogue uses too, the host for user code (`code-host/`, `crabsim-code`, with wasmtime), the bindings user code is written with (`guest/`, `crabsim-guest`) and the chat (`chat/`, `crabsim-chat`). The UI and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio; the chat, the DXF reader and the view from above are, since they bring neither. The engine depends on none of them (ADR 0009). `code-examples/` and `code-host/tests/modules/` hold code modules, each its own workspace, built for `wasm32-unknown-unknown`, which `rust-toolchain.toml` installs.
+This is a Rust discrete-event material-flow simulator: the engine is a library (`src/`) at the root of a Cargo workspace, with member crates for model files (`model/`, `crabsim-model`), the operation catalogue (`catalogue/`, `crabsim-catalogue`), the headless CLI (`cli/`, `crabsim-cli`, binary `crabsim`), the MCP server (`mcp/`, `crabsim-mcp`), the UI (`ui/`, `crabsim-ui`, a Bevy program around the window itself, `ui/window/`, `crabsim-window`, which has no Bevy so that tests can open and use it, ADR 0050) with its reader of DXF drawings (`ui/dxf/`, `crabsim-dxf`) and what a view from above draws (`ui/top-view/`, `crabsim-top-view`), both of which the catalogue uses too, the host for user code (`code-host/`, `crabsim-code`, with wasmtime), the bindings user code is written with (`guest/`, `crabsim-guest`) and the chat (`chat/`, `crabsim-chat`). The UI, its window and the MCP server aren't default members, so `cargo test` and `cargo bench` at the root never build Bevy or tokio; the chat, the DXF reader and the view from above are, since they bring neither. The engine depends on none of them (ADR 0009). `code-examples/` and `code-host/tests/modules/` hold code modules, each its own workspace, built for `wasm32-unknown-unknown`, which `rust-toolchain.toml` installs.
 
 ### Borders
 
@@ -152,7 +153,7 @@ The code falls into four borders, each with folders of its own and a pillar it g
 | Engine | `src/`, `tests/`, `benches/`, and user code: `code-host/`, `guest/`, `code-examples/` | Performance: events per second, flat memory, the same seed giving the same result | `src/CLAUDE.md`, `code-host/CLAUDE.md`, `guest/CLAUDE.md` |
 | Modelling language | `model/`, `models/` | Readable models: files and lines a person and an agent both write right | `model/CLAUDE.md` |
 | Agent interface | `catalogue/`, `mcp/`, `cli/`, `chat/` | AI-native: every capability an operation, the tool list and context within budget | `catalogue/CLAUDE.md`, `mcp/CLAUDE.md`, `cli/CLAUDE.md`, `chat/CLAUDE.md` |
-| Frontend | `ui/` | The user's experience: a window a person finds their way around | `ui/CLAUDE.md` |
+| Frontend | `ui/` | The user's experience: a window a person finds their way around | `ui/CLAUDE.md`, `ui/window/CLAUDE.md` |
 
 How they call each other: the front-ends (the window, the CLI, the MCP server and the chat) reach models, runs and results only through the catalogue (`Catalogue::call`), except that the window runs live sessions on the engine directly (`LiveSession`, `Picture`). The catalogue reads and changes model files through `crabsim-model` and runs them on the engine. `crabsim-model` builds the engine's `ModelDescription` and loads code modules through `crabsim-code`, which implements the engine's `Hooks` trait. The engine depends on none of them (ADR 0009).
 

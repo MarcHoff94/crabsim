@@ -86,7 +86,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("add_scenario", json!({ "path": path, "name": "Slow" }), true),
         ("set_scenario", json!({ "path": path, "name": "Slow", "length": "2d" }), true),
         ("remove_scenario", json!({ "path": path, "name": "Slow" }), true),
-        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h/h", "scenarios": ["Without breakdowns"] }] }), true),
+        ("add_expectations", json!({ "path": path, "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("set_expectation", json!({ "path": path, "id": "e1", "text": "Out.throughput_per_hour since start >= 2/h" }), true),
         ("remove_expectations", json!({ "path": path, "ids": ["e1"] }), true),
         ("set_enums", json!({ "path": path, "enums": [{ "name": "Colour", "words": ["red", "blue"] }] }), true),
@@ -96,7 +96,7 @@ fn each_change_operation_answers_the_files_hash_and_the_problems_it_leaves() {
         ("set_cells", json!({ "path": path, "table": "Times", "cells": [{ "column": "Time", "row": "#2", "value": "25s" }] }), true),
         ("sort_rows", json!({ "path": path, "table": "Times", "by": ["Time"] }), true),
         ("remove_rows", json!({ "path": path, "table": "Times", "rows": ["#1"] }), true),
-        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h/h", "scenarios": ["Without breakdowns"] }] }), true),
+        ("add_request", json!({ "path": path, "reason": "a faster line", "drafts": [{ "id": "d1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"] }] }), true),
         ("revise_request", json!({ "path": path, "id": "r1", "reason": "a faster line, soon" }), true),
         ("add_draft", json!({ "path": path, "request": "r1", "draft": { "id": "d2", "text": "Out.throughput_per_hour since start >= 2/h", "scenarios": ["Without breakdowns"] } }), true),
         ("set_draft", json!({ "path": path, "request": "r1", "id": "d2", "draft": { "text": "Out.throughput_per_hour since start >= 3/h" } }), true),
@@ -346,7 +346,7 @@ fn copying_a_librarys_class_names_the_classes_it_also_copied() {
 #[test]
 fn the_expectations_operations_are_an_agents_only_when_given() {
     let place = Place::new("edits-given");
-    let input = json!({ "path": "line.json", "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h/h", "scenarios": ["With breakdowns"] }] });
+    let input = json!({ "path": "line.json", "expectations": [{ "id": "e1", "text": "Out.throughput_per_hour since start >= 1/h", "scenarios": ["With breakdowns"] }] });
     let refused = place.agent.call("add_expectations", input.clone()).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::NotAllowed, "{refused}");
     assert!(refused.message.contains("add_request"), "the refusal shows the request instead: {refused}");

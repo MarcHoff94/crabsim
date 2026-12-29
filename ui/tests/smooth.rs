@@ -151,7 +151,9 @@ fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
     use crabsim_ui::scenario_table::{Change, Named, Table, To};
     use crabsim_ui::scenarios::Facts;
     let name = |station: usize| format!("Station {}", station + 1);
-    let classes: Vec<_> = (0..30).map(|of| serde_json::json!({ "name": format!("Cell {of}"), "parent": "Station", "attributes": { "process_time": "45s", "failures": [{ "name": "Fault", "availability": 0.97, "repair_time": { "erlang": { "mean": "300", "k": 2 } } }] } })).collect();
+    // Each class with twenty attributes of the user's own.
+    let own: serde_json::Map<String, serde_json::Value> = (0..20).map(|at| (format!("own_{at}"), serde_json::json!({ "type": if at == 0 { "Object" } else { "Time" } }))).collect();
+    let classes: Vec<_> = (0..30).map(|of| serde_json::json!({ "name": format!("Cell {of}"), "parent": "Station", "attributes": { "own_attributes": own, "process_time": "45s", "failures": [{ "name": "Fault", "availability": 0.97, "repair_time": { "erlang": { "mean": "300", "k": 2 } } }] } })).collect();
     let instances: Vec<_> = (0..3000).map(|at| serde_json::json!({ "name": name(at), "class": format!("Cell {}", at % 30), "position": { "x": (at % 60) * 3, "y": (at / 60) * 3 } })).collect();
     let of_classes = (0..30).map(|of| serde_json::json!({ "classes": [format!("Cell {of}")], "attribute": "availability", "value": format!("{}%", 60 + of) }));
     let of_objects = (0..170).map(|at| serde_json::json!({ "objects": [name(at * 7)], "attribute": "process_time", "value": format!("{}s", 40 + at) }));
@@ -166,7 +168,7 @@ fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
     let mistakes = least(|| drop(crabsim_ui::scenario_table::likely_mistakes(&model)));
     let facts = Facts::worked_out(&model, Some("a hash"));
     let what = |label: &str| facts.whats(&[Named::All]).into_iter().find(|what| what.label() == label).unwrap();
-    let change = Change::Set { lines: vec![Named::Object(name(1))], what: what("process_time"), to: To::Value(what("process_time").read("50s").unwrap()) };
+    let change = Change::Set { lines: vec![Named::Object(name(1))], what: what("process_time"), to: To::Value(facts.read(&what("process_time"), "50s").unwrap()) };
     let made = least(|| drop(change.on(&model, "A bad month").unwrap()));
 
     // On it.
@@ -203,7 +205,17 @@ fn a_scenarios_table_on_a_large_model_costs_a_frame_a_few_milliseconds() {
         table.typing.as_mut().unwrap().text = "51s".to_string();
         assert!(table.enter("A bad month", &facts, None).is_some());
     });
-    println!("reading the file {read:.0} ms; beside the drawing thread what the scenario changes {behind:.0} ms, its likely mistakes {mistakes:.0} ms and a cell's rows {made:.0} ms; on it the lines {opens:.1} ms once, a frame {still:.3} ms, 60 new lines' cells {cells:.2} ms, a value for 3,000 objects {typed:.1} ms");
+    // For every line, what can be changed is listed, and an object picked from all of them.
+    let offers = least(|| assert!(table.columns_to_add(&facts).len() > 20));
+    let mut object = Table::default();
+    object.add_lines((0..3000).map(|at| Named::Object(name(at))));
+    object.add_column(what("own_0"));
+    assert!(object.follow(scenario, &facts));
+    let picks = least(|| {
+        object.begin("A bad month", &facts, false);
+        assert!(object.typing.as_ref().unwrap().offered.len() > 2999);
+    });
+    println!("reading the file {read:.0} ms; beside the drawing thread what the scenario changes {behind:.0} ms, its likely mistakes {mistakes:.0} ms and a cell's rows {made:.0} ms; on it the lines {opens:.1} ms once, a frame {still:.3} ms, 60 new lines' cells {cells:.2} ms, a value for 3,000 objects {typed:.1} ms, what they can have changed {offers:.1} ms, a list of 3,000 objects {picks:.1} ms");
     if !cfg!(debug_assertions) {
         assert!(cells < read / 5.0 && still < read / 50.0 && opens < read, "the drawing thread does work that belongs beside it");
     }

@@ -61,7 +61,7 @@ fn with_rows(rows: &str) -> Model {
 /// Setting cells to a value as it is typed.
 fn set(lines: &[Named], label: &str, typed: &str) -> Change {
     let what = what(label);
-    let to = To::Value(what.read(typed).unwrap());
+    let to = To::Value(facts().read(&what, typed).unwrap());
     Change::Set { lines: lines.to_vec(), what, to }
 }
 
@@ -120,10 +120,16 @@ impl Seen {
         self.table.lines().iter().map(|line| format!("{}{}", "  ".repeat(line.depth), words(&line.of))).collect()
     }
 
+    /// What a scenario of this model can change, by its label.
+    fn what(&self, label: &str) -> What {
+        self.facts.whats(&[Named::All]).into_iter().find(|what| what.label() == label).unwrap_or_else(|| panic!("no {label}"))
+    }
+
     /// Types in a cell and enters it.
     fn enter(&mut self, line: &Named, label: &str, typed: &str) -> Option<Change> {
         self.follow();
-        self.table.go_to(line.clone(), Some(what(label)), false, false);
+        let what = self.what(label);
+        self.table.go_to(line.clone(), Some(what), false, false);
         self.type_in(typed)
     }
 
@@ -136,7 +142,8 @@ impl Seen {
     /// Takes an entry of a cell's list by what it shows.
     fn pick(&mut self, line: &Named, label: &str, shown: &str) -> Option<Change> {
         self.follow();
-        self.table.go_to(line.clone(), Some(what(label)), false, false);
+        let what = self.what(label);
+        self.table.go_to(line.clone(), Some(what), false, false);
         self.table.begin("A bad month", &self.facts, false);
         let offered = self.table.typing.as_ref().expect("a cell to type in").offered.clone();
         let entry = offered.iter().find(|entry| entry.name == shown).unwrap_or_else(|| panic!("no {shown} in {offered:?}"));
@@ -311,7 +318,7 @@ fn a_value_is_typed_as_a_person_writes_it() {
     assert_eq!(value("availability", "M04", "93"), json!("93%"), "the sign left out");
     assert_eq!(value("speed", "Belt", "-20%"), json!("-20%"));
     assert_eq!(value("speed", "Belt", "0.4"), json!(0.4));
-    assert!(what("process_time").read("45s").is_ok() && what("process_time").read("45").is_ok());
+    assert!(facts().read(&what("process_time"), "45s").is_ok() && facts().read(&what("process_time"), "45").is_ok());
     let mut seen = Seen::of(model());
     seen.table.add_lines([object("M04")]);
     seen.table.add_column(what("process_time"));
@@ -375,7 +382,7 @@ fn a_change_that_brings_a_problem_is_refused_with_why() {
     let model = model();
     let change = set(&[object("M04")], "process_time", "45s");
     assert!(change.on(&model, "A quiet month").unwrap_err().contains("no scenario"));
-    let orders = Change::Set { lines: vec![object("M04")], what: what("detour"), to: To::Value(what("detour").read("Ofen").unwrap()) };
+    let orders = Change::Set { lines: vec![object("M04")], what: what("detour"), to: To::Value(facts().read(&what("detour"), "Ofen").unwrap()) };
     let why = orders.on(&model, "A bad month").unwrap_err();
     assert!(why.contains("Ofen"), "{why}");
     // A problem that is there already doesn't keep the rest from being changed.
@@ -409,7 +416,7 @@ fn any_order_of_changes_gives_what_the_lines_say() {
     )
     .unwrap_or_else(|problems| panic!("{problems:?}"));
     let nesting = Nesting::of(&base);
-    let process_time = what("process_time");
+    let (facts, process_time) = (facts(), what("process_time"));
     let names: Vec<Named> = [Named::All].into_iter().chain(["Station", "Machine", "Fast", "Slow"].map(class)).chain(["F1", "F2", "S1", "M1", "T1"].map(object)).collect();
     let mut seed = 7_u64;
     let mut any = |below: usize| {
@@ -430,7 +437,7 @@ fn any_order_of_changes_gives_what_the_lines_say() {
             let to = match typed {
                 None => To::Nothing,
                 Some("model") => To::Model,
-                Some(typed) => To::Value(process_time.read(typed).unwrap()),
+                Some(typed) => To::Value(facts.read(&process_time, typed).unwrap()),
             };
             let mut now = base.clone();
             now.scenarios[0].changes = rows.clone();
@@ -532,23 +539,33 @@ fn facts_older_than_the_model_never_show_the_old_value_again() {
     assert_eq!(changed(&seen.cell(&belt, "speed")), ("-20%", "0.56"));
 }
 
-/// What an agent or another window wrote, though this one doesn't offer either yet.
-#[test]
-fn an_mu_class_and_an_attribute_of_the_users_own_show_with_what_the_model_has() {
+/// The line with an MU class, and with attributes of the user's own of every type on its Stations.
+fn with_own(changes: serde_json::Value) -> Model {
     let mut file: serde_json::Value = serde_json::from_str(LINE).unwrap();
     file["format_version"] = json!(5);
+    file["enums"] = json!({ "Colour": ["red", "green"] });
     let classes = file["classes"].as_array_mut().unwrap();
-    classes[0]["attributes"]["own_attributes"] = json!({ "tool_wear": { "type": "Share", "default": "5%" }, "checked": { "type": "Bool", "default": true }, "spare": { "type": "Object" }, "runs": { "type": "Int" } });
+    classes[0]["attributes"]["own_attributes"] = json!({
+        "tool_wear": { "type": "Share", "default": "5%" }, "checked": { "type": "Bool", "default": true }, "spare": { "type": "Object" }, "runs": { "type": "Int" },
+        "set_up": { "type": "Time", "default": "45s" }, "reach": { "type": "Length", "default": 2 }, "factor": { "type": "Float", "default": 1.5 }, "paint": { "type": "Colour" },
+        "note": { "type": "String" }, "next_belt": { "type": "Object<Conveyor>" }, "plan": { "type": "List<Time>", "default": ["1min"] }
+    });
     classes.push(json!({ "name": "Door", "parent": "MU" }));
     file["instances"][2]["attributes"] = json!({ "tool_wear": "20%" });
-    file["scenarios"][0]["changes"] = json!([
+    file["scenarios"][0]["changes"] = changes;
+    crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}"))
+}
+
+/// What an agent or another window wrote.
+#[test]
+fn an_mu_class_and_an_attribute_of_the_users_own_show_with_what_the_model_has() {
+    let mut seen = Seen::of(with_own(json!([
         { "classes": ["Production station"], "attribute": "checked", "value": false },
         { "classes": ["Production station"], "attribute": "tool_wear", "value": "60%" },
         { "classes": ["Production station"], "attribute": "spare", "value": "Belt" },
         { "classes": ["Production station"], "attribute": "runs", "value": 7 },
         { "objects": ["In"], "attribute": "mu_class", "value": "Door" }
-    ]);
-    let mut seen = Seen::of(crabsim_model::load(&file.to_string()).unwrap_or_else(|problems| panic!("{problems:?}")));
+    ])));
     assert_eq!(seen.table.columns().iter().map(What::label).collect::<Vec<_>>(), ["mu_class", "checked", "runs", "spare", "tool_wear"]);
     let stations = class("Production station");
     assert_eq!((changed(&seen.cell(&stations, "tool_wear")).0, seen.cell(&stations, "tool_wear").in_model.as_str()), ("60%", "each its own"));
@@ -558,7 +575,109 @@ fn an_mu_class_and_an_attribute_of_the_users_own_show_with_what_the_model_has() 
     assert_eq!((changed(&seen.cell(&stations, "spare")).0, seen.cell(&stations, "spare").in_model.as_str()), ("Belt", "none"));
     assert_eq!(changed(&seen.cell(&object("In"), "mu_class")).0, "Door");
     assert!(seen.cell(&object("In"), "tool_wear").shut.unwrap().contains("has no tool_wear"));
-    assert!(!seen.facts.whats(&[Named::All]).iter().any(|what| matches!(what.label().as_str(), "mu_class" | "tool_wear")), "not offered yet");
+}
+
+#[test]
+fn an_mu_class_is_picked_for_a_source() {
+    let mut seen = Seen::of(with_own(json!([])));
+    let labels = |seen: &Seen, named: Named| seen.facts.whats(&[named]).iter().map(What::label).collect::<Vec<_>>();
+    assert!(labels(&seen, object("In")).contains(&"mu_class".to_string()) && !labels(&seen, object("M04")).contains(&"mu_class".to_string()));
+    seen.table.add_lines([object("In")]);
+    seen.table.add_column(seen.what("mu_class"));
+    // Its value is one of the MU classes, not an object or another class.
+    assert_eq!(seen.enter(&object("In"), "mu_class", "Dor"), None);
+    let typing = seen.table.typing.as_ref().unwrap();
+    assert!(typing.wrong.as_ref().unwrap().contains("MU, Door"), "{:?}", typing.wrong);
+    let change = seen.pick(&object("In"), "mu_class", "Door").unwrap();
+    seen.save(&change);
+    let shown = seen.cell(&object("In"), "mu_class");
+    assert_eq!((changed(&shown), shown.in_model.as_str()), (("Door", ""), "MU"));
+    assert_eq!(row_json(&seen.model.scenarios[0].changes[0])["value"], "Door");
+}
+
+#[test]
+fn attributes_of_the_users_own_are_offered_to_what_has_them() {
+    let seen = Seen::of(with_own(json!([])));
+    let own = |named: &[Named]| seen.facts.whats(named).iter().filter(|what| matches!(what.attribute, crabsim_model::Changeable::Own(_))).map(What::label).collect::<Vec<_>>();
+    let every = ["checked", "factor", "next_belt", "note", "paint", "reach", "runs", "set_up", "spare", "tool_wear"];
+    assert_eq!(own(&[object("M04")]), every, "by name, without the list, whose values no scenario changes");
+    assert_eq!((own(&[]), own(&[object("Oven"), class("Production station")])), (every.map(str::to_string).to_vec(), every.map(str::to_string).to_vec()));
+    assert_eq!(own(&[object("Oven")]), Vec::<String>::new());
+    assert_eq!(seen.facts.value_type(&seen.what("next_belt")).unwrap().to_string(), "Object<Conveyor>");
+}
+
+/// Each is saved with its type's value, so that the same typed again changes nothing.
+#[test]
+fn an_attribute_of_the_users_own_is_typed_by_its_type() {
+    let mut seen = Seen::of(with_own(json!([])));
+    let stations = class("Production station");
+    seen.table.add_lines([stations.clone()]);
+    for (label, typed, written, shown) in [
+        ("runs", "7", json!(7.0), "7"),
+        ("factor", "2.5", json!(2.5), "2.5"),
+        ("factor", "-10%", json!("-10%"), "-10%"),
+        ("tool_wear", "60", json!("60%"), "60%"),
+        ("tool_wear", "62.5%", json!("62.5%"), "62.5%"),
+        ("set_up", "50s", json!("00:00:50"), "50s"),
+        ("set_up", "+20%", json!("+20%"), "+20%"),
+        ("reach", "600 mm", json!(0.6), "0.6"),
+        ("note", "-10%", json!("-10%"), "-10%"),
+        ("note", "7", json!("7"), "7"),
+    ] {
+        let what = seen.what(label);
+        seen.table.add_column(what);
+        let change = seen.enter(&stations, label, typed).unwrap_or_else(|| panic!("{label} {typed}: {:?}", seen.table.typing));
+        seen.save(&change);
+        let row = seen.model.scenarios[0].changes.iter().find(|row| row.attribute.name() == label).map(row_json).unwrap();
+        assert!(row["value"] == written || row["value"].as_f64().is_some_and(|value| Some(value) == written.as_f64()), "{label}: {} is not {written}", row["value"]);
+        assert_eq!(seen.cell(&stations, label).changed, shown, "{label}");
+        // The model read from the file has the value as the window gave it.
+        let again = with_own(json!(seen.model.scenarios[0].changes.iter().map(row_json).collect::<Vec<_>>()));
+        assert_eq!(again.scenarios[0].changes, seen.model.scenarios[0].changes);
+        assert_eq!(seen.enter(&stations, label, typed), None, "{label}: typed again it changes nothing");
+        assert!(seen.table.typing.is_none());
+    }
+    let shown = seen.cell(&stations, "set_up");
+    assert_eq!((changed(&shown), shown.in_model.as_str()), (("+20%", "54s"), "45s"));
+    for (label, typed, why) in [("runs", "7.5", "isn't a whole number"), ("runs", "-10%", "fixed value"), ("factor", "much", "isn't a number"), ("tool_wear", "-10%", "fixed value"), ("set_up", "-100%", "less than 100%"), ("set_up", "quick", "isn't a time")] {
+        assert_eq!(seen.enter(&stations, label, typed), None);
+        let wrong = seen.table.typing.as_ref().unwrap().wrong.clone().unwrap();
+        assert!(wrong.contains(why), "{label} {typed}: {wrong}");
+    }
+}
+
+#[test]
+fn an_attribute_of_the_users_own_with_few_values_is_picked() {
+    let mut seen = Seen::of(with_own(json!([])));
+    let stations = class("Production station");
+    seen.table.add_lines([stations.clone()]);
+    for (label, offers, shown, written) in [("checked", vec!["yes", "no"], "no", json!(false)), ("paint", vec!["red", "green"], "green", json!("green")), ("next_belt", vec!["Belt"], "Belt", json!("Belt")), ("spare", vec!["In", "M04", "M05", "Press, left", "Oven", "Belt", "Drain"], "Oven", json!("Oven"))] {
+        seen.table.add_column(seen.what(label));
+        seen.follow();
+        seen.table.go_to(stations.clone(), Some(seen.what(label)), false, false);
+        seen.table.begin("A bad month", &seen.facts, false);
+        let typing = seen.table.typing.as_ref().unwrap();
+        assert!(typing.picked);
+        assert_eq!(typing.offered.iter().map(|entry| entry.name.as_str()).collect::<Vec<_>>(), offers);
+        let change = seen.pick(&stations, label, shown).unwrap();
+        seen.save(&change);
+        assert_eq!(seen.cell(&stations, label).changed, shown);
+        assert_eq!(row_json(seen.model.scenarios[0].changes.iter().find(|row| row.attribute.name() == label).unwrap())["value"], written);
+    }
+    assert_eq!(seen.cell(&stations, "paint").in_model, "red");
+    // One changed to name no object says so.
+    let mut seen = Seen::of(with_own(json!([{ "classes": ["Production station"], "attribute": "next_belt", "value": "" }])));
+    assert_eq!(seen.cell(&stations, "next_belt").changed, "none");
+}
+
+/// A scenario changes no list's values: its row is a problem, and nothing is typed in its cell.
+#[test]
+fn a_row_for_a_list_isnt_typed_in() {
+    let mut seen = Seen::of(with_own(json!([{ "classes": ["Production station"], "attribute": "plan", "value": "2min" }])));
+    let stations = class("Production station");
+    let shown = seen.cell(&stations, "plan");
+    assert!(shown.shut.is_some() && shown.said.as_ref().unwrap().1, "{shown:?}");
+    assert_eq!((shown.changed.as_str(), shown.holds.as_str()), ("2min", ""));
 }
 
 /// Its orders say how many a Source makes only while it has them.

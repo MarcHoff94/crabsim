@@ -506,3 +506,50 @@ fn an_import_library_entry_is_read_written_back_and_refused_at_each_field() {
     let no_file = refused(json!({ "clashes": [] }));
     assert!(no_file.len() == 1 && no_file[0].contains("an import_library entry has `file`"), "{no_file:?}");
 }
+
+#[test]
+fn renaming_an_instance_renames_it_in_the_values_of_parameters_that_take_an_object() {
+    use crabsim_model::{rename_in_file_with, LibraryNames, NotRenamed, Renamed};
+    let folder = folder("renamed");
+    let mut file = every_nth();
+    // An object by that name in every place a call is written, and once where a number belongs.
+    let with = json!({ "drain": "Drain", "every": "Drain" });
+    let report = json!({ "function": "routing.report", "with": with });
+    let hook = json!({ "code": report });
+    file["instances"][2]["attributes"]["on_entry"] = hook.clone();
+    file["instances"][2]["attributes"]["on_exit"] = hook.clone();
+    file["instances"][2]["attributes"]["process_time"] = json!({ "code": report, "default": "4" });
+    file["instances"][2]["attributes"]["distribution"] = json!({ "code": report, "default": "round_robin" });
+    file["instances"][2]["attributes"]["on_change"] = json!({ "failed": report, "busy": "off" });
+    file["classes"] = json!([{ "name": "Drain", "parent": "Station", "attributes": { "on_entry": hook } }]);
+    let names = |model_path: Option<&str>| LibraryNames { code: Some(load(&every_nth().to_string()).unwrap().code_files(&folder, model_path)), ..LibraryNames::default() };
+    let given = file.to_string().matches(r#""drain":"Drain""#).count();
+    assert_eq!(given, 7);
+    let mut renamed = file.clone();
+    assert_eq!(rename_in_file_with(&mut renamed, Renamed::Instance, "Drain", "Shipping", &names(None)), []);
+    assert_eq!(renamed.to_string().matches(r#""drain":"Shipping""#).count(), given, "{renamed:#}");
+    assert_eq!(renamed.to_string().matches(r#""every":"Drain""#).count(), given - 1, "a time is no object: {renamed:#}");
+    // A class's name is never what a parameter holds.
+    let mut class = file.clone();
+    assert_eq!(rename_in_file_with(&mut class, Renamed::Class, "Drain", "Shipping", &names(None)), []);
+    assert_eq!(class.to_string().matches(r#""drain":"Drain""#).count(), given, "{class:#}");
+
+    // The model's own module comes before the shared one.
+    std::fs::create_dir_all(folder.join("code/models/line")).unwrap();
+    std::fs::rename(folder.join("code/routing.wasm"), folder.join("code/models/line/routing.wasm")).unwrap();
+    let mut renamed = every_nth();
+    assert_eq!(rename_in_file_with(&mut renamed, Renamed::Instance, "Left", "Line A", &names(Some("line.json"))), []);
+    assert_eq!(renamed["instances"][1]["attributes"]["distribution"]["code"]["with"], json!({ "n": 3, "left": "Line A", "right": "Right" }));
+    assert!(load(&renamed.to_string()).unwrap().to_description_in(&folder, Some("line.json"), Options::default()).is_ok());
+
+    // Without a module that says what a parameter takes, the value is left and given back.
+    let mut renamed = every_nth();
+    renamed["hooks"]["after_init"]["code"]["with"]["odd"] = json!("Drain");
+    let odd = NotRenamed { pointer: "/hooks/after_init/code/with/odd".into(), text: "Drain".into() };
+    assert_eq!(rename_in_file_with(&mut renamed.clone(), Renamed::Instance, "Drain", "Shipping", &names(Some("line.json"))), [odd], "a parameter the function doesn't have");
+    let left = NotRenamed { pointer: "/instances/1/attributes/distribution/code/with/left".into(), text: "Left".into() };
+    assert_eq!(rename_in_file_with(&mut renamed, Renamed::Instance, "Left", "Line A", &names(None)), std::slice::from_ref(&left), "no such module");
+    assert_eq!(renamed.pointer(&left.pointer), Some(&json!("Left")));
+    std::fs::write(folder.join("code/routing.wasm"), "no module").unwrap();
+    assert_eq!(rename_in_file_with(&mut every_nth(), Renamed::Instance, "Left", "Line A", &names(None)), [left]);
+}

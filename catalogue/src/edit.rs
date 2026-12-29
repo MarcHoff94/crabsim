@@ -766,8 +766,9 @@ struct Draft {
     /// The classes of the libraries the model uses, by their paths in it, with their library's
     /// name and version: read-only here (ADR 0040).
     library_classes: Vec<LibraryClass>,
-    /// What those classes declare that a renamed instance or class is carried into: attributes
-    /// holding objects, and tables (ADR 0044).
+    /// What those classes declare that a renamed instance or class is carried into, attributes
+    /// holding objects and tables (ADR 0044), and where the code modules are that say which
+    /// parameters hold objects.
     library_names: crabsim_model::LibraryNames,
     /// The lines a rename couldn't be carried into (ADR 0041).
     not_renamed: Vec<crabsim_model::NotRenamed>,
@@ -795,6 +796,11 @@ fn library_classes(model: &crabsim_model::Model) -> Vec<LibraryClass> {
             Some((class.name.clone(), format!("library `{}` version {}", linked.library.name, linked.library.version), model.chain(&class.name).map(|(_, built_in)| built_in)))
         })
         .collect()
+}
+
+/// What a rename in the model file at `path` has to know of the libraries and code modules it uses.
+fn library_names(model: &crabsim_model::Model, places: &LibraryPlaces, path: &str) -> crabsim_model::LibraryNames {
+    crabsim_model::LibraryNames { code: Some(model.code_files(&places.models_folder, Some(path))), ..model.library_names() }
 }
 
 impl Draft {
@@ -2440,7 +2446,8 @@ pub(crate) struct Changed {
     pub also_added: Vec<String>,
     pub not_renamed: Vec<crabsim_model::NotRenamed>,
     pub next: Option<String>,
-    /// The problems of the file as saved: none for a valid model.
+    /// The problems of the file as saved: none for a valid model. Not those of its calls of code,
+    /// which a change never checks, so what one leaves wrong there is said in the answer itself.
     pub problems: Vec<crabsim_model::Problem>,
     /// Of a valid model whose scenarios the changes touched: what keeps those from running.
     pub scenario_problems: Vec<crabsim_model::Problem>,
@@ -2471,7 +2478,7 @@ pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, label
     // Kept to name the change behind a refusal (spec issue 258, PR 2), which replays the batch.
     let kept = changes.clone();
     let with_problems = !start.problems.is_empty();
-    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), library_names: start.read.library_names(), changes: &kept[..count], labels: &labels[..count] };
+    let replay = |count: usize| Replay { start: &start, user, agent: &agent, places: &places, path, library_classes: library_classes(&start.read), library_names: library_names(&start.read, &places, path), changes: &kept[..count], labels: &labels[..count] };
     let blamed = |mut error: OperationError| {
         if !error.problems.is_empty() {
             replay(count).blame(&mut error.problems, |text| match crabsim_model::load_with_libraries(text, &places) {
@@ -2695,7 +2702,7 @@ pub(crate) fn apply(model: &crabsim_model::Model, changes: Vec<Change>, user: bo
 
 /// The draft of `start`'s model that changes are made to.
 fn draft_of(start: &Start, user: bool, agent: Option<String>, (places, path): (&LibraryPlaces, String)) -> Draft {
-    Draft { model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), library_names: start.read.library_names(), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None }
+    Draft { library_names: library_names(&start.read, places, &path), model: start.json(), also: AlsoRemoved::default(), also_added: Vec::new(), user, agent, folder: places.models_folder.clone(), path, places: places.clone(), library_classes: library_classes(&start.read), not_renamed: Vec::new(), renamed: Vec::new(), rows_given: Vec::new(), in_library: None }
 }
 
 /// The problems `start`'s file has, which changes to it may keep: its own, and where `changes`
@@ -2905,11 +2912,17 @@ pub(crate) fn uses_of_draft_class(start: &Start, library: &str, name: &str, plac
     (draft.model != before || !missed.is_empty()).then(|| format!("a rule, a line or another value names `{class}`"))
 }
 
-// A line a rename couldn't be carried into, by its JSON Pointer.
+// A line, or a value given to code, a rename couldn't be carried into, by its JSON Pointer.
 #[derive(Serialize, JsonSchema)]
 pub struct NotRenamedOutput {
     pub pointer: String,
     pub text: String,
+}
+
+impl From<crabsim_model::NotRenamed> for NotRenamedOutput {
+    fn from(missed: crabsim_model::NotRenamed) -> NotRenamedOutput {
+        NotRenamedOutput { pointer: missed.pointer, text: missed.text }
+    }
 }
 
 /// Batches longer than this aren't replayed to name the change behind a refusal: each step reads

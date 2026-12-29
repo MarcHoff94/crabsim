@@ -222,6 +222,19 @@ fn by_destination_chooses_by_round_robin_or_weighted_only() {
     assert_problem(&text, "/instances/0/attributes/distribution/by_destination/then", "not by destination again");
 }
 
+/// Rules there were read as valid, and never asked: the MUs went round robin.
+#[test]
+fn by_destination_takes_no_rules_or_code_which_go_around_it() {
+    let of = |distribution: Value| file(json!([]), json!([{ "name": "In", "class": "Source", "attributes": { "interval": "10", "distribution": distribution }, "successors": ["Out"] }, { "name": "Out", "class": "Drain" }]));
+    let at = "/instances/0/attributes/distribution/by_destination/then";
+    let rules = json!(["when class = MU then to Out"]);
+    assert_problem(&of(json!({ "by_destination": { "then": { "rules": rules, "default": "round_robin" } } })), at, r#"not by rules: write the rules around it, {"rules": [...], "default": {"by_destination": {}}}"#);
+    assert_problem(&of(json!({ "by_destination": { "then": { "code": { "function": "a.b" } } } })), at, "not by code: write the code around it");
+    // As the message says.
+    load(&of(json!({ "rules": rules, "default": { "by_destination": {} } }))).unwrap();
+    load(&of(json!({ "code": { "function": "a.b" }, "default": { "by_destination": {} } }))).unwrap();
+}
+
 /// In, routing by destination, to A or B, both into Out, with MUs going to `going`.
 fn fork(going: &str) -> Model {
     let text = file(

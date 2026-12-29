@@ -194,7 +194,7 @@ The ten topics, each a file beside this one in `.crabsim/format/`, or by name fr
 
 `failures`, `distribution`, `process_time` as lines, `state_notes`, `work_plan`, `mu_values`, `exits`, `parts`, `unload`, `on_entry` and `on_exit` are each inherited as a whole: setting one replaces the class's. `own_attributes` and `on_change`'s rows add up: a class has its parents' attributes and its own, an observer its classes' rows and its own.
 
-**Renaming** an instance or class (rename_instance, rename_class) renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines, expectations and tables' headings and cells. Removing one something still names is refused until that goes too, or with its dependents; one only a table or a lookup names goes, and leaves a problem there.
+**Renaming** an instance or class (rename_instance, rename_class) renames it everywhere it is named: connections, work plans, detours, exits, rules, process-time lines, expectations, tables' headings and cells and, for an instance, the values code is given for an `Object`. Removing one something still names is refused until that goes too, or with its dependents; one only a table or a lookup names goes, and leaves a problem there.
 
 **Attributes of your own** are declared on a class, for every object or MU of it:
 

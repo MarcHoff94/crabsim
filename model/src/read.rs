@@ -2386,8 +2386,14 @@ impl Reader {
                 None => DistributionStrategy::RoundRobin,
                 Some(then) => self.distribution(then, &format!("{at}/then"), name)?,
             };
-            if matches!(then, DistributionStrategy::ByDestination(_) | DistributionStrategy::Code(_)) {
-                self.problem(format!("{at}/then"), name, "by destination chooses among the ways that reach by \"round_robin\" or {\"weighted\": ...}, not by destination again");
+            let instead = match then {
+                DistributionStrategy::RoundRobin | DistributionStrategy::Weighted(_) => None,
+                DistributionStrategy::ByDestination(_) => Some("not by destination again"),
+                DistributionStrategy::Rules(_) => Some("not by rules: write the rules around it, {\"rules\": [...], \"default\": {\"by_destination\": {}}}"),
+                DistributionStrategy::Code(_) => Some("not by code: write the code around it, {\"code\": ..., \"default\": {\"by_destination\": {}}}"),
+            };
+            if let Some(instead) = instead {
+                self.problem(format!("{at}/then"), name, format!("by destination chooses among the ways that reach by \"round_robin\" or {{\"weighted\": ...}}, {instead}"));
                 return None;
             }
             return Some(DistributionStrategy::ByDestination(Box::new(then)));

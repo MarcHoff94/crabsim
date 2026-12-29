@@ -5,7 +5,7 @@
 mod common;
 
 use common::{assert_fits_its_schema, Setup};
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn repository() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
@@ -259,4 +259,32 @@ fn a_store_of_the_tenth_version_gains_the_tables_for_code() {
     let performance = catalogue.call("get_performance", json!({ "run": run })).unwrap();
     assert_eq!(performance["observations"], 0, "{performance}");
     assert_eq!(catalogue.call("run_status", json!({ "run": run })).unwrap().get("code_share"), None);
+}
+
+#[test]
+fn renaming_an_object_reaches_the_values_code_is_given_and_says_where_it_couldnt() {
+    let setup = with_routing("code-rename");
+    setup.ok("adopt_model", json!({ "path": "every-nth.json" }));
+    let renamed = setup.ok("rename_instance", json!({ "path": "every-nth.json", "name": "Left", "to": "Line A" }));
+    assert_eq!((&renamed["valid"], renamed.get("not_renamed")), (&json!(true), None), "{renamed}");
+    let with = |setup: &Setup| serde_json::from_str::<Value>(&setup.folder.read("every-nth.json")).unwrap()["instances"][1]["attributes"]["distribution"]["code"]["with"].clone();
+    assert_eq!(with(&setup), json!({ "n": 3, "left": "Line A", "right": "Right" }));
+    assert_eq!(setup.ok("validate_model", json!({ "path": "every-nth.json" }))["valid"], true);
+
+    std::fs::remove_file(setup.folder.join("code/routing.wasm")).unwrap();
+    let renamed = setup.ok("rename_instance", json!({ "path": "every-nth.json", "name": "Right", "to": "Line B" }));
+    assert_eq!(renamed["not_renamed"], json!([{ "pointer": "/instances/1/attributes/distribution/code/with/right", "text": "Right" }]), "{renamed}");
+    assert_eq!(with(&setup), json!({ "n": 3, "left": "Line A", "right": "Right" }));
+    // A line of commands says it too: its problems don't count what is wrong with code.
+    let renamed = setup.ok("run_commands", json!({ "path": "every-nth.json", "commands": "rename Line A to Line C" }));
+    assert_eq!(renamed["not_renamed"], json!([{ "pointer": "/instances/1/attributes/distribution/code/with/left", "text": "Line A" }]), "{renamed}");
+}
+
+#[test]
+fn a_variant_that_renames_an_object_finds_the_models_own_code() {
+    let setup = with_routing("code-rename-variant");
+    std::fs::create_dir_all(setup.folder.join("code/models/every-nth")).unwrap();
+    std::fs::rename(setup.folder.join("code/routing.wasm"), setup.folder.join("code/models/every-nth/routing.wasm")).unwrap();
+    setup.ok("adopt_model", json!({ "path": "every-nth.json" }));
+    setup.ok("start_run", json!({ "model": "every-nth.json", "length": "600", "label": "as it is", "variants": [{ "label": "renamed", "commands": "rename Left to Line A" }] }));
 }

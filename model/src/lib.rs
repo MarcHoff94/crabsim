@@ -18,7 +18,7 @@ mod classes_first;
 mod code;
 pub mod ends;
 pub use ends::EndFit;
-pub use code::{library_folder, library_wasm, model_code_folder, values_as_read, CodeUse, CODE_FOLDER, LIBRARIES, MODELS_CODE};
+pub use code::{library_folder, library_wasm, model_code_folder, values_as_read, CodeFiles, CodeUse, CODE_FOLDER, LIBRARIES, MODELS_CODE};
 mod code_files;
 pub mod decisions;
 pub use decisions::{ChangeWords, DecisionNames, DecisionWords};

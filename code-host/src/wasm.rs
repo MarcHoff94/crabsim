@@ -30,6 +30,44 @@ const FUNCTIONS_SECTION: &str = "crabsim-functions";
 /// What a hook function's export is called: this, then the function's name.
 pub(crate) const EXPORT_PREFIX: &str = "crabsim:";
 
+/// The functions a module declares, read from its bytes without compiling it.
+pub(crate) fn declared(bytes: &[u8]) -> Result<Vec<Signature>, String> {
+    let mut declared = String::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        if let wasmparser::Payload::CustomSection(section) = payload.map_err(|error| format!("isn't a WebAssembly module: {error}"))?
+            && section.name() == FUNCTIONS_SECTION
+        {
+            declared.push_str(&String::from_utf8_lossy(section.data()));
+        }
+    }
+    read_declared(&declared).map(|(signatures, _)| signatures)
+}
+
+/// Reads the text of `FUNCTIONS_SECTION`: the functions by name, and the interface's additions the
+/// module was built with.
+fn read_declared(declared: &str) -> Result<(Vec<Signature>, u32), String> {
+    let mut signatures: Vec<Signature> = Vec::new();
+    let mut addition = INTERFACE_ADDITION;
+    for line in declared.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (version, text) = line.split_once('|').ok_or_else(|| format!("declares `{line}` without an interface version"))?;
+        // `1` or, with additions since, `1.<addition>`: a module keeps working as crabsim adds.
+        let (major, minor) = version.trim().split_once('.').unwrap_or((version.trim(), "0"));
+        let minor = minor.parse::<u32>().ok().filter(|&minor| minor <= INTERFACE_ADDITION);
+        if major != INTERFACE_VERSION.to_string() || minor.is_none() {
+            return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}.{INTERFACE_ADDITION}: build it again against this crabsim's crabsim-guest", version.trim()));
+        }
+        addition = addition.min(minor.unwrap_or(0));
+        let signature = Signature::parse(text)?;
+        if signatures.iter().any(|other| other.name == signature.name) {
+            return Err(format!("declares the function `{}` twice", signature.name));
+        }
+        signatures.push(signature);
+    }
+    // The linker puts the declarations in an order of its own, so they are kept by name.
+    signatures.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((signatures, addition))
+}
+
 /// The engine and crabsim's imports, made once for every module a library loads.
 pub(crate) struct Runtime {
     engine: Engine,
@@ -222,25 +260,7 @@ impl Runtime {
                 _ => {}
             }
         }
-        let mut signatures: Vec<Signature> = Vec::new();
-        let mut addition = INTERFACE_ADDITION;
-        for line in declared.lines().map(str::trim).filter(|line| !line.is_empty()) {
-            let (version, text) = line.split_once('|').ok_or_else(|| format!("declares `{line}` without an interface version"))?;
-            // `1` or, with additions since, `1.<addition>`: a module keeps working as crabsim adds.
-            let (major, minor) = version.trim().split_once('.').unwrap_or((version.trim(), "0"));
-            let minor = minor.parse::<u32>().ok().filter(|&minor| minor <= INTERFACE_ADDITION);
-            if major != INTERFACE_VERSION.to_string() || minor.is_none() {
-                return Err(format!("was built against crabsim's interface version {}, and this crabsim offers version {INTERFACE_VERSION}.{INTERFACE_ADDITION}: build it again against this crabsim's crabsim-guest", version.trim()));
-            }
-            addition = addition.min(minor.unwrap_or(0));
-            let signature = Signature::parse(text)?;
-            if signatures.iter().any(|other| other.name == signature.name) {
-                return Err(format!("declares the function `{}` twice", signature.name));
-            }
-            signatures.push(signature);
-        }
-        // The linker puts the declarations in an order of its own, so they are kept by name.
-        signatures.sort_by(|a, b| a.name.cmp(&b.name));
+        let (signatures, addition) = read_declared(&declared)?;
         if signatures.is_empty() {
             return Err("isn't a crabsim code module: it declares no hook functions (write them with crabsim-guest's `hook!`)".to_string());
         }

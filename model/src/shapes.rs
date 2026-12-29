@@ -54,29 +54,34 @@ impl What<'_> {
     }
 }
 
-/// What a file doesn't say of the classes its libraries give it, which a rename in it needs.
+/// What a file doesn't say of the classes its libraries give it and of the code it calls, which a
+/// rename in it needs.
 #[derive(Debug, Clone, Default)]
 pub struct LibraryNames {
     /// The attributes holding objects that they declare, by name.
     pub objects: Vec<String>,
     /// The columns of their tables.
     pub tables: Shapes,
+    /// Where the modules are whose functions the file calls, which say what each parameter holds.
+    /// Without it, the values given to parameters can't be told apart.
+    pub code: Option<crate::CodeFiles>,
 }
 
 impl Model {
     /// What renaming in the model's file has to know of its libraries' classes
-    /// ([`crate::rename_in_file_with`]).
+    /// ([`crate::rename_in_file_with`]), `code` being left to the caller, who knows where the file is
+    /// ([`Model::code_files`]).
     pub fn library_names(&self) -> LibraryNames {
         let declared = self.classes.iter().filter(|class| class.library.is_some()).flat_map(|class| class.attributes.own_attributes.iter().flatten());
         let objects = declared.filter(|own| matches!(own.kind, Type::Object(_))).map(|own| own.name.clone()).collect();
-        LibraryNames { objects, tables: Shapes::of(self, true, &Shapes::default()) }
+        LibraryNames { objects, tables: Shapes::of(self, true, &Shapes::default()), code: None }
     }
 
     /// The same for the `library.json` of a draft of the model's, which names the classes of the
     /// libraries it builds on as `draft` does.
     pub fn library_names_in(&self, draft: &crate::Library) -> LibraryNames {
         let on = self.built_on_by(draft).into_iter().map(|(name, linked)| (vec![name], linked));
-        LibraryNames { objects: self.library_names().objects, tables: Shapes::beyond(on, &self.linked, 0) }
+        LibraryNames { objects: self.library_names().objects, tables: Shapes::beyond(on, &self.linked, 0), code: None }
     }
 }
 

@@ -1610,6 +1610,9 @@ pub struct RunCommandsOutput {
     /// What the commands removed beyond what they named, such as a removed instance's
     /// connections.
     pub also_removed: crate::edit::AlsoRemoved,
+    /// Lines with problems, and values given to unknown code, a rename couldn't reach: change them yourself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_renamed: Vec<crate::edit::NotRenamedOutput>,
     /// Whether the model is valid now.
     pub valid: bool,
     /// How many problems it has now: validate_model gives them.
@@ -1663,7 +1666,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
                 MacroCommand::Keep { .. } => return Err(OperationError::invalid_input("keeping a macro is the user's own: ask the user to keep it")),
             }
             let problems = crate::libraries::load(catalogue, Some(&input.path), &text).err().map_or(0, |problems| problems.len());
-            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), valid: problems == 0, problems, next: None });
+            return Ok(RunCommandsOutput { path: input.path, file_hash: crate::edit::hash(&text), commands: 1, placed: Vec::new(), notes: Vec::new(), also_removed: Default::default(), not_renamed: Vec::new(), valid: problems == 0, problems, next: None });
         }
         Parsed::Sequence(_) => {
             return Err(OperationError::invalid_input("that macro also holds commands for the window, such as goto: run its model changes alone, or the macro in the window"));
@@ -1712,6 +1715,7 @@ fn run_line(catalogue: &Catalogue, input: RunCommandsInput, commands: &str) -> R
         placed: planned.iter().filter_map(|command| command.placed.clone()).collect(),
         notes: planned.iter().flat_map(|command| command.notes.clone()).collect(),
         also_removed: edited.also,
+        not_renamed: edited.not_renamed.into_iter().map(Into::into).collect(),
         valid: edited.problems.is_empty(),
         problems: edited.problems.len(),
         next: edited.next,

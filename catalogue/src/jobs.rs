@@ -841,9 +841,9 @@ pub struct StartRunOutput {
     pub next: Option<String>,
 }
 
-/// The model a variant makes of `base`, refused naming the change or command that can't apply,
+/// The model a variant makes of `base`, the model at `path`, refused naming the change or command that can't apply,
 /// or a change to what was agreed: variants are compared on the same lines.
-pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: &VariantInput, places: &crabsim_model::LibraryPlaces) -> Result<crabsim_model::Model, OperationError> {
+pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: &VariantInput, (places, path): (&crabsim_model::LibraryPlaces, &str)) -> Result<crabsim_model::Model, OperationError> {
     let named = |why: String| OperationError::invalid_input(format!("variants/{place} ({}): {why}", variant.label));
     if !variant.changes.is_empty() {
         return Err(named("a variant takes `commands` as run_commands reads them, such as `set Mill.process_time 50s; add Buffer 2`, not `changes`".to_string()));
@@ -851,7 +851,7 @@ pub(crate) fn variant_model(base: &crabsim_model::Model, place: usize, variant: 
     let mut model = base.clone();
     if let Some(commands) = &variant.commands {
         let changes = crate::commands::changes_of(commands, &model).map_err(|why| named(format!("commands: {why}")))?;
-        model = crate::edit::apply(&model, changes, true, None, (places, String::new())).map_err(|mut error| {
+        model = crate::edit::apply(&model, changes, true, None, (places, path.to_string())).map_err(|mut error| {
             error.message = format!("variants/{place} ({}), its commands: {}", variant.label, error.message);
             error
         })?.0;
@@ -1093,7 +1093,7 @@ impl Operation for StartRun {
             if !labels.insert(variant.label.as_str()) {
                 return Err(OperationError::invalid_input(format!("variants/{place}: another variant is labelled `{}` too: give each its own label", variant.label)));
             }
-            let model = variant_model(&prepared.model, place, variant, &crate::libraries::places_for(catalogue, Some(&input.model)))?;
+            let model = variant_model(&prepared.model, place, variant, (&crate::libraries::places_for(catalogue, Some(&input.model)), &input.model))?;
             let what = format!("variant `{}` of `{}`", variant.label, input.model);
             let ready = prepare_model(catalogue, &input.model, &what, model, changed_outside)?;
             variants.push(match &input.scenario {

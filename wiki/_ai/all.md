@@ -358,7 +358,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - `RUST_LOG` controls `env_logger`; per-event `info` logging is slow
 - Profiles: `dev` (deps optimised), `release` (thin LTO, 1 codegen unit, `panic = unwind` for `LiveSession`), `ui` (release without LTO)
 - Rust version pinned in `rust-toolchain.toml`
-- `SessionSettings`: `buffer_instants` 100,000; `checkpoint_spacing` 100,000 events; `checkpoint_budget_bytes` 256 MB; `time_mode` Continuous; `reset_keeps_changes` off
+- `SessionSettings`: `buffer_instants` 100,000; `buffer_bytes` 64 MB; `checkpoint_spacing` 100,000 events; `checkpoint_budget_bytes` 256 MB; `time_mode` Continuous; `reset_keeps_changes` off
 - A session starts halted at speed 1; the UI uses 60x
 
 #### Code locations

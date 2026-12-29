@@ -62,6 +62,7 @@ The Rust version is pinned in `rust-toolchain.toml`.
 | Setting | Default | Effect |
 |---|---|---|
 | `buffer_instants` | 100,000 | How many instants the run may compute ahead of what has been released |
+| `buffer_bytes` | 64 MB | How much memory what was computed ahead may take. Many things happening at the same time reach it long before the limit on instants |
 | `checkpoint_spacing` | 100,000 events | How far apart checkpoints are |
 | `checkpoint_budget_bytes` | 256 MB | Memory for checkpoints. Past it, every other one in the older half goes |
 | `time_mode` | `Continuous` | Or `Skipping`, where no gap between instants takes longer than a set wall time (`TimeMode::SKIPPING`: 0.25 s) |

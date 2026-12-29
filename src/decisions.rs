@@ -100,6 +100,19 @@ pub struct RecordedDecision {
     pub answer: Answer,
 }
 
+impl RecordedDecision {
+    /// About how much memory it takes, so that a live session can limit what waits to be shown.
+    pub(crate) fn bytes(&self) -> usize {
+        let read: usize = self.read.iter().map(|read| if let Readout::Load { kinds, .. } = &read.what { size_of_val(&kinds[..]) } else { 0 }).sum();
+        let answer = match &self.answer {
+            Answer::Offered(to) | Answer::RoundRobin(to) | Answer::Weighted(to) => size_of_val(&to[..]),
+            Answer::Builtin(builtin) => size_of::<BuiltinAnswer>() + size_of_val(&builtin.offered[..]) + size_of_val(&builtin.refused[..]),
+            _ => 0,
+        };
+        size_of::<RecordedDecision>() + size_of_val(&self.read[..]) + read + answer
+    }
+}
+
 /// One thing a decision read.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Read {

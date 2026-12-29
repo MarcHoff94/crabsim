@@ -425,7 +425,7 @@ fn take_newer_builds(bundle: &Bundle, planned: &[Imported], installed: &Path) ->
         let module = format!("{library}.wasm");
         let (theirs, ours) = (item.folder.join(&module), LibraryPlaces::version_folder(installed, library, *version).join(&module));
         let built = |wasm: &Path| std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes));
-        if built(&theirs) > built(&ours) {
+        if built(&theirs) > built(&ours) && built(&theirs) <= Some(crabsim_code::INTERFACE_ADDITION) {
             crate::libraries::replace_file(&theirs, &ours).map_err(|error| OperationError::run_error(format!("library `{library}` version {version}'s code module can't be installed in crabsim's home: {error}")))?;
             taken.push(format!("library `{library}` version {version} was installed already, and its code as built by a newer crabsim was taken from the import"));
         }

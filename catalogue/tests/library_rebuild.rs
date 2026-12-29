@@ -20,18 +20,24 @@ fn built_now() -> Vec<u8> {
 /// The same module as it was built with the interface's first addition: it declares its functions
 /// with `1.1|`, and not what they give back.
 fn built_before() -> Vec<u8> {
+    let bytes = built_with(b'1');
+    assert_eq!(addition(&bytes), 1);
+    bytes
+}
+
+/// The same declaring `addition`, one digit, and not what its functions give back.
+fn built_with(addition: u8) -> Vec<u8> {
     let mut bytes = built_now();
     let now = format!("1.{}|", crabsim_code::INTERFACE_ADDITION);
     let mut at = 0;
     while let Some(found) = bytes[at..].windows(now.len()).position(|window| window == now.as_bytes()) {
         let start = at + found;
         let end = start + bytes[start..].iter().position(|byte| *byte == b'\n').expect("a declaration ends its line");
-        bytes[start + 2] = b'1';
+        bytes[start + 2] = addition;
         let gives = start + bytes[start..end].windows(2).position(|window| window == b"->").expect("it says what it gives back");
         bytes[gives..end].fill(b' ');
         at = end;
     }
-    assert_eq!(addition(&bytes), 1);
     bytes
 }
 
@@ -240,12 +246,35 @@ fn without_rust_it_says_what_to_do_and_takes_a_newer_build_there_is() {
     let sources = place.home.read(&lib);
     place.home.write(&lib, &format!("{sources}// changed\n"));
     refused(&user, "start_run", json!({ "model": "observing.json", "length": "1h" }));
-    // With the same, however its Cargo.toml was left by a build, the newer build is taken.
+    // Nor does one a later crabsim built serve here, and it stays as it is.
     place.home.write(&lib, &sources);
+    let later = built_with(b'9');
+    std::fs::write(place.home.join(&format!("{HOME_COPY}/routing.wasm")), &later).unwrap();
+    refused(&user, "start_run", json!({ "model": "observing.json", "length": "1h" }));
+    assert_eq!(place.additions(), (9, 1));
+    // With the same, however its Cargo.toml was left by a build, the newer build is taken.
+    std::fs::write(place.home.join(&format!("{HOME_COPY}/routing.wasm")), built_now()).unwrap();
     place.home.write(&format!("{HOME_COPY}/routing/Cargo.lock"), "# left by a build\n");
     run(&user, "observing.json");
     let now = crabsim_code::INTERFACE_ADDITION;
     assert_eq!(place.additions(), (now, now));
+}
+
+#[test]
+fn a_version_kept_beside_another_is_known_by_its_own_name() {
+    let place = Place::new("rebuild-kept", false);
+    let library = |name: &str, version: u32, uses: Value| json!({ "format_version": 1, "name": name, "version": version, "libraries": uses, "code": if name == "routing" { json!(["routing"]) } else { json!([]) },
+        "classes": if name == "cells" { json!([{ "name": "Cell", "parent": "Station", "attributes": { "on_change": { "failed": { "function": "routing.watch" } } } }]) } else { json!([]) } });
+    place.home.write("libraries/routing/v2/library.json", &library("routing", 2, json!({})).to_string());
+    std::fs::write(place.home.join("libraries/routing/v2/routing.wasm"), built_now()).unwrap();
+    place.home.write("libraries/cells/v1/library.json", &library("cells", 1, json!({ "routing": 1 })).to_string());
+    let mut model: Value = serde_json::from_str(&line(json!({ "process_time": "30" }))).unwrap();
+    model["libraries"] = json!({ "routing": { "version": 2, "kept": [1] }, "cells": 1 });
+    model["instances"][1]["class"] = json!("cells/Cell");
+    let user = place.open();
+    write(&user, "line.json", &model.to_string());
+    let error = refused(&user, "start_run", json!({ "model": "line.json", "length": "1h" }));
+    assert!(error["message"].as_str().unwrap().contains("library `routing` version 1 was built by an older crabsim"), "{error}");
 }
 
 #[test]

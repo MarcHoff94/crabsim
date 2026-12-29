@@ -298,10 +298,10 @@ fn addition_in(version: &str) -> Option<u32> {
 pub(crate) fn addition_of(bytes: &[u8]) -> Option<u32> {
     let mut declared = String::new();
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
-        if let wasmparser::Payload::CustomSection(section) = payload.ok()?
-            && section.name() == FUNCTIONS_SECTION
-        {
-            declared.push_str(&String::from_utf8_lossy(section.data()));
+        match payload.ok()? {
+            wasmparser::Payload::Version { encoding: wasmparser::Encoding::Component, .. } => return None,
+            wasmparser::Payload::CustomSection(section) if section.name() == FUNCTIONS_SECTION => declared.push_str(&String::from_utf8_lossy(section.data())),
+            _ => {}
         }
     }
     let lines = declared.lines().map(str::trim).filter(|line| !line.is_empty());

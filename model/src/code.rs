@@ -64,6 +64,15 @@ impl CodeUse {
         }
     }
 
+    /// The addition to the code interface a module must be built with to serve this use, if any.
+    pub fn addition_needed(self) -> Option<u32> {
+        match self {
+            CodeUse::OnChange => Some(crabsim_code::OBSERVERS_ADDITION),
+            CodeUse::ProcessTime => Some(crabsim_code::GIVES_ADDITION),
+            CodeUse::OnEntry | CodeUse::OnExit | CodeUse::Lifecycle | CodeUse::Distribution => None,
+        }
+    }
+
     /// Why `function`, `<module>.<function>`, declared as `signature`, can't be named here by what
     /// it gives back. One of a module built before functions said so (`GIVES_ADDITION`) is taken
     /// as it always was, but for a process time, which older modules had none of.
@@ -140,15 +149,12 @@ impl Model {
 
     /// The code modules whose functions the model names where only one built with a later addition
     /// to the code interface serves, each with the addition it needs: an observer's (ADR 0038) and
-    /// a process time's (ADR 0044). `code_problems` refuses one built before.
+    /// a process time's (ADR 0044). `code_problems` refuses one built before. Whether the module has
+    /// the function isn't asked.
     pub fn additions_needed(&self) -> BTreeMap<String, u32> {
         let mut needed = BTreeMap::new();
         for named in self.code_calls() {
-            let addition = match named.used {
-                CodeUse::ProcessTime => crabsim_code::GIVES_ADDITION,
-                CodeUse::OnChange => crabsim_code::OBSERVERS_ADDITION,
-                _ => continue,
-            };
+            let Some(addition) = named.used.addition_needed() else { continue };
             if let Some((module, _)) = named.call.function.split_once('.') {
                 let most = needed.entry(module.to_string()).or_insert(addition);
                 *most = addition.max(*most);

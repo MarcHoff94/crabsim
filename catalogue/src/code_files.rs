@@ -809,9 +809,9 @@ fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationEr
 pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_model::Model) -> Result<(), OperationError> {
     for (name, addition) in model.additions_needed() {
         let Some(linked) = model.linked.iter().find(|linked| linked.name_in_model == name) else { continue };
-        let serves = |wasm: &std::path::Path| std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes)).map(|built| built >= addition);
+        let built = |wasm: &std::path::Path| std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes));
         // One that isn't built yet, or isn't a module this crabsim reads, isn't an older one.
-        if serves(&linked.wasm()) != Some(false) {
+        if built(&linked.wasm()).is_none_or(|built| built >= addition) {
             continue;
         }
         let (library, version) = (linked.library.name.as_str(), linked.library.version);
@@ -822,7 +822,9 @@ pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_mod
         let wasm_in = |folder: &std::path::Path| folder.join(format!("{library}.wasm"));
         let what = if draft { format!("`{path}`'s draft of `{library}`") } else { format!("library `{library}` version {version}") };
         let write = |from: &std::path::Path, to: &std::path::Path| crate::libraries::replace_file(from, to).map_err(|error| OperationError::run_error(format!("{what}'s code module can't be written: {error}")));
-        if let Some(newer) = copies.iter().map(|folder| wasm_in(folder)).find(|wasm| serves(wasm) == Some(true)) {
+        // One built by a later crabsim than this doesn't load here: it is neither taken nor lost.
+        let loads = addition..=crabsim_code::INTERFACE_ADDITION;
+        if let Some(newer) = copies.iter().map(|folder| wasm_in(folder)).find(|wasm| built(wasm).is_some_and(|built| loads.contains(&built))) {
             write(&newer, &linked.wasm())?;
         } else {
             let why = format!("{what} was built by an older crabsim, and `{path}` calls its code where only a newer build serves, such as an observer's");
@@ -834,7 +836,7 @@ pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_mod
             };
             build_library(&toolchain, &sources, &linked.wasm(), catalogue.folder().name_of(&linked.wasm()), library, version)?;
         }
-        for folder in copies.iter().filter(|folder| serves(&wasm_in(folder)) != Some(true)) {
+        for folder in copies.iter().filter(|folder| built(&wasm_in(folder)).is_none_or(|built| built < addition)) {
             write(&linked.wasm(), &wasm_in(folder))?;
         }
     }

@@ -82,7 +82,7 @@ struct MacrosFile {
 /// dropped.
 pub(crate) struct Held {
     _lock: File,
-    path: PathBuf,
+    folder: crate::ModelsFolder,
     archive: PathBuf,
     pub macros: Vec<Macro>,
     changed: bool,
@@ -115,12 +115,12 @@ impl Held {
         std::fs::create_dir_all(&crabsim_folder).map_err(|error| fail("locked", error))?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(crabsim_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
         lock.lock().map_err(|error| fail("locked", error))?;
-        let path = catalogue.folder().root().join(MACROS_FILE);
-        let file: MacrosFile = match std::fs::read_to_string(&path) {
+        let folder = catalogue.folder().clone();
+        let file: MacrosFile = match folder.tree().read_text(MACROS_FILE) {
             Ok(text) => serde_json::from_str(&text).map_err(|error| OperationError::run_error(format!("{MACROS_FILE} can't be read: {error}")))?,
             Err(_) => MacrosFile::default(),
         };
-        let mut held = Held { _lock: lock, path, archive: crabsim_folder.join(ARCHIVE_FILE), macros: file.macros, changed: false };
+        let mut held = Held { _lock: lock, folder, archive: crabsim_folder.join(ARCHIVE_FILE), macros: file.macros, changed: false };
         held.sweep(&crabsim_folder, catalogue.process_lock().ok())?;
         Ok(held)
     }
@@ -173,8 +173,7 @@ impl Held {
         let file = MacrosFile { macros_version: 1, macros: std::mem::take(&mut self.macros) };
         let text = serde_json::to_string_pretty(&file).expect("macros serialise") + "\n";
         self.macros = file.macros;
-        let temporary = self.path.with_extension("json.new");
-        std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &self.path)).map_err(|error| fail("written", error))?;
+        self.folder.write(MACROS_FILE, text.as_bytes()).map_err(|error| fail("written", error))?;
         self.changed = false;
         Ok(())
     }

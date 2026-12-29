@@ -310,9 +310,8 @@ impl Store {
     /// Marks interrupted every run still queued or running whose process has ended, keeping the
     /// observations it finished. A run of the first tables' version has no process recorded, so
     /// any process but its own counts it as ended. `own` is this process's lock id.
-    pub(crate) fn sweep(&self, own: &str) -> rusqlite::Result<()> {
-        let crabsim_folder = self.path.parent().expect("the store is in a folder");
-        let processes = self
+    pub(crate) fn sweep(&self, crabsim_folder: &Path, own: &str) -> rusqlite::Result<()> {
+                let processes = self
             .connection
             .prepare("SELECT DISTINCT process FROM runs WHERE state IN ('queued', 'running')")?
             .query_map([], |row| row.get::<_, Option<String>>(0))?

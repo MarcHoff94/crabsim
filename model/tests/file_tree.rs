@@ -4,9 +4,9 @@
 
 use crabsim::SimTime;
 use crabsim_model::crabsim_code::{testing, Options};
-use crabsim_model::{load, load_with_libraries, rename_in_file_with, FileTree, LibraryNames, LibraryPlaces, Model, Renamed, TreeFolder};
+use crabsim_model::{load, load_with_libraries, rename_in_file_with, FileTree, LibraryNames, LibraryPlaces, Model, Renamed, Stamp, TreeFolder};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +21,11 @@ impl InMemory {
     }
 }
 
+/// The path of `file` from `folder`, `""` for the whole tree, if it is in there.
+fn inside<'a>(file: &'a str, folder: &str) -> Option<&'a str> {
+    if folder.is_empty() { Some(file) } else { file.strip_prefix(folder)?.strip_prefix('/') }
+}
+
 impl FileTree for InMemory {
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
         self.0.get(path).cloned().ok_or_else(|| io::ErrorKind::NotFound.into())
@@ -31,11 +36,20 @@ impl FileTree for InMemory {
     }
 
     fn has_folder(&self, path: &str) -> bool {
-        self.0.keys().any(|file| file.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')))
+        path.is_empty() || self.0.keys().any(|file| inside(file, path).is_some())
     }
 
     fn files(&self, folder: &str) -> Vec<String> {
-        self.0.keys().filter_map(|file| file.strip_prefix(folder)?.strip_prefix('/')).filter(|name| !name.contains('/')).map(str::to_string).collect()
+        self.0.keys().filter_map(|file| inside(file, folder)).filter(|name| !name.contains('/')).map(str::to_string).collect()
+    }
+
+    fn folders(&self, folder: &str) -> Vec<String> {
+        let folders = self.0.keys().filter_map(|file| Some(inside(file, folder)?.split_once('/')?.0.to_string()));
+        folders.collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    fn stamp(&self, path: &str) -> Option<Stamp> {
+        self.0.get(path).map(|bytes| Stamp { size: bytes.len() as u64, modified: None })
     }
 
     fn place(&self, path: &str) -> PathBuf {
@@ -182,4 +196,12 @@ fn a_folder_on_the_disk_reads_as_a_tree_does() {
     assert_eq!(inside.read("four.txt").unwrap_err().kind(), io::ErrorKind::NotFound);
     assert!(inside.has_file("one.TXT") && !inside.has_file("b.txt") && !inside.has_file("four.txt"));
     assert!(inside.has_folder("b.txt") && !inside.has_folder("one.TXT") && folder.has_folder("a"));
+    // What lies directly in it, sorted, a folder called like a file among the folders.
+    assert_eq!(inside.files(), ["one.TXT", "three.json", "two.txt"]);
+    assert_eq!((inside.folders(), folder.folders(), folder.files()), (vec!["b.txt".to_string()], vec!["a".to_string()], Vec::new()));
+    let gone = folder.folder("gone");
+    assert!(gone.files().is_empty() && gone.folders().is_empty());
+    let stamp = inside.stamp("one.TXT").expect("a file has a stamp");
+    assert!(stamp.size == 3 && stamp.modified.is_some());
+    assert_eq!((inside.stamp("b.txt"), inside.stamp("four.txt")), (None, None));
 }

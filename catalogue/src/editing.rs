@@ -324,7 +324,7 @@ impl Catalogue {
             None => Asker::User(process),
         };
         let mut editing = Editing { held, asker, now, key: None, take_over: self.take_over() };
-        editing.sweep(&crabsim_folder, self.edit_timeout());
+        editing.sweep(self.folder(), self.edit_timeout());
         Ok(editing)
     }
 }
@@ -338,7 +338,8 @@ impl Editing {
     /// Drops agents whose process ended, the user's holds whose window or command ended, giving
     /// the paused claim back, and claims of ended or blocked agents and claims unused for longer
     /// than `timeout`, unless paused.
-    fn sweep(&mut self, crabsim_folder: &Path, timeout: Duration) {
+    fn sweep(&mut self, folder: &crate::ModelsFolder, timeout: Duration) {
+        let crabsim_folder = &folder.crabsim_folder();
         let own = self.asker.process().to_string();
         let now = self.now;
         let timeout = timeout.as_millis() as u64;
@@ -362,7 +363,6 @@ impl Editing {
         }
         let agents = &state.agents;
         let gone = |process: &str| agents.get(process).is_none_or(|agent| agent.blocked);
-        let models = crabsim_folder.parent().unwrap_or(crabsim_folder);
         for (key, file) in state.files.iter_mut() {
             if file.user.as_ref().is_some_and(|hold| !alive(&hold.process)) {
                 file.user = None;
@@ -380,7 +380,7 @@ impl Editing {
                 // Read only once a claim would lapse, and then once a timeout, so a sweep reads
                 // no model file while its claims are in use.
                 let client = agents.get(&claim.process).map(|agent| agent.client.as_str()).unwrap_or_default();
-                if awaits_user(&models.join(key), client) {
+                if awaits_user(folder.tree(), key, client) {
                     claim.awaits_user = now;
                 } else {
                     file.claim = None;
@@ -630,13 +630,12 @@ impl Catalogue {
 
 /// The key of a model file in the edit state: its path in the models folder, as listed.
 fn key(catalogue: &Catalogue, path: &str) -> Result<String, OperationError> {
-    let file = catalogue.folder().model_file(path)?;
-    Ok(catalogue.folder().name_of(&file))
+    catalogue.folder().model_key(path)
 }
 
 /// The hash of the model file at `path` now, if it exists.
 fn current_hash(catalogue: &Catalogue, path: &str) -> Result<Option<String>, OperationError> {
-    Ok(std::fs::read_to_string(catalogue.folder().model_file(path)?).ok().as_deref().map(crate::edit::hash))
+    Ok(catalogue.folder().tree().read_text(&catalogue.folder().model_key(path)?).ok().as_deref().map(crate::edit::hash))
 }
 
 /// Before an operation changes the model file at `path`: refused unless the caller may change it
@@ -649,7 +648,7 @@ pub(crate) fn before_change(catalogue: &Catalogue, path: &str, expected_hash: Op
     let mut editing = catalogue.editing()?;
     editing.take_over |= past_claims && catalogue.source().is_user();
     editing.may_change(&key)?;
-    let text = crate::saving::read(path, &catalogue.folder().model_file(path)?)?;
+    let text = crate::saving::read(catalogue.folder(), &key)?;
     if let Some(text) = &text
         && !editing.recorded(&key, text)
     {
@@ -706,7 +705,7 @@ pub(crate) fn before_adopt(catalogue: &Catalogue, path: &str) -> Result<(Editing
     let key = key(catalogue, path)?;
     let mut editing = catalogue.editing()?;
     editing.may_change(&key)?;
-    let text = crate::saving::read(path, &catalogue.folder().model_file(path)?)?;
+    let text = crate::saving::read(catalogue.folder(), &key)?;
     editing.key = Some(key);
     Ok((editing, text))
 }
@@ -848,10 +847,10 @@ impl Editing {
 }
 
 /// The key of a model file, for recording a copy.
-/// Whether the model file at `file` has a request of the agent called `client` waiting for the
-/// user's answer.
-fn awaits_user(file: &Path, client: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(file) else { return false };
+/// Whether the model file at `path` in `tree` has a request of the agent called `client` waiting for
+/// the user's answer.
+fn awaits_user(tree: &crabsim_model::TreeFolder, path: &str, client: &str) -> bool {
+    let Ok(text) = tree.read_text(path) else { return false };
     !client.is_empty() && !crate::answers::waiting_for_user(&crabsim_model::load_what_can_be_read(&text).0, client).is_empty()
 }
 
@@ -1298,8 +1297,7 @@ fn set_blocked(catalogue: &Catalogue, agent: &str, blocked: bool) -> Result<Bloc
     if let Some(found) = editing.state().agents.get_mut(&process) {
         found.blocked = blocked;
     }
-    let crabsim_folder = catalogue.folder().crabsim_folder();
-    editing.sweep(&crabsim_folder, catalogue.edit_timeout());
+    editing.sweep(catalogue.folder(), catalogue.edit_timeout());
     Ok(BlockOutput { agent: agent.to_string(), blocked })
 }
 

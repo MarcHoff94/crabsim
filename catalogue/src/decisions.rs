@@ -158,7 +158,7 @@ impl Operation for GetDecisions {
         };
         let mut notes = Vec::new();
         let mut description = model
-            .to_description_in(catalogue.folder().root(), Some(&model_path), crabsim_model::crabsim_code::Options::default())
+            .to_description_in(catalogue.folder().tree(), Some(&model_path), crabsim_model::crabsim_code::Options::default())
             .map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model with the code in `code/` now"), &problems))?;
         if model.has_code() {
             notes.push("The model has code, which ran as it is in `code/` now: if it changed since the run, so may its decisions.".to_string());

@@ -174,9 +174,8 @@ pub struct WaitForAnswerOutput {
 }
 
 /// The size and modified time of the file at `path`, which change when it is written.
-fn stamp(catalogue: &Catalogue, path: &str) -> Option<(u64, Option<std::time::SystemTime>)> {
-    let metadata = std::fs::metadata(catalogue.folder().model_file(path).ok()?).ok()?;
-    Some((metadata.len(), metadata.modified().ok()))
+fn stamp(catalogue: &Catalogue, path: &str) -> Option<crabsim_model::Stamp> {
+    catalogue.folder().tree().stamp(&catalogue.folder().model_key(path).ok()?)
 }
 
 impl Operation for WaitForAnswer {
@@ -212,7 +211,7 @@ impl Operation for WaitForAnswer {
         let deadline = started + wait;
         renew()?;
         let mut renewed = started;
-        let mut looked: Option<(Option<(u64, Option<std::time::SystemTime>)>, Instant)> = None;
+        let mut looked: Option<(Option<crabsim_model::Stamp>, Instant)> = None;
         let (answers, waiting) = loop {
             if cancelled() {
                 return Err(OperationError::new(

@@ -896,7 +896,7 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     crate::code_files::build_older(catalogue, path, &model)?;
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(what, &problems);
-    let (library, problems) = model.load_code(catalogue.folder().root(), Some(path));
+    let (library, problems) = model.load_code(catalogue.folder().tree(), Some(path));
     if !problems.is_empty() {
         return Err(invalid(problems));
     }
@@ -996,7 +996,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
     for linked in &model.linked {
         // A draft keeps its library.json and a hash of its files, so the run isn't read again
         // once the draft changed (ADR 0040).
-        let draft = crate::libraries::is_draft(catalogue, &linked.folder).then(|| (linked.library.save(), crate::libraries::draft_hash(&linked.folder)));
+        let draft = crate::libraries::is_draft(catalogue, &linked.files).then(|| (linked.library.save(), crate::libraries::draft_hash(&linked.files)));
         store.connection().execute(
             "INSERT INTO run_libraries (run, library, version, needed_by, draft_file, draft_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by, draft.as_ref().map(|draft| &draft.0), draft.as_ref().map(|draft| &draft.1)],

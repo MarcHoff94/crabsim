@@ -66,14 +66,15 @@ pub(crate) fn model_text_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
-/// Reads the model file at `path` in the models folder.
-pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(std::path::PathBuf, String), OperationError> {
-    let file = catalogue.folder().model_file(path)?;
-    if !file.is_file() {
+/// Reads the model file at `path` in the models folder: its path in the folder's tree, and its text.
+pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(String, String), OperationError> {
+    let key = catalogue.folder().model_key(path)?;
+    let tree = catalogue.folder().tree();
+    if !tree.has_file(&key) {
         return Err(OperationError::not_found(format!("there is no model file `{path}` in the models folder")));
     }
-    let text = std::fs::read_to_string(&file).map_err(|error| OperationError::run_error(format!("`{path}` can't be read: {error}")))?;
-    Ok((file, text))
+    let text = tree.read_text(&key).map_err(|error| OperationError::run_error(format!("`{path}` can't be read: {error}")))?;
+    Ok((key, text))
 }
 
 /// What validate_model finds in a model: its problems, and its warnings and its scenarios'
@@ -123,7 +124,7 @@ fn code_problems(catalogue: &Catalogue, path: Option<&str>, model: &crabsim_mode
     if !model.has_code() && model.libraries.is_empty() {
         return Vec::new();
     }
-    let (library, mut found) = model.load_code(catalogue.folder().root(), path);
+    let (library, mut found) = model.load_code(catalogue.folder().tree(), path);
     let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
     found.extend(more);
     found.iter().map(ModelProblem::from).collect()
@@ -250,18 +251,18 @@ impl Operation for ListModels {
 
     fn run(catalogue: &Catalogue, input: ListModelsInput) -> Result<ListModelsOutput, OperationError> {
         let start = match &input.folder {
-            Some(folder) => catalogue.folder().subfolder(folder)?,
-            None => catalogue.folder().root().to_path_buf(),
+            Some(folder) => catalogue.folder().key(folder)?,
+            None => String::new(),
         };
-        if !start.is_dir() {
+        if !catalogue.folder().tree().has_folder(&start) {
             return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
         }
-        let models = model_paths(catalogue, start)?;
+        let models = model_paths(catalogue, &start)?;
         let problems = input.with_problems.then(|| {
             models
                 .iter()
                 .map(|path| {
-                    let text = catalogue.folder().model_file(path).ok().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+                    let text = catalogue.folder().tree().read_text(path).unwrap_or_default();
                     ProblemCount { path: path.clone(), problems: problems_of(catalogue, path, &text).len() }
                 })
                 .collect()
@@ -270,9 +271,9 @@ impl Operation for ListModels {
     }
 }
 
-/// The model files in `start`, a folder inside the models folder, and further down, by their
+/// The model files in `start`, a folder by its path in the models folder's tree, and further down, by their
 /// paths, sorted.
-pub(crate) fn model_paths(catalogue: &Catalogue, start: std::path::PathBuf) -> Result<Vec<String>, OperationError> {
+pub(crate) fn model_paths(catalogue: &Catalogue, start: &str) -> Result<Vec<String>, OperationError> {
     let mut models = Vec::new();
     each_json_file(catalogue, start, |name, text| {
         if is_model_text(text) {
@@ -285,25 +286,11 @@ pub(crate) fn model_paths(catalogue: &Catalogue, start: std::path::PathBuf) -> R
 
 /// Every `.json` file in `start` and further down where a model file may be, by its path and with
 /// its text, in no order.
-pub(crate) fn each_json_file(catalogue: &Catalogue, start: std::path::PathBuf, mut each: impl FnMut(String, &str)) -> Result<(), OperationError> {
-    let mut folders = vec![start];
-    while let Some(folder) = folders.pop() {
-        let entries = std::fs::read_dir(&folder).map_err(|error| OperationError::run_error(format!("a folder can't be listed: {error}")))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = catalogue.folder().name_of(&path);
-            let Ok(kind) = entry.file_type() else { continue };
-            // Links aren't followed, so a link can't lead out or round in a circle. Files go
-            // through the same check as every other operation, so `.crabsim` and the library
-            // versions' files in `libraries/` never show.
-            if kind.is_dir() {
-                folders.push(path);
-            } else if catalogue.folder().model_file(&name).is_ok()
-                && path.is_file()
-                && let Ok(text) = std::fs::read_to_string(&path)
-            {
-                each(name, &text);
-            }
+pub(crate) fn each_json_file(catalogue: &Catalogue, start: &str, mut each: impl FnMut(String, &str)) -> Result<(), OperationError> {
+    let folder = catalogue.folder();
+    for name in folder.json_files(start)? {
+        if let Ok(text) = folder.tree().read_text(&name) {
+            each(name, &text);
         }
     }
     Ok(())
@@ -434,12 +421,12 @@ impl Operation for WriteModel {
     type Output = WriteModelOutput;
 
     fn run(catalogue: &Catalogue, input: WriteModelInput) -> Result<WriteModelOutput, OperationError> {
-        let file = catalogue.folder().model_file(&input.path)?;
+        let key = catalogue.folder().model_key(&input.path)?;
         let mut opened = crate::step::open(catalogue, &input.path, Purpose::Write, Opening { expected_hash: input.expected_hash.as_deref(), past_claims: false })?;
-        if file.is_dir() {
+        if catalogue.folder().tree().has_folder(&key) {
             return Err(OperationError::invalid_input(format!("`{}` is a folder", input.path)));
         }
-        if file.is_file() && !input.overwrite {
+        if catalogue.folder().tree().has_file(&key) && !input.overwrite {
             return Err(OperationError::new(
                 ErrorKind::AlreadyExists,
                 format!("`{}` already exists: change it with the change operations or run_commands, or give `overwrite: true` to replace it", input.path),
@@ -619,10 +606,9 @@ impl Operation for CopyModel {
         }
         opened.files.create(&input.to, &text)?;
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
-        let code_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.from))?;
-        let target_folder = catalogue.folder().subfolder(&crabsim_model::model_code_folder(&input.to))?;
+        let has_code = |model: &str| Ok::<bool, OperationError>(catalogue.folder().tree().has_folder(&catalogue.folder().key(&crabsim_model::model_code_folder(model))?));
         let readable = crate::code_files::may_read_with(catalogue, &opened.editing, &input.from).is_ok();
-        let code_copied = code_folder.is_dir() && !target_folder.exists() && readable;
+        let code_copied = has_code(&input.from)? && !has_code(&input.to)? && readable;
         if code_copied {
             crate::code_files::copy_folder(catalogue, &mut opened.editing, &mut opened.files, &input.from, &input.to)?;
         }

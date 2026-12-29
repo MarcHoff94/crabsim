@@ -62,7 +62,7 @@ pub(crate) struct DraftAgain {
 /// `opening` names.
 pub(crate) fn open<'c>(catalogue: &'c Catalogue, path: &str, purpose: Purpose, opening: Opening<'_>) -> Result<Opened<'c>, OperationError> {
     // One that isn't there is said to be so whoever has its path.
-    if matches!(purpose, Purpose::Step | Purpose::Delete) && !catalogue.folder().model_file(path)?.is_file() {
+    if matches!(purpose, Purpose::Step | Purpose::Delete) && !catalogue.folder().tree().has_file(&catalogue.folder().model_key(path)?) {
         return Err(missing(path));
     }
     let (editing, before) = match purpose {
@@ -85,7 +85,7 @@ pub(crate) fn open_code<'c>(catalogue: &'c Catalogue, code: &CodeFile, adopting:
     let mut editing = catalogue.editing()?;
     let mut files = Files::open(catalogue);
     let draft_again = code.may_change(catalogue, &mut editing, &mut files)?;
-    let before = crate::saving::read(&code.key, &code.full)?;
+    let before = crate::saving::read(catalogue.folder(), &code.key)?;
     if let Some(text) = &before
         && !adopting
         && !editing.recorded(&code.key, text)
@@ -196,7 +196,7 @@ impl<'c> Opened<'c> {
         self.files.keep();
         self.record(&stepped.text);
         for draft in brought_back {
-            crate::libraries::record_sources(&mut self.editing, &self.catalogue.folder().subfolder(&draft)?, &draft);
+            crate::libraries::record_sources(&mut self.editing, &self.catalogue.folder().tree().folder(&draft), &draft);
         }
         Ok(stepped)
     }
@@ -275,7 +275,7 @@ struct InStep<'a, 'c> {
 /// the file kept it. A library draft's `library.json` goes and comes back with its whole folder.
 impl crate::history::Files for InStep<'_, '_> {
     fn read(&self, key: &str) -> Option<String> {
-        match std::fs::read_to_string(self.catalogue.folder().subfolder(key).ok()?) {
+        match self.catalogue.folder().tree().read_text(&self.catalogue.folder().key(key).ok()?) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
             Err(_) => None,
@@ -289,7 +289,7 @@ impl crate::history::Files for InStep<'_, '_> {
     fn save_other(&self, key: &str, text: &str) -> Result<(), OperationError> {
         let mut files = self.files.borrow_mut();
         if let Some(draft) = crate::library_drafts::draft_of_key(key) {
-            match (text.is_empty(), self.catalogue.folder().subfolder(key)?.is_file()) {
+            match (text.is_empty(), self.catalogue.folder().tree().has_file(&self.catalogue.folder().key(key)?)) {
                 (true, true) => return crate::library_drafts::set_aside(self.catalogue, &mut files, draft),
                 (false, false) => {
                     crate::library_drafts::bring_back(self.catalogue, &mut files, draft, text)?;

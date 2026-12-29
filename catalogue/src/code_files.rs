@@ -4,12 +4,13 @@
 //! (`write_code`, `edit_code`, `undo_code`, `adopt_code`). The modules' `Cargo.toml` is crabsim's
 //! own: it writes one with a module's first file and nobody else changes it.
 
+use crate::contents::{contents_of, Contents};
 use crate::error::{ErrorKind, OperationError};
 use crate::history::Kind;
 use crate::saving::Files;
 use crate::step::{DraftAgain, Opened};
 use crate::{entry, rust, Catalogue, Effect, Entry, Operation};
-use crabsim_model::model_code_folder;
+use crabsim_model::{model_code_folder, TreeFolder};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -71,7 +72,6 @@ pub(crate) struct CodeFile {
     pub folder: String,
     /// Relative to the models folder, `/` between its parts: the key it is recorded and kept by.
     pub key: String,
-    pub full: PathBuf,
 }
 
 impl CodeFile {
@@ -89,13 +89,13 @@ impl CodeFile {
             None => model_code_folder(model),
         };
         let key = format!("{folder}/{module}/{file}");
-        let full = catalogue.folder().subfolder(&key)?;
-        Ok(CodeFile { model: model.to_string(), module: module.to_string(), file: file.to_string(), draft: draft.map(str::to_owned), folder, key, full })
+        catalogue.folder().key(&key)?;
+        Ok(CodeFile { model: model.to_string(), module: module.to_string(), file: file.to_string(), draft: draft.map(str::to_owned), folder, key })
     }
 
     /// The module's own folder, its crate.
-    fn crate_folder(&self, catalogue: &Catalogue) -> Result<PathBuf, OperationError> {
-        catalogue.folder().subfolder(&format!("{}/{}", self.folder, self.module))
+    fn crate_folder(&self, catalogue: &Catalogue) -> Result<TreeFolder, OperationError> {
+        Ok(catalogue.folder().tree().folder(&catalogue.folder().key(&format!("{}/{}", self.folder, self.module))?))
     }
 
     /// Whether the caller may change it: the model's claim decides, and for a draft's the grant
@@ -151,17 +151,16 @@ fn save(catalogue: &Catalogue, code: CodeFile, mut opened: Opened<'_>, text: &st
         return Err(OperationError::invalid_input(format!("a source file holds at most {} KB: split it into modules of the crate", SOURCE_FILE_MOST / 1024)));
     }
     let folder = code.crate_folder(catalogue)?;
-    let manifest = folder.join("Cargo.toml");
-    let new_module = !manifest.is_file();
+    let new_module = !folder.has_file("Cargo.toml");
     let files = &mut opened.files;
     let mut started = None;
     if new_module {
         let crate_key = format!("{}/{}", code.folder, code.module);
-        if !folder.exists() {
-            files.made_folder(&crate_key, &folder);
+        if !folder.has_folder("") {
+            files.made_folder(&crate_key)?;
         }
         files.write(&format!("{crate_key}/Cargo.toml"), &rust::starting_manifest(&code.module))?;
-        if code.file != "src/lib.rs" && !folder.join("src/lib.rs").exists() {
+        if code.file != "src/lib.rs" && !folder.has_file("src/lib.rs") {
             let (key, start) = (format!("{crate_key}/src/lib.rs"), starting_lib(&code.module, &code.model));
             files.write(&key, &start)?;
             started = Some((key, start));
@@ -385,32 +384,23 @@ impl Operation for AdoptCode {
 /// Copies the model `from`'s own code folder to the model `to`'s, recording its source files as
 /// crabsim's own there, for copy_model, as part of a step saving `files`. Nothing when it has none.
 pub(crate) fn copy_folder(catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>, from: &str, to: &str) -> Result<(), OperationError> {
-    let source = catalogue.folder().subfolder(&model_code_folder(from))?;
-    if !source.is_dir() {
+    let tree = catalogue.folder().tree();
+    let source = tree.folder(&catalogue.folder().key(&model_code_folder(from))?);
+    if !source.has_folder("") {
         return Ok(());
     }
-    let target = model_code_folder(to);
-    files.make_folder(&target, |copy| crate::libraries::copy_tree(&source, copy))?;
-    crate::libraries::record_sources(editing, &catalogue.folder().subfolder(&target)?, &target);
+    let target = catalogue.folder().key(&model_code_folder(to))?;
+    files.make_folder(&target, || contents_of(&source))?;
+    crate::libraries::record_sources(editing, &tree.folder(&target), &target);
     Ok(())
 }
 
 // --- build_code ---
 
 /// The modules in a model's own code folder: each folder there with a `Cargo.toml`, by name.
-fn own_modules(catalogue: &Catalogue, model: &str) -> Result<(PathBuf, Vec<String>), OperationError> {
-    let folder = catalogue.folder().subfolder(&model_code_folder(model))?;
-    let mut modules: Vec<String> = std::fs::read_dir(&folder)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter(|entry| entry.path().join("Cargo.toml").is_file())
-                .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-                .filter(|name| module_name(name).is_ok())
-                .collect()
-        })
-        .unwrap_or_default();
-    modules.sort();
+fn own_modules(catalogue: &Catalogue, model: &str) -> Result<(TreeFolder, Vec<String>), OperationError> {
+    let folder = catalogue.folder().tree().folder(&catalogue.folder().key(&model_code_folder(model))?);
+    let modules = folder.folders().into_iter().filter(|name| folder.has_file(&format!("{name}/Cargo.toml")) && module_name(name).is_ok()).collect();
     Ok((folder, modules))
 }
 
@@ -454,42 +444,49 @@ pub struct BuiltModule {
 /// when it builds and loads.
 fn build_module(catalogue: &Catalogue, toolchain: &rust::Toolchain, model: &str, module: &str) -> Result<BuiltModule, OperationError> {
     let (folder, _) = own_modules(catalogue, model)?;
-    let crate_folder = folder.join(module);
-    if !crate_folder.join("Cargo.toml").is_file() {
+    if !folder.has_file(&format!("{module}/Cargo.toml")) {
         return Err(OperationError::new(ErrorKind::NotFound, format!("`{model}` has no module `{module}`: write its first file with write_code")));
     }
-    let key = format!("{}/{module}.wasm", model_code_folder(model));
-    build_crate(toolchain, &crate_folder, module, &folder.join(format!("{module}.wasm")), key)
+    build_crate(catalogue, toolchain, &folder.folder(module), module, (&folder, &format!("{module}.wasm")))
 }
 
 /// Builds the module of `model`'s draft of `library` with `toolchain`, writing `<library>.wasm`
 /// in the draft's folder, as a version holds it, when it builds and loads (ADR 0040).
 fn build_draft(catalogue: &Catalogue, toolchain: &rust::Toolchain, model: &str, library: &str) -> Result<BuiltModule, OperationError> {
-    let folder = crate::libraries::draft_folder(model, library);
-    let crate_folder = catalogue.folder().subfolder(&format!("{folder}/{library}"))?;
-    if !crate_folder.join("Cargo.toml").is_file() {
+    let folder = catalogue.folder().tree().folder(&catalogue.folder().key(&crate::libraries::draft_folder(model, library))?);
+    if !folder.has_file(&format!("{library}/Cargo.toml")) {
         return Err(OperationError::new(ErrorKind::NotFound, format!("`{model}`'s draft of `{library}` has no code module: write its first file with write_code and `library`")));
     }
-    let key = format!("{folder}/{library}.wasm");
-    let wasm = catalogue.folder().subfolder(&key)?;
-    build_crate(toolchain, &crate_folder, library, &wasm, key)
+    build_crate(catalogue, toolchain, &folder.folder(library), library, (&folder, &format!("{library}.wasm")))
 }
 
-/// Builds the crate in `crate_folder` as module `name`, writing its `.wasm` to `wasm`, called
-/// `key` in what it says, when it builds and loads.
-pub(crate) fn build_crate(toolchain: &rust::Toolchain, crate_folder: &std::path::Path, name: &str, wasm_file: &std::path::Path, key: String) -> Result<BuiltModule, OperationError> {
-    let module = name;
+/// Builds the crate in `sources` as module `name`, writing it as the file `wasm` in `folder` when it
+/// builds and loads.
+fn build_crate(catalogue: &Catalogue, toolchain: &rust::Toolchain, sources: &TreeFolder, name: &str, (folder, wasm): (&TreeFolder, &str)) -> Result<BuiltModule, OperationError> {
+    let place = folder.place_of(wasm);
+    let key = catalogue.folder().key_at(&place).unwrap_or_else(|| place.display().to_string().replace('\\', "/"));
+    // A program can only build files on the disk.
+    let crate_folder = catalogue.folder().crate_on_disk(sources).map_err(|error| OperationError::run_error(format!("{} can't be read to build it: {error}", sources.place().display())))?;
+    let (mut built, wasm_built) = build_on_disk(toolchain, &crate_folder, name)?;
+    if let Some(bytes) = wasm_built {
+        crate::libraries::write_in(catalogue, folder, wasm, &bytes).map_err(|error| OperationError::run_error(format!("`{key}` can't be written: {error}")))?;
+        built.wasm = Some(key);
+    }
+    Ok(built)
+}
+
+/// Builds the crate in `crate_folder` on the disk as module `module`: what that gave, and its
+/// `.wasm` when it builds and loads.
+fn build_on_disk(toolchain: &rust::Toolchain, crate_folder: &std::path::Path, module: &str) -> Result<(BuiltModule, Option<Vec<u8>>), OperationError> {
     let built = rust::build(toolchain, crate_folder, module).map_err(OperationError::run_error)?;
     let mut problems = built.problems;
-    let Some(wasm) = built.wasm else {
-        return Ok(BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems });
-    };
+    let failed = |problems| BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems };
+    let Some(wasm) = built.wasm else { return Ok((failed(problems), None)) };
     let mut library = crabsim_code::Library::new();
     if let Err(error) = library.load_wasm(module, &wasm) {
         problems.push(rust::BuildProblem { level: "error".to_string(), file: None, line: None, column: None, message: format!("it built, but crabsim can't load it: {error}"), rendered: String::new() });
-        return Ok(BuiltModule { module: module.to_string(), built: false, wasm: None, functions: Vec::new(), problems });
+        return Ok((failed(problems), None));
     }
-    std::fs::write(wasm_file, &wasm).map_err(|error| OperationError::run_error(format!("`{key}` can't be written: {error}")))?;
     let functions = library
         .module(module)
         .map(|loaded| {
@@ -504,63 +501,59 @@ pub(crate) fn build_crate(toolchain: &rust::Toolchain, crate_folder: &std::path:
                 .collect()
         })
         .unwrap_or_default();
-    Ok(BuiltModule { module: module.to_string(), built: true, wasm: Some(key), functions, problems })
+    Ok((BuiltModule { module: module.to_string(), built: true, wasm: None, functions, problems }, Some(wasm)))
 }
 
 // --- libraries (PR 3b-3) ---
 
-/// The versions of `library` there are in `folder`, a models folder, in order: each `v<N>/`
-/// folder of sources or `v<N>.wasm` in `code/lib/<library>/`.
-pub(crate) fn library_versions(folder: &std::path::Path, library: &str) -> Vec<u32> {
-    let mut versions: Vec<u32> = std::fs::read_dir(folder.join(crabsim_model::library_folder(library)))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let number = name.strip_prefix('v')?;
-            number.strip_suffix(".wasm").unwrap_or(number).parse().ok()
-        })
-        .filter(|version| *version >= 1)
-        .collect();
+/// The versions of `library` there are in the project `root`, in order: each `v<N>/` folder of
+/// sources or `v<N>.wasm` in `code/lib/<library>/`.
+pub(crate) fn library_versions(root: &TreeFolder, library: &str) -> Vec<u32> {
+    let folder = root.folder(&crabsim_model::library_folder(library));
+    let numbered = |name: String| {
+        let number = name.strip_prefix('v')?;
+        number.strip_suffix(".wasm").unwrap_or(number).parse().ok()
+    };
+    let mut versions: Vec<u32> = folder.folders().into_iter().chain(folder.files()).filter_map(numbered).filter(|version| *version >= 1).collect();
     versions.sort_unstable();
     versions.dedup();
     versions
 }
 
-/// Copies a crate's sources, all but what a build left, from one folder into another.
-pub(crate) fn copy_sources(from: &std::path::Path, to: &std::path::Path) -> Result<(), OperationError> {
-    let mut stack = vec![PathBuf::new()];
-    while let Some(relative) = stack.pop() {
-        for entry in std::fs::read_dir(from.join(&relative)).into_iter().flatten().flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let inner = relative.join(&name);
-            if entry.path().is_dir() {
-                if name != "target" {
-                    stack.push(inner);
-                }
-                continue;
-            }
-            if relative.as_os_str().is_empty() && name == "Cargo.lock" {
-                continue;
-            }
-            let into = to.join(&inner);
-            if let Some(parent) = into.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| OperationError::run_error(format!("`{}` can't be made: {error}", parent.display())))?;
-            }
-            std::fs::copy(entry.path(), &into).map_err(|error| OperationError::run_error(format!("`{}` can't be copied: {error}", entry.path().display())))?;
-        }
-    }
-    Ok(())
+/// What the crate in `folder` holds, all but what a build left.
+pub(crate) fn sources_in(folder: &TreeFolder) -> std::io::Result<Contents> {
+    let mut contents = contents_of(folder)?;
+    contents.retain(|(file, _)| file != "Cargo.lock");
+    Ok(contents)
 }
 
-/// Builds library `library`'s `version` from its sources in `crate_folder` into `wasm`, called
-/// `key` in what it says: refused, saying where, if it doesn't build.
-pub(crate) fn build_library(toolchain: &rust::Toolchain, crate_folder: &std::path::Path, wasm: &std::path::Path, key: String, library: &str, version: u32) -> Result<(), OperationError> {
-    let built = build_crate(toolchain, crate_folder, library, wasm, key)?;
-    if built.built {
-        return Ok(());
+/// The folder a crate is built in that lies nowhere yet, gone when this is dropped.
+struct Aside(PathBuf);
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Builds library `library`'s `version` from its `sources`, which lie nowhere yet: its `.wasm`.
+/// Refused, saying where, if it doesn't build.
+pub(crate) fn build_aside(catalogue: &Catalogue, toolchain: &rust::Toolchain, sources: &Contents, library: &str, version: u32) -> Result<Vec<u8>, OperationError> {
+    let aside = Aside(catalogue.folder().crabsim_folder().join(format!("building-{}-{library}-v{version}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&aside.0);
+    crate::contents::write_into(&aside.0, sources).map_err(|error| OperationError::run_error(format!("library `{library}` version {version} can't be built in {}: {error}", aside.0.display())))?;
+    let (built, wasm) = build_on_disk(toolchain, &aside.0, library)?;
+    wasm.ok_or_else(|| doesnt_build(&built, library, version))
+}
+
+/// Builds library `library`'s `version` from its `sources` into the file `wasm` in a folder: refused,
+/// saying where, if it doesn't build.
+fn build_library(catalogue: &Catalogue, toolchain: &rust::Toolchain, sources: &TreeFolder, wasm: (&TreeFolder, &str), library: &str, version: u32) -> Result<(), OperationError> {
+    let built = build_crate(catalogue, toolchain, sources, library, wasm)?;
+    if built.built { Ok(()) } else { Err(doesnt_build(&built, library, version)) }
+}
+
+fn doesnt_build(built: &BuiltModule, library: &str, version: u32) -> OperationError {
     let lines: Vec<String> = built
         .problems
         .iter()
@@ -571,7 +564,7 @@ pub(crate) fn build_library(toolchain: &rust::Toolchain, crate_folder: &std::pat
             _ => problem.message.clone(),
         })
         .collect();
-    Err(OperationError::new(ErrorKind::InvalidModel, format!("library `{library}` version {version} doesn't build: {}", lines.join("; "))))
+    OperationError::new(ErrorKind::InvalidModel, format!("library `{library}` version {version} doesn't build: {}", lines.join("; ")))
 }
 
 pub struct BuildCode;
@@ -622,7 +615,7 @@ impl Operation for BuildCode {
             }
             None => own_modules(catalogue, &input.path)?.1,
         };
-        let names_libraries = std::fs::read_to_string(catalogue.folder().model_file(&input.path)?).ok().and_then(|text| crate::libraries::load(catalogue, Some(&input.path), &text).ok()).is_some_and(|model| !model.libraries.is_empty());
+        let names_libraries = catalogue.folder().tree().read_text(&catalogue.folder().model_key(&input.path)?).ok().and_then(|text| crate::libraries::load(catalogue, Some(&input.path), &text).ok()).is_some_and(|model| !model.libraries.is_empty());
         if modules.is_empty() && !names_libraries {
             return Err(OperationError::new(ErrorKind::NotFound, format!("`{}` has no code of its own to build: write a module with write_code first", input.path)));
         }
@@ -640,7 +633,7 @@ pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), Oper
     build_libraries(catalogue, model)?;
     build_stale_drafts(catalogue, model)?;
     let (folder, modules) = own_modules(catalogue, model)?;
-    let stale: Vec<&String> = modules.iter().filter(|module| rust::stale(&folder.join(module.as_str()), &folder.join(format!("{module}.wasm")))).collect();
+    let stale: Vec<&String> = modules.iter().filter(|module| rust::stale(&folder.folder(module), &folder, &format!("{module}.wasm"))).collect();
     if stale.is_empty() {
         return Ok(());
     }
@@ -679,9 +672,9 @@ pub(crate) fn build_stale(catalogue: &Catalogue, model: &str) -> Result<(), Oper
 /// Before a run of `model`: builds the module of each of its library drafts whose sources are
 /// newer than its `.wasm`, refusing the run if one doesn't build (ADR 0040).
 fn build_stale_drafts(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
-    let stale: Vec<String> = crate::libraries::drafts_of(catalogue.folder().root(), model)
+    let stale: Vec<String> = crate::libraries::drafts_of(catalogue.folder().tree(), model)
         .into_iter()
-        .filter(|(library, folder)| folder.join(library).join("Cargo.toml").is_file() && rust::stale(&folder.join(library), &folder.join(format!("{library}.wasm"))))
+        .filter(|(library, folder)| folder.has_file(&format!("{library}/Cargo.toml")) && rust::stale(&folder.folder(library), folder, &format!("{library}.wasm")))
         .map(|(library, _)| library)
         .collect();
     if stale.is_empty() {
@@ -711,31 +704,39 @@ fn build_stale_drafts(catalogue: &Catalogue, model: &str) -> Result<(), Operatio
 /// others too, whose sources are there but not its `.wasm`, such as one published while Rust
 /// wasn't installed. Then builds again those built too long ago for what the model calls of them.
 fn build_libraries(catalogue: &Catalogue, model: &str) -> Result<(), OperationError> {
-    let Ok(text) = std::fs::read_to_string(catalogue.folder().model_file(model)?) else { return Ok(()) };
+    let Ok(text) = catalogue.folder().tree().read_text(&catalogue.folder().model_key(model)?) else { return Ok(()) };
     let (read, _) = crate::libraries::load_what_can_be_read(catalogue, Some(model), &text);
     build_libraries_of(catalogue, model, &read)
 }
 
+/// A library version whose sources are there but not its module.
+struct Unbuilt {
+    library: String,
+    version: u32,
+    sources: TreeFolder,
+    /// Where its module goes, and what that is called there.
+    folder: TreeFolder,
+    wasm: String,
+}
+
 /// The library versions `read`, the model file `path`'s, names whose sources are there but not
-/// their `.wasm`: each one's sources, `.wasm` and key, a version folder's own module (ADR 0040) or
-/// phase 4's in `code/lib/`. A draft in a version's place is built with the model's own code.
-fn unbuilt(catalogue: &Catalogue, path: &str, read: &crabsim_model::Model) -> Vec<(String, u32, PathBuf, PathBuf, String)> {
-    let root = catalogue.folder().root();
+/// their `.wasm`, a version folder's own module (ADR 0040) or phase 4's in `code/lib/`. A draft in
+/// a version's place is built with the model's own code.
+fn unbuilt(catalogue: &Catalogue, path: &str, read: &crabsim_model::Model) -> Vec<Unbuilt> {
     let places = crate::libraries::places_for(catalogue, Some(path));
     read.named_library_versions()
         .into_iter()
         .filter(|(library, version)| places.draft(library, *version).is_none())
-        .filter_map(|(library, version)| match places.find(&library, version).map(|folder| folder.place()) {
-            Some(folder) => {
-                let (sources, wasm) = (folder.join(&library), folder.join(format!("{library}.wasm")));
-                let key = format!("{}/{library}.wasm", folder.strip_prefix(root).unwrap_or(&folder).display()).replace('\\', "/");
-                (sources.join("src").is_dir() && !wasm.is_file()).then_some((library, version, sources, wasm, key))
-            }
-            None => {
-                let key = crabsim_model::library_wasm(&library, version);
-                let sources = root.join(crabsim_model::library_folder(&library)).join(format!("v{version}"));
-                (sources.is_dir() && !root.join(&key).is_file()).then(|| (library, version, sources, root.join(&key), key))
-            }
+        .filter_map(|(library, version)| {
+            let (sources, folder, wasm) = match places.find(&library, version) {
+                Some(folder) => (folder.folder(&library), folder.clone(), format!("{library}.wasm")),
+                None => {
+                    let folder = catalogue.folder().tree().folder(&crabsim_model::library_folder(&library));
+                    (folder.folder(&format!("v{version}")), folder, format!("v{version}.wasm"))
+                }
+            };
+            let there = if folder.has_file(crabsim_model::LIBRARY_FILE) { sources.has_folder("src") } else { sources.has_folder("") };
+            (there && !folder.has_file(&wasm)).then_some(Unbuilt { library, version, sources, folder, wasm })
         })
         .collect()
 }
@@ -747,19 +748,19 @@ fn build_libraries_of(catalogue: &Catalogue, path: &str, read: &crabsim_model::M
         return build_older(catalogue, path, read);
     }
     let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
-        let names: Vec<String> = unbuilt.iter().map(|(library, version, ..)| format!("`{library}` version {version}")).collect();
+        let names: Vec<String> = unbuilt.iter().map(|unbuilt| format!("`{}` version {}", unbuilt.library, unbuilt.version)).collect();
         return Err(OperationError::new(ErrorKind::NotAllowed, format!("library {} isn't built yet, and Rust isn't installed to build it: call build_code, which asks the user to allow Rust", names.join(", "))));
     };
-    for (library, version, sources, wasm, key) in unbuilt {
-        build_library(&toolchain, &sources, &wasm, key, &library, version)?;
+    for Unbuilt { library, version, sources, folder, wasm } in unbuilt {
+        build_library(catalogue, &toolchain, &sources, (&folder, &wasm), &library, version)?;
     }
     build_older(catalogue, path, read)
 }
 
-/// The additions to the code interface the module `wasm` was built with, if it is there and one
-/// this crabsim reads.
-fn built_with(wasm: &std::path::Path) -> Option<u32> {
-    std::fs::read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes))
+/// The additions to the code interface the module `wasm` in `folder` was built with, if it is there
+/// and one this crabsim reads.
+fn built_with(folder: &TreeFolder, wasm: &str) -> Option<u32> {
+    folder.read(wasm).ok().and_then(|bytes| crabsim_code::Library::addition_of(&bytes))
 }
 
 /// The library versions and drafts `model` calls where only a module built later than theirs
@@ -768,7 +769,7 @@ fn built_with(wasm: &std::path::Path) -> Option<u32> {
 fn older(model: &crabsim_model::Model) -> Vec<(&crabsim_model::LinkedLibrary, u32)> {
     let linked = |name: &str| model.linked.iter().find(|linked| linked.name_in_model == name);
     let needed = model.additions_needed().into_iter().filter_map(|(name, addition)| Some((linked(&name)?, addition)));
-    needed.filter(|(linked, addition)| built_with(&linked.wasm()).is_some_and(|built| built < *addition)).collect()
+    needed.filter(|(linked, addition)| built_with(&linked.files, &linked.wasm_file()).is_some_and(|built| built < *addition)).collect()
 }
 
 /// Builds again, from its sources and keeping its number, the module of each library version (or
@@ -783,29 +784,32 @@ fn older(model: &crabsim_model::Model) -> Vec<(&crabsim_model::LinkedLibrary, u3
 pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_model::Model) -> Result<(), OperationError> {
     for (linked, addition) in older(model) {
         let (library, version) = (linked.library.name.as_str(), linked.library.version);
-        let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
-        let sources = if phase_4 { linked.folder.join(format!("v{version}")) } else { linked.folder.join(library) };
-        let draft = crate::libraries::is_draft(catalogue, &linked.folder);
-        let copies: Vec<PathBuf> = if phase_4 || draft { Vec::new() } else { crate::libraries::other_copies(catalogue, library, version, &linked.folder) };
-        let wasm_in = |folder: &std::path::Path| folder.join(format!("{library}.wasm"));
+        let phase_4 = !linked.files.has_file(crabsim_model::LIBRARY_FILE);
+        let sources = if phase_4 { linked.files.folder(&format!("v{version}")) } else { linked.files.folder(library) };
+        let draft = crate::libraries::is_draft(catalogue, &linked.files);
+        let copies = if phase_4 || draft { Vec::new() } else { crate::libraries::other_copies(catalogue, library, version, &linked.files) };
+        let (ours, in_copy) = (linked.wasm_file(), format!("{library}.wasm"));
         let what = if draft { format!("`{path}`'s draft of `{library}`") } else { format!("library `{library}` version {version}") };
-        let write = |from: &std::path::Path, to: &std::path::Path| crate::libraries::replace_file(from, to).map_err(|error| OperationError::run_error(format!("{what}'s code module can't be written: {error}")));
+        let write = |(from, file): (&TreeFolder, &str), (to, name): (&TreeFolder, &str)| {
+            let written = from.read(file).and_then(|bytes| crate::libraries::write_in(catalogue, to, name, &bytes));
+            written.map_err(|error| OperationError::run_error(format!("{what}'s code module can't be written: {error}")))
+        };
         // One built by a later crabsim than this doesn't load here: it is neither taken nor lost.
         let loads = addition..=crabsim_code::INTERFACE_ADDITION;
-        if let Some(newer) = copies.iter().map(|folder| wasm_in(folder)).find(|wasm| built_with(wasm).is_some_and(|built| loads.contains(&built))) {
-            write(&newer, &linked.wasm())?;
+        if let Some(newer) = copies.iter().find(|copy| built_with(copy, &in_copy).is_some_and(|built| loads.contains(&built))) {
+            write((newer, &in_copy), (&linked.files, &ours))?;
         } else {
             let why = format!("{what} was built by an older crabsim, and `{path}` calls its code where only a newer build serves, such as an observer's");
-            if !sources.join("src").is_dir() {
+            if !sources.has_folder("src") {
                 return Err(OperationError::new(ErrorKind::InvalidModel, format!("{why}: it holds no sources to build it again from, so use another version of it, or don't call it there")));
             }
             let Some(toolchain) = rust::Toolchain::installed(catalogue.home()) else {
                 return Err(OperationError::new(ErrorKind::NotAllowed, format!("{why}. Rust isn't installed to build it again: call build_code, which asks the user to allow Rust")));
             };
-            build_library(&toolchain, &sources, &linked.wasm(), catalogue.folder().name_of(&linked.wasm()), library, version)?;
+            build_library(catalogue, &toolchain, &sources, (&linked.files, &ours), library, version)?;
         }
-        for folder in copies.iter().filter(|folder| built_with(&wasm_in(folder)).is_none_or(|built| built < addition)) {
-            write(&linked.wasm(), &wasm_in(folder))?;
+        for copy in copies.iter().filter(|copy| built_with(copy, &in_copy).is_none_or(|built| built < addition)) {
+            write((&linked.files, &ours), (copy, &in_copy))?;
         }
     }
     Ok(())
@@ -855,48 +859,38 @@ impl Operation for RemoveLibrary {
         if !crabsim_model::is_library_name(&library) {
             return Err(OperationError::invalid_input(format!("`{library}` isn't a library's name")));
         }
-        let root = catalogue.folder().root().to_path_buf();
-        let remove = |folder: &std::path::Path| std::fs::remove_dir_all(folder).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", folder.display())));
+        let folder = catalogue.folder();
         let installed_root = crate::libraries::installed_root(catalogue.home());
         let installed = crabsim_model::LibraryPlaces::version_folder(&installed_root, &library, version);
-        let copy = crabsim_model::LibraryPlaces::version_folder(&root.join(crabsim_model::LIBRARIES_FOLDER), &library, version);
-        let phase_4 = root.join(crabsim_model::library_folder(&library));
-        let in_phase_4 = library_versions(&root, &library).contains(&version);
-        if !installed.is_dir() && !copy.is_dir() && !in_phase_4 {
+        let copy = crate::libraries::copy_of(&library, version);
+        let in_folder = || folder.tree().has_folder(&copy);
+        let phase_4 = crabsim_model::library_folder(&library);
+        let in_phase_4 = library_versions(folder.tree(), &library).contains(&version);
+        if !installed.is_dir() && !in_folder() && !in_phase_4 {
             return Err(OperationError::not_found(format!("there is no library `{library}` version {version}, installed or in the models folder")));
         }
         // A model naming the version may have it only in the home, as one written by hand does
         // until it runs: the folder keeps a copy for it.
         let used = crate::libraries::named_versions(catalogue)?.contains(&(library.clone(), version));
-        if used && installed.is_dir() && !copy.is_dir() {
+        if used && installed.is_dir() && !in_folder() {
             crate::libraries::copy_into_folder(catalogue, &library, version)?;
         }
         let uninstalled = installed.is_dir();
         if uninstalled {
-            remove(&installed)?;
+            std::fs::remove_dir_all(&installed).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", installed.display())))?;
             let _ = std::fs::remove_dir(installed_root.join(&library));
         }
         let mut removed_from_folder = false;
         let mut kept = None;
-        if copy.is_dir() || in_phase_4 {
+        if in_folder() || in_phase_4 {
             if used {
                 kept = Some(format!("a model file or a stored run uses `{library}` version {version}, so the models folder keeps its copy: forget those runs and move those models to another version first"));
             } else {
-                if copy.is_dir() {
-                    remove(&copy)?;
-                    let _ = std::fs::remove_dir(copy.parent().expect("a version folder has a parent"));
-                }
-                if in_phase_4 {
-                    let sources = phase_4.join(format!("v{version}"));
-                    if sources.is_dir() {
-                        remove(&sources)?;
-                    }
-                    let wasm = phase_4.join(format!("v{version}.wasm"));
-                    if wasm.is_file() {
-                        std::fs::remove_file(&wasm).map_err(|error| OperationError::run_error(format!("`{}` can't be removed: {error}", wasm.display())))?;
-                    }
-                    if library_versions(&root, &library).is_empty() {
-                        let _ = std::fs::remove_dir(&phase_4);
+                let sources = format!("{phase_4}/v{version}");
+                let wasm = format!("{sources}.wasm");
+                for key in [&copy, &sources, &wasm] {
+                    if folder.tree().has_folder(key) || folder.tree().has_file(key) {
+                        folder.remove(key).map_err(|error| OperationError::run_error(format!("`{key}` can't be removed: {error}")))?;
                     }
                 }
                 removed_from_folder = true;
@@ -904,7 +898,7 @@ impl Operation for RemoveLibrary {
         }
         let places = crate::libraries::places(catalogue);
         let mut left = crate::libraries::installed_versions(&places, &library);
-        left.extend(library_versions(&root, &library));
+        left.extend(library_versions(folder.tree(), &library));
         left.sort_unstable();
         left.dedup();
         Ok(LibraryRemoved { library, version, uninstalled, removed_from_folder, kept, left })
@@ -951,8 +945,8 @@ impl Catalogue {
     /// The library versions whose code a run of `model`, the model file `path`'s, builds first:
     /// those not built yet and those built too long ago for what it calls of them, in words. For the window, whose canvas runs a model without `start_run`.
     pub fn libraries_to_build(&self, path: &str, model: &crabsim_model::Model) -> Vec<String> {
-        let unbuilt = unbuilt(self, path, model).into_iter().map(|(library, version, ..)| (library, version, false));
-        let older = older(model).into_iter().map(|(linked, _)| (linked.library.name.clone(), linked.library.version, crate::libraries::is_draft(self, &linked.folder)));
+        let unbuilt = unbuilt(self, path, model).into_iter().map(|unbuilt| (unbuilt.library, unbuilt.version, false));
+        let older = older(model).into_iter().map(|(linked, _)| (linked.library.name.clone(), linked.library.version, crate::libraries::is_draft(self, &linked.files)));
         let words = |(library, version, draft)| if draft { format!("the draft of library {library}") } else { format!("library {library} version {version}") };
         unbuilt.chain(older).map(words).collect()
     }

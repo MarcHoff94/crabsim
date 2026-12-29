@@ -39,7 +39,7 @@ struct Run {
 }
 
 impl Run {
-    fn read(connection: &rusqlite::Connection, id: &str) -> Result<Run, OperationError> {
+    fn read(catalogue: &Catalogue, connection: &rusqlite::Connection, id: &str) -> Result<Run, OperationError> {
         let number = run_number(id)?;
         let (model_path, model_text, seed, observations, label, length_s, warm_up_s) = connection
             .query_row("SELECT model_path, model_text, seed, observations, label, length_s, warm_up_s FROM runs WHERE number = ?1", [number], |row| {
@@ -61,7 +61,7 @@ impl Run {
             let (number, error) = row?;
             ended.insert(number, error);
         }
-        let model = crate::libraries::load_ran(connection, id, &model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")))?;
+        let model = crate::libraries::load_ran(catalogue, connection, id, &model_text).map_err(|_| OperationError::run_error(format!("the model `{id}` ran can't be read back")))?;
         // Tables have no figures to compare (ADR 0044).
         let names: Vec<String> = model.instances.iter().filter(|instance| !model.is_table_class(&instance.class)).map(|instance| instance.name.clone()).collect();
         // A model saved before streams numbers its instances by place, as its run drew them.
@@ -268,7 +268,7 @@ impl Operation for CompareRuns {
     fn run(catalogue: &Catalogue, input: CompareRunsInput) -> Result<CompareRunsOutput, OperationError> {
         let store = catalogue.store()?;
         let connection = store.connection();
-        let (a, b) = (Run::read(connection, &input.a)?, Run::read(connection, &input.b)?);
+        let (a, b) = (Run::read(catalogue, connection, &input.a)?, Run::read(catalogue, connection, &input.b)?);
 
         let why_unpaired = if a.seed != b.seed {
             Some(format!("the runs used different seeds ({} and {})", a.seed, b.seed))
@@ -319,7 +319,7 @@ impl Operation for CompareRuns {
         };
         if input.objects.is_none() && input.classes.is_none() {
             for run in [&a, &b] {
-                let mut chosen: Vec<String> = choose_objects(connection, &run.id, &run.model_text, None, None)?.into_iter().map(|(name, _)| name).collect();
+                let mut chosen: Vec<String> = choose_objects(catalogue, connection, &run.id, &run.model_text, None, None)?.into_iter().map(|(name, _)| name).collect();
                 let order: HashMap<&String, usize> = run.names.iter().enumerate().map(|(place, name)| (name, place)).collect();
                 chosen.sort_by_key(|name| order.get(name).copied().unwrap_or(usize::MAX));
                 chosen.into_iter().for_each(&mut add);
@@ -333,7 +333,7 @@ impl Operation for CompareRuns {
             }
             if let Some(objects) = &input.objects {
                 for run in [&a, &b] {
-                    let Ok(model) = crate::libraries::load_ran(connection, &run.id, &run.model_text) else { continue };
+                    let Ok(model) = crate::libraries::load_ran(catalogue, connection, &run.id, &run.model_text) else { continue };
                     if let Some(table) = model.instances.iter().find(|instance| objects.contains(&instance.name) && model.is_table_class(&instance.class)) {
                         return Err(crate::results::a_table(&table.name));
                     }
@@ -342,7 +342,7 @@ impl Operation for CompareRuns {
             for class in input.classes.iter().flatten() {
                 let mut found = false;
                 for run in [&a, &b] {
-                    match choose_objects(connection, &run.id, &run.model_text, None, Some(std::slice::from_ref(class))) {
+                    match choose_objects(catalogue, connection, &run.id, &run.model_text, None, Some(std::slice::from_ref(class))) {
                         Ok(chosen) => {
                             found = true;
                             chosen.into_iter().for_each(|(name, _)| add(name));

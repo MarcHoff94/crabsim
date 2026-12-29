@@ -15,7 +15,7 @@ use crate::paint::{name_colour, of_bytes, Painter, TEXT};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use base64::Engine;
 use crabsim::ObjectKind;
-use crabsim_model::layout::{drawing_path, LengthUnit, Point as LayoutPoint};
+use crabsim_model::layout::{LengthUnit, Point as LayoutPoint};
 use crabsim_model::{Drawing, Hall, LayoutUse, Model};
 use crabsim_top_view::{distance, look, PlaceRole, PlacedHall, Point, Rect, TopView};
 use schemars::JsonSchema;
@@ -142,7 +142,7 @@ struct Scene {
 impl Scene {
     fn of(catalogue: &Catalogue, model: &Model, problems: usize) -> Scene {
         let mut notes = Vec::new();
-        let layout = model.layout_in(catalogue.folder().root()).unwrap_or_else(|warning| {
+        let layout = model.layout_in(catalogue.folder().tree()).unwrap_or_else(|warning| {
             notes.push(warning.message);
             None
         });
@@ -358,9 +358,9 @@ struct ReadDrawing {
 
 impl ReadDrawing {
     fn read(catalogue: &Catalogue, drawing: &Drawing, stands: &LayoutUse) -> Result<ReadDrawing, String> {
-        let file = std::fs::File::open(drawing_path(catalogue.folder().root(), &drawing.file)).map_err(|error| format!("its file can't be read: {error}"))?;
+        let file = catalogue.folder().tree().read(&crate::layouts::drawing_key(&drawing.file)).map_err(|error| format!("its file can't be read: {error}"))?;
         let metres = drawing.unit.map(|unit| unit.metres() * drawing.scale.times());
-        let picture = crabsim_dxf::read(std::io::BufReader::with_capacity(1 << 16, file), crabsim_dxf::Reading { metres, cancel: None })?;
+        let picture = crabsim_dxf::read(std::io::Cursor::new(file), crabsim_dxf::Reading { metres, cancel: None })?;
         let unit = picture.unit.and_then(LengthUnit::from_name);
         let bounds = picture.bounds.ok_or("it holds nothing crabsim can draw")?;
         let place = |x: f64, y: f64| {

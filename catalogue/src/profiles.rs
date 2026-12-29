@@ -32,6 +32,7 @@
 //! a profile of the user's only those it names.
 
 use crate::defaults::{first_message, FirstMessage, Skill, SkillOrigin, AGENT_FOLDER};
+use crabsim_model::TreeFolder;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -228,7 +229,7 @@ impl Profile {
 
     /// The first message an agent with this profile is given: its body, or crabsim's while the
     /// body is empty and it keeps crabsim's defaults, with the user's `agents.md`.
-    pub fn first_message(&self, models: &Path, home: &Path) -> FirstMessage {
+    pub fn first_message(&self, models: impl Into<TreeFolder>, home: &Path) -> FirstMessage {
         let mut first = FirstMessage::find(models, home);
         if !self.body.is_empty() {
             first.text = self.body.clone();
@@ -346,17 +347,17 @@ impl McpServer {
 /// The profiles an agent on the models folder `models` can have, by name: crabsim's, the user's in
 /// their crabsim folder `home`, and the models folder's, each replacing one of the same name, with
 /// the MCP servers of Settings each gets.
-pub fn profiles(models: &Path, home: &Path) -> Vec<Profile> {
+pub fn profiles(models: impl Into<TreeFolder>, home: &Path) -> Vec<Profile> {
+    let models = models.into();
     let mut profiles = vec![Profile::crabsims()];
-    for (folder, origin) in [(home, SkillOrigin::User), (models, SkillOrigin::Folder)] {
-        let Ok(entries) = std::fs::read_dir(folder.join(AGENT_FOLDER).join(PROFILES_FOLDER)) else { continue };
-        let mut found: Vec<Profile> = entries
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "md"))
-            .filter_map(|entry| {
-                let text = std::fs::read_to_string(entry.path()).ok()?;
-                let stem = entry.path().file_stem()?.to_string_lossy().to_string();
-                Some(Profile::read(&text, &stem, origin, Some(entry.path())))
+    for (folder, origin) in [(home.into(), SkillOrigin::User), (models.clone(), SkillOrigin::Folder)] {
+        let users = folder.folder(AGENT_FOLDER).folder(PROFILES_FOLDER);
+        let mut found: Vec<Profile> = users
+            .files()
+            .into_iter()
+            .filter_map(|file| {
+                let stem = file.strip_suffix(".md")?;
+                Some(Profile::read(&users.read_text(&file).ok()?, stem, origin, Some(users.place_of(&file))))
             })
             .collect();
         found.sort_by(|one, other| one.name.cmp(&other.name));
@@ -377,7 +378,7 @@ pub fn profiles(models: &Path, home: &Path) -> Vec<Profile> {
 }
 
 /// The profile named `name`, or crabsim's own when there is none of that name.
-pub fn profile(models: &Path, home: &Path, name: &str) -> Option<Profile> {
+pub fn profile(models: impl Into<TreeFolder>, home: &Path, name: &str) -> Option<Profile> {
     profiles(models, home).into_iter().find(|profile| profile.name == name)
 }
 

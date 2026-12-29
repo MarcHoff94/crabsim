@@ -205,7 +205,7 @@ impl Operation for ExperimentTable {
             }
             // The agreed lines, judged over the experiment's settings.
             let length = crabsim::SimTime::from_secs_f64(run.length_s);
-            let verdicts = crate::expectations::verdicts(connection, &run.id, &run.model_text, run.deterministic, length)?;
+            let verdicts = crate::expectations::verdicts(catalogue, connection, &run.id, &run.model_text, run.deterministic, length)?;
             let agreed: Vec<_> = verdicts.iter().filter(|verdict| verdict.draft_of.is_none()).collect();
             let named = |wanted: &[Verdict]| agreed.iter().filter(|verdict| wanted.contains(&verdict.verdict)).map(|verdict| verdict.id.clone()).collect::<Vec<_>>();
             let not_met = named(&[Verdict::NotMet]);

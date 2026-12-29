@@ -10,6 +10,7 @@
 //! it from being swapped: crabsim tries again for up to a second, then refuses the step. The
 //! window saves away from its drawing thread, so nobody sees it wait.
 
+use crate::contents::Contents;
 use crate::error::OperationError;
 use crate::Catalogue;
 use std::cell::Cell;
@@ -89,11 +90,11 @@ impl From<Error> for Stuck {
 
 /// The text of the file called `key`, `None` if there is none, or it isn't text: a file another
 /// program has open for itself alone is tried for as long as one to be written.
-pub(crate) fn read(key: &str, file: &Path) -> Result<Option<String>, OperationError> {
-    if file.is_dir() {
+pub(crate) fn read(folder: &crate::ModelsFolder, key: &str) -> Result<Option<String>, OperationError> {
+    if folder.tree().has_folder(key) {
         return Ok(None);
     }
-    match patiently(&Cell::default(), || std::fs::read_to_string(file)) {
+    match patiently(&Cell::default(), || folder.tree().read_text(key)) {
         Ok(text) => Ok(Some(text)),
         Err(Stuck { error, .. }) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory | ErrorKind::InvalidData) => Ok(None),
         Err(stuck) => {
@@ -178,33 +179,35 @@ impl<'a> Files<'a> {
 
     /// Notes that the folder called `key` was made for this step, which goes with all in it if the
     /// step is put back.
-    pub(crate) fn made_folder(&mut self, key: &str, folder: &Path) {
-        self.done.push(Done::Folder { key: key.to_string(), folder: folder.to_path_buf() });
+    pub(crate) fn made_folder(&mut self, key: &str) -> Result<(), OperationError> {
+        let folder = self.catalogue.folder().subfolder(key)?;
+        self.done.push(Done::Folder { key: key.to_string(), folder });
+        Ok(())
     }
 
-    /// Makes the folder called `key`, which isn't there, with what `fill` puts into the one it is
-    /// given: a hidden one beside it, moved in place once it is whole. If it can't be made, the
-    /// whole step is put back.
-    pub(crate) fn make_folder(&mut self, key: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), OperationError> {
-        let folder = self.fill_folder(key, fill, |partial, folder| std::fs::rename(partial, folder))?;
-        self.made_folder(key, &folder);
-        Ok(())
+    /// Makes the folder called `key`, which isn't there, hold what `contents` gives: a hidden one
+    /// beside it, moved in place once it is whole. If it can't be made, the whole step is put back.
+    pub(crate) fn make_folder(&mut self, key: &str, contents: impl FnOnce() -> std::io::Result<Contents>) -> Result<(), OperationError> {
+        self.fill_folder(key, contents, |partial, folder| std::fs::rename(partial, folder))?;
+        self.made_folder(key)
     }
 
     /// Makes the library draft called `key` as `make_folder` a folder, also where the folder is
     /// there with the drafts of models in a folder called as this one.
-    pub(crate) fn make_draft(&mut self, key: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), OperationError> {
-        let folder = self.fill_folder(key, fill, crate::library_drafts::move_draft)?;
+    pub(crate) fn make_draft(&mut self, key: &str, contents: impl FnOnce() -> std::io::Result<Contents>) -> Result<(), OperationError> {
+        let folder = self.fill_folder(key, contents, crate::library_drafts::move_draft)?;
         self.done.push(Done::NewDraft { key: key.to_string(), folder });
         Ok(())
     }
 
-    /// Fills a hidden folder beside the one called `key` and has `move_in` move it there.
-    fn fill_folder(&mut self, key: &str, fill: impl FnOnce(&Path) -> std::io::Result<()>, move_in: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<PathBuf, OperationError> {
+    /// Fills a hidden folder beside the one called `key` with `contents` and has `move_in` move it
+    /// there.
+    fn fill_folder(&mut self, key: &str, contents: impl FnOnce() -> std::io::Result<Contents>, move_in: impl Fn(&Path, &Path) -> std::io::Result<()>) -> Result<PathBuf, OperationError> {
         let folder = self.catalogue.folder().subfolder(key)?;
         let partial = folder.with_file_name(format!(".{}.partial", folder.file_name().and_then(|name| name.to_str()).unwrap_or("folder")));
         let _ = std::fs::remove_dir_all(&partial);
-        let made = std::fs::create_dir_all(&partial).and_then(|()| fill(&partial)).map_err(Stuck::from).and_then(|()| self.patiently(|| move_in(&partial, &folder)));
+        let filled = contents().and_then(|contents| crate::contents::write_into(&partial, &contents));
+        let made = filled.map_err(Stuck::from).and_then(|()| self.patiently(|| move_in(&partial, &folder)));
         let _ = std::fs::remove_dir_all(&partial);
         match made {
             Ok(()) => Ok(folder),
@@ -212,9 +215,12 @@ impl<'a> Files<'a> {
         }
     }
 
-    /// Moves the library draft called `key` `from` a folder `to` another. If it can't be, the
-    /// whole step is put back, saying that the draft can't be `what`, such as `removed`.
-    pub(crate) fn move_draft(&mut self, key: &str, (from, to): (PathBuf, PathBuf), what: &str) -> Result<(), OperationError> {
+    /// Moves the library draft called `key` from one path in the models folder to another. If it
+    /// can't be, the whole step is put back, saying that the draft can't be `what`, such as
+    /// `removed`.
+    pub(crate) fn move_draft(&mut self, key: &str, (from, to): (&str, &str), what: &str) -> Result<(), OperationError> {
+        let tree = self.catalogue.folder().tree();
+        let (from, to) = (tree.place_of(from), tree.place_of(to));
         if let Err(stuck) = self.patiently(|| crate::library_drafts::move_draft(&from, &to)) {
             let _ = std::fs::remove_dir(&to);
             return Err(self.put_back(stuck.refusal(key, what)));

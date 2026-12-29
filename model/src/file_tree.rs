@@ -9,6 +9,18 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
+
+/// How big a file is and when it was last changed, by which whoever remembers something of a file
+/// knows whether to read it again. Every write gives another stamp, so a time is as fine as the
+/// disk's, never whole seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    /// None where the disk keeps no times, which leaves open whether the file changed: a built module
+    /// without one counts as older than its sources.
+    pub modified: Option<SystemTime>,
+}
 
 /// A tree of files, read by their paths inside it. What the model crate needs of a models folder or
 /// a crabsim file, and nothing for writing: files with a history are saved in one place (ADR 0048).
@@ -28,6 +40,12 @@ pub trait FileTree: Send + Sync {
     /// The names of the files lying directly in `folder`, in any order. None when it isn't there.
     fn files(&self, folder: &str) -> Vec<String>;
 
+    /// The names of the folders lying directly in `folder`, in any order. None when it isn't there.
+    fn folders(&self, folder: &str) -> Vec<String>;
+
+    /// The size and time of the file at `path`, if there is one.
+    fn stamp(&self, path: &str) -> Option<Stamp>;
+
     /// Where `path` is, to say it to a person and to tell two places apart: on the disk its whole
     /// path. It needn't be one the disk can open.
     fn place(&self, path: &str) -> PathBuf;
@@ -35,6 +53,14 @@ pub trait FileTree: Send + Sync {
 
 /// A folder on the disk.
 struct OnDisk(PathBuf);
+
+impl OnDisk {
+    /// The names of what lies directly in `folder` and is as `kind` says, any link followed.
+    fn names(&self, folder: &str, kind: impl Fn(&Path) -> bool) -> Vec<String> {
+        let entries = std::fs::read_dir(self.place(folder)).into_iter().flatten().flatten();
+        entries.filter(|entry| kind(&entry.path())).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    }
+}
 
 impl FileTree for OnDisk {
     fn read(&self, path: &str) -> io::Result<Vec<u8>> {
@@ -50,8 +76,16 @@ impl FileTree for OnDisk {
     }
 
     fn files(&self, folder: &str) -> Vec<String> {
-        let entries = std::fs::read_dir(self.place(folder)).into_iter().flatten().flatten();
-        entries.filter(|entry| entry.path().is_file()).map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+        self.names(folder, Path::is_file)
+    }
+
+    fn folders(&self, folder: &str) -> Vec<String> {
+        self.names(folder, Path::is_dir)
+    }
+
+    fn stamp(&self, path: &str) -> Option<Stamp> {
+        let about = std::fs::metadata(self.place(path)).ok().filter(std::fs::Metadata::is_file)?;
+        Some(Stamp { size: about.len(), modified: about.modified().ok() })
     }
 
     fn place(&self, path: &str) -> PathBuf {
@@ -98,12 +132,30 @@ impl TreeFolder {
         self.tree.has_folder(&self.inside(path))
     }
 
-    /// The names of the files lying directly in it with this extension, in any capitals, sorted.
-    pub(crate) fn files_ending(&self, extension: &str) -> Vec<String> {
+    /// The names of the files lying directly in it, sorted. None when it isn't there.
+    pub fn files(&self) -> Vec<String> {
         let mut files = self.tree.files(&self.path);
-        files.retain(|file| Path::new(file).extension().is_some_and(|end| end.eq_ignore_ascii_case(extension)));
         files.sort();
         files
+    }
+
+    /// The names of the folders lying directly in it, sorted. None when it isn't there.
+    pub fn folders(&self) -> Vec<String> {
+        let mut folders = self.tree.folders(&self.path);
+        folders.sort();
+        folders
+    }
+
+    /// The names of the files lying directly in it with this extension, in any capitals, sorted.
+    pub fn files_ending(&self, extension: &str) -> Vec<String> {
+        let mut files = self.files();
+        files.retain(|file| Path::new(file).extension().is_some_and(|end| end.eq_ignore_ascii_case(extension)));
+        files
+    }
+
+    /// The size and time of the file at `path`, if there is one.
+    pub fn stamp(&self, path: &str) -> Option<Stamp> {
+        self.tree.stamp(&self.inside(path))
     }
 
     /// Where it is, as [`FileTree::place`] says.

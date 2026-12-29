@@ -28,10 +28,9 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     opened.text()?;
     // A draft made for a call that is refused goes again: nothing was changed.
     let (relative, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, &mut opened.files, path, library)?;
-    let folder = catalogue.folder().subfolder(&relative)?;
-    let draft_file = folder.join(LIBRARY_FILE);
+    let folder = catalogue.folder().tree().folder(&relative);
     let draft_key = format!("{relative}/{LIBRARY_FILE}");
-    let draft_text = std::fs::read_to_string(&draft_file).map_err(|error| OperationError::run_error(format!("`{draft_key}` can't be read: {error}")))?;
+    let draft_text = folder.read_text(LIBRARY_FILE).map_err(|error| OperationError::run_error(format!("`{draft_key}` can't be read: {error}")))?;
     let draft = crabsim_model::load_library(&draft_text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{draft_key}`"), &problems))?;
     let draft_json: Value = serde_json::from_str(&draft_text).map_err(|error| OperationError::run_error(format!("`{draft_key}` isn't JSON: {error}")))?;
     let start = start_of(catalogue, path, opened.text()?, target.operation)?;
@@ -46,9 +45,8 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     let removed: Vec<String> = draft.classes.iter().map(|class| last_name(&class.name, &applied.renamed)).filter(|name| !after.contains(&name.as_str())).collect();
     let (model_json, model_also, not_renamed) = carry_into_model(&start, library, &applied.renamed, &removed, delete_dependents, user, agent.clone(), (&places, path.to_string()))?;
     let new_draft = changed.save();
-    let moves_file = folder.join(crate::libraries::DRAFT_MOVES);
     let moves_key = format!("{relative}/{}", crate::libraries::DRAFT_MOVES);
-    let moves_text = std::fs::read_to_string(&moves_file).unwrap_or_default();
+    let moves_text = folder.read_text(crate::libraries::DRAFT_MOVES).unwrap_or_default();
     let mut moves = crate::libraries::draft_moves(&folder);
     record_moves(&mut moves, &changed, &applied.renamed, &crate::libraries::places(catalogue));
     let new_moves = crate::libraries::draft_moves_text(&moves);

@@ -28,6 +28,7 @@ mod checks;
 mod code;
 mod code_files;
 mod compare;
+mod contents;
 mod debug;
 mod decisions;
 mod defaults;
@@ -506,24 +507,24 @@ impl Catalogue {
     /// The first message an agent is given on this folder (ADR 0035): crabsim's, with the user's
     /// `agents.md` from this folder's `agent/` or the user's crabsim folder's.
     pub fn first_message(&self) -> FirstMessage {
-        FirstMessage::find(self.folder.root(), &self.home)
+        FirstMessage::find(self.folder.tree(), &self.home)
     }
 
     /// The skills an agent on this folder can have (ADR 0035): crabsim's, replaced by the user's
     /// of the same name in their crabsim folder's `agent/skills/`, and those by this folder's.
     pub fn skills(&self) -> Vec<Skill> {
-        crate::defaults::skills(self.folder.root(), &self.home)
+        crate::defaults::skills(self.folder.tree(), &self.home)
     }
 
     /// The agent profiles on this folder (ADR 0035): crabsim's first, replaced by the user's of the
     /// same name in their crabsim folder's `agent/profiles/`, and those by this folder's.
     pub fn profiles(&self) -> Vec<Profile> {
-        crate::profiles::profiles(self.folder.root(), &self.home)
+        crate::profiles::profiles(self.folder.tree(), &self.home)
     }
 
     /// The profile named `name` on this folder, if there is one.
     pub fn profile(&self, name: &str) -> Option<Profile> {
-        crate::profiles::profile(self.folder.root(), &self.home, name)
+        crate::profiles::profile(self.folder.tree(), &self.home, name)
     }
 
     /// Fetches Rust's archives with `fetch` from now on, for tests.
@@ -818,7 +819,7 @@ impl Catalogue {
             let opened = Store::open(&crabsim_folder)?;
             let id = self.process_lock()?;
             process::tidy(&crabsim_folder, id);
-            opened.sweep(id)?;
+            opened.sweep(&crabsim_folder, id)?;
             *store = Some(opened);
         }
         Ok(StoreGuard(store))
@@ -832,7 +833,7 @@ impl Catalogue {
     /// The results store, after marking interrupted the runs of processes that have ended.
     pub(crate) fn swept_store(&self) -> Result<StoreGuard<'_>, OperationError> {
         let store = self.store()?;
-        store.sweep(self.process_id())?;
+        store.sweep(&self.folder.crabsim_folder(), self.process_id())?;
         Ok(store)
     }
 }

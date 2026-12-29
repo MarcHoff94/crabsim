@@ -308,7 +308,7 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
             "done" | "failed" => {
                 let Some((text, deterministic, length, warm_up, observations)) = ran(connection, &run)? else { continue };
                 let length = SimTime::from_secs_f64(length);
-                let verdicts = crate::expectations::verdicts(connection, &run, &text, deterministic, length)?.into_iter().map(|result| (result.id.clone(), result)).collect();
+                let verdicts = crate::expectations::verdicts(catalogue, connection, &run, &text, deterministic, length)?.into_iter().map(|result| (result.id.clone(), result)).collect();
                 let on_draft = connection.query_row("SELECT count(*) FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL", [&run], |count| count.get::<_, i64>(0))? > 0;
                 let settings = Settings { length, warm_up: SimTime::from_secs_f64(warm_up), observations };
                 // A draft changed or thrown away since leaves the model's text as it was, but not what
@@ -336,7 +336,7 @@ impl Checks {
         let connection = store.connection();
         self.earlier.iter().any(|run| {
             let Ok(Some((model_text, deterministic, length, _, _))) = ran(connection, run) else { return false };
-            crate::expectations::verdicts(connection, run, &model_text, deterministic, SimTime::from_secs_f64(length))
+            crate::expectations::verdicts(catalogue, connection, run, &model_text, deterministic, SimTime::from_secs_f64(length))
                 .is_ok_and(|verdicts| verdicts.iter().any(|result| result.id == id && result.text == text && result.verdict == Verdict::Met))
         })
     }

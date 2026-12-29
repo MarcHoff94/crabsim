@@ -32,7 +32,7 @@ It reads in one pass, text and binary files from R12 to today's, and keeps only 
 
 ## In the window
 
-- **Reading** happens on a thread of each file (`ui/src/drawing_files.rs`), which also cuts the lines and fills into parts of 65,536 corners. The canvas gives the graphics card three parts' worth of corners a frame (`ui/src/drawing_scene.rs`), so that many small layers don't take a frame each, and the window's memory holds none of them after that. A file saved again in CAD is noticed within a second and read again, and the canvas shows it as it was until all of the new one is there.
+- **Reading** happens on a thread of each file (`ui/window/src/drawing_files.rs`), which also cuts the lines and fills into parts of 65,536 corners. The canvas gives the graphics card three parts' worth of corners a frame (`ui/src/drawing_scene.rs`), so that many small layers don't take a frame each, and the window's memory holds none of them after that. A file saved again in CAD is noticed within a second and read again, and the canvas shows it as it was until all of the new one is there.
 - **Drawing** is one entity a part, lines a pixel wide, below every object. Moving, turning, fading and switching a layer changes those entities only, never a mesh, so they cost the same however large the drawing is. A layer is drawn as one, those with large fills lowest, so that a hatch covers no text.
 - **The drawing thread** looks at the files' times four times a second and otherwise does nothing for a drawing that stays as it is.
 - **How long it took** is told by the panel: hovering a drawing's size says how many lines it has and how long after asking for it all of it was on the canvas.

@@ -5,7 +5,7 @@ section: architecture
 ---
 
 ## Facts
-- Workspace: engine `crabsim` (root, library), `crabsim-model` (`model/`, model files, ADR 0009), `crabsim-catalogue` (`catalogue/`, operations, jobs, results store), `crabsim-cli` (`cli/`, binary `crabsim`), `crabsim-mcp` (`mcp/`, MCP server), `crabsim-ui` (`ui/`, Bevy + egui, ADR 0006), `crabsim-code` (`code-host/`, wasmtime host for user code, ADR 0029), `crabsim-guest` (`guest/`, bindings user code is written with), `crabsim-chat` (`chat/`, ACP client, ADR 0031); the UI and the MCP server are the non-default members; the engine depends on none of them
+- Workspace: engine `crabsim` (root, library), `crabsim-model` (`model/`, model files, ADR 0009), `crabsim-catalogue` (`catalogue/`, operations, jobs, results store), `crabsim-cli` (`cli/`, binary `crabsim`), `crabsim-mcp` (`mcp/`, MCP server), `crabsim-ui` (`ui/`, Bevy, ADR 0006), `crabsim-window` (`ui/window/`, the window without Bevy, tests open it, ADR 0050), `crabsim-code` (`code-host/`, wasmtime host for user code, ADR 0029), `crabsim-guest` (`guest/`, bindings user code is written with), `crabsim-chat` (`chat/`, ACP client, ADR 0031); the UI and the MCP server are the non-default members; the engine depends on none of them
 - A model file → `crabsim_model::load` → `Model` or every `Problem` → `to_description()` (or `to_description_in` with code) → `ModelDescription` → `build(seed)` / `build_deterministic(seed)`
 - Layers: front-ends (CLI, MCP server, UI and its chat) → operation catalogue → model files → optional live session + Picture → `SimulationRun` → material-flow objects (`enum ModelObject`: Source, Station, MultiStation, Buffer, Drain, Conveyor)
 - User code reaches a run only through the engine's `Hooks` trait

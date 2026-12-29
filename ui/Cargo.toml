@@ -6,38 +6,19 @@ publish = false
 
 # Bevy and bevy_egui are pinned and upgraded only for a reason: see ADR 0006.
 [dependencies]
-crabsim = { path = ".." }
+# The window itself, without Bevy, which tests open too (ADR 0050).
+crabsim-window = { path = "window" }
 bevy = "=0.20.1"
 bevy_egui = "=0.43.1"
-# The models folder, reached only through the operation catalogue, as the user (spec issue 63).
-crabsim-catalogue = { path = "../catalogue" }
 crabsim-model = { path = "../model" }
-# The DXF drawings a layout shows, read into lines and fills (ADR 0046, spec issue 416, L3).
-crabsim-dxf = { path = "dxf" }
 # What the canvas draws of a model, which agents are shown too (spec issue 416, L5).
 crabsim-top-view = { path = "top-view" }
-serde_json = "1"
 clap = { version = "4.5", features = ["derive"] }
 # Where the models folder goes when none is given: the user's Documents, as the OS has it.
 dirs = "6"
-# The chat docked beside the tabs (ADR 0031, spec issue 174): the ACP client and a conversation's
-# state, and markdown for the agent's messages, at the version for bevy_egui's egui 0.36, without
-# loading images.
+# The agent's command, read from `--agent`.
 crabsim-chat = { path = "../chat" }
-egui_commonmark = { version = "=0.25.0", default-features = false, features = ["pulldown_cmark"] }
-# Fetching the ACP registry and agents' downloads for the chat (spec issue 174, PR 3), over HTTPS
-# with Rust's own TLS and the Mozilla roots built in.
-ureq = "3"
 # crabsim's logo (the brand kit in `assets/`): its pictures decoded, and set as the window's icon,
 # which Bevy can't do itself. Both are in the tree through Bevy already, at these versions.
 image = { version = "0.25", default-features = false, features = ["png"] }
 winit = { version = "0.30", default-features = false }
-# The code window's highlighting (spec issue 339, F2): syntect's editor-grade highlighter, the
-# owner's choice over egui's simple one (about 1.8 MB more binary); serde sets its colour theme.
-egui_extras = { version = "=0.36.2", default-features = false, features = ["syntect", "serde"] }
-
-[dev-dependencies]
-# Builds the example code module for the hook fields' tests.
-crabsim-code = { path = "../code-host" }
-# The checksums of downloads the chat's agent tests serve.
-sha2 = "0.11"

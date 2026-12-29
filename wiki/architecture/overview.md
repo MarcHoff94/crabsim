@@ -21,7 +21,8 @@ crabsim is a Cargo workspace:
 | `crabsim-catalogue` | `catalogue/` | The operation catalogue: every capability as an operation, runs as jobs, the results store (ADR 0007, 0010) |
 | `crabsim-cli` | `cli/` | The headless CLI, binary `crabsim`, and people's front-end on the catalogue |
 | `crabsim-mcp` | `mcp/` | The MCP server over stdio, binary `crabsim-mcp`, agents' front-end on the catalogue |
-| `crabsim-ui` | `ui/` | The UI, a Bevy application (ADR 0006) |
+| `crabsim-ui` | `ui/` | The UI's program, a Bevy application (ADR 0006) |
+| `crabsim-window` | `ui/window/` | The window itself without Bevy, so that tests open and use it (ADR 0050) |
 | `crabsim-code` | `code-host/` | The host for user code: WebAssembly modules run in wasmtime, implementing the engine's `Hooks` (ADR 0029) |
 | `crabsim-guest` | `guest/` | The bindings user code is written with, for `wasm32-unknown-unknown` or natively |
 | `crabsim-chat` | `chat/` | The window's chat: an Agent Client Protocol client hosting an existing agent, which reaches crabsim through `crabsim-mcp` (ADR 0031) |

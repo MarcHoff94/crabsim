@@ -1,15 +1,15 @@
 //! Drawing a layout's DXF drawings under the model (ADR 0046, spec issue 416, L3): each file's
 //! lines and fills as meshes, given to the graphics card a few a frame, and each drawing as
 //! entities that show them. Moving, turning, fading and switching layers only change those
-//! entities, never a mesh. What shows is worked out in `crabsim_ui::layouts`.
+//! entities, never a mesh. What shows is worked out in `crabsim_window::layouts`.
 
 use crate::{Ui, WorldCamera};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use crabsim_ui::drawing_files::{Part, PART};
-use crabsim_ui::layouts::OnCanvas;
+use crabsim_window::drawing_files::{Part, PART};
+use crabsim_window::layouts::OnCanvas;
 use std::collections::HashMap;
 use std::path::PathBuf;
 

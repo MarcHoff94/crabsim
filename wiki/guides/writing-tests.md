@@ -24,7 +24,7 @@ Tests go through the engine's seams, never into an object's insides:
 | `code-host/tests/wasm.rs` | User code's host, with modules from `code-host/tests/modules/` built for WebAssembly |
 | `chat/tests/` | The chat against recorded ACP sessions (`chat/tests/recordings/`) replayed by a fake agent: no Node, login or tokens |
 | `mcp/tests/stdio.rs` | The MCP server's binary, spoken to over JSON-RPC by hand, and its tool list's size |
-| `ui/tests/` | The UI's view state against a real live session on a fake clock, and its workspace against a real catalogue on a temporary folder, with no window. `ui/src/main.rs` has a few tests of Bevy and egui themselves |
+| `ui/window/tests/` | The UI's view state against a real live session on a fake clock, and its workspace against a real catalogue on a temporary folder, with no window. `ui/window/src/window/gestures.rs` opens the whole window and uses it as a person does (ADR 0050); `ui/src/main.rs` has a few tests of Bevy itself |
 
 ## A run test
 

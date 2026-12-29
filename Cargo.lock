@@ -2809,6 +2809,19 @@ dependencies = [
  "bevy",
  "bevy_egui",
  "clap",
+ "crabsim-chat",
+ "crabsim-model",
+ "crabsim-top-view",
+ "crabsim-window",
+ "dirs",
+ "image",
+ "winit",
+]
+
+[[package]]
+name = "crabsim-window"
+version = "0.1.0"
+dependencies = [
  "crabsim",
  "crabsim-catalogue",
  "crabsim-chat",
@@ -2816,14 +2829,13 @@ dependencies = [
  "crabsim-dxf",
  "crabsim-model",
  "crabsim-top-view",
- "dirs",
+ "egui",
  "egui_commonmark",
  "egui_extras",
  "image",
  "serde_json",
  "sha2 0.11.1",
  "ureq",
- "winit",
 ]
 
 [[package]]

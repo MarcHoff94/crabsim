@@ -68,6 +68,20 @@ jobs:
       - name: cargo clippy -p crabsim-window
         run: cargo clippy -p crabsim-window --all-targets -- -D warnings
 
+  # Whether the window stays smooth on a large model, optimised as people run it.
+  window-speed:
+    name: Window's speed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: No frame of a common gesture takes long
+        run: cargo test -p crabsim-window --profile ui --lib no_frame -- --nocapture
+      - name: What a change costs
+        run: cargo test -p crabsim-window --profile ui --test smooth -- --nocapture
+
   # The program puts the window on the screen with Bevy: it must compile.
   program:
     name: Window's program

@@ -3096,6 +3096,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
 
     // A run starts on the model as it is once every change is saved, never on the one before.
     let request = match request {
+        // Its click ended in the frame that brought the refusal of the change before it, whose
+        // question is only now coming up.
+        Some(request) if asked_about_a_change(ui) && uses_the_model(&request, ui.view.reloads_now()) => None,
         Some(request) if ui.workspace.saving() && uses_the_model(&request, ui.view.reloads_now()) => {
             after_saving(ui, move |ui| {
                 if ui.save_refused {
@@ -16861,7 +16864,8 @@ pub(crate) mod tests {
             started.elapsed().as_secs_f64() * 1e3
         }).fold(f64::MAX, f64::min);
         println!("a frame of a plan of 65,535 steps: {took:.1} ms");
-        assert!(took < 8.0, "{took} ms");
+        // Unoptimised it takes several times as long.
+        assert!(took < if cfg!(debug_assertions) { 40.0 } else { 8.0 }, "{took} ms");
     }
 
     /// A long plan's steps are as high as its list takes them to be, or scrolling would jump, and

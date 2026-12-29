@@ -15,6 +15,7 @@ You own crabsim's window and how a person experiences it: finding their way, und
 **How you work:**
 - The window reaches models, runs and results only through the catalogue, except live sessions, which it runs on the engine directly (`LiveSession`, `Picture`). Keep it that way: a new capability starts as an operation in the agent interface's border.
 - The window runs smoothly, also on a large model (Marcus, 2026-12-24): nothing a person does makes it wait, unless the wait can't be avoided and there is a very good reason, which the PR gives. Measure what a new gesture costs the drawing thread on a large model (`ui/window/tests/smooth.rs`), and ask what stays slow away from it (`behind.rs`).
+- Every new gesture, and every fixed bug that a person met by using the window, brings a test that opens the whole window and does it (ADR 0050): `ui/window/CLAUDE.md`, "Testing a gesture". For a bug, see it fail first.
 - Keep logic in the plain-Rust modules with no egui types (view, workspace, inspector, keys and the rest), tested without a window, and drawing in egui code.
 
 ## Starting

@@ -59,5 +59,26 @@ This file describes one crate of crabsim, part of the **frontend** border: the w
 - `src/pace.rs` — how often the window draws, with no Bevy types: no two frames begin less than `FRAME_INTERVAL` apart (`Frames`, which `cap_frames` sleeps by at the start of `First`), the soonest repaint the egui contexts ask for (`soonest`, `Repaint`), and an `Alarm` thread waking the window when egui wants a frame later. bevy_egui asks Bevy for a redraw at once for any repaint egui asks for, a blinking cursor's too, so the program (`ui/src/main.rs`) drops that redraw unless egui wants a frame now (`read_egui_repaints`, `honour_egui_repaints`): before, the cursor in the chat had the window drawing hundreds of frames a second. The window's spinners are its own (`spinner` in `window.rs`), turning a step a `SPINNER_FRAME` (100 ms) rather than asking for every frame as egui's does.
 - `src/marks.rs` — the interventions made, mirroring the session's log: going back drops the later ones and Reset all of them. Stepping back goes to the instant before the one on screen. The view knows it if it saw that instant arrive, and otherwise asks the session with `locate_step_back`, so it asks the user only on the step that drops an intervention, naming each one.
 - `src/window.rs` — the window itself (`Ui`, opened by `Ui::open`, and its `Session`): `before_panels` is what a frame does before the canvas is drawn, the mouse on the canvas included (`Mouse`), and `panels` draws everything egui draws, with `chat_window_pass` and `performance_window_pass` for the two windows of their own; `src/window/` holds what it draws with files of its own. It draws only what the view state says. Panels are plain functions taking `&mut egui::Ui`. The canvas ends where the docked chat begins, kept in egui's memory for the windows that open at its right (`CANVAS_RIGHT`, `canvas_right_for_windows`).
-- `src/window/gestures.rs` — tests that open the whole window and use it as a person does, with a mouse and keys, without a screen (`Stage`).
+- `src/window/gestures.rs` — tests that open the whole window and use it as a person does, without a screen: see "Testing a gesture" below.
 - `tests/view_state.rs`, `tests/inspector.rs`, `tests/several.rs`, `tests/building_to_run.rs`, `tests/workspace.rs`, `tests/changes.rs`, `tests/attributes.rs` and `tests/editing.rs`, `tests/building.rs`, `tests/selecting.rs`, `tests/paths.rs`, `tests/keys.rs`, `tests/undo.rs`, `tests/object_windows.rs`, `tests/runs.rs`, `tests/rail.rs`, `tests/dock.rs`, `tests/palette.rs`, `tests/theme.rs`, `tests/logo.rs`, `tests/observer.rs`, `tests/own_attributes.rs`, `tests/tables.rs`, `tests/code_files.rs`, `tests/window_bar.rs`, `tests/code_window.rs`, `tests/mcp_servers.rs` and `tests/chat.rs` (the chat through the workspace with a fake agent) — the view state against a real live session on a fake clock, and the workspace against a real catalogue on a temporary folder, with an agent played by a second catalogue, with no window. `tests/common/mod.rs` holds what they share.
+
+## Testing a gesture
+
+A new gesture, and every fixed bug that a person met by using the window, brings a test in `src/window/gestures.rs` (ADR 0050). Write the bug's test first and see it fail.
+
+```rust
+let mut stage = Stage::open("undo", &[("line.json", LINE)]); // a folder of its own, the first model open
+let at = stage.object("Press");                               // where an object is on the canvas
+stage.drag(at, at + vec2(0.0, 120.0));
+stage.settle();                                               // frames until everything is saved
+assert_eq!(stage.instance("line.json", "Press")["position"]["x"], 10.0); // the file on the disk
+stage.write("u");                                             // keys, one a frame
+```
+
+- **Act as a person would:** `click` finds a button by what it says, `change` types into a field showing a value, `key` presses Enter, Esc and the like, `open_object` opens an object's window, `zoom_to` turns the wheel. What has no text, such as an icon, is clicked beside something that has.
+- **Look at what a person gets:** the saved file (`instance`, `file`), what the window says (`says`, `shown`, `figure`), and `stage.ui` for what neither shows, such as the selection.
+- **Wait with `until`** for what is read or run behind the window. `settle` waits only for saves. What happens while something is still being saved is tested with `hold_saving`, never by hoping that a save is slow.
+- **When it fails,** the message lists every text on the screen.
+- A model is written through the catalogue (`Stage::open` does), or its first change asks about a file changed outside crabsim.
+
+`no_frame_takes_long_on_a_large_model` does the common gestures on 2,080 objects and fails when a single frame takes far too long (`LONGEST_FRAME`). A gesture that people repeat joins it. It prints its times with `cargo test -p crabsim-window --lib no_frame -- --nocapture`, and GitHub prints them on every pull request, optimised, in the job "Window's speed", where `tests/smooth.rs` is judged too.

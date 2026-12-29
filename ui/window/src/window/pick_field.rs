@@ -562,8 +562,9 @@ mod tests {
         for (place, (what, first)) in runs[0].iter().enumerate() {
             let took = runs.iter().map(|run| run[place].1).fold(*first, f64::min);
             println!("{what}: {took:.2} ms");
-            // A frame has 16 ms: half of it, with room for a busy computer.
-            assert!(took < 8.0, "{what}: {took} ms");
+            // A frame has 16 ms: half of it, with room for a busy computer. Unoptimised it takes
+            // several times as long, beside other tests on GitHub's machines 11 ms.
+            assert!(took < if cfg!(debug_assertions) { 40.0 } else { 8.0 }, "{what}: {took} ms");
         }
     }
 

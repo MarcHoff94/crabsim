@@ -16864,7 +16864,8 @@ pub(crate) mod tests {
             started.elapsed().as_secs_f64() * 1e3
         }).fold(f64::MAX, f64::min);
         println!("a frame of a plan of 65,535 steps: {took:.1} ms");
-        assert!(took < 8.0, "{took} ms");
+        // Unoptimised it takes several times as long.
+        assert!(took < if cfg!(debug_assertions) { 40.0 } else { 8.0 }, "{took} ms");
     }
 
     /// A long plan's steps are as high as its list takes them to be, or scrolling would jump, and

@@ -77,8 +77,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: No frame of a common gesture takes long
-        run: cargo test -p crabsim-window --profile ui --lib no_frame -- --nocapture
+      # One after another, so that none is timed while others keep the machine busy.
+      - name: No frame takes long, with what each took
+        run: cargo test -p crabsim-window --profile ui --lib -- --test-threads 1 --show-output
       - name: What a change costs
         run: cargo test -p crabsim-window --profile ui --test smooth -- --nocapture
 

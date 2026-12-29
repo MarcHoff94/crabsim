@@ -544,25 +544,15 @@ fn own_code(catalogue: &Catalogue, path: &str, model: &Model) -> Result<(), Oper
 /// `notes` which modules can't stop at lines, and why.
 fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Library, notes: &mut Vec<String>) -> Result<(Library, Vec<(String, PathBuf)>), OperationError> {
     let root = catalogue.folder().root();
-    let own = root.join(crabsim_model::model_code_folder(path));
     let toolchain = crate::rust::Toolchain::installed(catalogue.home());
     let mut builds: Vec<(String, Vec<u8>)> = Vec::new();
     let mut sources = Vec::new();
     for module in library.modules().iter().filter(|module| !module.is_native()) {
         let name = module.name();
-        // A library's module is named as the model names the library, `conveyors@3` for a kept
-        // version (ADR 0040), and its crate as the library.
+        let crate::code::ModulePlace { wasm, sources: folder, from } = crate::code::module_place(root, path, model, name);
+        let ours = from != crate::code::ModuleFrom::Shared;
+        // A library's crate is named as the library, its module as the model names it.
         let linked = model.linked.iter().find(|linked| linked.name_in_model == name);
-        let (wasm, folder, ours) = match (linked, model.library_version(name)) {
-            (Some(linked), _) => {
-                let phase_4 = !linked.folder.join(crabsim_model::LIBRARY_FILE).is_file();
-                let sources = if phase_4 { linked.folder.join(format!("v{}", linked.library.version)) } else { linked.folder.join(&linked.library.name) };
-                (linked.wasm(), sources, true)
-            }
-            (None, Some(version)) => (root.join(crabsim_model::library_wasm(name, version)), root.join(crabsim_model::library_folder(name)).join(format!("v{version}")), true),
-            (None, None) if own.join(format!("{name}.wasm")).is_file() => (own.join(format!("{name}.wasm")), own.join(name), true),
-            (None, None) => (root.join(crabsim_model::CODE_FOLDER).join(format!("{name}.wasm")), root.join(crabsim_model::CODE_FOLDER).join(name), false),
-        };
         let crate_name = linked.map_or(name, |linked| linked.library.name.as_str());
         sources.push((name.to_string(), folder.clone()));
         if Library::has_debug_information(&std::fs::read(&wasm).unwrap_or_default()) {

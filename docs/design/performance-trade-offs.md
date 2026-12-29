@@ -34,6 +34,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
   | get_status | 0.80 ms | 0.90 ms | 0.89 ms |
   | get_status the first time after the file was saved again as it was | 0.86 ms | 0.95 ms | 1.8 ms |
 - Reading the content again happens only where size or time differ, once for each new size and time. Hashing 900 KB takes about 0.9 ms of the 1.8.
+- **Code modules too** (issue 464, 2026-12-29): each reading of a status also looks at the size and time of the modules a check ran and of the model's own sources, and hashes a module once for each size and time, in each crabsim process.
 - **Not done:** compressing the contents in the store. A run on another content of a file keeps another copy, as long as the run is kept.
 
 ### Searching a table (2026-12-28, ADR 0047, spec issue 447 F1)

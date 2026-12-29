@@ -255,7 +255,8 @@ struct Finished {
     /// It used a library draft: its verdicts show, but the scenario isn't met on a draft, which
     /// can change under it (ADR 0040, spec issue 339, question 4).
     on_draft: bool,
-    /// The files its code read that aren't as they were (ADR 0047), by name.
+    /// The files its code read (ADR 0047) and the code modules it ran (issue 464) that aren't as
+    /// they were, by name.
     changed_files: Vec<String>,
 }
 
@@ -313,8 +314,13 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 // A draft changed or thrown away since leaves the model's text as it was, but not what
                 // the check ran.
                 let as_ran = !on_draft || crate::libraries::same_drafts(catalogue, connection, &run, key).is_ok();
-                let checked = if as_ran { crate::libraries::load(catalogue, Some(key), &text).ok().map(|model| Checked::of(&model, settings)) } else { None };
-                checks.finished = Some(Finished { changed_files: crate::run_files::changed_since(connection, catalogue.folder(), &run)?, run, checked, change, at, verdicts, on_draft });
+                let model = crate::libraries::load(catalogue, Some(key), &text).ok();
+                let mut changed_files = crate::run_files::changed_since(connection, catalogue.folder(), &run)?;
+                if let Some(model) = &model {
+                    changed_files.extend(crate::run_files::changed_modules(connection, catalogue.folder(), &run, key, model)?);
+                }
+                let checked = model.filter(|_| as_ran).map(|model| Checked::of(&model, settings));
+                checks.finished = Some(Finished { changed_files, run, checked, change, at, verdicts, on_draft });
             }
             // Cancelled or interrupted, it checked nothing.
             _ => {}
@@ -336,7 +342,7 @@ impl Checks {
     }
 
     /// Whether the latest finished check is of the scenario as it is `now`, and the files its code
-    /// read are as they were.
+    /// read and its code itself are as they were.
     fn current(&self, now: &Checked) -> bool {
         self.of_model(now) && self.finished.as_ref().is_some_and(|finished| finished.changed_files.is_empty())
     }
@@ -432,7 +438,7 @@ pub struct ScenarioStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
     /// Its latest check was of the scenario as it is now: its model, settings and lines' texts,
-    /// whoever agreed what since, and the files its code read are as they were.
+    /// whoever agreed what since, and its code and the files that read are as they were.
     pub current: bool,
     /// The run of its latest finished check.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -449,7 +455,8 @@ pub struct ScenarioStatus {
     /// Not checked since this change, by its number in the history, the oldest made since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_checked_since: Option<i64>,
-    /// The CSV files its code read in its latest check that aren't as they were, so it isn't current.
+    /// What its latest check used that isn't as it was, so it isn't current: CSV files its code
+    /// read, and code modules, each by its `.wasm` or by the folder of its edited sources.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed_files: Vec<String>,
     /// How each check of it runs, every default filled in: left out while it can't run.

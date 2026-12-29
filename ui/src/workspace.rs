@@ -1669,13 +1669,19 @@ impl Workspace {
     /// be built on at once, lists it and opens it. Returns its path. A file already there is
     /// refused.
     pub fn new_model(&mut self, path: &str) -> Result<String, Refusal> {
+        let path = self.write_new_model(path)?;
+        self.refresh();
+        self.open_model(&path);
+        Ok(path)
+    }
+
+    /// Writes the file of a new model, without listing or opening it.
+    pub fn write_new_model(&self, path: &str) -> Result<String, Refusal> {
         let path = with_json(path);
         let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         catalogue
             .call("write_model", json!({ "path": path, "text": NEW_MODEL }))
             .map_err(|error| Refusal::Invalid(error.to_string()))?;
-        self.refresh();
-        self.open_model(&path);
         Ok(path)
     }
 
@@ -3632,6 +3638,10 @@ impl Workspace {
     /// window answers while it holds the folder, so nothing is read on a timer and an idle window
     /// stays idle. Whether anything was read or sent.
     pub fn sync_requests(&mut self) -> bool {
+        // A change being saved holds the lock these reads would wait for. Its end wakes the window.
+        if self.being_saved() {
+            return false;
+        }
         let (Some(catalogue), Some(chat)) = (self.catalogue.as_ref(), self.chat.as_mut()) else { return false };
         let conversation = chat.conversation_mut();
         for path in conversation.claims_to_read() {

@@ -1,0 +1,108 @@
+# What a person without admin rights does with the installer, from installing crabsim to removing it
+# (spec issue 478, F12). try.ps1 starts it as such a person, in $Folder with both installers.
+param([string]$Folder)
+$ErrorActionPreference = "Stop"
+Set-Location $Folder
+$app = "$env:LOCALAPPDATA\Programs\crabsim"
+$file = "$([Environment]::GetFolderPath('MyDocuments'))\Seat line.crabsim"
+$first, $next = Get-ChildItem "$Folder\crabsim-*-setup.exe" | Sort-Object { [version]($_.Name -split '-')[1] }
+
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class Hand {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect at);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    public struct Rect { public int Left, Top, Right, Bottom; }
+}
+"@
+[Hand]::SetProcessDPIAware() | Out-Null
+
+function Check([string]$what, [bool]$holds) {
+    if (-not $holds) { Picture "failed"; throw "Not so: $what" }
+    "ok: $what"
+}
+function Picture([string]$name) {
+    $screen = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $picture = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+    [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+    $picture.Save("$Folder\pictures\$name.png")
+}
+function Install([string]$installer, [string]$log) {
+    $setup = Start-Process $installer "/VERYSILENT /SUPPRESSMSGBOXES /LOG=`"$Folder\$log.log`"" -PassThru -Wait
+    Check "$(Split-Path -Leaf $installer) ends well" ($setup.ExitCode -eq 0)
+}
+function Windows { @(Get-Process crabsim-ui -ErrorAction Ignore) }
+# Waits for crabsim's window with this title, and answers its process.
+function Window([string]$title) {
+    $began = Get-Date
+    while (((Get-Date) - $began).TotalSeconds -lt 90) {
+        $found = Windows | Where-Object MainWindowTitle -eq $title
+        if ($found) {
+            Write-Host "The window `"$title`" came after $([int]((Get-Date) - $began).TotalSeconds) s"
+            return $found
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    Picture "failed"
+    throw "No window `"$title`" came, only: $((Windows).MainWindowTitle -join ', ')"
+}
+function Close-Window($process) {
+    $process.CloseMainWindow() | Out-Null
+    Check "the window closes when asked" ($process.WaitForExit(20000))
+}
+function Hash([string]$path) { (Get-FileHash $path).Hash }
+function Class([string]$key) { (Get-ItemProperty "HKCU:\Software\Classes\$key" -ErrorAction Ignore).'(default)' }
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Check "$env:USERNAME has no admin rights" (-not $admin)
+
+"--- Installing"
+Install $first.FullName "install"
+foreach ($part in "crabsim-ui.exe", "crabsim.exe", "crabsim-mcp.exe", "example.crabsim", "licences.html") {
+    Check "$part is installed" (Test-Path "$app\$part")
+}
+Check "crabsim is in the start menu" (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\crabsim.lnk")
+Check ".crabsim files are crabsim's" ((Class ".crabsim") -eq "crabsim.File" -and (Class "crabsim.File\shell\open\command") -like "*crabsim-ui.exe*")
+Check "the programs have crabsim's version" ((Get-Item "$app\crabsim-ui.exe").VersionInfo.ProductVersion -like "$(($first.Name -split '-')[1])*")
+
+"--- Starting without a file"
+Start-Process "$app\crabsim-ui.exe"
+$window = Window "crabsim"
+Start-Sleep 5
+Picture "1-start-screen"
+Close-Window $window
+
+"--- Double-clicking a file"
+New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
+Copy-Item "$app\example.crabsim" $file
+Invoke-Item $file
+$window = Window "Seat line - crabsim"
+Start-Sleep 5
+Picture "2-a-file-opened"
+Invoke-Item $file
+Start-Sleep 5
+Check "a second double-click opens no second window" ((Windows).Count -eq 1)
+
+"--- An update while the window is open"
+Install $next.FullName "update"
+Check "the open window was closed for it" ($window.WaitForExit(1000))
+Check "the update is installed" ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object DisplayName -eq "crabsim").DisplayVersion -eq ($next.Name -split '-')[1])
+Check "nothing is left beside the file" (@(Get-ChildItem (Split-Path $file) -Force | Where-Object Name -like "*Seat line*").Count -eq 1)
+$listed = & "$app\crabsim.exe" runs --file $file
+Check "the file still opens, with its results" ($LASTEXITCODE -eq 0 -and "$listed" -match "run-1")
+
+"--- Removing it"
+$before = Hash $file
+$remove = Start-Process "$app\unins000.exe" "/VERYSILENT /SUPPRESSMSGBOXES" -PassThru -Wait
+Check "removing ends well" ($remove.ExitCode -eq 0)
+$began = Get-Date
+while ((Test-Path $app) -and ((Get-Date) - $began).TotalSeconds -lt 20) { Start-Sleep -Milliseconds 200 }
+Check "the programs are gone" (-not (Test-Path $app))
+Check "nothing of .crabsim is left in the registry" (-not (Class ".crabsim") -and -not (Test-Path "HKCU:\Software\Classes\crabsim.File"))
+Check "the user's file stays as it is" ((Hash $file) -eq $before)
+Check "crabsim's home stays" (Test-Path "$env:LOCALAPPDATA\crabsim")
+"All of it holds."

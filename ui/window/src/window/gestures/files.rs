@@ -7,6 +7,9 @@ use crabsim_catalogue::make_file;
 use std::collections::VecDeque;
 use std::path::Path;
 
+/// Those about a newer crabsim.
+mod updates;
+
 /// What the operating system would have done.
 #[derive(Clone, Default)]
 struct Outside {
@@ -186,6 +189,17 @@ fn a_first_start_offers_the_demo_which_runs_and_is_listed_the_next_time() {
     assert!(stage.says("Opened before") && !stage.says("New to crabsim?"));
     stage.click("crabsim demo");
     stage.until("the demo again", |stage| stage.ui.workspace.opened() == Some("demo.json"));
+}
+
+#[test]
+fn the_demo_of_an_installed_crabsim_is_a_copy_of_its_example() {
+    let (mut stage, _) = Stage::start("example");
+    stage.ui.files.example = Some(stage.make("example.crabsim", &[("line.json", LINE)]));
+    stage.click("Open the demo");
+    stage.until("the demo", |stage| stage.ui.workspace.opened() == Some("line.json"));
+    stage.settle();
+    assert_eq!(stage.title(), "crabsim demo - crabsim");
+    assert!(stage.folder.join("documents/crabsim demo.crabsim").is_file() && stage.folder.join("example.crabsim").is_file());
 }
 
 #[test]

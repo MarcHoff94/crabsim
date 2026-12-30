@@ -33,10 +33,11 @@ pub fn say_why_it_ended(run: impl FnOnce()) {
     }));
     let Err(broke) = catch_unwind(AssertUnwindSafe(run)) else { return };
     let why = LAST.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_default();
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title("crabsim")
-        .set_description(format!("crabsim broke off and has to close. Every change saved until now is in your file.\n\n{why}"))
-        .show();
+    say(&format!("crabsim broke off and has to close. Every change saved until now is in your file.\n\n{why}"));
     resume_unwind(broke);
+}
+
+/// Says that something went wrong where there is no window to say it in.
+pub fn say(what: &str) {
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("crabsim").set_description(what).show();
 }

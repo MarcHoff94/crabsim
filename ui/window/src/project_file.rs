@@ -234,8 +234,9 @@ pub fn already_there(file: &Path) -> String {
     format!("There is a file {} already, which crabsim never writes over. Choose another name.", file.file_name().unwrap_or_default().to_string_lossy())
 }
 
-/// Copies the safety copy `copy` to `to`, where it can be worked on.
-pub fn rescue(copy: &Path, to: &Path) -> Result<(), String> {
+/// Copies the crabsim file `copy`, which nobody works in, such as a safety copy, to `to`, where it
+/// can be worked on.
+pub fn copy_file(copy: &Path, to: &Path) -> Result<(), String> {
     let failed = |error: std::io::Error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => already_there(to),
         _ => format!("{} can't be written: {error}", plain(to)),
@@ -572,8 +573,8 @@ mod tests {
         assert!(why.why.contains("can't be read") && !why.why.contains("kept a copy"), "{}", why.why);
         assert_eq!(why.copies.len(), 1);
         let rescued = folder.join("Line rescued.crabsim");
-        rescue(&why.copies[0].path, &rescued).unwrap();
-        assert!(rescue(&why.copies[0].path, &rescued).unwrap_err().contains("already"));
+        copy_file(&why.copies[0].path, &rescued).unwrap();
+        assert!(copy_file(&why.copies[0].path, &rescued).unwrap_err().contains("already"));
         let Opened::Here(project) = open(&rescued, None, &home) else { panic!("the copy opens") };
         assert_eq!(project.workspace.models().len(), 1);
         std::fs::remove_dir_all(folder).unwrap();

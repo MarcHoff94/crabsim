@@ -1,6 +1,6 @@
 [package]
 name = "crabsim-mcp"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 description = "crabsim's MCP server: every operation of the catalogue as a tool, over stdio"

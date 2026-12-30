@@ -1,6 +1,6 @@
 [package]
 name = "crabsim-code"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 description = "crabsim's host for user code (ADR 0029): WebAssembly modules run by wasmtime, or Rust compiled natively, behind the engine's Hooks trait"

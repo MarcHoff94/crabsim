@@ -1,0 +1,30 @@
+# What cargo-about gathers for the installer's licences.html: every crate in the three programs, for
+# Windows. A crate under a licence that isn't here stops the build, so somebody looks at it.
+targets = ["x86_64-pc-windows-msvc"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "bzip2-1.0.6",
+    "CC0-1.0",
+    "0BSD",
+    "MIT-0",
+    "Unlicense",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    # option-ext: its source must stay to be had, which licences.html links.
+    "MPL-2.0",
+]
+
+# crabsim's own crates, whose licence isn't decided yet.
+[private]
+ignore = true

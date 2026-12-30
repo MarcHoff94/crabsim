@@ -1,38 +1,72 @@
+# Builds crabsim's installer for Windows and tries it as a person without admin rights: installing,
+# a double-click on a crabsim file, an update over the open window and removing it
+# (ui/installer/README.md). On a pull request only when it touches what this depends on, since it
+# takes long. `release.yml` runs it for a release.
 name: Installer
+
 on:
+  pull_request:
+    paths:
+      - ui/installer/**
+      - ui/src/**
+      - ui/build.rs
+      - ui/Cargo.toml
+      - ui/logo/crabsim.ico
+      - .github/workflows/installer.yml
+      - .github/workflows/release.yml
   push:
     branches: [claude/project-thread-5y6qg7]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
 jobs:
-  trial:
+  installer:
+    name: Installer
     runs-on: windows-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: What there is
-        run: |
-          Get-ChildItem 'C:\Program Files (x86)\Inno Setup*'
-          (Get-Item 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe').VersionInfo.ProductVersion
-          whoami; [Environment]::OSVersion.Version
-          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
-      - run: rustup toolchain install
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: Build
-        env: { RUSTFLAGS: '-C target-feature=+crt-static' }
-        run: cargo build --profile ui --target x86_64-pc-windows-msvc -p crabsim-ui -p crabsim-cli -p crabsim-mcp
-      - name: Open the window
+        with:
+          # The build takes most of the time, and what is tried after it can fail.
+          cache-on-failure: true
+      - name: Install cargo-about, which gathers the licences
+        run: cargo install --locked cargo-about@0.9.3 --features cli
+      - name: Build the installer
+        run: ./ui/installer/build.ps1 -Output out
+      - name: Build it once more as a later version, to try an update
+        run: ./ui/installer/build.ps1 -Output out-next -As 99.0.0
+      - name: The programs need nothing that Windows doesn't have
         run: |
-          $bin = "target/x86_64-pc-windows-msvc/ui"
-          & "$bin/crabsim.exe" new shot.crabsim
-          $env:RUST_BACKTRACE = "1"
-          $p = Start-Process "$bin/crabsim-ui.exe" -ArgumentList '"shot.crabsim"' -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
-          Start-Sleep 25
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-          $bmp.Save("$PWD\shot.png")
-          $p.Refresh(); "exited: $($p.HasExited) title: $($p.MainWindowTitle)"
-          Get-Content err.txt, out.txt
-          if (-not $p.HasExited) { $p.CloseMainWindow(); $p.WaitForExit(15000); "closed: $($p.HasExited) code $($p.ExitCode)" }
-      - uses: actions/upload-artifact@v4
+          foreach ($program in "crabsim-ui", "crabsim", "crabsim-mcp") {
+            $needs = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/x86_64-pc-windows-msvc/release/$program.exe"))
+            if ($needs -match "(?i)(vcruntime|msvcp)\d+\w*\.dll") { throw "$program needs $($Matches[0])" }
+          }
+      - name: Try it as a person without admin rights
+        run: ./ui/installer/try.ps1 -First (Get-Item out/crabsim-*-setup.exe) -Next (Get-Item out-next/crabsim-*-setup.exe) -Results tried
+      - name: What the person saw
         if: always()
-        with: { name: trial, path: shot.png, retention-days: 1 }
+        uses: actions/upload-artifact@v4
+        with:
+          name: tried
+          path: tried
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: out/crabsim-*-setup.exe
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>What crabsim is built on</title>
+<style>
+body { font: 15px/1.5 "Segoe UI", sans-serif; max-width: 60em; margin: 2em auto; padding: 0 1em; color: #1c2024; background: #fff; }
+pre { white-space: pre-wrap; background: #f3f4f6; padding: 1em; border-radius: 6px; font-size: 13px; }
+a { color: #a33a00; }
+</style>
+</head>
+<body>
+<h1>What crabsim is built on</h1>
+<p>crabsim holds the work of many others. These are their licences, each with what is under it.</p>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+<li><a href="#fonts">Fonts</a></li>
+<li><a href="#others">SQLite and syntax highlighting</a></li>
+<li><a href="#rust">Rust's standard library</a></li>
+</ul>
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<ul>
+{{#each used_by}}
+<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+<h2 id="fonts">Fonts</h2>
+<!-- fonts -->
+<h2 id="others">SQLite and syntax highlighting</h2>
+<p><a href="https://sqlite.org/copyright.html">SQLite</a> is in the public domain. The rules for highlighting code come through syntect from <a href="https://github.com/sublimehq/Packages">Sublime Text's packages</a>:</p>
+<pre>Permission to copy, use, modify, sell and distribute this software is granted. This software is provided "as is" without express or implied warranty, and with no claim as to its suitability for any purpose.</pre>
+<h2 id="rust">Rust's standard library</h2>
+<p>By <a href="https://github.com/rust-lang/rust">the Rust project</a>, under the MIT licence or the Apache License 2.0, whose texts are above.</p>
+</body>
+</html>

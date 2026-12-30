@@ -70,7 +70,7 @@ impl Stage {
         self.rest();
         self.until("the look into the folders", |stage| {
             let folders = &stage.ui.library_folders;
-            folders.checking_for().is_none() && folders.looking_for().is_none() && !stage.ui.files.busy() && !stage.ui.workspace.saving()
+            folders.checking_for().is_none() && folders.looking_for().is_none() && !stage.ui.tree.newest_reading && !stage.ui.files.busy() && !stage.ui.workspace.saving()
         });
         self.settle();
     }
@@ -93,6 +93,8 @@ impl Stage {
     fn libraries_panel(&mut self) {
         show_place(&mut self.ui, Place::Libraries);
         self.settle();
+        self.until("the newest versions", |stage| !stage.ui.tree.newest_reading);
+        self.rest();
     }
 
     fn settings_panel(&mut self) {

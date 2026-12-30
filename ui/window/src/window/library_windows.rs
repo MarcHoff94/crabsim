@@ -399,7 +399,7 @@ pub(super) fn section(panel: &mut egui::Ui, ui: &Ui) -> Option<Ask> {
             });
         });
         if let Some(why) = ui.library_folders.unreachable(folder) {
-            prose_in(panel, &format!("It can't be reached: {why}."), c32(pal().note));
+            prose_in(panel, &unreachable_words("It", why), c32(pal().note));
         }
     }
     if panel.button("Add a folder\u{2026}").on_hover_text("crabsim writes nothing into it until you put a library there").clicked() {

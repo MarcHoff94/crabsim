@@ -67,10 +67,10 @@ fn the_panel_notes_what_cant_be_reached_or_used() {
     conveyors.problem = Some("version 3 can't be installed: it is cut short".into());
     let mut robots = checked("robots", None);
     robots.problem = Some("no matter".into());
-    let mut known = found(vec![conveyors, robots], vec![FolderProblem { folder: "T:\\Libraries".into(), problem: "it didn't answer within 10 seconds".into() }]);
+    let mut known = found(vec![conveyors, robots], vec![FolderProblem { folder: "T:\\Libraries".into(), problem: "The network path was not found. (os error 53)".into() }]);
     known.folders = Some(Ok(vec!["S:\\Team".into(), "T:\\Libraries".into()]));
     let notes = known.notes(|library| library == "conveyors");
-    assert_eq!(notes[0], "T:\\Libraries can't be reached: it didn't answer within 10 seconds.");
+    assert_eq!(notes[0], "T:\\Libraries can't be reached: The network path was not found.");
     assert_eq!(notes[1], "conveyors: version 3 can't be installed: it is cut short.");
     assert!(notes[2].starts_with("Another library called conveyors lies in S:\\Team."), "{notes:?}");
     assert!(notes[3].starts_with("A library called conveyors is installed in crabsim, and nothing tells"), "{notes:?}");

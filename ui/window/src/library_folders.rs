@@ -212,9 +212,10 @@ impl LibraryFolders {
     }
 }
 
-/// Why `folder` gives nothing now.
+/// Why `folder` gives nothing now, without the number the system adds to its reason.
 pub fn unreachable_words(folder: &str, why: &str) -> String {
-    format!("{folder} can't be reached: {why}.")
+    let why = why.split(" (os error").next().unwrap_or(why);
+    format!("{folder} can't be reached: {}.", why.trim_end_matches('.'))
 }
 
 /// Who locked a library, such as "locked by anna on PC-7, 2026-12-30".

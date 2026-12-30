@@ -3,7 +3,7 @@
 //! each row set, switched off or restored on its own through the workspace. No window, as in the
 //! other UI tests.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::Applies;
 use crabsim_model::State;
 use crabsim_window::attributes::{CodeFunction, Form};
@@ -144,9 +144,9 @@ impl Folder {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!("crabsim-ui-observer-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(path.join("code")).unwrap();
-        std::fs::copy(crabsim_code::testing::routing(), path.join("code/routing.wasm")).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        for_tests::put_in(&path, "code/routing.wasm", std::fs::read(crabsim_code::testing::routing()).unwrap());
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         Folder(path)
     }
@@ -174,7 +174,7 @@ fn rows(table: &ObserverTable) -> Vec<(&str, &Applies)> {
 #[test]
 fn an_object_windows_table_shows_its_classes_rows_and_its_own() {
     let folder = Folder::new("rows");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let table = table_of(&workspace, json!({ "instance": "Press" }), "Seat station");
     let class = || "Seat station".to_string();
@@ -200,7 +200,7 @@ fn an_object_windows_table_shows_its_classes_rows_and_its_own() {
 #[test]
 fn each_row_is_switched_off_added_and_restored_on_its_own() {
     let folder = Folder::new("save");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let apply = |workspace: &mut Workspace, change: AttributeChange| match change.clone() {
         AttributeChange::Set(attribute, value) => workspace.set_attribute("Press", &attribute, value, false),
@@ -238,7 +238,7 @@ fn each_row_is_switched_off_added_and_restored_on_its_own() {
 #[test]
 fn rows_not_applied_stay_until_the_file_has_others() {
     let folder = Folder::new("typed");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let press = || json!({ "instance": "Press" });
     let mut typed = table_of(&workspace, press(), "Seat station");

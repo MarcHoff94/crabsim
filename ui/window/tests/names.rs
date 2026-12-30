@@ -4,6 +4,7 @@
 
 use crabsim::ObjectKind;
 use crabsim::figures::Figure;
+use crabsim_catalogue::{for_tests, Source};
 use crabsim_model::Attribute;
 use crabsim_window::figures;
 use crabsim_window::stored::StoredRun;
@@ -128,8 +129,8 @@ fn every_attribute_is_shown_by_its_name() {
         let model = json!({ "format_version": 5, "instances": [{ "name": "It", "class": built_in, "position": { "x": 0, "y": 0 } }], "connections": [] });
         let folder = std::env::temp_dir().join(format!("crabsim-names-{built_in}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("it.json"), model.to_string()).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        for_tests::put_in(&folder, "it.json", model.to_string());
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         assert!(workspace.open_model("it.json"), "{built_in}");
         for view in workspace.attributes("It").unwrap() {
             assert!(Attribute::ALL.iter().any(|attribute| attribute.name() == view.attribute), "{} isn't an attribute's name", view.attribute);

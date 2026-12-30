@@ -1,7 +1,7 @@
 //! The values several selected objects share: what is read for which selection, away from the
 //! drawing thread, and what the window has meanwhile. No window, as in the other UI tests.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::groups::Group;
 use crabsim_window::several::{Question, Several};
 use crabsim_window::workspace::Workspace;
@@ -33,13 +33,13 @@ impl Folder {
             ],
             "connections": []
         });
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
         Folder(path)
     }
 
     fn open(&self) -> Workspace {
-        let mut workspace = Workspace::open(&self.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&self.0, Source::Ui));
         assert!(workspace.open_model("line.json"));
         assert_eq!(workspace.problem_count(), 0);
         workspace

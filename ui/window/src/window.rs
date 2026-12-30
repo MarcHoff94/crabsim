@@ -1573,17 +1573,14 @@ struct Moved {
 struct How {
     /// Past an agent's claim.
     take_over: bool,
-    /// Adopting the file as it is first, since it changed outside crabsim.
-    adopt: bool,
     /// Before the changes that still wait, having been asked for before them.
     first: bool,
 }
 
 impl How {
-    /// As the user confirmed what was refused for `refusal`.
-    fn anyway(refusal: &Refusal) -> How {
-        let adopt = matches!(refusal, Refusal::ChangedOutside(_));
-        How { take_over: !adopt, adopt, first: true }
+    /// As the user confirmed what was refused.
+    fn anyway() -> How {
+        How { take_over: true, first: true }
     }
 }
 
@@ -1793,11 +1790,11 @@ pub fn before_panels(ui: &mut Ui, session: &Session, mouse: &Mouse, egui_has_the
     dragged
 }
 
-/// The files to watch, whose change is something new to draw: the open model's, and the open code
-/// windows' too, so one changed by an agent shows at once (spec issue 339, F2).
+/// The files to watch, whose change is something new to draw: the crabsim file, and the open code
+/// windows' that lie outside it, such as an installed library's (spec issue 339, F2).
 pub fn watched_files(ui: &Ui) -> Vec<PathBuf> {
     let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
-    ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).chain(ui.layouts.watched()).chain(ui.files.watched()).collect()
+    ui.workspace.watched_files().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.files.watched()).collect()
 }
 
 /// Opens a crabsim file, as if chosen on the start screen.
@@ -1808,7 +1805,7 @@ pub fn open_file(ui: &mut Ui, file: PathBuf) {
 /// The operating system's title of the window: the crabsim file open, `*` before it while
 /// something in it waits to be saved.
 pub fn title(ui: &Ui) -> String {
-    let file = ui.workspace.crabsim_file().or_else(|| ui.workspace.models_folder());
+    let file = ui.workspace.crabsim_file();
     let looking = ui.workspace.looking().is_some();
     crate::project_file::title(file, ui.files.unsaved().is_some() && !looking, looking)
 }
@@ -1860,7 +1857,7 @@ pub fn file_dropped(ui: &mut Ui, path: &std::path::Path) {
         return;
     }
     let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase());
-    if !matches!(ending.as_deref(), Some("dxf" | "dwg")) || !ui.workspace.has_folder() {
+    if !matches!(ending.as_deref(), Some("dxf" | "dwg")) || !ui.workspace.has_project() {
         return;
     }
     show_place(ui, Place::Layout);
@@ -1955,7 +1952,7 @@ fn drain_session(ui: &mut Ui, session: &Session) {
 fn write_codes_files(ui: &mut Ui) {
     let written = ui.view.take_written();
     if let Some(catalogue) = ui.workspace.catalogue() {
-        ui.code_writes.give(catalogue.folder(), written, ui.waker.clone());
+        ui.code_writes.give(catalogue.project(), written, ui.waker.clone());
     }
     for failed in ui.code_writes.take_in() {
         let why = failed.why_not.unwrap_or_default();
@@ -2198,18 +2195,13 @@ fn make_move(ui: &mut Ui, moved: Moved, how: How) {
     let number = ui.unsaved_counted;
     ui.unsaved_moves.push((number, moved.clone()));
     let moves = moved.moves.clone();
-    let work = move |workspace: &mut Workspace| {
-        if how.adopt {
-            workspace.adopt().map_err(Refusal::Invalid)?;
-        }
-        workspace.move_instances(&moves, how.take_over)
-    };
+    let work = move |workspace: &mut Workspace| workspace.move_instances(&moves, how.take_over);
     save_change(ui, &format!("Moving {}", moved.name), how.first, work, move |ui, done| {
         ui.unsaved_moves.retain(|(unsaved, _)| *unsaved != number);
         match done {
             Ok(()) => {}
             // Drawn where they were let go while it asks.
-            Err(refusal @ (Refusal::NotEditor(_) | Refusal::ChangedOutside(_))) => ui.confirm_move = Some((moved, refusal)),
+            Err(refusal @ Refusal::NotEditor(_)) => ui.confirm_move = Some((moved, refusal)),
             Err(refusal) => {
                 put_back(ui, &moved);
                 ui.build_error = Some(format!("{} wasn't moved: {refusal}", moved.name));
@@ -2313,7 +2305,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()),
     );
     let wall = ui.clock.elapsed();
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         ui.canvas = None;
         file_windows::start_screen(&ctx, &mut root, ui);
         file_windows::dialogs(&ctx, ui, session);
@@ -2487,7 +2479,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     judge_layout_rules(&ctx, ui);
     read_orders_in_scenarios(ui);
     // The macros, read again when their file changes.
-    if ui.workspace.has_folder() && (ui.macros_stamp.is_none() || ui.macros_checked.is_none_or(|checked| wall.saturating_sub(checked) >= MACROS_CHECKED)) {
+    if ui.workspace.has_project() && (ui.macros_stamp.is_none() || ui.macros_checked.is_none_or(|checked| wall.saturating_sub(checked) >= MACROS_CHECKED)) {
         ui.macros_checked = Some(wall);
         let stamp = ui.workspace.macros_stamp();
         if ui.macros_stamp != Some(stamp) {
@@ -2499,7 +2491,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     // changes and when a tab opens. A claim also ends without the file changing, when its agent's
     // process ends or it times out, which only reading finds out. So while a claim is shown it's
     // read again every few seconds, on frames drawn anyway: an idle window isn't woken for it.
-    if ui.workspace.has_folder() && !being_saved {
+    if ui.workspace.has_project() && !being_saved {
         let stamp = ui.workspace.editing_file().and_then(|file| stamp_of(&file));
         let claims_shown = matches!(&ui.editors, Some(Ok(editors)) if editors.files.iter().any(|file| file.claim.is_some()));
         let stale = claims_shown && wall.saturating_sub(ui.editors_read) >= CLAIMS_READ_AGAIN;
@@ -2723,7 +2715,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                 }
                 egui::ScrollArea::vertical().show(panel, |panel| match place {
                     Place::Study => status_asked = study_panel(panel, &ui.workspace),
-                    Place::Models if ui.workspace.has_folder() => {
+                    Place::Models if ui.workspace.has_project() => {
                         chosen = models_panel(panel, &mut ui.workspace, building, &mut models_asked);
                     }
                     Place::Models => {
@@ -2752,7 +2744,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                         if let Some(asked) = library_windows::section(panel, ui) {
                             library_asked = Some(LibraryAsk::Folders(asked));
                         }
-                        servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
+                        servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_project());
                         panel.add_space(10.0);
                         editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
                     }
@@ -2873,7 +2865,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         ui.confirm_move = None;
         ui.view.commanded(wall);
         if anyway {
-            make_move(ui, moved, How::anyway(&refusal));
+            make_move(ui, moved, How::anyway());
         } else {
             put_back(ui, &moved);
         }
@@ -2937,12 +2929,6 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
             let stem = path.strip_suffix(".json").unwrap_or(&path);
             ui.duplicating = Some((path.clone(), format!("{stem} copy")));
         }
-        Some(ModelsAsk::Adopt) => save_change(ui, "Adopting the file", false, Workspace::adopt, |ui, done| {
-            ui.history = None;
-            if let Err(why) = done {
-                ui.view.show_error(why);
-            }
-        }),
         None => {}
     }
     if let Some(asked) = library_asked {
@@ -3007,7 +2993,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     {
         ui.confirm_building = None;
         if anyway {
-            make_building(ui, building, How::anyway(&refusal));
+            make_building(ui, building, How::anyway());
         } else if let Building::Layout(change) = &building {
             ui.layouts.not_made(change, None);
         } else if let Building::UseLayout { .. } = &building {
@@ -3035,7 +3021,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     if let Some(asked) = finding_window::window(&ctx, ui, windows_room) {
         layout_windows::does(&ctx, ui, asked);
     }
-    if ui.workspace.has_folder() {
+    if ui.workspace.has_project() {
         while let Some(next) = ui.servers.next(ui.left.open == Some(Place::Settings)) {
             ui.workspace.ask_servers(next);
         }
@@ -3281,7 +3267,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         let words = painter.layout(words, egui::FontId::proportional(18.0), egui::Color32::from_gray(190), (canvas.width() - 60.0).clamp(80.0, 640.0));
         painter.galley(canvas.center() - words.size() / 2.0, words, egui::Color32::from_gray(190));
     } else if !ui.view.has_model() && canvas.height() > 60.0 {
-        let hint = match (ui.workspace.has_folder(), ui.workspace.opened().is_some()) {
+        let hint = match (ui.workspace.has_project(), ui.workspace.opened().is_some()) {
             (false, _) => "No project is open",
             (true, false) => "Choose a model from the Models panel or the model menu",
             (true, true) => "Drag a class from the Libraries panel onto the canvas to place one",
@@ -3658,15 +3644,6 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
             }
         });
     }
-    if workspace.changed_outside() {
-        ui.add_space(8.0);
-        ui.separator();
-        ui.label(egui::RichText::new("Changed outside crabsim").strong().color(c32(pal().note)));
-        ui.label(egui::RichText::new("It was written past crabsim, or crabsim never saved it, so neither you nor agents can change it through crabsim until it's adopted. It runs all the same.").weak());
-        if ui.button("Adopt").on_hover_text("Accept the file as it is").clicked() {
-            *asked = Some(ModelsAsk::Adopt);
-        }
-    }
     chosen
 }
 
@@ -3675,8 +3652,6 @@ enum ModelsAsk {
     New,
     /// Duplicating this model file.
     Duplicate(String),
-    /// Accepting the open model file as it is, changed outside crabsim.
-    Adopt,
 }
 
 /// What the Libraries panel asks for.
@@ -3924,7 +3899,7 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
     if !opened {
         panel.weak("Open a model to see its classes and code.");
     }
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         return None;
     }
     if ui.tree.newest_read.is_none_or(|at| at.elapsed() >= NEWEST_READ_AGAIN) {
@@ -5408,9 +5383,8 @@ fn confirm_removal(ctx: &egui::Context, ui: &mut Ui) -> Option<Removal> {
     answer.then_some(removal)
 }
 
-/// Makes a building change, saved while the window goes on drawing. While an agent holds the file,
-/// or when it changed outside crabsim, it asks whether to make it anyway, and any other refusal
-/// says why in the banner.
+/// Makes a building change, saved while the window goes on drawing. While an agent holds the file
+/// it asks whether to make it anyway, and any other refusal says why in the banner.
 fn build(ui: &mut Ui, building: Building) {
     make_building(ui, building, How::default());
 }
@@ -5422,13 +5396,7 @@ fn make_building(ui: &mut Ui, building: Building, how: How) {
         ui.unsaved_adds.push((number, class.clone(), Point { x: at.x, y: at.y }));
     }
     let made = building.clone();
-    let work = move |workspace: &mut Workspace| {
-        if how.adopt {
-            let adopted = if let Building::Layout(change) = &made { workspace.adopt_layout(&change.layout) } else { workspace.adopt() };
-            adopted.map_err(Refusal::Invalid)?;
-        }
-        made.apply(workspace, how.take_over)
-    };
+    let work = move |workspace: &mut Workspace| made.apply(workspace, how.take_over);
     save_change(ui, &building.what(), how.first, work, move |ui, done| {
         ui.unsaved_adds.retain(|(unsaved, ..)| *unsaved != number);
         built(ui, building, done);
@@ -5437,7 +5405,7 @@ fn make_building(ui: &mut Ui, building: Building, how: How) {
 
 /// What follows a building change saved or refused.
 fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>) {
-    let asks = matches!(done, Err(Refusal::NotEditor(_) | Refusal::ChangedOutside(_)));
+    let asks = matches!(done, Err(Refusal::NotEditor(_)));
     match &building {
         Building::Layout(change) if !asks => {
             if let Some(why) = layout_windows::settled(ui, change, done.err().map(|refusal| refusal.to_string())) {
@@ -5490,7 +5458,7 @@ fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>)
                 ui.view.select(None);
             }
         }
-        Err(refusal @ (Refusal::NotEditor(_) | Refusal::ChangedOutside(_))) => ui.confirm_building = Some((building, refusal)),
+        Err(refusal @ Refusal::NotEditor(_)) => ui.confirm_building = Some((building, refusal)),
         Err(Refusal::Locked(why)) if let Building::PublishDraft { library, .. } = &building
             && ui.library_dialog.is_none() =>
         {
@@ -5520,19 +5488,14 @@ fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>)
 /// Asks whether to make a refused building change anyway. `Some(true)` to make it, `Some(false)`
 /// to leave it.
 fn confirm_building(ctx: &egui::Context, building: &Building, refused: &Refusal) -> Option<bool> {
-    let outside = matches!(refused, Refusal::ChangedOutside(_));
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new("confirm building")).show(ctx, |modal| {
         modal.set_max_width(420.0);
         modal.heading(format!("{} anyway?", building.what()));
         modal.label(refused.to_string());
-        modal.label(if outside {
-            "Adopting it accepts the file as it is now, then makes the change."
-        } else {
-            "Changing it anyway makes this one change, and the agent keeps its right."
-        });
+        modal.label("Changing it anyway makes this one change, and the agent keeps its right.");
         modal.add_space(8.0);
-        if let Some(chosen) = answers(modal, &[if outside { "Adopt and change" } else { "Change anyway" }, "Leave it"]) {
+        if let Some(chosen) = answers(modal, &["Change anyway", "Leave it"]) {
             answer = Some(chosen == 0);
         }
     });
@@ -7190,23 +7153,17 @@ fn act_on_editors(ui: &mut Ui, shown: Editors, action: EditAction) {
     });
 }
 
-/// Asks whether to move an object while an agent holds the model file, or the file changed
-/// outside crabsim, saying why it was refused. `Some(true)` to move it anyway, adopting the file
-/// first if it changed outside, `Some(false)` to put it back.
+/// Asks whether to move an object while an agent holds the model file, saying why it was refused.
+/// `Some(true)` to move it anyway, `Some(false)` to put it back.
 fn confirm_moving(ctx: &egui::Context, name: &str, refused: &Refusal) -> Option<bool> {
-    let outside = matches!(refused, Refusal::ChangedOutside(_));
     let mut answer = None;
     let modal = egui::Modal::new(egui::Id::new("confirm moving")).show(ctx, |modal| {
         modal.set_max_width(420.0);
         modal.heading(format!("Move {name} anyway?"));
         modal.label(refused.to_string());
-        modal.label(if outside {
-            "Adopting it accepts the file as it is now, then saves the move."
-        } else {
-            "Moving it anyway makes this one change, and the agent keeps its right."
-        });
+        modal.label("Moving it anyway makes this one change, and the agent keeps its right.");
         modal.add_space(8.0);
-        if let Some(chosen) = answers(modal, &[if outside { "Adopt and move" } else { "Move anyway" }, "Put it back"]) {
+        if let Some(chosen) = answers(modal, &["Move anyway", "Put it back"]) {
             answer = Some(chosen == 0);
         }
     });
@@ -7404,7 +7361,7 @@ enum Chosen {
 /// The files the last run's code wrote, over the Log's lines, with why one couldn't be: code goes on
 /// without knowing, since the run is computed ahead of shown time (spec issue 447).
 fn codes_files(window: &mut egui::Ui, ui: &mut Ui) {
-    let Some(folder) = ui.workspace.models_folder().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| crate::code_window::plain_path(&folder.display().to_string())) else { return };
+    let Some(folder) = ui.workspace.folder_beside().filter(|_| !ui.code_writes.files().is_empty()).map(|folder| crate::code_window::plain_path(&folder.display().to_string())) else { return };
     let files = ui.code_writes.files();
     let failed = files.iter().filter(|written| written.why_not.is_some()).count();
     let mut open = false;
@@ -8163,7 +8120,7 @@ fn step_asked(ui: &mut Ui, redo: bool, steps: usize, always: bool) {
 /// A building refusal in words.
 fn refused_text(refusal: &Refusal) -> String {
     match refusal {
-        Refusal::NotEditor(why) | Refusal::ChangedOutside(why) | Refusal::Invalid(why) | Refusal::Nothing(why) | Refusal::Locked(why) | Refusal::PublishedMeanwhile(why) => why.clone(),
+        Refusal::NotEditor(why) | Refusal::Invalid(why) | Refusal::Nothing(why) | Refusal::Locked(why) | Refusal::PublishedMeanwhile(why) => why.clone(),
         Refusal::NoModel => "No model is open.".to_string(),
     }
 }
@@ -8249,7 +8206,6 @@ fn stepped_history(ui: &mut Ui, redo: bool, steps: usize, take_over: bool, stepp
             if held { step_asked(ui, redo, steps, false) } else { ui.build_error = Some(format!("{done} nothing: {why}")) }
         }
         Err(Refusal::Nothing(_)) => ui.key_note = Some(if redo { "Nothing to redo" } else { "Nothing to undo" }.to_string()),
-        Err(Refusal::ChangedOutside(_)) => ui.build_error = Some("This model file was changed outside crabsim: adopt it first, then undo takes that change back".to_string()),
         Err(refusal) => ui.build_error = Some(format!("{done} nothing: {refusal}")),
     }
 }
@@ -9048,9 +9004,6 @@ fn attributes_section(
                             if ui.small_button("Change anyway").on_hover_text("Make this one change while the agent keeps its right").clicked() {
                                 asked = Some((change.clone(), true));
                             }
-                        }
-                        (Refusal::ChangedOutside(_), _) => {
-                            ui.label(egui::RichText::new("Adopt the file in the Models panel first.").weak());
                         }
                         _ => {}
                     }
@@ -10377,7 +10330,7 @@ fn code_listing(ui: &mut Ui) -> &Result<Vec<Listed>, String> {
 
 /// Whether agents may list the installed libraries, off until the user lets them (ADR 0040).
 fn listing_setting(panel: &mut egui::Ui, ui: &mut Ui) {
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         return;
     }
     panel.add_space(10.0);
@@ -10428,10 +10381,7 @@ fn editor_setting(panel: &mut egui::Ui, ui: &mut Ui) {
 
 /// Opens a code window's file in the user's editor, at the line gone to.
 fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
-    if ui.workspace.crabsim_file().is_some() {
-        return Err("the code is inside the crabsim file, where no editor reaches it. Readable folder in the File menu writes it to a folder to read there".to_string());
-    }
-    let path = ui.workspace.code_path(key).ok_or("the file's place isn't known: open its model first")?;
+    let path = ui.workspace.code_for_editor(key)?;
     let line = ui.code.windows.get(key).and_then(|window| window.marked).map_or(1, |line| line + 1);
     let (program, words) = crate::code_window::editor_command(ui.code.editor.as_deref(), &path, line)?;
     start_program(&program, &words).map_err(|error| format!("{error}. Set the editor command in Settings"))?;
@@ -10485,7 +10435,7 @@ enum CodeAsk {
     Close,
     Build,
     Editor,
-    /// Allows installing Rust, for good or for this models folder, then builds.
+    /// Allows installing Rust, for good or for this project, then builds.
     AllowRust(bool),
 }
 
@@ -10936,7 +10886,7 @@ fn palette_window(ctx: &egui::Context, ui: &mut Ui) {
         return;
     }
     // The source files are found too, from the code listing.
-    if ui.workspace.has_folder() {
+    if ui.workspace.has_project() {
         let _ = code_listing(ui);
     }
     let model = ui.workspace.model();
@@ -14628,6 +14578,7 @@ pub(crate) mod tests {
     }
 
     use super::*;
+    use crabsim_catalogue::{for_tests, Source};
 
     /// A workspace on a new folder whose chat's agent is a fake one replaying the first turn,
     /// waiting for its session.
@@ -14640,10 +14591,10 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(folder);
         std::fs::create_dir_all(folder).unwrap();
         if let Some((path, text)) = model {
-            let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(folder, crabsim_catalogue::Source::Cli)).unwrap();
+            let user = crabsim_catalogue::Catalogue::open(for_tests::settings(folder, Source::Cli)).unwrap();
             user.call("write_model", serde_json::json!({ "path": path, "text": text })).unwrap();
         }
-        let mut workspace = Workspace::open(folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(folder, Source::Ui));
         if let Some((path, _)) = model {
             assert!(workspace.open_model(path));
         }
@@ -14804,7 +14755,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-width-{width}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         let line = r"C:\Users\someone\projects\crabsim\target\ui\crabsim-fake-agent.exe C:\Users\someone\AppData\Local\Temp\recordings\changes-any.acp";
         workspace.set_agent_starter(
             line,
@@ -15292,7 +15243,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-readable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
             Box::new(|setup, waker| {
@@ -15359,7 +15310,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-withdraw-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
@@ -15422,7 +15373,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-out-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "npx -y @agentclientprotocol/claude-agent-acp@0.113.0",
             Box::new(|setup, waker| {
@@ -15587,8 +15538,7 @@ pub(crate) mod tests {
             { "name": "cad", "command": "cad" },
         ] });
         std::fs::write(folder.join("home").join(crabsim_catalogue::MCP_SERVERS_FILE), kept.to_string()).unwrap();
-        let mut settings = crabsim_catalogue::Settings::new(folder.join("models"), crabsim_catalogue::Source::Ui);
-        settings.home = Some(folder.join("home"));
+        let settings = for_tests::settings(&folder, Source::Ui);
         let mut workspace = Workspace::open_with(settings);
         let mut servers = McpServers::default();
         workspace.ask_servers(servers.next(true).expect("it is read"));
@@ -15735,7 +15685,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-context-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
@@ -15813,7 +15763,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-wide-breakdown-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
@@ -15849,7 +15799,7 @@ pub(crate) mod tests {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-chat-conversations-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
@@ -15918,7 +15868,7 @@ pub(crate) mod tests {
             let _ = std::fs::remove_dir_all(made);
             std::fs::create_dir_all(made).unwrap();
         }
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agents(crabsim_chat::install::Home::new(&home), Arc::new(Serving(include_bytes!("../../../chat/tests/registry/registry.json"))));
         workspace.chat_agent_mut().set_platform(Some("windows-x86_64"));
         assert!(!workspace.open_chat(Arc::new(|| {})));
@@ -15943,7 +15893,7 @@ pub(crate) mod tests {
         }
         // The window before holds the folder until it ends.
         drop(workspace);
-        let mut workspace = Workspace::open(&folder);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
         workspace.set_agent_starter(
             "fake agent",
             Box::new(|setup, waker| {
@@ -16570,8 +16520,11 @@ pub(crate) mod tests {
     #[ignore = "a measurement, on demand"]
     fn what_the_fields_cost() {
         let file = std::path::PathBuf::from(std::env::var("CRABSIM_MEASURE").expect("a model file in CRABSIM_MEASURE"));
-        let mut workspace = crate::workspace::Workspace::open(file.parent().unwrap());
-        assert!(workspace.open_model(file.file_name().unwrap().to_str().unwrap()));
+        let folder = std::env::temp_dir().join(format!("crabsim-ui-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for_tests::put_in(&folder, "measured.json", std::fs::read(&file).unwrap());
+        let mut workspace = crate::workspace::Workspace::open_with(for_tests::settings(&folder, Source::Ui));
+        assert!(workspace.open_model("measured.json"));
         let ms = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1e3;
         let said = |what: &str, mut took: Vec<(f64, String)>| {
             if took.is_empty() {
@@ -16701,8 +16654,8 @@ pub(crate) mod tests {
             std::fs::create_dir_all(&folder).unwrap();
             let station = |name: &str, x: u32| serde_json::json!({ "name": name, "class": "Station", "position": { "x": x, "y": 0 }, "attributes": { "process_time": "0:45" } });
             let text = serde_json::json!({ "format_version": 5, "instances": [station("Mill", 0), station("Press", 5), station("Saw", 10)], "connections": [] }).to_string();
-            std::fs::write(folder.join("line.json"), text).unwrap();
-            let mut workspace = Workspace::open(&folder);
+            for_tests::put_in(&folder, "line.json", text);
+            let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
             assert!(workspace.open_model("line.json"));
             Selected { ctx: styled(), time: 0.0, workspace, several: Several::default(), selection: Vec::new(), asked: Vec::new(), drawn: Vec::new(), folder }
         }

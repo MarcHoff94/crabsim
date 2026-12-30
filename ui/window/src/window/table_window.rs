@@ -1816,7 +1816,7 @@ pub fn attribute_link(ui: &mut egui::Ui, value: Option<&serde_json::Value>, list
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabsim_catalogue::{Catalogue, Settings};
+    use crabsim_catalogue::{for_tests, Catalogue};
     use serde_json::json;
 
     /// The window of a table with a pointer and a keyboard.
@@ -1846,9 +1846,9 @@ mod tests {
             let model = json!({ "format_version": 5, "classes": [], "connections": [], "instances": [{ "name": "Orders", "class": "Table", "position": { "x": 0, "y": 0 }, "attributes": {
                 "columns": [{ "name": "Order", "type": "Int" }, { "name": "Part", "type": "String" }, { "name": "Steps", "type": "Table", "columns": [{ "name": "Step", "type": "String" }, { "name": "Count", "type": "String" }] }],
                 "rows": [[3, "Door", steps], [1, "Frame", null], [2, "Left door", null]] } }] });
-            let user = Catalogue::open(Settings::new(&folder, crabsim_catalogue::Source::Cli)).unwrap();
+            let user = Catalogue::open(for_tests::settings(&folder, crabsim_catalogue::Source::Cli)).unwrap();
             user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
-            let mut workspace = Workspace::open(&folder);
+            let mut workspace = Workspace::open_with(for_tests::settings(&folder, crabsim_catalogue::Source::Ui));
             assert!(workspace.open_model("line.json"), "{:?}", workspace.flaws().map(|flaws| flaws.issues.iter().map(|issue| issue.words()).collect::<Vec<_>>()));
             let view = ViewState::new(workspace.description());
             let mut hands = Hands { ctx: crate::window::tests::styled(), time: 0.0, workspace, view, views: TableViews::default(), drawn: Vec::new(), asked: Vec::new(), folder };

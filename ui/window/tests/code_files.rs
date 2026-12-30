@@ -5,7 +5,7 @@
 mod common;
 
 use common::{FakeClock, Watched};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Settings, Source};
 use crabsim_window::code_writes::CodeWrites;
 use crabsim_window::project_file::Unseen;
 use crabsim_window::runs::{Runs, Shown};
@@ -31,9 +31,9 @@ const THREE_FRAMES: &str = "Product,Count,Start\nFrame,3,\n";
 fn milling(name: &str) -> (Folder, Workspace) {
     let folder = Folder(std::env::temp_dir().join(format!("crabsim-ui-code-files-{name}-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&folder.0);
-    std::fs::create_dir_all(folder.0.join("code")).unwrap();
+    std::fs::create_dir_all(&folder.0).unwrap();
     let module = crabsim_code::testing::build(&crabsim_code::testing::repository().join("catalogue/tests/modules/orders"), "orders");
-    std::fs::copy(module, folder.0.join("code/orders.wasm")).unwrap();
+    for_tests::put_in(&folder.0, "code/orders.wasm", std::fs::read(module).unwrap());
     std::fs::write(folder.0.join("orders.csv"), THREE_FRAMES).unwrap();
     let model = json!({
         "format_version": 5,
@@ -50,9 +50,9 @@ fn milling(name: &str) -> (Folder, Workspace) {
         "scenarios": [{ "name": "Day", "length": "1h", "observations": 1, "runs_by_itself": false }],
         "expectations": [{ "id": "e1", "text": "Out.mus_in since start >= 3", "scenarios": ["Day"] }]
     });
-    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     assert!(workspace.flaws().is_none());
     (folder, workspace)
@@ -64,7 +64,7 @@ fn watched(workspace: &Workspace) -> Watched {
 }
 
 #[test]
-fn a_run_on_the_canvas_reads_and_writes_the_folders_files() {
+fn a_run_on_the_canvas_reads_and_writes_the_files_beside_the_crabsim_file() {
     let (folder, workspace) = milling("live");
     let left = || std::fs::read_to_string(folder.0.join("left.csv")).ok().map(|text| text.lines().count() - 1);
     let mut writes = CodeWrites::default();
@@ -72,7 +72,7 @@ fn a_run_on_the_canvas_reads_and_writes_the_folders_files() {
     watched.session.start().unwrap();
     let mut by_now = |watched: &mut Watched, secs: u64| {
         watched.at(secs);
-        writes.give(workspace.catalogue().unwrap().folder(), watched.view.take_written(), None);
+        writes.give(workspace.catalogue().unwrap().project(), watched.view.take_written(), None);
         writes.finish();
         assert_eq!(writes.take_in(), []);
         (left(), writes.files().iter().map(|written| written.file.to_string()).collect::<Vec<_>>())
@@ -109,12 +109,12 @@ fn a_run_on_the_canvas_reads_what_a_crabsim_file_kept_until_its_code_is_allowed(
         let mut watched = watched(workspace);
         watched.session.start().unwrap();
         watched.at(600);
-        writes.give(workspace.catalogue().unwrap().folder(), watched.view.take_written(), None);
+        writes.give(workspace.catalogue().unwrap().project(), watched.view.take_written(), None);
         writes.finish();
         (workspace.kept_read(), beside("left.csv").is_file())
     };
-    crabsim_catalogue::make_file_from_folder(&folder.0, None, &file, &home).unwrap();
-    // Whoever made it has the file beside it, which a run has the crabsim file keep.
+    // Whoever made it has orders.csv beside it, which a run has the crabsim file keep.
+    std::fs::copy(folder.0.join("Line.crabsim"), &file).unwrap();
     std::fs::copy(folder.0.join("orders.csv"), beside("orders.csv")).unwrap();
     let allow = |workspace: &Workspace| {
         let unseen = Unseen::read(workspace.catalogue().unwrap()).unwrap();
@@ -185,7 +185,7 @@ fn a_long_file_is_written_beside_the_drawing_thread() {
         let from = std::time::Instant::now();
         let written = crabsim::WrittenFile { number, time: crabsim::SimTime::from_secs(number), table: 0, file: "long.csv".into(), text: text.as_str().into(), writes: crabsim::CsvWrites::PerRun };
         let made = from.elapsed();
-        writes.give(workspace.catalogue().unwrap().folder(), vec![written], None);
+        writes.give(workspace.catalogue().unwrap().project(), vec![written], None);
         assert_eq!(writes.take_in(), []);
         most = most.max(from.elapsed() - made);
     }

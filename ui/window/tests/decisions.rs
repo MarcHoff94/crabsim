@@ -6,6 +6,7 @@ mod common;
 
 use common::FakeClock;
 use crabsim::Clock;
+use crabsim_catalogue::{for_tests, Source};
 use crabsim_window::decisions::{none, shown};
 use crabsim_window::inspector::Inspector;
 use crabsim_window::view::ViewState;
@@ -50,8 +51,8 @@ const SPLIT: &str = r#"{"format_version":3,"classes":[
 #[test]
 fn an_mu_held_shows_what_decided_where_it_went_and_its_process_time() {
     let folder = Folder::new("held");
-    std::fs::write(folder.0.join("split.json"), SPLIT).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    for_tests::put_in(&folder.0, "split.json", SPLIT);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("split.json"));
     let mut view = ViewState::new(workspace.description());
     let clock = FakeClock::default();

@@ -448,7 +448,7 @@ fn make(ui: &mut Ui, file: PathBuf, demo: bool) {
 /// Opens a crabsim file: here while no project is, and otherwise in another window, or in the one
 /// that has it already.
 fn open(ui: &mut Ui, file: PathBuf) {
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         return open_here(ui, file);
     }
     if ui.workspace.crabsim_file().is_some_and(|open| open == file || std::fs::canonicalize(&file).is_ok_and(|file| file == open)) {
@@ -637,7 +637,7 @@ pub(super) fn does(ui: &mut Ui, asked: Ask) {
         return;
     }
     if matches!(asked, Ask::SaveCopy | Ask::WorkOnCopy | Ask::Share | Ask::Size | Ask::Readable) && ui.workspace.crabsim_file().is_none() {
-        ui.key_note = Some("Only a crabsim file has that: make one of this folder in the File menu".to_string());
+        ui.key_note = Some("No project is open".to_string());
         return;
     }
     match asked {
@@ -932,11 +932,6 @@ pub(super) fn menu(row: &mut egui::Ui, files: &Files, workspace: &Workspace, ask
         }
         entry(list, "Open a models folder\u{2026}", "", "Make a crabsim file of the models in a folder, which stays as it is", true, Ask::FromFolder(None));
         list.separator();
-        if file.is_none() {
-            let folder = workspace.models_folder().map(Path::to_path_buf);
-            entry(list, "Make a crabsim file of this folder\u{2026}", "", "The models, their results and their history in one file. The folder stays as it is", folder.is_some(), Ask::FromFolder(folder));
-            return;
-        }
         let waits = files.saving.unsaved.is_some();
         entry(list, "Save", "Ctrl S", "Everything that waits to be saved", waits && !looking, Ask::Save);
         let mut automatically = files.saving.automatic;

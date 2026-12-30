@@ -5,7 +5,7 @@ mod common;
 
 use common::FakeClock;
 use crabsim::{RunState, SessionOutput, SessionStatus, SimTime};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::playing::{Beside, Live};
 use crabsim_window::scenarios::ScenarioEdit;
 use crabsim_window::status::Tone;
@@ -62,11 +62,11 @@ impl Folder {
     }
 
     fn change(&self, operation: &str, input: Value) {
-        Catalogue::open(Settings::new(&self.0, Source::Cli)).unwrap().call(operation, input).unwrap_or_else(|error| panic!("{operation}: {error}"));
+        Catalogue::open(for_tests::settings(&self.0, Source::Cli)).unwrap().call(operation, input).unwrap_or_else(|error| panic!("{operation}: {error}"));
     }
 
     fn open(&self) -> Workspace {
-        let mut workspace = Workspace::open(&self.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&self.0, Source::Ui));
         assert!(workspace.open_model("line.json"));
         workspace
     }
@@ -269,7 +269,7 @@ fn the_scenario_played_stays_through_changes_and_a_rename_and_goes_with_it() {
 #[test]
 fn a_line_on_an_own_attribute_says_how_the_run_stands_and_against_what() {
     let folder = Folder::new();
-    let mut model: Value = serde_json::from_str(&std::fs::read_to_string(folder.0.join("line.json")).unwrap()).unwrap();
+    let mut model: Value = serde_json::from_str(&for_tests::read_in(&folder.0, "line.json")).unwrap();
     model["enums"] = json!({ "Mode": ["manual", "automatic"] });
     model["classes"][0]["attributes"]["own_attributes"] = json!({ "wear": { "type": "Share", "default": "20%" }, "mode": { "type": "Mode" } });
     model["instances"][2]["attributes"]["wear"] = json!("90%");

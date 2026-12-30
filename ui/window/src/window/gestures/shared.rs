@@ -48,7 +48,7 @@ impl Stage {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&shared).unwrap();
         install(&home, "conveyors", 1);
-        let mut settings = Settings::new(&project, Source::Cli);
+        let mut settings = for_tests::settings(&project, Source::Cli);
         settings.home = Some(home.clone());
         let ben = Ben { home, catalogue: Catalogue::open(settings).unwrap() };
         ben.catalogue.call("add_library_folder", json!({ "folder": shared })).unwrap();
@@ -374,7 +374,7 @@ fn another_library_of_the_same_name_is_told_apart() {
     install(&other, "conveyors", 1);
     give(&stage.folder.join("home"), &"a".repeat(32));
     give(&other, &"b".repeat(32));
-    let mut settings = Settings::new(stage.folder.join("ben"), Source::Cli);
+    let mut settings = for_tests::settings(stage.folder.join("ben"), Source::Cli);
     settings.home = Some(other);
     let carl = Catalogue::open(settings).unwrap();
     carl.call("add_library_folder", json!({ "folder": stage.shared() })).unwrap();

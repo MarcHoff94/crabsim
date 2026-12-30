@@ -48,7 +48,7 @@ fn the_view_knows_the_breakpoint_halted_at_until_the_run_goes_on() {
 }
 
 mod fields {
-    use crabsim_catalogue::{Catalogue, Settings, Source};
+    use crabsim_catalogue::{for_tests, Catalogue, Source};
     use crabsim_window::attributes::{CodeFunction, Form, GivenBy, HookForm, Names};
     use crabsim_window::workspace::Workspace;
     use serde_json::json;
@@ -73,9 +73,9 @@ mod fields {
             static COUNT: AtomicU64 = AtomicU64::new(0);
             let path = std::env::temp_dir().join(format!("crabsim-ui-code-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
             let _ = std::fs::remove_dir_all(&path);
-            std::fs::create_dir_all(path.join("code")).unwrap();
-            std::fs::copy(crabsim_code::testing::routing(), path.join("code/routing.wasm")).unwrap();
-            let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+            std::fs::create_dir_all(&path).unwrap();
+            for_tests::put_in(&path, "code/routing.wasm", std::fs::read(crabsim_code::testing::routing()).unwrap());
+            let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
             user.call("write_model", json!({ "path": "split.json", "text": SPLIT })).unwrap();
             Folder(path)
         }
@@ -117,7 +117,7 @@ mod fields {
     #[test]
     fn the_workspace_offers_the_functions_the_code_folder_declares_with_their_parameters() {
         let folder = Folder::new("functions");
-        let mut workspace = Workspace::open(&folder.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("split.json"));
         let names = workspace.names();
         let found = names.functions.iter().find(|function| function.function == "routing.every_nth").expect("every_nth is offered");
@@ -178,7 +178,7 @@ mod fields {
     #[test]
     fn a_hook_set_in_the_window_is_saved_to_the_model_file() {
         let folder = Folder::new("set");
-        let mut workspace = Workspace::open(&folder.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("split.json"));
         let mut form = Form::for_attribute("on_exit", None, &[], &workspace.names());
         let hook = form.hook.as_mut().unwrap();
@@ -264,7 +264,7 @@ mod fields {
     #[test]
     fn a_process_time_by_a_function_is_saved_and_read_again() {
         let folder = Folder::new("time");
-        let mut workspace = Workspace::open(&folder.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("split.json"));
         let mut form = Form::for_attribute("process_time", Some(&json!("5")), &[], &workspace.names_of_instance("Split"));
         form.give_by(GivenBy::Function);
@@ -282,7 +282,7 @@ mod fields {
     #[test]
     fn the_log_is_saved_to_a_file_in_the_models_folder() {
         let folder = Folder::new("log");
-        let mut workspace = Workspace::open(&folder.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("split.json"));
         let lines = [
             crabsim::LoggedLine { time: crabsim::SimTime::from_secs(10), object: Some(1), function: "routing.report".into(), message: "first".into() },

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::project_file::{Opened, Pick, PickKind, Recent};
-use crabsim_catalogue::make_file;
+use crabsim_catalogue::{make_file, Settings};
 use std::collections::VecDeque;
 use std::path::Path;
 
@@ -99,7 +99,7 @@ impl Stage {
     pub(super) fn pick_and_open(&mut self, outside: &Outside, file: &Path) {
         outside.pick(file);
         self.click("Open\u{2026}");
-        self.until("the file", |stage| stage.ui.workspace.has_folder());
+        self.until("the file", |stage| stage.ui.workspace.has_project());
         self.settle();
     }
 
@@ -353,7 +353,7 @@ fn saving_as_the_window_closes_keeps_the_change() {
     assert!(may_close(&mut stage.ui, &stage.session, false));
     let (mut stage, _) = stage.again();
     stage.click("Line");
-    stage.until("the file", |stage| stage.ui.workspace.has_folder());
+    stage.until("the file", |stage| stage.ui.workspace.has_project());
     stage.settle();
     assert!(!stage.says("never saved"));
     assert_eq!(stage.x_and_y("line.json", "Press"), moved);
@@ -505,13 +505,9 @@ fn a_crabsim_file_is_made_of_a_models_folder() {
     let (mut stage, outside) = Stage::start("from-folder");
     let models = stage.folder.join("documents/crabsim-models");
     std::fs::create_dir_all(&models).unwrap();
-    let mut settings = Settings::new(&models, Source::Cli);
-    settings.home = Some(stage.folder.join("home"));
-    let cli = Catalogue::open(settings).unwrap();
     for (path, text) in [("line.json", LINE), ("other.json", OTHER)] {
-        cli.call("write_model", json!({ "path": path, "text": text })).unwrap();
+        std::fs::write(models.join(path), text).unwrap();
     }
-    drop(cli);
     std::fs::write(models.join("orders.csv"), "Product,Count\nFrame,3\n").unwrap();
     stage.ui.files.old_folder = Some(models.clone());
     stage.rest();
@@ -543,11 +539,7 @@ fn texts_for_agents_from_someone_else_are_read_and_allowed() {
     std::fs::create_dir_all(folder.join("agent/skills/check-line")).unwrap();
     std::fs::write(folder.join("agent/skills/check-line/SKILL.md"), "---\nname: check-line\ndescription: How we check a line.\n---\nLook at the press first.\n").unwrap();
     let theirs = stage.folder.join("another home");
-    let mut settings = Settings::new(&folder, Source::Cli);
-    settings.home = Some(theirs.clone());
-    let cli = Catalogue::open(settings).unwrap();
-    cli.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-    drop(cli);
+    std::fs::write(folder.join("line.json"), LINE).unwrap();
     let file = stage.folder.join("Theirs.crabsim");
     crabsim_catalogue::make_file_from_folder(&folder, None, &file, &theirs).unwrap();
     stage.pick_and_open(&outside, &file);

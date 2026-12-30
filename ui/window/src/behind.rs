@@ -165,13 +165,13 @@ impl Drop for Behind {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabsim_catalogue::{Settings, Source};
+    use crabsim_catalogue::{for_tests, Source};
 
     fn catalogue(name: &str) -> (std::path::PathBuf, Arc<Catalogue>) {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-behind-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let catalogue = Arc::new(Catalogue::open(Settings::new(&folder, Source::Ui)).unwrap());
+        let catalogue = Arc::new(Catalogue::open(for_tests::settings(&folder, Source::Ui)).unwrap());
         (folder, catalogue)
     }
 

@@ -184,7 +184,7 @@ fn used_words(row: &Row, opened: Option<&str>) -> String {
 
 /// The panel. Returns what was asked for.
 pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         panel.weak("No project is open.");
         return None;
     }
@@ -314,12 +314,6 @@ fn layout_head(panel: &mut egui::Ui, ui: &mut Ui, name: &str) -> Option<Ask> {
         }
         for warning in &row.warnings {
             prose_in(panel, warning, c32(pal().note));
-        }
-        if row.changed_outside {
-            prose_in(panel, "Its file was changed outside crabsim.", c32(pal().note));
-            if panel.button("Adopt it").on_hover_text("Accept the file as it is now, so that crabsim and agents may change it again.").clicked() {
-                asked = ui.layouts.adopt().map(Ask::Change);
-            }
         }
     }
     if alone {
@@ -843,7 +837,7 @@ fn ask_unit(modal: &mut egui::Ui, layouts: &mut Layouts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabsim_catalogue::{Catalogue, Settings, Source};
+    use crabsim_catalogue::{for_tests, Catalogue, Source};
 
     /// A row wider than the left panel makes it grow every frame: it went from 316 to 386 points
     /// on its own while the strength's value was wider than the room kept for it.
@@ -861,9 +855,8 @@ mod tests {
             { "file": "hall_r2018.dxf", "position": { "x": -119.819, "y": 115.855 } },
             { "file": "site_plan_without_unit.dxf", "base_point": { "x": 3456789012.5, "y": 5512345678.25 } }
         ] }"#;
-        std::fs::write(folder.join("layouts/hall.json"), layout).unwrap();
-        let mut settings = Settings::new(folder.clone(), Source::Cli);
-        settings.home = Some(folder.join("home"));
+        for_tests::put_in(&folder, "layouts/hall.json", layout);
+        let settings = for_tests::settings(&folder, Source::Cli);
         let catalogue = Catalogue::open(settings).unwrap();
         let mut layouts = Layouts::default();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);

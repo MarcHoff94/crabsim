@@ -1,12 +1,11 @@
-//! Picking up changes to the open model: an agent's edit becomes a new model for the window, a file
-//! written outside crabsim is marked and can be adopted, and a file that now has problems is a change
-//! like any other (`problems.rs`). Whether the window rebuilds at once or on Reset is the view
+//! Picking up changes to the open model: an agent's edit becomes a new model for the window, and a
+//! file that now has problems is a change like any other (`problems.rs`). Whether the window rebuilds at once or on Reset is the view
 //! state's to say. No window, as in the other UI tests.
 
 mod common;
 
 use common::Watched;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::workspace::{ModelChange, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -23,7 +22,7 @@ const BROKEN: &str = r#"{"format_version":2,"instances":[
   {"name":"In","class":"Source"}],"connections":[
   {"from":"In","to":"Nowhere","exit":1,"entrance":1}]}"#;
 
-/// A models folder holding `line.json` and `other.json`, both saved by crabsim, removed afterwards.
+/// A crabsim file holding `line.json` and `other.json`, both saved by crabsim, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -32,20 +31,20 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-changes-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         for file in ["line.json", "other.json"] {
             user.call("write_model", json!({ "path": file, "text": LINE })).unwrap();
         }
         Folder(path)
     }
 
-    /// Writes a file past crabsim, as a text editor would.
-    fn write_by_hand(&self, relative: &str, text: &str) {
-        std::fs::write(self.0.join(relative), text).unwrap();
+    /// Puts a file in as it is, whatever is wrong with it.
+    fn put(&self, relative: &str, text: &str) {
+        for_tests::put_in(&self.0, relative, text);
     }
 
     fn agent(&self) -> Catalogue {
-        Catalogue::open(Settings::new(&self.0, Source::Mcp)).unwrap()
+        Catalogue::open(for_tests::settings(&self.0, Source::Mcp)).unwrap()
     }
 }
 
@@ -56,7 +55,7 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder, path: &str) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model(path), "{path} opens");
     workspace
 }
@@ -89,7 +88,8 @@ fn nothing_changed_is_nothing_to_report() {
     assert_eq!(workspace.check(), None);
     assert_eq!(workspace.check(), None);
     assert!(!workspace.has_pending());
-    assert!(workspace.watched_file().is_some_and(|file| file.ends_with("line.json")));
+    let watched = workspace.watched_files();
+    assert_eq!(watched.iter().map(|file| file.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["Line.crabsim", "Line.crabsim-wal"], "an idle window is woken by them");
 }
 
 #[test]
@@ -107,16 +107,15 @@ fn an_agents_edit_becomes_a_new_model_waiting_to_be_used() {
     let model = workspace.description();
     assert_eq!(model.object_count(), 4);
     assert!(model.position(3).is_some(), "the new instance is laid out");
-    assert!(!workspace.changed_outside(), "crabsim saved it");
 }
 
 #[test]
 fn a_file_written_again_unchanged_is_no_change() {
     let folder = Folder::new("touched");
     let mut workspace = open(&folder, "line.json");
-    let text = std::fs::read_to_string(folder.0.join("line.json")).unwrap();
+    let text = for_tests::read_in(&folder.0, "line.json");
     std::thread::sleep(std::time::Duration::from_millis(20));
-    folder.write_by_hand("line.json", &text);
+    folder.put("line.json", &text);
     assert_eq!(workspace.check(), None, "the same bytes, so the same hash");
     assert!(!workspace.has_pending());
 }
@@ -125,41 +124,23 @@ fn a_file_written_again_unchanged_is_no_change() {
 fn a_file_that_now_has_problems_waits_as_any_change_does() {
     let folder = Folder::new("broken");
     let mut workspace = open(&folder, "line.json");
-    folder.write_by_hand("line.json", BROKEN);
+    folder.put("line.json", BROKEN);
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
     assert!(workspace.has_pending());
     assert_eq!(workspace.opened(), Some("line.json"));
     assert_eq!(workspace.description().object_count(), 3, "the model in use stays until the window uses the new one");
     assert_eq!(workspace.check(), None, "reported once");
     std::thread::sleep(std::time::Duration::from_millis(20));
-    folder.write_by_hand("line.json", BROKEN);
+    folder.put("line.json", BROKEN);
     assert_eq!(workspace.check(), None, "written again with the same problems, so nothing new");
     workspace.apply_pending();
     assert_eq!(workspace.description().object_count(), 1);
     assert!(workspace.flaws().is_some_and(|flaws| flaws.issues.iter().any(|issue| issue.message.contains("Nowhere"))), "{:?}", workspace.flaws());
 
-    folder.write_by_hand("line.json", LINE);
+    folder.put("line.json", LINE);
     assert_eq!(workspace.check(), Some(ModelChange::Changed), "fixed, it can be run again");
     workspace.apply_pending();
     assert_eq!(workspace.flaws(), None);
-}
-
-#[test]
-fn a_file_changed_outside_crabsim_is_marked_until_adopted() {
-    let folder = Folder::new("outside");
-    let mut workspace = open(&folder, "line.json");
-    assert!(!workspace.changed_outside());
-    folder.write_by_hand("line.json", &LINE.replace("\"8\"", "\"9\""));
-    assert_eq!(workspace.check(), Some(ModelChange::Changed));
-    assert!(workspace.changed_outside(), "written past crabsim");
-    let refused = folder.agent().call("add_instances", json!({ "path": "line.json", "instances": [{ "name": "Spare", "class": "Drain" }] }));
-    assert!(refused.is_err(), "agents can't change it until it's adopted");
-
-    workspace.adopt().unwrap();
-    assert!(!workspace.changed_outside());
-    assert_eq!(workspace.check(), None, "adopting changes no file");
-    add_spare(&folder.agent());
-    assert_eq!(workspace.check(), Some(ModelChange::Changed));
 }
 
 #[test]
@@ -170,7 +151,7 @@ fn opening_another_model_drops_a_change_waiting_to_be_used() {
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
     assert!(workspace.open_model("other.json"));
     assert!(!workspace.has_pending());
-    assert!(workspace.watched_file().is_some_and(|file| file.ends_with("other.json")));
+    assert_eq!(workspace.check(), None);
 }
 
 #[test]

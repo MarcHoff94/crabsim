@@ -5,7 +5,7 @@
 mod common;
 
 use common::{FakeClock, Watched};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::tables::Columns;
 use crabsim_model::{Origin, OwnValue, Type};
 use crabsim_window::attributes::{Form, GivenBy};
@@ -69,13 +69,13 @@ fn open_with(name: &str, model: &Value, code: Option<PathBuf>) -> (Folder, Works
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let folder = Folder(std::env::temp_dir().join(format!("crabsim-ui-tables-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))));
     let _ = std::fs::remove_dir_all(&folder.0);
-    std::fs::create_dir_all(folder.0.join("code")).unwrap();
+    std::fs::create_dir_all(&folder.0).unwrap();
     if let Some(module) = code {
-        std::fs::copy(&module, folder.0.join("code").join(module.file_name().unwrap())).unwrap();
+        for_tests::put_in(&folder.0, &format!("code/{}", module.file_name().unwrap().to_str().unwrap()), std::fs::read(&module).unwrap());
     }
-    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     (folder, workspace)
 }

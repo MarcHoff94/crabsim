@@ -5,6 +5,7 @@
 //! as an update; a login runs in the workspace's terminal. Fetches are served by the test, and the
 //! agents started are fake agents replaying `crabsim-chat`'s recordings.
 
+use crabsim_catalogue::{for_tests, Source};
 use crabsim_chat::install::{Chosen, Fetch, Home};
 use crabsim_chat::login::{LoginWindow, Terminal};
 use crabsim_chat::{AgentCommand, Chat, Entry, FakeAgent, Phase, Recording, Sent, Waker, registry};
@@ -100,7 +101,7 @@ struct Launched {
 /// A workspace on `models` with crabsim's folder for agents at `home`, fetching through `fetch`,
 /// whose agents are fake agents replaying `name`.
 fn workspace(models: &Folder, home: &Folder, fetch: &Arc<FakeFetch>, name: &'static str) -> (Workspace, Arc<Mutex<Launched>>) {
-    let mut workspace = Workspace::open(&models.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&models.0, Source::Ui));
     workspace.set_agents(Home::new(&home.0), fetch.clone());
     workspace.chat_agent_mut().set_platform(Some(PLATFORM));
     let launched = Arc::new(Mutex::new(Launched::default()));

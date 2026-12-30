@@ -7,7 +7,6 @@
 //! cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 //!
 //! The window works on one crabsim file (ADR 0049), or without one starts on what there is to open.
-//! With `--models` it works on a models folder instead, such as the repository's `models`.
 
 mod drawing_scene;
 #[cfg(windows)]
@@ -89,9 +88,8 @@ struct Opts {
     /// opening one. A file a window has open already brings that window to the front.
     #[arg(conflicts_with = "models")]
     file: Option<PathBuf>,
-    /// A models folder to work on instead of a crabsim file, such as the repository's `models`. It
-    /// must not hold source code.
-    #[arg(long)]
+    /// The models folder earlier crabsims worked on, refused with how to make a crabsim file of it.
+    #[arg(long, hide = true)]
     models: Option<PathBuf>,
     /// The agent the chat hosts over the Agent Client Protocol, as a command started in the
     /// project's folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
@@ -251,17 +249,23 @@ fn main() {
         }
         None => None,
     };
+    if opts.models.is_some()
+        && let Err(why) = crabsim_catalogue::project_file(None, opts.models.as_deref())
+    {
+        eprintln!("{why}");
+        std::process::exit(2);
+    }
     let file = opts.file.map(|file| std::path::absolute(&file).unwrap_or(file));
     // Before anything is shown: the window that has the file is the one to work in.
     if file.as_deref().is_some_and(|file| crabsim_window::project_file::bring_forward(file, &crabsim_catalogue::default_home())) {
         return;
     }
-    let mut workspace = opts.models.as_deref().map_or_else(Workspace::empty, Workspace::open);
+    let mut workspace = Workspace::empty();
     if let Some(agent) = agent {
         workspace.set_agent(agent, None);
     }
     workspace.set_chat_log(opts.chat_log);
-    // The agents the user installs and the one they chose are theirs, not a models folder's
+    // The agents the user installs and the one they chose are theirs, not a project's
     // (spec issue 174, PR 3). Without a folder for them, the chat starts Claude through npx.
     let home = opts.agents.or_else(|| dirs::data_local_dir().map(|data| data.join("crabsim")));
     if let Some(home) = &home {
@@ -368,7 +372,7 @@ fn open_another(file: &std::path::Path) -> Result<(), String> {
         let text = word.to_string_lossy();
         let (name, value) = text.split_once('=').map_or((text.as_ref(), None), |(name, value)| (name, Some(value)));
         let taken = if value.is_none() && name.starts_with("--") { words.next() } else { None };
-        if name.starts_with("--") && !matches!(name, "--models" | "--chat-log") {
+        if name.starts_with("--") && name != "--chat-log" {
             command.arg(&word).args(taken);
         }
     }

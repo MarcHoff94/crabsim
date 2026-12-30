@@ -4,7 +4,7 @@
 //! values. No window, as in the other UI tests.
 
 use crabsim::{Position, SimTime};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::State;
 use crabsim::Side;
 use crabsim_window::attributes::{mu_values_summary, summary, BetweenKind, Form, Names, PlanRow, RepairKind};
@@ -37,7 +37,7 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-attributes-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "presses.json", "text": PRESSES })).unwrap();
         Folder(path)
     }
@@ -50,7 +50,7 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("presses.json"));
     workspace
 }
@@ -104,7 +104,7 @@ fn a_changed_attribute_is_saved_to_the_file_and_cuts_inheritance() {
     assert_eq!(workspace.check(), Some(ModelChange::Changed), "the window picks up the saved file");
     workspace.apply_pending();
     assert_eq!(of(&workspace, "P1", "process_time"), (Some(json!("00:00:30")), ValueFrom::Instance));
-    let saved = std::fs::read_to_string(folder.0.join("presses.json")).unwrap();
+    let saved = for_tests::read_in(&folder.0, "presses.json");
     assert!(saved.contains("00:00:30"), "{saved}");
 }
 
@@ -132,7 +132,7 @@ fn a_value_against_the_model_files_rules_is_refused_with_its_message() {
 fn while_an_agent_holds_the_file_a_change_is_refused_unless_taken_over_and_the_agent_keeps_its_right() {
     let folder = Folder::new("agent");
     let mut workspace = open(&folder);
-    let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.call("claim_model", json!({ "path": "presses.json", "goal": "faster presses", "doing": "tuning the presses" })).unwrap();
 
     let refused = workspace.set_attribute("P1", "process_time", json!("0:30"), false).unwrap_err();
@@ -146,21 +146,9 @@ fn while_an_agent_holds_the_file_a_change_is_refused_unless_taken_over_and_the_a
 }
 
 #[test]
-fn a_file_changed_outside_crabsim_is_refused_until_adopted() {
-    let folder = Folder::new("outside");
-    let text = std::fs::read_to_string(folder.0.join("presses.json")).unwrap();
-    std::fs::write(folder.0.join("presses.json"), text.replace("Hydraulic press", "Hydraulic press, rebuilt")).unwrap();
-    let mut workspace = open(&folder);
-    let refused = workspace.set_attribute("P1", "process_time", json!("0:30"), false).unwrap_err();
-    assert!(matches!(refused, Refusal::ChangedOutside(_)), "{refused:?}");
-    workspace.adopt().unwrap();
-    workspace.set_attribute("P1", "process_time", json!("0:30"), false).unwrap();
-}
-
-#[test]
 fn with_no_model_open_there_are_no_attributes() {
     let folder = Folder::new("none");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.attributes("P1").is_err());
     assert_eq!(workspace.set_attribute("P1", "process_time", json!("0:30"), false), Err(Refusal::NoModel));
 }
@@ -200,7 +188,7 @@ fn a_kept_change_of_a_process_time_by_mu_is_its_own_time_and_keeps_its_lines() {
 fn changes_kept_on_reset_are_all_refused_while_an_agent_holds_the_file_unless_taken_over() {
     let folder = Folder::new("keep-agent");
     let mut workspace = open(&folder);
-    let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.call("claim_model", json!({ "path": "presses.json", "goal": "faster presses", "doing": "tuning the presses" })).unwrap();
     let refused = workspace.keep_changes(&[change("P1", 30), change("P2", 90)], false).unwrap_err();
     assert!(matches!(refused, Refusal::NotEditor(_)), "{refused:?}");
@@ -235,7 +223,7 @@ fn a_moved_instance_is_saved_to_the_file_to_the_centimetre() {
     workspace.apply_pending();
     assert_eq!(position_of(&workspace, "P1"), Position { x: 7.12, y: -1.0, z: 0.0 });
     assert_eq!(position_of(&workspace, "P2"), Position { x: 5.0, y: -2.0, z: 0.0 }, "nothing else moves");
-    let saved = std::fs::read_to_string(folder.0.join("presses.json")).unwrap();
+    let saved = for_tests::read_in(&folder.0, "presses.json");
     assert!(saved.contains("7.12") && !saved.contains("7.123"), "{saved}");
 }
 
@@ -243,7 +231,7 @@ fn a_moved_instance_is_saved_to_the_file_to_the_centimetre() {
 fn while_an_agent_holds_the_file_a_move_is_refused_unless_taken_over() {
     let folder = Folder::new("move-agent");
     let mut workspace = open(&folder);
-    let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.call("claim_model", json!({ "path": "presses.json", "goal": "a tidier hall", "doing": "rearranging the hall" })).unwrap();
     let to = Position { x: 6.0, y: 3.0, z: 0.0 };
     let refused = workspace.move_instance("P1", to, false).unwrap_err();
@@ -255,23 +243,6 @@ fn while_an_agent_holds_the_file_a_move_is_refused_unless_taken_over() {
     assert_eq!(position_of(&workspace, "P1"), to);
     let editors = agent.call("get_editors", json!({ "path": "presses.json" })).unwrap();
     assert_eq!(editors["files"][0]["editor"], "agent-1", "the agent keeps its claim: {editors}");
-}
-
-#[test]
-fn a_move_in_a_file_changed_outside_crabsim_is_refused_until_adopted() {
-    let folder = Folder::new("move-outside");
-    let text = std::fs::read_to_string(folder.0.join("presses.json")).unwrap();
-    std::fs::write(folder.0.join("presses.json"), text.replace("Hydraulic press", "Hydraulic press, rebuilt")).unwrap();
-    let mut workspace = open(&folder);
-    let to = Position { x: 6.0, y: 3.0, z: 0.0 };
-    let refused = workspace.move_instance("P1", to, false).unwrap_err();
-    assert!(matches!(refused, Refusal::ChangedOutside(_)), "{refused:?}");
-    assert_eq!(workspace.check(), None, "nothing was saved");
-    workspace.adopt().unwrap();
-    workspace.move_instance("P1", to, false).unwrap();
-    workspace.check();
-    workspace.apply_pending();
-    assert_eq!(position_of(&workspace, "P1"), to);
 }
 
 // ---------- The fields ----------

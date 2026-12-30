@@ -3,7 +3,7 @@
 //! Agents are played by catalogues opened as `Source::Mcp` in this process, each an agent of its
 //! own. No window.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::editing::{ActRefusal, EditAction, Editors};
 use crabsim_window::workspace::Workspace;
 use serde_json::json;
@@ -24,7 +24,7 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-editing-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         for file in ["line.json", "other.json"] {
             user.call("write_model", json!({ "path": file, "text": LINE })).unwrap();
         }
@@ -32,7 +32,7 @@ impl Folder {
     }
 
     fn agent(&self) -> Catalogue {
-        Catalogue::open(Settings::new(&self.0, Source::Mcp)).unwrap()
+        Catalogue::open(for_tests::settings(&self.0, Source::Mcp)).unwrap()
     }
 }
 
@@ -47,7 +47,7 @@ fn claim(agent: &Catalogue, path: &str, goal: &str, doing: &str) {
 }
 
 fn open(folder: &Folder) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace
 }
@@ -174,7 +174,7 @@ fn blocking_and_unblocking_an_agent() {
 #[test]
 fn a_claim_on_another_file_can_be_revoked_and_its_agent_blocked_with_no_model_open() {
     let folder = Folder::new("revoke-other");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     let agent = folder.agent();
     claim(&agent, "other.json", "tidy names", "renaming things");
     claim(&agent, "line.json", "tidy names", "renaming things");
@@ -251,7 +251,7 @@ fn a_change_to_another_file_doesnt_stop_an_action_on_the_open_one() {
 #[test]
 fn with_no_model_open_there_is_nothing_to_act_on() {
     let folder = Folder::new("none");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     let shown = workspace.editors().unwrap();
     assert!(matches!(workspace.act(&shown, EditAction::Take), Err(ActRefusal::Refused(_))));
 }

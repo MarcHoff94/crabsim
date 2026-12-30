@@ -5,7 +5,7 @@
 //! step and the scenarios' blocks as the window words and groups them. An agent is
 //! played by a catalogue opened as `Source::Mcp`. No window.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::layout_rules::Rules;
 use crabsim_window::scenarios::ScenarioEdit;
 use crabsim_window::status::{check_line, line_key, line_parts, mix_words, CheckSettings, LineChecks, LineEdit, NextButton, Row, RunGiven, Status, StatusAction, StatusTab, ToDecide, Tone};
@@ -36,7 +36,7 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-status-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         Folder(path)
     }
@@ -51,7 +51,7 @@ impl Drop for Folder {
 #[test]
 fn opening_a_model_runs_what_runs_by_itself_and_the_status_says_where_it_stands() {
     let folder = Folder::new("open");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace.wait_for_runs();
     let status = workspace.status().unwrap();
@@ -80,14 +80,14 @@ fn opening_a_model_runs_what_runs_by_itself_and_the_status_says_where_it_stands(
 #[test]
 fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
     let folder = Folder::new("answer");
-    let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "proposing" })).unwrap();
     agent.call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h", "scenarios": ["Without breakdowns"] }] })).unwrap();
     agent
         .call("add_request", json!({ "path": "line.json", "reason": "the press could wear", "drafts": [{ "id": "wear", "text": "Press.failed_share since start <= 5%", "scenarios": ["With breakdowns"] }, { "removes": "busy" }] }))
         .unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace.wait_for_runs();
     let status = workspace.status().unwrap();
@@ -126,11 +126,11 @@ fn the_user_answers_what_an_agent_proposed_while_it_holds_the_file() {
 #[test]
 fn an_expectation_the_model_cant_meet_says_why_before_anything_runs() {
     let folder = Folder::new("bounds");
-    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     let fast = LINE.replace(r#""id":"busy","text":"Press.working_share since start >= 70%""#, r#""id":"fast","text":"Out.throughput_per_hour since start >= 400/h""#);
     user.call("write_model", json!({ "path": "fast.json", "text": fast })).unwrap();
     drop(user);
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("fast.json"));
     let status = workspace.status().unwrap();
     let why = status.expectations[0].scenarios[0].cannot_be_met.as_deref().expect("a bound");
@@ -140,7 +140,7 @@ fn an_expectation_the_model_cant_meet_says_why_before_anything_runs() {
 
 /// An agent's catalogue on the folder, claiming `line.json`.
 fn agent_on(folder: &Folder) -> Catalogue {
-    let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "proposing" })).unwrap();
     agent
@@ -157,7 +157,7 @@ fn the_user_changes_and_removes_drafts_in_place_past_the_agents_claim() {
     agent
         .call("add_request", json!({ "path": "line.json", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h", "scenarios": ["Without breakdowns"] }, { "id": "wear", "text": "Press.failed_share since start <= 5%", "scenarios": ["With breakdowns"] }] }))
         .unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace.wait_for_runs();
     assert_eq!(workspace.waiting_for_user(), 1, "the top bar's count");
@@ -183,7 +183,7 @@ fn the_user_changes_and_removes_drafts_in_place_past_the_agents_claim() {
 #[test]
 fn the_users_own_lines_and_scenarios_change_past_an_agent_only_as_a_take_over() {
     let folder = Folder::new("own-lines");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let mut line = LineEdit::new(WITH);
     line.text = "Out.throughput_per_hour since start = 360/h ± 5%".to_string();
@@ -261,7 +261,7 @@ fn requests_are_removed_and_the_lines_of_one_that_stands_become_the_users_own() 
     propose("faster", "fast", "Out.mean_lead_time_s since start <= 1min");
     propose("never fail", "sound", "Press.failed_share since start <= 1%");
     agent.call("release_model", json!({ "path": "line.json" })).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace.wait_for_runs();
     workspace.answer("r1", "accept", None).unwrap();
@@ -482,7 +482,7 @@ fn a_request_shows_the_scenarios_it_proposes_and_removes() {
     agent
         .call("add_request", json!({ "path": "line.json", "words": "what if the press slows down?", "scenarios": [bad, { "removes": WITH }], "drafts": [{ "id": "slow", "text": "Press.working_share since start <= 95%", "scenarios": ["A bad month"] }] }))
         .unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace.wait_for_runs();
     let r1 = workspace.status().unwrap().requests[0].clone();

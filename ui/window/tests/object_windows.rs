@@ -1,7 +1,7 @@
 //! Object windows (spec issue 116): what each keeps about its own instance, how the open ones
 //! follow their instances through renames and removals, and the keys that open and close windows. No window, as in the other UI tests.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::inspector::{ReadValues, free_place, near, AttributeChange, Inspector, Inspectors, Section, PLACES, STAGGER};
 use crabsim_window::keys::{Command, Key, Keys};
 use crabsim_window::rule_rows::{Gives, RuleRows};
@@ -28,7 +28,7 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-windows-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         Folder(path)
     }
@@ -41,7 +41,7 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace
 }
@@ -130,7 +130,7 @@ fn a_window_follows_its_instance_through_a_rename_and_the_removal_of_an_earlier_
 #[test]
 fn no_window_stays_open_on_another_models_object_with_the_same_stream() {
     let folder = Folder::new();
-    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "other.json", "text": LINE.replace("Press", "Store") })).unwrap();
     drop(user);
     let mut workspace = open(&folder);

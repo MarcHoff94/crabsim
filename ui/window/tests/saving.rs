@@ -2,7 +2,7 @@
 //! model as the one before left it, none lost and none refused unsaid. No window.
 
 use crabsim::Position;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::workspace::{Came, ModelChange, Refusal, Workspace};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("crabsim-ui-saving-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let user = Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder, Source::Cli)).unwrap();
     for path in ["line.json", "other.json"] {
         user.call("write_model", json!({ "path": path, "text": DEMO })).unwrap();
     }
@@ -22,14 +22,14 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn opened(folder: &Path) -> Workspace {
-    let mut workspace = Workspace::open(folder);
+    let mut workspace = Workspace::open_with(for_tests::settings(folder, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace
 }
 
 /// What the file has, whatever the workspace says.
 fn in_the_file(folder: &Path, path: &str) -> crabsim_model::Model {
-    crabsim_model::load(&std::fs::read_to_string(folder.join(path)).unwrap()).unwrap()
+    crabsim_model::load(&for_tests::read_in(&folder, path)).unwrap()
 }
 
 type Done = Result<String, Refusal>;
@@ -107,18 +107,14 @@ fn one_refused_says_why_and_the_next_still_goes() {
 fn a_file_that_cant_be_written_is_a_refusal_too() {
     let folder = folder("unwritten");
     let mut workspace = opened(&folder);
-    let file = folder.join("line.json");
-    let kept = std::fs::read(&file).unwrap();
-    // A folder in the file's place can't be written, whoever runs the test.
-    std::fs::remove_file(&file).unwrap();
-    std::fs::create_dir(&file).unwrap();
+    // A folder in the model's place can't be written.
+    for_tests::remove_in(&folder, "line.json");
+    for_tests::put_in(&folder, "line.json/in the way", "");
     add(&mut workspace, 0.0);
     workspace.save_next();
     workspace.finish_saving();
     let came = workspace.saved().unwrap().unwrap().downcast::<Done>().unwrap();
     assert!(came.is_err(), "{came:?}");
-    std::fs::remove_dir(&file).unwrap();
-    std::fs::write(&file, kept).unwrap();
     let _ = std::fs::remove_dir_all(folder);
 }
 

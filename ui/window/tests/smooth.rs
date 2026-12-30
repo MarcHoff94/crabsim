@@ -2,7 +2,7 @@
 //! thread, which is not the change itself, and what the change costs away from it. No window.
 
 use crabsim::{Position, WallClock};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::view::ViewState;
 use crabsim_window::workspace::{ModelChange, Refusal, Workspace};
 use serde_json::{json, Value};
@@ -20,7 +20,7 @@ fn folder_with_a_long_plan(name: &str) -> PathBuf {
     let mut classes = model["classes"].as_array().cloned().unwrap_or_default();
     classes.push(json!({ "name": "Long", "parent": "MU", "attributes": { "work_plan": plan } }));
     model["classes"] = Value::Array(classes);
-    let user = Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
     folder
 }
@@ -45,9 +45,9 @@ fn picked_up(workspace: &mut Workspace) {
 #[test]
 fn a_change_on_a_large_model_reads_it_no_more_than_it_must() {
     let folder = folder_with_a_long_plan("smooth");
-    let text = std::fs::read_to_string(folder.join("line.json")).unwrap();
+    let text = for_tests::read_in(&folder, "line.json");
     let read = least(|| drop(crabsim_model::load(&text).unwrap()));
-    let mut workspace = Workspace::open(&folder);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let folder_added_and_removed = least(|| {
         workspace.add_folder("Cells", false).unwrap();
@@ -84,9 +84,9 @@ fn a_change_on_a_large_model_reads_it_no_more_than_it_must() {
 #[test]
 fn a_change_on_a_large_model_costs_the_drawing_thread_a_frame_or_two() {
     let folder = folder_with_a_long_plan("smooth-behind");
-    let text = std::fs::read_to_string(folder.join("line.json")).unwrap();
+    let text = for_tests::read_in(&folder, "line.json");
     let read = least(|| drop(crabsim_model::load(&text).unwrap()));
-    let mut workspace = Workspace::open(&folder);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let first = workspace.model().instances[0].name.clone();
     let mut worst = [f64::MAX; 3];
@@ -234,10 +234,10 @@ fn selecting_a_thousand_objects_costs_the_drawing_thread_a_frame_at_most() {
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let text = json!({ "format_version": 5, "instances": instances, "connections": [] }).to_string();
-    let user = Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "line.json", "text": text })).unwrap();
     drop(user);
-    let mut workspace = Workspace::open(&folder);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let (mut handed_over, mut taken_in, mut whole) = (f64::MAX, f64::MAX, f64::MAX);
     for _ in 0..3 {

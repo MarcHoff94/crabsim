@@ -224,7 +224,7 @@ fn opening_an_open_file_brings_its_window_forward_without_reading_it_again() {
 }
 
 mod through_the_catalogue {
-    use crabsim_catalogue::{Catalogue, Settings, Source};
+    use crabsim_catalogue::{for_tests, Catalogue, Source};
     use crabsim_window::code_window::CodeKey;
     use crabsim_window::workspace::Workspace;
     use serde_json::json;
@@ -243,13 +243,13 @@ mod through_the_catalogue {
     fn folder(name: &str) -> Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-code-window-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(path.join("code/models/line/marry/src")).unwrap();
-        std::fs::copy(crabsim_code::testing::routing(), path.join("code/routing.wasm")).unwrap();
-        std::fs::write(path.join("code/models/line/marry/Cargo.toml"), "[package]\nname = \"marry\"\n").unwrap();
+        std::fs::create_dir_all(&path).unwrap();
+        for_tests::put_in(&path, "code/routing.wasm", std::fs::read(crabsim_code::testing::routing()).unwrap());
+        for_tests::put_in(&path, "code/models/line/marry/Cargo.toml", "[package]\nname = \"marry\"\n");
         // Longer than the 64 KB get_code gives at once.
         let long: String = (1..=3_000).map(|line| format!("// line {line} of a long file, written to be longer than one reading\n")).collect();
-        std::fs::write(path.join("code/models/line/marry/src/lib.rs"), &long).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        for_tests::put_in(&path, "code/models/line/marry/src/lib.rs", &long);
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         let model = r#"{"format_version":3,"instances":[{"name":"In","class":"Source","position":{"x":0,"y":0},"attributes":{"interval":"10"}},{"name":"Out","class":"Drain","position":{"x":5,"y":0}}],"connections":[{"from":"In","to":"Out","exit":1,"entrance":1}]}"#;
         user.call("write_model", json!({ "path": "line.json", "text": model })).unwrap();
         Folder(path)
@@ -258,7 +258,7 @@ mod through_the_catalogue {
     #[test]
     fn the_window_lists_the_models_own_code_first_and_reads_a_whole_file_past_one_reading() {
         let folder = folder("listing");
-        let mut workspace = Workspace::open(&folder.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("line.json"), "{:?}", workspace.take_unread());
         assert_eq!(workspace.flaws(), None);
         let listed = workspace.code_listing().unwrap();
@@ -268,32 +268,38 @@ mod through_the_catalogue {
         let text = workspace.code_text(&key).unwrap();
         assert_eq!(text.lines().count(), 3_000, "every reading of 64 KB is joined");
         assert!(text.ends_with("line 3000 of a long file, written to be longer than one reading\n"));
-        assert_eq!(workspace.code_path(&key), Some(folder.0.join("code/models/line/marry/src/lib.rs")));
+        assert_eq!(workspace.code_path(&key), None, "it is in the crabsim file");
+        // Only its copy in the readable folder is on the disk, for the user's editor.
+        assert!(workspace.code_for_editor(&key).is_err_and(|why| why.contains("Readable folder")));
+        let readable = folder.0.join("readable");
+        workspace.catalogue().unwrap().call("set_readable_folder", json!({ "folder": readable })).unwrap();
+        let copy = workspace.code_for_editor(&key).unwrap();
+        assert!(copy.ends_with("code/models/line/marry/src/lib.rs"), "{copy:?}");
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), text);
+        let script = CodeKey { file: "src/run.bat".into(), ..key.clone() };
+        assert!(workspace.code_for_editor(&script).is_err_and(|why| why.contains("only Rust and TOML")));
         let missing = CodeKey { file: "src/gone.rs".into(), ..key };
         assert!(workspace.code_text(&missing).is_err());
     }
 
     /// A module in `code/`, which crabsim reads in as a library, shows in the code window like the
-    /// model's own, and once the model has a draft of the library the draft's file is the one read,
-    /// watched and opened in the user's editor (issue 391).
+    /// model's own, and once the model has a draft of the library the draft's file is the one read
+    /// and watched (issue 391).
     #[test]
     fn a_librarys_code_is_read_and_its_file_found_in_a_draft_too() {
-        let folder = folder("library");
-        let root = &folder.0;
-        let source = "// How the gate chooses\n";
-        std::fs::create_dir_all(root.join("code/routing/src")).unwrap();
-        std::fs::write(root.join("code/routing/Cargo.toml"), "[package]\nname = \"routing\"\n").unwrap();
-        std::fs::write(root.join("code/routing/src/lib.rs"), source).unwrap();
-        let every_nth = std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../code-examples/routing/every-nth.json")).unwrap();
-        let settings = |source| {
-            let mut settings = Settings::new(root, source);
-            settings.home = Some(root.join("home"));
-            settings
-        };
-        Catalogue::open(settings(Source::Cli)).unwrap().call("write_model", json!({ "path": "every-nth.json", "text": every_nth })).unwrap();
-        // As a folder from before libraries: its shared modules aren't read in yet.
-        std::fs::remove_file(root.join(".crabsim/libraries-read-in")).unwrap();
-        let mut workspace = Workspace::open_with(settings(Source::Ui));
+        let folder = Folder(std::env::temp_dir().join(format!("crabsim-ui-code-window-library-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&folder.0);
+        // A models folder from before libraries, whose shared modules are read in as the file is made.
+        let (old, source) = (folder.0.join("old"), "// How the gate chooses\n");
+        for made in [".crabsim", "code/routing/src"] {
+            std::fs::create_dir_all(old.join(made)).unwrap();
+        }
+        std::fs::copy(crabsim_code::testing::routing(), old.join("code/routing.wasm")).unwrap();
+        std::fs::write(old.join("code/routing/Cargo.toml"), "[package]\nname = \"routing\"\n").unwrap();
+        std::fs::write(old.join("code/routing/src/lib.rs"), source).unwrap();
+        std::fs::copy(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../code-examples/routing/every-nth.json"), old.join("every-nth.json")).unwrap();
+        crabsim_catalogue::make_file_from_folder(&old, None, &folder.0.join("Line.crabsim"), &folder.0.join("home")).unwrap();
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("every-nth.json"), "{:?}", workspace.take_unread());
         let of_library = |workspace: &Workspace| {
             let listed = workspace.code_listing().unwrap();
@@ -301,8 +307,7 @@ mod through_the_catalogue {
         };
         let key = of_library(&workspace);
         assert_eq!(workspace.code_text(&key).as_deref(), Ok(source));
-        let installed = workspace.code_path(&key).unwrap();
-        assert_eq!(std::fs::read_to_string(&installed).unwrap(), source);
+        let before = workspace.code_file_stamp(&key).unwrap();
 
         let changed = "// How the gate chooses, in this model\n";
         let catalogue = workspace.catalogue().unwrap();
@@ -311,20 +316,18 @@ mod through_the_catalogue {
         assert_eq!(workspace.drafts().into_iter().collect::<Vec<_>>(), ["routing"]);
         let key = of_library(&workspace);
         assert_eq!(workspace.code_text(&key).as_deref(), Ok(changed));
-        let draft = workspace.code_path(&key).unwrap();
-        assert_ne!(draft, installed);
-        assert_eq!(std::fs::read_to_string(&draft).unwrap(), changed);
+        assert!(workspace.code_file_stamp(&key).is_some_and(|draft| draft != before));
     }
 
     #[test]
     fn the_code_stamp_changes_when_a_source_file_is_added() {
         let folder = folder("stamp");
-        let mut workspace = Workspace::open(&folder.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("line.json"));
         let before = workspace.code_stamp();
         assert_eq!(workspace.code_stamp(), before, "nothing changed");
         std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(folder.0.join("code/models/line/marry/src/more.rs"), "pub fn more() {}\n").unwrap();
+        for_tests::put_in(&folder.0, "code/models/line/marry/src/more.rs", "pub fn more() {}\n");
         assert_ne!(workspace.code_stamp(), before);
     }
 }

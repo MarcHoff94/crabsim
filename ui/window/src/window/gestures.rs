@@ -1,9 +1,9 @@
 //! Gestures in the whole window, as a person makes them (ADR 0050): the window is opened on a
-//! models folder of its own, given a mouse and a keyboard, and drawn frame by frame as the program
+//! crabsim file of its own, given a mouse and a keyboard, and drawn frame by frame as the program
 //! draws it, without a screen.
 
 use super::*;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use egui::{pos2, vec2, Event, Key as Pressed, Modifiers, PointerButton, Pos2};
 use serde_json::{json, Value};
 
@@ -34,21 +34,17 @@ struct Stage {
 }
 
 impl Stage {
-    /// The window on a new folder holding `models`, each a file name and its text, the first of
+    /// The window on a new crabsim file holding `models`, each a file name and its text, the first of
     /// them open.
     fn open(name: &str, models: &[(&str, &str)]) -> Stage {
         let folder = std::env::temp_dir().join(format!("crabsim-window-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        let models_folder = folder.join("models");
-        std::fs::create_dir_all(&models_folder).unwrap();
-        // Written by crabsim: a file it never saved asks before its first change.
-        let user = Catalogue::open(Settings::new(&models_folder, Source::Cli)).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let user = Catalogue::open(for_tests::settings(&folder, Source::Cli)).unwrap();
         for (path, text) in models {
             user.call("write_model", json!({ "path": path, "text": text })).unwrap();
         }
-        let mut settings = Settings::new(&models_folder, Source::Ui);
-        settings.home = Some(folder.join("home"));
-        let (mut ui, session) = Ui::open(Workspace::open_with(settings), None);
+        let (mut ui, session) = Ui::open(Workspace::open_with(for_tests::settings(&folder, Source::Ui)), None);
         ui.set_waker(Arc::new(|| {}));
         let mut stage = Stage { folder, ctx: egui::Context::default(), ui, session, size: vec2(1600.0, 1000.0), at: pos2(800.0, 30.0), down: false, time: 0.0, drawn: Vec::new(), took: Vec::new() };
         let wall = stage.ui.clock.elapsed();
@@ -209,7 +205,7 @@ impl Stage {
 
     /// An agent takes the model at `path`, so that a change of the user's is refused.
     fn an_agent_claims(&self, path: &str) -> Catalogue {
-        let agent = Catalogue::open(Settings::new(self.folder.join("models"), Source::Mcp)).unwrap();
+        let agent = Catalogue::open(for_tests::settings(&self.folder, Source::Mcp)).unwrap();
         agent.call("claim_model", json!({ "path": path, "goal": "find the bottleneck", "doing": "tuning times" })).unwrap();
         agent
     }
@@ -257,9 +253,9 @@ impl Stage {
         (0..15).for_each(|_| self.scroll(at, 1.0));
     }
 
-    /// The model file as it is on the disk.
+    /// The model as its crabsim file has it.
     fn file(&self, path: &str) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.folder.join("models").join(path)).unwrap()).unwrap()
+        serde_json::from_str(&for_tests::read_in(&self.folder, path)).unwrap()
     }
 
     /// The instance called `name` in the model file.

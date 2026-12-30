@@ -1,9 +1,9 @@
-//! The window's part of the Layout panel without a window: a models folder with one model, the
+//! The window's part of the Layout panel without a window: a crabsim file with one model, the
 //! workspace and the panel's state, a frame at a time.
 
 #![allow(dead_code)]
 
-use crabsim_catalogue::{Settings, Source};
+use crabsim_catalogue::{for_tests, Source};
 use crabsim_model::{Drawing, LayoutUse};
 use crabsim_window::layouts::{read, Answered, LayoutChange, Layouts, Step};
 use crabsim_window::workspace::{Came, Refusal, Workspace};
@@ -32,14 +32,11 @@ impl Desk {
     pub fn of(name: &str, model: &str) -> Desk {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-desk-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("models")).unwrap();
-        std::fs::write(folder.join("models/line.json"), model).unwrap();
-        let mut settings = Settings::new(folder.join("models"), Source::Ui);
-        settings.home = Some(folder.join("home"));
+        std::fs::create_dir_all(&folder).unwrap();
+        for_tests::put_in(&folder, "line.json", model);
+        let settings = for_tests::settings(&folder, Source::Ui);
         let mut workspace = Workspace::open_with(settings);
         workspace.open_model("line.json");
-        // Written by hand here, so taken as it is first, as the window offers.
-        workspace.adopt().unwrap();
         Desk { folder, workspace, layouts: Layouts::default(), longest: Duration::ZERO }
     }
 
@@ -108,7 +105,7 @@ impl Desk {
     }
 
     pub fn file(&self, path: &str) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.folder.join("models").join(path)).unwrap()).unwrap()
+        serde_json::from_str(&for_tests::read_in(&self.folder, path)).unwrap()
     }
 }
 

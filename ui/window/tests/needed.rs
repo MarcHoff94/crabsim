@@ -1,7 +1,7 @@
 //! The Status window's mix check for a "needed" line (spec issue 255, PR 4): worked out without a
 //! run through `query_model`, in words. No window.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::status::is_needed_line;
 use crabsim_window::workspace::Workspace;
 use serde_json::json;
@@ -31,8 +31,8 @@ fn the_mix_check_says_the_lines_mix_the_models_and_how_many_stations_are_needed(
         ],
         "expectations": [{ "id": "welds", "text": "Weld.count = needed for 48/h, 25% Frame" }]
     });
-    Catalogue::open(Settings::new(&path, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": text.to_string() })).unwrap();
-    let mut workspace = Workspace::open(&path);
+    Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": text.to_string() })).unwrap();
+    let mut workspace = Workspace::open_with(for_tests::settings(&path, Source::Ui));
     assert!(workspace.open_model("line.json"));
     assert!(is_needed_line("Weld.count = needed for 48/h, 25% Frame"));
     assert!(!is_needed_line("Weld 1.working_share since start >= 50%"));

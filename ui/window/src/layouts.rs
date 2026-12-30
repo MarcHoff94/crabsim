@@ -33,10 +33,9 @@ pub struct Row {
     /// What is wrong with its file, and what is probably a mistake.
     pub problems: Vec<String>,
     pub warnings: Vec<String>,
-    pub changed_outside: bool,
 }
 
-/// The folder's layouts, and the DXF files in `layouts/drawings/`.
+/// The project's layouts, and the DXF files in `layouts/drawings/`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Listed {
     pub rows: Vec<Row>,
@@ -66,9 +65,9 @@ pub fn read(catalogue: &Catalogue, next: &Next) -> Answered {
         Next::List => Answered::List(catalogue.call("get_layouts", json!({})).map(|read| listed(&read)).map_err(|error| error.to_string())),
         // Its file alone: `get_layouts` also reads every model, for which of them stand in it.
         Next::One(name) => {
-            let folder = catalogue.folder();
-            let read = folder.model_file(&path_of(name)).map_err(|error| error.to_string()).and_then(|file| {
-                let text = folder.tree().read_text(&folder.name_of(&file)).map_err(|error| match error.kind() {
+            let project = catalogue.project();
+            let read = project.model_file(&path_of(name)).map_err(|error| error.to_string()).and_then(|file| {
+                let text = project.tree().read_text(&project.name_of(&file)).map_err(|error| match error.kind() {
                     std::io::ErrorKind::NotFound => format!("There is no layout `{name}` in this project."),
                     _ => format!("The layout `{name}` can't be read: {error}."),
                 })?;
@@ -93,7 +92,6 @@ fn listed(read: &Value) -> Listed {
         drawings: layout["drawings"].as_array().map_or(0, Vec::len),
         problems: messages(&layout["problems"]),
         warnings: messages(&layout["warnings"]),
-        changed_outside: layout["changed_outside"].as_bool().unwrap_or_default(),
     };
     Listed { rows: read["layouts"].as_array().into_iter().flatten().map(row).collect(), files: words(&read["files"]) }
 }
@@ -317,8 +315,7 @@ impl Layouts {
                 }
             }
             self.model = use_.cloned();
-            // Put under the model, a layout shown alone shows there, whichever way it came to it,
-            // such as after the model file was adopted first.
+            // Put under the model, a layout shown alone shows there, whichever way it came to it.
             if self.alone.as_ref().is_some_and(|alone| use_.is_some_and(|use_| same(&use_.name, alone))) {
                 self.show_alone(None);
             }
@@ -402,18 +399,6 @@ impl Layouts {
             }
         }
         kept
-    }
-
-    /// The files whose changes the window is to be woken for.
-    pub fn watched(&self) -> Vec<PathBuf> {
-        let Some(root) = &self.root else { return Vec::new() };
-        let mut watched = Vec::new();
-        for name in self.kept() {
-            watched.push(root.place_of(&path_of(&name)));
-            let drawings = self.loaded(&name).into_iter().flat_map(|loaded| &loaded.shown.drawings);
-            watched.extend(drawings.map(|drawing| drawing_at(root, &drawing.file).place()));
-        }
-        watched
     }
 
     /// What is to be read next. `listing` is whether the list shows.
@@ -967,12 +952,6 @@ impl Layouts {
         let (operation, what) = if back { ("undo_model", "Undoing") } else { ("redo_model", "Redoing") };
         let last = if steps == 1 { "the last change".to_string() } else { format!("the last {steps} changes") };
         Some(self.asks(LayoutChange::new(operation, &name, json!({ "path": path_of(&name), "steps": steps }), format!("{what} {last} to the layout {name}"))))
-    }
-
-    /// Accepts the selected layout's file as someone changed it outside crabsim.
-    pub fn adopt(&mut self) -> Option<LayoutChange> {
-        let name = self.selected()?.to_string();
-        Some(self.asks(LayoutChange::new("adopt_model", &name, json!({ "path": path_of(&name) }), format!("Adopting the layout {name}"))))
     }
 
     /// What keeps the name typed from being the layout's, once something is typed.

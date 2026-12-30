@@ -6,13 +6,14 @@ mod common;
 
 use common::{FakeClock, Watched};
 use crabsim::{ModelDescription, ObjectKind, Position, RunState, SessionOutput, SessionStatus, SimTime};
+use crabsim_catalogue::{for_tests, Source};
 use crabsim_window::view::{Control, EndTimeProblem, ViewState, DEFAULT_MEASURING_PERIOD};
 use crabsim_window::workspace::Workspace;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// A models folder of its own, removed afterwards.
+/// A crabsim file of its own, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -25,9 +26,7 @@ impl Folder {
     }
 
     fn write(&self, relative: &str, text: &str) {
-        let path = self.0.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+        for_tests::put_in(&self.0, relative, text);
     }
 }
 
@@ -128,12 +127,12 @@ fn assert_no_overlap(model: &ModelDescription) {
     }
 }
 
-// ---------- Opening a folder ----------
+// ---------- Opening a project ----------
 
 #[test]
 fn until_a_model_is_chosen_none_is_open_and_the_view_offers_no_control() {
     let folder = folder("none-yet");
-    let workspace = Workspace::open(&folder.0);
+    let workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert_eq!(workspace.opened(), None);
     assert_eq!(workspace.description().object_count(), 0);
     let view = ViewState::new(workspace.description());
@@ -144,11 +143,11 @@ fn until_a_model_is_chosen_none_is_open_and_the_view_offers_no_control() {
 }
 
 #[test]
-fn a_folder_lists_its_models_marking_those_with_problems() {
+fn a_project_lists_its_models_marking_those_with_problems() {
     let folder = folder("list");
-    let workspace = Workspace::open(&folder.0);
+    let workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert_eq!(workspace.banner(), None);
-    assert!(workspace.has_folder());
+    assert!(workspace.has_project());
     let listed: Vec<(&str, usize)> = workspace.models().iter().map(|entry| (entry.path.as_str(), entry.problems)).collect();
     assert_eq!(listed, [("demo.json", 0), ("placed.json", 0), ("plant/broken.json", 3), ("plant/partly.json", 0), ("unplaced.json", 0)]);
     assert_eq!(workspace.opened(), None, "nothing is opened until one is chosen");
@@ -157,7 +156,7 @@ fn a_folder_lists_its_models_marking_those_with_problems() {
 #[test]
 fn opening_a_model_builds_it_with_its_names_and_positions() {
     let folder = folder("open");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("placed.json"));
     assert_eq!(workspace.opened(), Some("placed.json"));
     assert_eq!(workspace.flaws(), None);
@@ -172,7 +171,7 @@ fn opening_a_model_builds_it_with_its_names_and_positions() {
 #[test]
 fn a_model_with_nothing_placed_is_laid_out_in_columns_by_flow() {
     let folder = folder("layout");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("unplaced.json"));
     let model = workspace.description();
     let x = |name: &str| at(model, name).0;
@@ -187,7 +186,7 @@ fn a_model_with_nothing_placed_is_laid_out_in_columns_by_flow() {
 #[test]
 fn the_few_unplaced_instances_go_in_a_row_below_the_placed_ones() {
     let folder = folder("layout-partly");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("plant/partly.json"));
     let model = workspace.description();
     assert_eq!(at(model, "In"), (0.0, 0.0));
@@ -205,9 +204,8 @@ fn the_few_unplaced_instances_go_in_a_row_below_the_placed_ones() {
 #[test]
 fn moving_one_instance_of_a_model_laid_out_by_the_window_keeps_the_others_where_they_were_drawn() {
     let folder = folder("move-unplaced");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("unplaced.json"));
-    workspace.adopt().unwrap();
     let drawn = workspace.description().clone();
     let out = drawn.position(id_of(&drawn, "Out")).unwrap();
     workspace.move_instance("Out", Position { x: out.x + 4.0, y: out.y - 3.0, z: 0.0 }, false).unwrap();
@@ -221,7 +219,7 @@ fn moving_one_instance_of_a_model_laid_out_by_the_window_keeps_the_others_where_
         let expected = (round(expected.0), round(expected.1));
         assert_eq!(at(moved, name), expected, "{name}");
     }
-    let saved = std::fs::read_to_string(folder.0.join("unplaced.json")).unwrap();
+    let saved = for_tests::read_in(&folder.0, "unplaced.json");
     assert_eq!(saved.matches("\"position\"").count(), 7, "every instance is placed in the file now: {saved}");
 }
 
@@ -230,7 +228,7 @@ fn moving_one_instance_of_a_model_laid_out_by_the_window_keeps_the_others_where_
 #[test]
 fn a_model_with_problems_opens_with_them() {
     let folder = folder("problems");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("placed.json"));
     assert!(workspace.open_model("plant/broken.json"));
     assert_eq!(workspace.opened(), Some("plant/broken.json"));
@@ -246,27 +244,29 @@ fn a_model_with_problems_opens_with_them() {
 // ---------- A second window ----------
 
 #[test]
-fn a_second_window_on_the_folder_is_refused_and_opens_nothing() {
+fn a_second_window_on_the_file_is_refused_and_opens_nothing() {
     let folder = folder("second");
-    let first = Workspace::open(&folder.0);
-    let second = Workspace::open(&folder.0);
+    let first = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
+    let second = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     let banner = second.banner().expect("the second window says why");
     assert!(banner.contains("Another crabsim window") && banner.contains("copy"), "{banner}");
-    assert!(!second.has_folder());
+    assert!(!second.has_project());
     assert!(second.models().is_empty());
     assert_eq!(second.description().object_count(), 0, "no model, not the demo");
 
     drop(first);
     drop(second);
-    assert_eq!(Workspace::open(&folder.0).banner(), None, "the folder is free once the first window closes");
+    assert_eq!(Workspace::open_with(for_tests::settings(&folder.0, Source::Ui)).banner(), None, "the file is free once the first window closes");
 }
 
 #[test]
-fn a_folder_that_cant_be_opened_says_so_and_opens_nothing() {
-    let missing = std::env::temp_dir().join("crabsim-ui-no-such-folder-at-all");
-    let workspace = Workspace::open(&missing);
-    assert!(workspace.banner().is_some());
-    assert!(!workspace.has_folder());
+fn a_file_that_cant_be_opened_says_so_and_opens_nothing() {
+    let folder = folder("missing");
+    let mut settings = for_tests::settings(&folder.0, Source::Ui);
+    settings.file = folder.0.join("no such file.crabsim");
+    let workspace = Workspace::open_with(settings);
+    assert!(workspace.banner().is_some_and(|banner| banner.contains("no such file.crabsim")), "{:?}", workspace.banner());
+    assert!(!workspace.has_project());
     assert_eq!(workspace.description().object_count(), 0);
 }
 
@@ -313,7 +313,7 @@ fn session_state(workspace: &Workspace, t: SimTime) -> RunState {
 #[test]
 fn the_seed_gives_the_runs_random_numbers_and_is_kept_when_another_model_opens() {
     let folder = folder("seed");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert_eq!(workspace.seed(), 0);
     assert!(workspace.open_model("demo.json"));
     workspace.set_seed(7);
@@ -346,7 +346,7 @@ fn the_seed_can_change_only_before_init_or_after_reset() {
 #[test]
 fn runs_measure_in_hour_long_periods_until_another_is_set_which_stays_for_the_window() {
     let folder = folder("period");
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert_eq!(workspace.measuring_period(), SimTime::from_secs(3_600));
     assert!(workspace.open_model("demo.json"));
     let t = SimTime::from_secs(4 * 3_600);
@@ -417,18 +417,17 @@ const TURNED_BELT: &str = r#"{"format_version":2,"instances":[
 fn a_conveyor_is_drawn_from_its_start_and_moving_it_saves_where_its_start_goes() {
     let folder = folder("move-conveyor");
     folder.write("belt.json", TURNED_BELT);
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("belt.json"));
-    workspace.adopt().unwrap();
     // Drawn centred halfway along it: 5 m up from its start.
     let (x, y) = at(workspace.description(), "Belt");
     assert!((x - 2.0).abs() < 1e-9 && (y - 6.0).abs() < 1e-9, "({x}, {y})");
     workspace.move_instance("Belt", Position { x: 5.0, y: 6.0, z: 0.0 }, false).unwrap();
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.0.join("belt.json")).unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&for_tests::read_in(&folder.0, "belt.json")).unwrap();
     assert_eq!(saved["instances"][1]["position"], serde_json::json!({ "x": 5.0, "y": 1.0 }), "{saved}");
     // A conveyor dropped on the canvas is drawn centred where it was dropped.
     let name = workspace.add_instance("Conveyor", Position { x: 20.0, y: 0.0, z: 0.0 }, false).unwrap();
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.0.join("belt.json")).unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&for_tests::read_in(&folder.0, "belt.json")).unwrap();
     let placed = saved["instances"].as_array().unwrap().iter().find(|instance| instance["name"] == name.as_str()).unwrap().clone();
     assert_eq!(placed["position"], serde_json::json!({ "x": 17.5, "y": 0.0 }), "its default 5 m path starts 2.5 m back: {placed}");
 }
@@ -437,14 +436,13 @@ fn a_conveyor_is_drawn_from_its_start_and_moving_it_saves_where_its_start_goes()
 fn the_window_offers_to_attach_to_each_neighbour_and_attaching_is_one_line() {
     let folder = folder("attach-window");
     folder.write("belt.json", TURNED_BELT);
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("belt.json"));
-    workspace.adopt().unwrap();
     assert_eq!(workspace.attachable("Out"), ["Belt"]);
     assert_eq!(workspace.attachable("Belt"), ["In", "Out"]);
     // Belt runs from (2, 1) 10 m up the y axis, so Out's centre goes half its 1 m past its end.
     workspace.run_commands("attach Out to Belt", None, (0.0, 0.0), false).unwrap();
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.0.join("belt.json")).unwrap()).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&for_tests::read_in(&folder.0, "belt.json")).unwrap();
     assert_eq!(saved["instances"][2]["position"], serde_json::json!({ "x": 2.0, "y": 11.5 }), "{saved}");
     assert_eq!(saved["instances"][2]["attributes"]["dimensions"]["rotation_degrees"], serde_json::json!(90.0), "{saved}");
 }
@@ -462,12 +460,11 @@ const LATHE_IN_A_FOLDER: &str = r#"{"format_version":3,"classes":[
 fn an_instance_of_a_class_in_a_folder_is_named_by_the_class_s_own_name() {
     let folder = folder("own-name");
     folder.write("lathe.json", LATHE_IN_A_FOLDER);
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("lathe.json"));
-    workspace.adopt().unwrap();
     assert_eq!(workspace.next_name("Machining/Lathe"), "Lathe 2", "an instance's name can't hold `/`, so it takes the class's own name");
     let name = workspace.add_instance("Machining/Lathe", Position { x: 4.0, y: 4.0, z: 0.0 }, false).unwrap();
     assert_eq!(name, "Lathe 2");
-    let saved = std::fs::read_to_string(folder.0.join("lathe.json")).unwrap();
+    let saved = for_tests::read_in(&folder.0, "lathe.json");
     assert!(saved.contains("\"name\": \"Lathe 2\""), "{saved}");
 }

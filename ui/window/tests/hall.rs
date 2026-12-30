@@ -5,6 +5,7 @@
 #[path = "common/desk.rs"]
 mod desk;
 
+use crabsim_catalogue::for_tests;
 use crabsim_model::hall::PillarPlace;
 use crabsim_model::layout::Point as PlanPoint;
 use crabsim_model::{load, Hall, LayoutUse};
@@ -71,7 +72,7 @@ fn settled(desk: &mut Desk) {
         desk.frame();
     }
     let shown = hall_of(&desk.layouts).clone();
-    let saved = crabsim_model::load_layout(&std::fs::read_to_string(desk.folder.join("models/layouts/hall 3.json")).unwrap()).unwrap().hall;
+    let saved = crabsim_model::load_layout(&for_tests::read_in(&desk.folder, "layouts/hall 3.json")).unwrap().hall;
     assert_eq!(shown, saved);
 }
 
@@ -204,10 +205,9 @@ fn a_file_changed_during_a_drag_waits_for_it_and_a_choice_that_is_gone_is_droppe
     desk.layouts.press(at(36.0, 31.0), NEAR);
     desk.layouts.drag(at(37.0, 31.0));
     // Someone else takes the area away.
-    let path = desk.folder.join("models/layouts/hall 3.json");
     let mut file = desk.file("layouts/hall 3.json");
     file["hall"].as_object_mut().unwrap().remove("keep_clear");
-    std::fs::write(path, file.to_string()).unwrap();
+    for_tests::put_in(&desk.folder, "layouts/hall 3.json", file.to_string());
     for _ in 0..30 {
         desk.frame();
     }

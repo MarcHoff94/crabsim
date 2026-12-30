@@ -3,7 +3,7 @@
 //! moving a connection to another side. No window, as in the other UI tests.
 
 use crabsim::Side;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::view::ViewState;
 use crabsim_window::workspace::{Refusal, SideChoice, Workspace};
 use serde_json::json;
@@ -19,13 +19,13 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-cross-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "cross-line.json", "text": include_str!("../../../models/cross-line.json") })).unwrap();
         Folder(path)
     }
 
     fn model(&self) -> crabsim_model::Model {
-        crabsim_model::load(&std::fs::read_to_string(self.0.join("cross-line.json")).unwrap()).unwrap()
+        crabsim_model::load(&for_tests::read_in(&self.0, "cross-line.json")).unwrap()
     }
 }
 
@@ -36,7 +36,7 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("cross-line.json"));
     workspace
 }

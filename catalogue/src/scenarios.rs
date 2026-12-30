@@ -722,6 +722,10 @@ pub struct GetStatusOutput {
     /// each answer and each change the user made to its drafts. Each is given once, here or by
     /// wait_for_answer. Always empty for the user.
     pub unseen_answers: Vec<crate::answers::NewAnswer>,
+    /// For an agent: that changes and runs of the project wait for the user to save them or throw
+    /// them away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsaved: Option<String>,
     /// What to do next, in a sentence.
     pub next: String,
     /// The next step as data: its kind, whose move it is, and what it is about, for a front-end
@@ -904,6 +908,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
         folded_requests: Vec::new(),
         folded_expectations: Vec::new(),
         unseen_answers: Vec::new(),
+        unsaved: None,
         next,
         next_step,
     };
@@ -911,6 +916,7 @@ pub(crate) fn status(catalogue: &Catalogue, path: &str, show: &[String], full: b
         status.fold(show);
     }
     if !catalogue.source().is_user() {
+        status.unsaved = catalogue.unsaved_note()?;
         status.unseen_answers = crate::answers::take_unseen(catalogue, path, &model, &catalogue.client_name())?;
     }
     Ok(status)

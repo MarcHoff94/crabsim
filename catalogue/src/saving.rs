@@ -671,4 +671,52 @@ mod tests {
             }
         }
     }
+
+    /// A measurement, printed as the one above: what the user's saves cost with "Save
+    /// automatically" off, in a project of many models with a full history each.
+    #[test]
+    #[ignore = "a measurement, printed: run it on demand in release"]
+    fn how_long_the_first_unsaved_change_takes() {
+        let place = Place::new("speed-by-hand", true);
+        let model = include_str!("../../models/demo.json");
+        let catalogue = |source| {
+            let mut settings = Settings::new(place.root.join("models/line.crabsim"), source);
+            settings.home = Some(place.root.join("home"));
+            Catalogue::open(settings).unwrap()
+        };
+        let window = catalogue(Source::Ui);
+        let ok = |name: &str, input: Value| window.call(name, input).unwrap();
+        for n in 0..100 {
+            ok("write_model", json!({ "path": format!("model-{n}.json"), "text": model }));
+        }
+        let change = |model: usize, n: usize| {
+            let start = std::time::Instant::now();
+            ok("set_model_description", json!({ "path": format!("model-{model}.json"), "description": format!("{model}, {n}") }));
+            start.elapsed()
+        };
+        for model in 0..100 {
+            for n in 0..200 {
+                change(model, n);
+            }
+        }
+        let mut automatic: Vec<_> = (0..20).map(|n| change(n, 1_000)).collect();
+        ok("set_saving", json!({ "automatic": false }));
+        let (mut first, mut next, mut saves, mut discards) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..20 {
+            first.push(change(n, 2_000));
+            next.push(change(n, 3_000));
+            let start = std::time::Instant::now();
+            if n % 2 == 0 {
+                ok("save_project", json!({}));
+                saves.push(start.elapsed());
+            } else {
+                ok("discard_unsaved", json!({}));
+                discards.push(start.elapsed());
+            }
+        }
+        for (what, times) in [("a change, saved at once", &mut automatic), ("the first unsaved change", &mut first), ("the next", &mut next), ("Save", &mut saves), ("Don't save", &mut discards)] {
+            times.sort();
+            println!("100 models of 200 changes each: {what} {:.1?}, longest {:.1?}", times[times.len() / 2], times[times.len() - 1]);
+        }
+    }
 }

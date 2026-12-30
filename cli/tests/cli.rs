@@ -216,6 +216,15 @@ fn commands_work_on_a_crabsim_file() {
     assert!(stdout(&on(&["history", "demo.json"])).contains("Shipping"));
     assert!(on(&["undo", "demo.json", "--yes"]).status.success());
 
+    // Without a window nothing waits, whatever the setting.
+    assert!(stdout(&on(&["saving"])).contains("saved automatically"));
+    assert!(stdout(&on(&["saving", "off"])).contains("when you say so"));
+    assert!(on(&["edit", "demo.json", "rename Drain to Shipping"]).status.success());
+    assert!(!on(&["saving"]).stdout.is_empty() && !stdout(&on(&["saving"])).contains("never saved"));
+    assert!(stdout(&on(&["save"])).contains("Nothing waited"));
+    assert!(stdout(&on(&["discard"])).contains("Nothing is unsaved"));
+    assert!(stdout(&on(&["saving", "on"])).contains("saved automatically"));
+
     for (args, why) in [
         (vec!["runs"], "--models <MODELS>|--file <FILE>"),
         (vec!["runs", "--models", models.arg(), "--file", &file], "cannot be used with"),
@@ -225,6 +234,58 @@ fn commands_work_on_a_crabsim_file() {
         let refused = crabsim(&args);
         assert!(!refused.status.success() && stderr(&refused).contains(why), "{refused:?}");
     }
+}
+
+#[test]
+fn a_crabsim_file_is_made_of_a_folder_shared_and_made_smaller() {
+    let models = Models::new("share");
+    let folder = models.0.join("outside");
+    std::fs::create_dir_all(&folder).unwrap();
+    // Paths are from the folder the shell is in, not from where the crabsim file lies.
+    let at = |args: &[&str]| binary().env("CRABSIM_HOME", models.0.join("home")).current_dir(&folder).args(args).output().unwrap();
+    let ok = |args: &[&str]| {
+        let output = at(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        stdout(&output)
+    };
+    let demo = std::fs::read(models.0.join("demo.json")).unwrap();
+    std::fs::create_dir_all(folder.join("models")).unwrap();
+    std::fs::write(folder.join("models/demo.json"), &demo).unwrap();
+    std::fs::write(folder.join("models/other.json"), &demo).unwrap();
+    std::fs::create_dir_all(folder.join("files")).unwrap();
+    let file = ["--file", "files/line.crabsim"];
+    let on = |args: &[&str]| ok(&[&args[..1], &file, &args[1..]].concat());
+
+    let missing = at(&["new", file[1], "--from", "models", "--model", "none.json"]);
+    assert!(!missing.status.success() && stderr(&missing).contains("none.json"), "{missing:?}");
+    let made = ok(&["new", file[1], "--from", "models", "--model", "demo.json"]);
+    assert!(made.starts_with("Made files/line.crabsim with 1 model and 0 runs"), "{made}");
+    for _ in 0..2 {
+        on(&["run", "--model", "demo.json", "--length", "1:00:00", "--observations", "1"]);
+    }
+
+    let shared = on(&["share", "for Anna.crabsim", "--run", "run-2"]);
+    assert!(shared.starts_with("Wrote for Anna.crabsim, ") && shared.contains("with the results of run-2 and without the undo history"), "{shared}");
+    assert!(on(&["share", "bare.crabsim", "--no-results"]).contains("without results"));
+    on(&["copy", "copy.crabsim"]);
+    let runs = |file: &str| ok(&["runs", "--file", file]);
+    assert!(runs("for Anna.crabsim").contains("run-2") && !runs("for Anna.crabsim").contains("run-1"));
+    assert!(runs("copy.crabsim").contains("run-1"));
+    let again = at(&["copy", "--file", file[1], "copy.crabsim"]);
+    assert!(!again.status.success() && stderr(&again).contains("already exists"), "{again:?}");
+
+    let sizes = on(&["size"]);
+    assert!(sizes.contains("Undo history") && sizes.lines().any(|line| line.starts_with("run-1") && line.ends_with("old")), "{sizes}");
+    let smaller = on(&["make-smaller", "--old-runs", "--history"]);
+    assert!(smaller.starts_with("Deleted 2 runs and the undo history. The file was "), "{smaller}");
+
+    assert!(on(&["readable-folder"]).contains("no readable folder"));
+    assert!(on(&["readable-folder", "texts"]).contains("1 file so far"));
+    assert_eq!(std::fs::read(folder.join("texts/demo.json")).unwrap(), demo, "byte for byte");
+    on(&["edit", "demo.json", "rename Drain to Shipping"]);
+    assert!(std::fs::read_to_string(folder.join("texts/demo.json")).unwrap().contains("Shipping"), "written before the command ends");
+    on(&["readable-folder", "--off"]);
+    assert!(folder.join("texts/demo.json").exists());
 }
 
 #[test]

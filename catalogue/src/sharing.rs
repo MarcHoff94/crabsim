@@ -84,6 +84,7 @@ impl NewFile {
     }
 
     /// Finishes it with `more` files it needs, whichever way it was filled, and moves it to its place.
+    /// What waited to be saved in the file it is of is saved in it.
     /// Gives its size in bytes.
     pub(crate) fn finish(self, more: &Contents) -> Result<u64, OperationError> {
         let finished = (|| {
@@ -92,6 +93,7 @@ impl NewFile {
             for (path, bytes) in more {
                 add_file(&connection, path, bytes, None)?;
             }
+            crate::unsaved::settle(&connection)?;
             connection.execute_batch("COMMIT")
         })();
         finished.map_err(|error: rusqlite::Error| self.failed(why(&error)))?;
@@ -114,7 +116,7 @@ impl Drop for NewFile {
 
 /// Adds the file called `path`, unless it is there, `changed` at that time in ns or as the newest.
 pub(crate) fn add_file(connection: &Connection, path: &str, bytes: &[u8], changed: Option<i64>) -> rusqlite::Result<()> {
-    let (content, _) = keep_content(connection, bytes)?;
+    let content = keep_content(connection, bytes)?;
     connection
         .prepare("INSERT INTO files (path, content, changed) VALUES (?1, ?2, COALESCE(?3, (SELECT MAX(changed) + 1 FROM files), 1)) ON CONFLICT (path) DO NOTHING")?
         .execute((path, content, changed))
@@ -371,7 +373,7 @@ pub struct Parts {
     pub csv: u64,
     /// The runs, with what their code read.
     pub results: u64,
-    /// The undo history.
+    /// The undo history, with what was last saved while changes wait.
     pub history: u64,
     /// Nothing any more: `make_smaller` gives it back to the disk.
     pub free: u64,
@@ -482,7 +484,7 @@ impl Sizes {
         let page: i64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
         let free = (free * page) as u64;
         let results = OF_A_RUN.iter().chain(&["runs", "file_contents"]).map(|table| self.table(table)).sum();
-        let history = versions + self.table("versions") + self.table("entries");
+        let history = versions + ["versions", "entries", "saved_files", "saved_versions", "saved_entries", "saved_runs"].map(|table| self.table(table)).iter().sum::<u64>();
         // What holds it all together counts to the models.
         let models = self.total.saturating_sub(drawings + csv + results + history + free);
         Ok(Parts { models, drawings, csv, results, history, free })
@@ -554,7 +556,7 @@ pub struct MakeSmallerOutput {
 
 impl Operation for MakeSmaller {
     const NAME: &'static str = "make_smaller";
-    const DESCRIPTION: &'static str = "Deletes the runs named and, if asked, the undo history, for good, then gives the room nothing uses any more back to the disk. Without either it only does the last. Refused while a run is going.";
+    const DESCRIPTION: &'static str = "Deletes the runs named and, if asked, the undo history, for good, then gives the room nothing uses any more back to the disk. Without either it only does the last. Refused while a run is going or changes wait to be saved.";
     const EFFECT: Effect = Effect::Destructive;
     const AUDIENCE: Audience = Audience::User;
     const CHANGES_MODELS: bool = true;
@@ -573,13 +575,19 @@ impl Operation for MakeSmaller {
         let (bytes_before, forgotten) = file.with(|connection| Ok::<_, OperationError>((total(connection)?, ended(connection, &input.runs)?)))?;
         if !forgotten.is_empty() || input.history {
             file.change(|connection| {
+                if let Some(waiting) = crate::unsaved::unsaved(connection)? {
+                    return Err(OperationError::invalid_input(format!("{} wait to be saved, and what this deletes is gone for good: save them or throw them away first. Nothing was deleted", waiting.count())));
+                }
                 for number in &forgotten {
-                    crate::results::forget(connection, *number)?;
+                    crate::results::forget_figures(connection, &format!("run-{number}"))?;
+                    connection.execute("DELETE FROM runs WHERE number = ?1", [number])?;
                 }
                 if input.history {
                     forget_history(connection)?;
                 }
-                Ok::<_, OperationError>(())
+                // It is saved at once, so nothing of it is kept for throwing it away.
+                crate::unsaved::settle(connection)?;
+                Ok(())
             })?;
         }
         let forgotten: Vec<String> = forgotten.into_iter().map(|run| format!("run-{run}")).collect();
@@ -611,7 +619,7 @@ mod tests {
 
     /// What a copy to share takes of each table. Whoever adds a table says here what goes along, and
     /// `copy_to_share`, `Sizes` and opening a folder see to it.
-    const SHARED: [(&str, &str); 21] = [
+    const SHARED: [(&str, &str); 26] = [
         ("about", "made anew"),
         ("contents", "of the files that go along"),
         ("entries", "none: the history"),
@@ -629,8 +637,13 @@ mod tests {
         ("performance", "of the runs"),
         ("run_libraries", "of the runs"),
         ("runs", "the runs"),
+        ("saved_entries", "none: what waits to be saved is"),
+        ("saved_files", "none: what waits to be saved is"),
+        ("saved_runs", "none: what waits to be saved is"),
+        ("saved_versions", "none: what waits to be saved is"),
         ("sqlite_sequence", "all, so no number is given twice"),
         ("statistics", "of the runs"),
+        ("unsaved", "none: what waits to be saved is"),
         ("versions", "none: the history"),
         ("violations", "of the runs"),
     ];

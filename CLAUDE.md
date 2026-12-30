@@ -26,8 +26,13 @@ cargo run --release --bin crabsim -- runs --models my-models
 cargo run --release --bin crabsim -- new "Seat line.crabsim"
 cargo run --release --bin crabsim -- runs --file "Seat line.crabsim"
 
-# What a save costs in a models folder and in a crabsim file, by the model's size
-cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long_a_save_takes
+# Save a crabsim file when you say so rather than at once (off), then save what a window left waiting, or go back to the last save
+cargo run --release --bin crabsim -- saving off --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- save --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- discard --yes --file "Seat line.crabsim"
+
+# What a save costs in a models folder and in a crabsim file, by the model's size, and what saving by hand costs
+cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long
 
 # Where a model stands (its scenarios, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and check it in its scenarios, or those --scenario names
 cargo run --release --bin crabsim -- status --models my-models line.json

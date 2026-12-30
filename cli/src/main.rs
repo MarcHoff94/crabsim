@@ -93,6 +93,12 @@ impl Project {
     }
 }
 
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Makes a new crabsim file, which holds models, their history, code, libraries and results in
@@ -164,6 +170,27 @@ enum Command {
         /// Writes over files that are there already with other content.
         #[arg(long, requires = "folder")]
         replace: bool,
+    },
+    /// Says whether crabsim files are saved automatically and what waits in this one to be saved,
+    /// or turns that on or off, for all of them. Off, changes and runs wait for you to save them
+    /// while crabsim's window has the file open.
+    Saving {
+        #[command(flatten)]
+        project: Project,
+        automatic: Option<OnOff>,
+    },
+    /// Saves the changes and runs that wait in a crabsim file.
+    Save {
+        #[command(flatten)]
+        project: Project,
+    },
+    /// Throws away every change and run since a crabsim file was last saved, for good. Says what
+    /// would go, and does it with --yes.
+    Discard {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long)]
+        yes: bool,
     },
     /// Lists every operation of the catalogue, the same as agents get over MCP: its name, effect
     /// and what it does. Give an operation's name for all of it as JSON, with its input and
@@ -746,6 +773,13 @@ fn main() -> ExitCode {
             print!("{}", tables::readable_folder(&now));
             Ok(now.get("problem").is_none())
         }),
+        Some(Command::Saving { project, automatic }) => opened(&project, acting_agent()).and_then(|catalogue| saving(&catalogue, automatic)),
+        Some(Command::Save { project }) => opened(&project, acting_agent()).and_then(|catalogue| {
+            let saved = catalogue.call("save_project", json!({}))?;
+            println!("{}", tables::unsaved(&saved["saved"]).map_or("Nothing waited to be saved.".to_string(), |what| format!("Saved {what}.")));
+            Ok(true)
+        }),
+        Some(Command::Discard { project, yes }) => opened(&project, acting_agent()).and_then(|catalogue| discard(&catalogue, yes)),
         Some(Command::Operations { name, json, agent }) => return operations(name.as_deref(), json, agent.is_some()),
         Some(Command::Call { project, agent, operation, input }) => return call(&project, agent.or_else(acting_agent), &operation, input.as_deref(), out_of_date.as_ref()),
         Some(Command::Status { project, path }) => catalogue(&project).and_then(|catalogue| {
@@ -1173,12 +1207,49 @@ fn catalogue(project: &Project) -> Result<Catalogue, OperationError> {
     if let Some(problem) = catalogue.take_readable_folder_problem() {
         eprintln!("{problem}");
     }
+    if let Some(left) = catalogue.left_unsaved() {
+        eprintln!("this crabsim file holds {} since {} that were never saved: `crabsim save` keeps them, `crabsim discard` goes back to the last save", left.count(), left.since);
+    }
     Ok(catalogue)
 }
 
 /// `path` as the person typed it, from the folder their shell is in, whole.
 fn from_here(path: &std::path::Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Says how crabsim files are saved and what waits, after turning saving automatically on or off.
+fn saving(catalogue: &Catalogue, automatic: Option<OnOff>) -> Result<bool, OperationError> {
+    if let Some(automatic) = automatic {
+        let saved = catalogue.call("set_saving", json!({ "automatic": automatic == OnOff::On }))?;
+        if let Some(what) = tables::unsaved(&saved["saved"]) {
+            println!("Saved {what}.");
+        }
+    }
+    let saving = catalogue.call("get_saving", json!({}))?;
+    match saving["automatic"] == true {
+        true => println!("Crabsim files are saved automatically."),
+        false => println!("Crabsim files are saved when you say so, while crabsim's window has them open."),
+    }
+    if let Some(what) = tables::unsaved(&saving["unsaved"]) {
+        println!("This one holds {what} that were never saved.");
+    }
+    Ok(true)
+}
+
+/// Goes back to the last save, or without `yes` says what would go.
+fn discard(catalogue: &Catalogue, yes: bool) -> Result<bool, OperationError> {
+    let Some(what) = tables::unsaved(&catalogue.call("get_saving", json!({}))?["unsaved"]) else {
+        println!("Nothing is unsaved.");
+        return Ok(true);
+    };
+    if !yes {
+        println!("This would throw away {what}, for good: say so with --yes.");
+        return Ok(false);
+    }
+    let discarded = catalogue.call("discard_unsaved", json!({}))?;
+    println!("Threw away {}.", tables::unsaved(&discarded["discarded"]).unwrap_or(what));
+    Ok(true)
 }
 
 /// The catalogue on `project` as the user, or as `agent`.

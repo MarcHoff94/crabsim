@@ -689,26 +689,17 @@ impl Operation for LabelRun {
     fn run(catalogue: &Catalogue, input: LabelRunInput) -> Result<LabelRunOutput, OperationError> {
         let number = run_number(&input.run)?;
         refuse_users_run(catalogue, number, &input.run, "relabel")?;
-        let changed = catalogue.store()?.connection().execute("UPDATE runs SET label = ?2 WHERE number = ?1", params![number, input.label])?;
+        let changed = catalogue.store()?.change(|connection| {
+            if catalogue.folder().is_file() {
+                crate::unsaved::before_label(connection, number)?;
+            }
+            Ok(connection.execute("UPDATE runs SET label = ?2 WHERE number = ?1", params![number, input.label])?)
+        })?;
         if changed == 0 {
             return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
         }
         Ok(LabelRunOutput { run: input.run, label: input.label })
     }
-}
-
-/// Deletes the run numbered `number` with all it gave from the store. Whether it was there.
-pub(crate) fn forget(connection: &rusqlite::Connection, number: i64) -> rusqlite::Result<bool> {
-    if connection.execute("DELETE FROM runs WHERE number = ?1", [number])? == 0 {
-        return Ok(false);
-    }
-    let run = format!("run-{number}");
-    // Those of files with what no other run read.
-    crate::run_files::forget(connection, &run)?;
-    for table in crate::store::OF_A_RUN {
-        connection.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&run])?;
-    }
-    Ok(true)
 }
 
 // --- forget_run ---
@@ -755,7 +746,7 @@ impl Operation for ForgetRun {
         if catalogue.jobs_status(&input.run).is_some_and(|state| matches!(state, RunState::Queued | RunState::Running)) {
             return Err(OperationError::invalid_input(format!("`{}` is still running: cancel it first", input.run)));
         }
-        let mut store = catalogue.swept_store()?;
+        let store = catalogue.swept_store()?;
         let state: Option<String> = store.connection().query_row("SELECT state FROM runs WHERE number = ?1", [number], |row| row.get(0)).optional()?;
         if state.as_deref().is_some_and(|state| state == "queued" || state == "running") {
             return Err(OperationError::invalid_input(format!(
@@ -763,15 +754,35 @@ impl Operation for ForgetRun {
                 input.run
             )));
         }
-        let transaction = store.connection_mut().transaction()?;
-        if !forget(&transaction, number)? {
-            return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
-        }
-        transaction.commit()?;
+        let gone = store.change(|connection| {
+            if !connection.prepare("SELECT 1 FROM runs WHERE number = ?1")?.exists([number])? {
+                return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
+            }
+            Ok(match catalogue.folder().is_file() {
+                true => crate::unsaved::forget_run(connection, number)?,
+                false => {
+                    forget_figures(connection, &input.run)?;
+                    connection.execute("DELETE FROM runs WHERE number = ?1", [number])?;
+                    true
+                }
+            })
+        })?;
         drop(store);
-        crate::run_files::remove_folder(catalogue.folder(), &input.run);
+        if gone {
+            crate::run_files::remove_folder(catalogue.folder(), &input.run);
+        }
         Ok(ForgetRunOutput { forgotten: input.run })
     }
+}
+
+/// Removes all that is kept of `run` but its row.
+pub(crate) fn forget_figures(connection: &rusqlite::Connection, run: &str) -> rusqlite::Result<()> {
+    // With what no other run read, which the lists of what each read say.
+    crate::run_files::forget(connection, run)?;
+    for table in crate::store::OF_A_RUN {
+        connection.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [run])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

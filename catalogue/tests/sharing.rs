@@ -365,7 +365,7 @@ fn a_file_says_what_takes_its_room_and_gives_it_back() {
     assert_eq!((user.read("line.json"), user.changes("line.json")), (text, 0));
     let after = user.ok("get_size", json!({}));
     assert_eq!((part(&after, "free"), after["runs"].as_array().unwrap().len()), (0, 3));
-    assert!(part(&after, "history") <= 5 * 4_096, "{after:#}");
+    assert!(part(&after, "history") <= 11 * 4_096, "a page for each empty table and index: {after:#}");
     user.move_out("line.json", 12.0);
     assert_eq!(user.changes("line.json"), 1);
     drop(user);
@@ -623,6 +623,54 @@ fn agents_hand_no_file_on_and_delete_nothing() {
     for operation in ["save_copy", "share_copy", "get_size", "make_smaller", "get_readable_folder", "set_readable_folder"] {
         assert!(agent.err(operation, json!({ "to": "x.crabsim" })).message.contains("only for the user"), "{operation}");
     }
+}
+
+/// While changes wait for the user to save them, a copy holds them as saved, the readable folder what
+/// was last saved, and nothing is deleted for good.
+#[test]
+fn what_waits_to_be_saved_goes_along_and_isnt_written_out() {
+    let place = Place::file("waiting");
+    let mut settings = Settings::new(place.at("line.crabsim"), Source::Ui);
+    settings.home = Some(place.at("home"));
+    let window = Who(Catalogue::open(settings).unwrap());
+    window.ok("set_saving", json!({ "automatic": false }));
+    let written = place.at("texts/line.json");
+    let is_written = |what: &str| soon(what, || std::fs::read_to_string(&written).unwrap() == window.read("line.json"));
+
+    // What makes it smaller is saved at once, and leaves nothing to throw away.
+    window.ok("make_smaller", json!({ "runs": ["run-1"] }));
+    assert_eq!(window.ok("get_saving", json!({})).get("unsaved"), Some(&Value::Null));
+
+    let saved = window.read("line.json");
+    window.move_out("line.json", 20.0);
+    window.ok("forget_run", json!({ "run": "run-5" }));
+    window.ok("set_readable_folder", json!({ "folder": "texts" }));
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), saved, "as last saved, also at first");
+    window.move_out("line.json", 21.0);
+    let refused = window.err("make_smaller", json!({ "history": true }));
+    assert!(refused.message.contains("3 changes wait to be saved"), "{refused}");
+    window.ok("make_smaller", json!({}));
+
+    for (operation, name) in [("save_copy", "copy.crabsim"), ("share_copy", "shared.crabsim")] {
+        window.ok(operation, json!({ "to": name }));
+        let copy = place.open(name);
+        assert_eq!(copy.read("line.json"), window.read("line.json"), "{name}");
+        assert!(copy.0.left_unsaved().is_none(), "{name}");
+        assert_eq!(copy.query("SELECT count(*) FROM statistics WHERE run = 'run-5'"), json!([[0]]), "{name}: a run forgotten is gone");
+    }
+    assert_eq!(window.query("SELECT count(*) > 0 FROM statistics WHERE run = 'run-5'"), json!([[1]]), "until the save it can come back");
+
+    // Longer than writing takes.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), saved, "what waits isn't written");
+    window.ok("save_project", json!({}));
+    is_written("a save writes what waited");
+    window.move_out("line.json", 22.0);
+    window.ok("discard_unsaved", json!({}));
+    is_written("what is thrown away never was there");
+    window.ok("set_saving", json!({ "automatic": true }));
+    window.move_out("line.json", 23.0);
+    is_written("saved at once again");
 }
 
 // ---------- How long it takes ----------

@@ -856,6 +856,13 @@ impl Editing {
         self.held.state.records.get(key).cloned()
     }
 
+    /// Ends the claims and holds of files that aren't in `tree`.
+    pub(crate) fn forget_missing(&mut self, tree: &crabsim_model::TreeFolder) {
+        let state = self.state();
+        state.files.retain(|path, _| tree.has_file(path));
+        state.validated.retain(|path, _| tree.has_file(path));
+    }
+
     /// Forgets the file the change was about, which was deleted.
     pub(crate) fn forget(&mut self) {
         let key = self.key.clone().expect("a change names its file");

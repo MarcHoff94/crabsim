@@ -221,9 +221,11 @@ fn as_written(place: &Path, hash: &str) -> Option<Written> {
     Some(Written { hash: hash.to_string(), size: about.len(), modified })
 }
 
-/// Every file that is written into a readable folder, by its path, with its content's id and hash.
+/// Every file that is written into a readable folder, by its path, with its content's id and hash:
+/// as the user last saved it, where changes wait.
 fn files_for(connection: &Connection) -> rusqlite::Result<BTreeMap<String, (i64, String)>> {
-    let mut statement = connection.prepare("SELECT f.path, c.id, c.hash FROM files f JOIN contents c ON c.id = f.content")?;
+    let files = if crate::unsaved::is_marked(connection)? { "saved_files" } else { "files" };
+    let mut statement = connection.prepare(&format!("SELECT f.path, c.id, c.hash FROM {files} f JOIN contents c ON c.id = f.content"))?;
     let all: BTreeMap<String, (i64, String)> = statement.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
     let is_built = |path: &str| path.strip_suffix(".wasm").is_some_and(|module| all.contains_key(&format!("{module}/Cargo.toml")));
     let is_hidden = |path: &str| path.split('/').any(|name| name.starts_with('.'));

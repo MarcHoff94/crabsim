@@ -5,10 +5,11 @@
 
 use crate::crabsim_file::Database;
 use crate::error::OperationError;
+use crate::unsaved::When;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,11 +28,11 @@ pub const QUERY_ROW_LIMIT: usize = 1_000;
 /// How long `query_results` may take.
 pub const QUERY_TIME_LIMIT: Duration = Duration::from_secs(5);
 
-pub(crate) const TABLES: &str = "
-CREATE TABLE IF NOT EXISTS runs (
-    number INTEGER PRIMARY KEY AUTOINCREMENT,
-    id TEXT GENERATED ALWAYS AS ('run-' || number) VIRTUAL UNIQUE,
-    model_path TEXT NOT NULL,
+/// A run's columns after its number and id, for the table of those the user last saved too
+/// (`unsaved.rs`).
+macro_rules! run_columns {
+    () => {
+        "model_path TEXT NOT NULL,
     model_text TEXT NOT NULL,
     model_hash TEXT NOT NULL,
     seed TEXT NOT NULL,
@@ -57,7 +58,19 @@ CREATE TABLE IF NOT EXISTS runs (
     quick INTEGER NOT NULL DEFAULT 0,
     scenario TEXT,
     scenario_text TEXT,
-    base_hash TEXT
+    base_hash TEXT"
+    };
+}
+pub(crate) use run_columns;
+
+pub(crate) const TABLES: &str = concat!(
+    "
+CREATE TABLE IF NOT EXISTS runs (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT GENERATED ALWAYS AS ('run-' || number) VIRTUAL UNIQUE,
+    ",
+    run_columns!(),
+    "
 );
 CREATE TABLE IF NOT EXISTS observations (
     run TEXT NOT NULL,
@@ -191,7 +204,8 @@ CREATE TABLE IF NOT EXISTS files_written (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS files_written_by_run ON files_written (run);
-";
+"
+);
 
 /// The file in the models folder's `.crabsim` describing the results store's tables, columns and
 /// statistics for `query_results` (issue 58), which once took up most of its description.
@@ -218,6 +232,8 @@ pub struct Store {
     path: PathBuf,
     /// It is in a crabsim file, beside the project's files, which a query may not read.
     in_file: bool,
+    /// In a crabsim file kept by the user, whether a run waits to be saved.
+    when: Option<When>,
 }
 
 /// Where a results store is, for a thread that opens it itself.
@@ -225,14 +241,14 @@ pub struct Store {
 pub(crate) enum StoreAt {
     /// In a models folder's `.crabsim`.
     Folder(PathBuf),
-    File(Database),
+    File(Database, Option<When>),
 }
 
 impl StoreAt {
     pub(crate) fn open(&self) -> Result<Store, OperationError> {
         match self {
             StoreAt::Folder(crabsim_folder) => Store::open(crabsim_folder),
-            StoreAt::File(database) => Store::in_file(database),
+            StoreAt::File(database, when) => Store::in_file(database, when.clone()),
         }
     }
 }
@@ -272,8 +288,8 @@ pub(crate) fn forget_figures(connection: &Connection, run: &str, of: Option<u32>
 
 impl Store {
     /// The store in a crabsim file, whose tables are there.
-    pub(crate) fn in_file(database: &Database) -> Result<Store, OperationError> {
-        Ok(Store { connection: database.connect()?, path: database.path().to_path_buf(), in_file: true })
+    pub(crate) fn in_file(database: &Database, when: Option<When>) -> Result<Store, OperationError> {
+        Ok(Store { connection: database.connect()?, path: database.path().to_path_buf(), in_file: true, when })
     }
 
     /// Opens the store in `crabsim_folder`, creating the folder, the file and its tables if they
@@ -363,7 +379,18 @@ impl Store {
         }
         transaction.pragma_update(None, "user_version", TABLES_VERSION)?;
         transaction.commit()?;
-        Ok(Store { connection, path, in_file: false })
+        Ok(Store { connection, path, in_file: false, when: None })
+    }
+
+    /// Changes what runs there are by `work`, all of it or none.
+    pub(crate) fn change<T>(&self, work: impl FnOnce(&Connection) -> Result<T, OperationError>) -> Result<T, OperationError> {
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        if self.in_file {
+            crate::unsaved::before_change(&transaction, self.when.as_ref())?;
+        }
+        let done = work(&transaction)?;
+        transaction.commit()?;
+        Ok(done)
     }
 
     /// Marks interrupted every run still queued or running whose process has ended, keeping the

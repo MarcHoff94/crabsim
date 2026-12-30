@@ -2603,7 +2603,7 @@ impl Catalogue {
             return Err(OperationError::invalid_input("call_together needs at least one call"));
         }
         // As `call` refuses a change operation from the CLI while a window holds the folder.
-        if self.source() == crate::Source::Cli && crate::ui_holds(&self.folder) {
+        if self.source() == crate::Source::Cli && crate::window_holds(&self.folder.crabsim_folder()) {
             return Err(OperationError::new(
                 ErrorKind::FolderInUse,
                 "a crabsim window has this models folder open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",

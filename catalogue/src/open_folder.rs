@@ -136,7 +136,7 @@ fn copy_history(from: &Connection, into: &Connection, kept: &dyn Fn(&str) -> boo
         let mut versions = from.prepare("SELECT id, hash, text FROM versions WHERE path = ?1")?;
         let mut rows = versions.query([path])?;
         while let Some(row) = rows.next()? {
-            let (content, _) = keep_content(into, row.get_ref(2)?.as_bytes()?)?;
+            let content = keep_content(into, row.get_ref(2)?.as_bytes()?)?;
             into.execute("INSERT INTO versions (id, path, hash, content) VALUES (?1, ?2, ?3, ?4)", (row.get::<_, i64>(0)?, path, row.get::<_, String>(1)?, content))?;
         }
         copy_table(from, into, "entries", &format!("path = '{}'", path.replace('\'', "''")))?;

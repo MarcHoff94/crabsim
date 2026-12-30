@@ -54,6 +54,8 @@ jobs:
         run: cargo test -p crabsim-catalogue --test crabsim_file
       - name: The crabsim file's lock and journals
         run: cargo test -p crabsim-catalogue --lib file
+      - name: How long a save takes (to be removed once measured)
+        run: cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long_a_save_takes
 
   # Opens crabsim's window without a screen and uses it as a person does (ADR 0050).
   window:

@@ -447,7 +447,7 @@ pub struct PublishFile {
     /// library (ADR 0040).
     pub module: Option<String>,
     /// The library whose draft in this model becomes a new library, `library`, of its own
-    /// (ADR 0049). Never with `module`.
+    /// (ADR 0049), always at version 1. Never with `module`.
     #[schemars(extend("pattern" = r"^[a-z][a-z0-9_]*$"))]
     pub from: Option<String>,
     /// The library's name.

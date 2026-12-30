@@ -1092,7 +1092,7 @@ impl Reader {
         let version = fields.get("version").and_then(|value| self.count(value, &format!("{pointer}/version"), name));
         let from_fits = match (&module, &from, &library) {
             (_, None, _) => true,
-            (None, Some(Some(from)), Some(library)) => crate::is_library_name(from) && from != library,
+            (None, Some(Some(from)), Some(library)) => crate::is_library_name(from) && from != library && version == Some(1),
             _ => false,
         };
         match (module, library, version) {
@@ -1100,7 +1100,7 @@ impl Reader {
                 Some(crate::Publish { module: module.flatten(), from: from.flatten(), library, version: version as u32 })
             }
             _ => {
-                self.problem(pointer.to_string(), name, "a publish entry has `library`, a name of lowercase letters, digits and underscores, `version`, a whole number from 1, and `module`, the model's own module, unless it publishes the model's draft of the library, or of another one named in `from`");
+                self.problem(pointer.to_string(), name, "a publish entry has `library`, a name of lowercase letters, digits and underscores, `version`, a whole number from 1, and `module`, the model's own module, unless it publishes the model's draft of the library, or its draft of the library in `from`, which becomes `library`, a new one of another name, at version 1");
                 None
             }
         }

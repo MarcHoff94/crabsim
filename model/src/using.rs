@@ -609,8 +609,10 @@ impl Model {
     /// Uses library `to` at `version`, found in `places`, in place of the library `from` that the
     /// model names, which `to` was made from under a name of its own (ADR 0049): every name of
     /// `from`'s classes and enums and every call of its code module becomes `to`'s. A library that
-    /// builds on `from` still brings it. Refused, the model unchanged, if the model keeps other
-    /// versions of `from` beside it, uses `to` already, or can't read it.
+    /// builds on `from` still brings it (`builders_on`), and what that makes is `from`'s, which no line
+    /// of the model means any more. Refused, the model unchanged, if the model keeps other versions of
+    /// `from` beside it, uses `to` already, can't read either, or versions of a library would then
+    /// meet, as where only `from`'s entry said which to use.
     pub fn use_in_place_of(&mut self, from: &str, to: &str, version: u32, places: &LibraryPlaces) -> Result<(), LibraryRefused> {
         let refused = |why: String| Err(LibraryRefused::Problem(why));
         let Some(place) = self.libraries.iter().position(|(library, _)| library == from) else { return refused(format!("the model doesn't use the library `{from}`")) };
@@ -621,7 +623,8 @@ impl Model {
             return refused(format!("the model keeps other versions of `{from}` beside the one it uses, and only one of them can become `{to}`"));
         }
         let before = self.clone();
-        let library = self.linked.iter().find(|linked| linked.name_in_model == from).map(|linked| linked.library.clone()).unwrap_or_default();
+        let library = self.linked.iter().find(|linked| linked.name_in_model == from).map(|linked| linked.library.clone());
+        let Some(library) = library else { return refused(format!("the library `{from}` can't be read")) };
         for path in library.classes.iter().map(|class| &class.name) {
             self.rename_class(&format!("{from}{PATH_SEPARATOR}{path}"), &format!("{to}{PATH_SEPARATOR}{path}"));
         }
@@ -634,6 +637,11 @@ impl Model {
             *entry = to.to_string();
         }
         self.relink_or_restore(&[], places, before)
+    }
+
+    /// The libraries the model uses that build on the library `name`, by their names in it.
+    pub fn builders_on(&self, name: &str) -> Vec<&str> {
+        self.linked.iter().filter(|linked| linked.library.libraries.iter().any(|(on, _)| on == name)).map(|linked| linked.name_in_model.as_str()).collect()
     }
 
     /// Answers where versions of libraries meet, as `meetings` gives them, writing each choice in

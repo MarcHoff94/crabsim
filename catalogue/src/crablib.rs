@@ -349,7 +349,7 @@ pub(crate) fn plan(bundle: &Bundle, installed: &Path, places: &LibraryPlaces, cl
         let there = TreeFolder::from(LibraryPlaces::version_folder(installed, &item.versioned.library, item.versioned.version));
         match there.has_file(LIBRARY_FILE) {
             false => None,
-            true => Some(version_hash(&there, &item.versioned.library) != version_hash(&item.folder, &item.versioned.library)),
+            true => Some(!crate::libraries::same_version(&there, &item.folder, &item.versioned.library)),
         }
     };
     for choice in clashes {
@@ -521,7 +521,7 @@ pub(crate) fn bring(places: &LibraryPlaces, home: &Path, file: &Path, library: &
     let Some(item) = bundle.items.iter().find(|item| item.versioned.library == library && item.versioned.version == version) else {
         return Err(format!("{shown} doesn't hold `{library}` version {version}"));
     };
-    let hash = version_hash(&item.folder, library);
+    let hash = version_hash(&item.folder, library).ok_or_else(|| format!("{shown} can't be read whole"))?;
     let theirs = Held { id: item.library.id.clone().or_else(|| (version == 1).then(|| hash[..32].to_string())), hashes: [(version, hash)].into() };
     if ours.is_here() && ours.kin(&theirs) == Kin::Another {
         return Err(format!("{shown} holds another library called `{library}`"));

@@ -627,7 +627,11 @@ fn view(places: &LibraryPlaces, folder: String, shelf: Result<Shelf, String>) ->
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct GetLibraryFoldersInput {}
+pub struct GetLibraryFoldersInput {
+    /// False only lists the folders, at once: `libraries` is empty and `problem` left out.
+    #[serde(default = "yes")]
+    pub look: bool,
+}
 
 pub struct GetLibraryFolders;
 
@@ -639,8 +643,14 @@ impl Operation for GetLibraryFolders {
     type Input = GetLibraryFoldersInput;
     type Output = LibraryFoldersOutput;
 
-    fn run(catalogue: &Catalogue, _: GetLibraryFoldersInput) -> Result<LibraryFoldersOutput, OperationError> {
-        let (home, places) = (catalogue.home(), places(catalogue));
+    fn run(catalogue: &Catalogue, input: GetLibraryFoldersInput) -> Result<LibraryFoldersOutput, OperationError> {
+        let home = catalogue.home();
+        if !input.look {
+            let listed = |folder: String, own: bool| LibraryFolderView { folder, own, problem: None, libraries: Vec::new() };
+            let folders = std::iter::once(listed(plain(&installed_root(home)), true)).chain(kept(home)?.into_iter().map(|kept| listed(kept.folder, false)));
+            return Ok(LibraryFoldersOutput { folders: folders.collect() });
+        }
+        let places = places(catalogue);
         let mut folders = vec![own_view(&places, home)];
         folders.extend(look_at(home, &kept(home)?, Wanted::All, &|| false)?.into_iter().map(|(folder, shelf)| view(&places, folder, shelf)));
         Ok(LibraryFoldersOutput { folders })
@@ -869,7 +879,7 @@ pub struct LockLibraryInput {
     /// True locks it, false unlocks it.
     pub locked: bool,
     /// The library folder it lies in, crabsim's own too. Left out, the first library folder that has it,
-    /// or else crabsim's own.
+    /// or else crabsim's own; unlocking then unlocks it in both.
     pub folder: Option<String>,
 }
 
@@ -930,10 +940,15 @@ impl Operation for LockLibrary {
         let (mark, shown) = (mark(&place, &library), plain(&place));
         let failed = |error: std::io::Error| OperationError::run_error(format!("`{library}` in {shown} can't be {}: {error}", if locked { "locked" } else { "unlocked" }));
         if !locked {
-            return match std::fs::remove_file(&mark) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(error)),
-                _ => Ok(LockLibraryOutput { library, folder: shown, locked: None }),
-            };
+            // One locked here before it was put in a folder has its mark here.
+            let own = (folder.is_none() && places.another_installed(&library).is_none()).then(|| self::mark(&installed_root(home), &library));
+            for mark in std::iter::once(mark).chain(own) {
+                match std::fs::remove_file(&mark) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(failed(error)),
+                    _ => {}
+                }
+            }
+            return Ok(LockLibraryOutput { library, folder: shown, locked: None });
         }
         let me = Holder::me(home);
         let lock = LibraryLock { user: me.user, computer: me.computer, at: crate::editing::iso(crate::editing::now_ms()) };

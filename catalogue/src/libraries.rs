@@ -199,7 +199,7 @@ pub(crate) fn draft_hash(folder: &TreeFolder) -> String {
 pub(crate) fn other_copies(catalogue: &Catalogue, name: &str, version: u32, folder: &TreeFolder) -> Vec<TreeFolder> {
     [catalogue.folder().tree().folder(&copy_of(name, version)), installed_at(catalogue.home(), name, version)]
         .into_iter()
-        .filter(|copy| copy != folder && copy.has_file(LIBRARY_FILE) && version_hash(copy, name) == version_hash(folder, name))
+        .filter(|copy| copy != folder && copy.has_file(LIBRARY_FILE) && same_version(copy, folder, name))
         .collect()
 }
 
@@ -375,6 +375,12 @@ fn id_of(places: &LibraryPlaces, name: &str) -> Option<String> {
     Held::by(places, name).id
 }
 
+/// Whether the folders `one` and `other` hold the same version of library `name`, however each was
+/// built. Not while one can't be read.
+pub(crate) fn same_version(one: &TreeFolder, other: &TreeFolder, name: &str) -> bool {
+    version_hash(one, name).is_some_and(|hash| version_hash(other, name) == Some(hash))
+}
+
 /// By what a library is told from another of its name (ADR 0049): its id, and what the versions of it
 /// that are known here are.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -411,7 +417,7 @@ impl Held {
 
     /// The one whose versions lie in `versions`, each in its folder `v<N>`.
     pub fn in_folder(versions: &TreeFolder, name: &str) -> Held {
-        let hashes = versions_in(versions).into_iter().map(|version| (version, version_hash(&versions.folder(&format!("v{version}")), name))).collect();
+        let hashes = versions_in(versions).into_iter().filter_map(|version| Some((version, version_hash(&versions.folder(&format!("v{version}")), name)?))).collect();
         Held { id: library_id(versions, name), hashes }
     }
 
@@ -467,6 +473,10 @@ pub struct Published {
     /// place the model uses the new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub was: Option<String>,
+    /// With `was`: the libraries the model uses that build on that one, and still bring it. What they
+    /// make is of its classes, which the model's lines, now naming the new library's, no longer mean.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_brought_by: Vec<String>,
     /// The library folder the version was put in too, where other computers find it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -528,7 +538,7 @@ fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, v
         library.code.push(name.to_string());
     }
     let built = freeze(catalogue, library, Some(&source), None)?;
-    Ok(Published { library: name.to_string(), version, built, from_draft: false, was: None, folder: None, moved: Vec::new() })
+    Ok(Published { library: name.to_string(), version, built, from_draft: false, was: None, still_brought_by: Vec::new(), folder: None, moved: Vec::new() })
 }
 
 /// The model at `path`'s draft of library `name`: where it is, its `library.json` and what that says.
@@ -575,7 +585,7 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
     library.id = library.id.or_else(|| id_of(&places, name));
     library.moves = settled.moves;
     let built = freeze_draft(catalogue, library, &folder, name)?;
-    let mut published = Published { library: name.to_string(), version, built, from_draft: true, was: None, folder: None, moved: Vec::new() };
+    let mut published = Published { library: name.to_string(), version, built, from_draft: true, was: None, still_brought_by: Vec::new(), folder: None, moved: Vec::new() };
     // The model runs on the draft, so it names its classes as the draft does, and only those a newer
     // version moved change. Refused, the version goes again.
     let mut changed = model.clone();
@@ -609,10 +619,11 @@ fn publish_as_own(catalogue: &Catalogue, path: &str, model: &mut Model, from: &s
         return Err(OperationError::invalid_model(&format!("the draft of `{from}` as library `{name}`"), &problems));
     }
     let built = freeze_draft(catalogue, library, &folder, from)?;
-    let published = Published { library: name.to_string(), version, built, from_draft: true, was: Some(from.to_string()), folder: None, moved: Vec::new() };
+    let mut published = Published { library: name.to_string(), version, built, from_draft: true, was: Some(from.to_string()), still_brought_by: Vec::new(), folder: None, moved: Vec::new() };
     let mut changed = model.clone();
     let relinked = changed.use_in_place_of(from, name, version, &places_for(catalogue, Some(path)));
     move_to_published(catalogue, path, model, changed, relinked, &published, &relative)?;
+    published.still_brought_by = model.builders_on(from).into_iter().map(str::to_string).collect();
     Ok(published)
 }
 
@@ -647,7 +658,7 @@ pub(crate) fn take_back(catalogue: &Catalogue, published: &Published) {
     let copy = catalogue.folder().tree().folder(&copy_of(name, version));
     let installed = installed_at(catalogue.home(), name, version);
     // Another library of that name may be installed, which `publish` left alone.
-    if version_hash(&installed, name) == version_hash(&copy, name) {
+    if same_version(&installed, &copy, name) {
         let _ = std::fs::remove_dir_all(installed.place());
     }
     let _ = catalogue.folder().remove(&copy_of(name, version));

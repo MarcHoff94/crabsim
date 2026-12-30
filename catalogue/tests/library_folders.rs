@@ -277,6 +277,15 @@ fn an_agent_can_ask_to_publish_a_draft_as_a_new_library() {
 }
 
 #[test]
+fn a_library_that_still_brings_the_one_a_draft_was_of_is_named() {
+    let desk = Desk::new("still-brought");
+    desk.install(&json!({ "format_version": 1, "name": "robots", "version": 1, "libraries": { "conveyors": 1 }, "classes": [{ "name": "Loader", "parent": "conveyors/Belt" }] }));
+    desk.ok("use_library", json!({ "path": "line.json", "library": "robots", "version": 1 }));
+    let published = desk.accept(&desk.ask(LIB, json!({ "from": "conveyors", "library": "own_belts" })));
+    assert_eq!(published["still_brought_by"], json!(["robots"]), "{published}");
+}
+
+#[test]
 fn a_library_locked_in_crabsim_alone_isnt_published_either() {
     let desk = Desk::new("own-lock");
     let waiting = desk.ask(LIB, json!({ "library": "conveyors" }));
@@ -288,6 +297,19 @@ fn a_library_locked_in_crabsim_alone_isnt_published_either() {
     assert_eq!(kind, ErrorKind::Locked);
     desk.ok("lock_library", json!({ "library": "conveyors", "locked": false }));
     assert!(desk.accept(&waiting).get("folder").is_none(), "it lies in no library folder");
+}
+
+#[test]
+fn unlocking_a_library_put_in_a_folder_after_it_was_locked_unlocks_it_here_too() {
+    let desk = Desk::new("locked-before");
+    let shared = TempFolder::new("library-folders-locked-before-shared");
+    desk.ok("lock_library", json!({ "library": "conveyors", "locked": true }));
+    desk.share(&shared);
+    desk.ok("put_in_library_folder", json!({ "library": "conveyors" }));
+    assert!(desk.check()["locked"].is_object());
+    desk.ok("lock_library", json!({ "library": "conveyors", "locked": false }));
+    assert!(desk.check().get("locked").is_none());
+    assert_eq!(desk.accept(&desk.ask(LIB, json!({ "library": "conveyors" })))["version"], 2);
 }
 
 #[test]
@@ -352,6 +374,8 @@ fn library_folders_are_kept_for_the_computer_and_only_the_user_has_them() {
     assert_eq!(kind, ErrorKind::NotFound);
     let (kind, _) = desk.err("add_library_folder", json!({ "folder": desk.home.join("libraries") }));
     assert_eq!(kind, ErrorKind::InvalidInput);
+    let listed = desk.ok("get_library_folders", json!({ "look": false }));
+    assert_eq!((&listed["folders"][0]["own"], &listed["folders"][1]), (&json!(true), &json!({ "folder": shared.path, "libraries": [] })), "{listed}");
     let left = desk.ok("remove_library_folder", json!({ "folder": shared.path }));
     assert_eq!(left["folders"], json!([]));
 

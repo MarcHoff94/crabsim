@@ -63,15 +63,31 @@ pub fn is_library_id(text: &str) -> bool {
 
 /// The hash of what the version of library `name` in `folder` is, however it was built, in
 /// lowercase hexadecimal digits: every file by its path and content but its built module and the
-/// `Cargo.toml` and `Cargo.lock` crabsim writes at a build. A module without sources is all there is
+/// `Cargo.toml` and `Cargo.lock` crabsim writes at a build, and what an operating system or a program
+/// leaves in a folder someone looks into (`is_left_behind`). A module without sources is all there is
 /// of its code, so it counts. Lines end as crabsim writes them, whatever Git made of a models folder on
-/// Windows. Ids are worked out from it ([`library_id`]), so it never changes.
-pub fn version_hash(folder: &TreeFolder, name: &str) -> String {
+/// Windows. Ids are worked out from it ([`library_id`]), so it never changes. `None` while a file can't
+/// be read: a hash without it would be another version's.
+pub fn version_hash(folder: &TreeFolder, name: &str) -> Option<String> {
     let mut but = vec![format!("{name}/Cargo.toml"), format!("{name}/Cargo.lock")];
     if folder.has_folder(&format!("{name}/src")) {
         but.push(format!("{name}.wasm"));
     }
-    hash_of(folder, &but, |file, bytes| if file.ends_with(".wasm") { bytes } else { with_plain_line_ends(bytes) })
+    let files = folder.all_files().into_iter().filter(|file| !but.contains(file) && !is_left_behind(file));
+    let read: std::io::Result<Vec<(String, Vec<u8>)>> = files
+        .map(|file| {
+            let bytes = folder.read(&file)?;
+            let bytes = if file.ends_with(".wasm") { bytes } else { with_plain_line_ends(bytes) };
+            Ok((file, bytes))
+        })
+        .collect();
+    Some(hash_of(read.ok()?.into_iter()))
+}
+
+/// Whether `file` is none of the library's: hidden, as `.DS_Store` and Git's own, or `Thumbs.db` or
+/// `desktop.ini`, which Windows and OneDrive make, or an editor's copy, `lib.rs~`.
+fn is_left_behind(file: &str) -> bool {
+    file.split('/').any(|part| part.starts_with('.') || part.starts_with("~$") || part.ends_with('~') || part.eq_ignore_ascii_case("thumbs.db") || part.eq_ignore_ascii_case("desktop.ini"))
 }
 
 /// `bytes` with each `\r\n` as `\n`.
@@ -82,16 +98,19 @@ fn with_plain_line_ends(bytes: Vec<u8>) -> Vec<u8> {
 
 /// The hash of every file in `folder` but what a build left and those in `but`, by path and content.
 pub fn hash_of_files(folder: &TreeFolder, but: &[String]) -> String {
-    hash_of(folder, but, |_, bytes| bytes)
+    hash_of(folder.all_files().into_iter().filter(|name| !but.contains(name)).map(|name| {
+        let bytes = folder.read(&name).unwrap_or_default();
+        (name, bytes)
+    }))
 }
 
-fn hash_of(folder: &TreeFolder, but: &[String], read_as: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> String {
+fn hash_of(files: impl Iterator<Item = (String, Vec<u8>)>) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
-    for name in folder.all_files().into_iter().filter(|name| !but.contains(name)) {
+    for (name, bytes) in files {
         hasher.update(name.as_bytes());
         hasher.update([0]);
-        hasher.update(read_as(&name, folder.read(&name).unwrap_or_default()));
+        hasher.update(bytes);
         hasher.update([0]);
     }
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
@@ -107,11 +126,12 @@ pub fn versions_in(versions: &TreeFolder) -> Vec<u32> {
 
 /// The id of library `name` (ADR 0049), whose versions `versions` holds as `versions_in` reads them:
 /// the one its newest version that has one states, or for a library from before ids the first half of
-/// its version 1's hash, which every computer works out alike. `None` when neither is there.
+/// its version 1's hash, which every computer works out alike. `None` when neither is there, or can be
+/// read.
 pub fn library_id(versions: &TreeFolder, name: &str) -> Option<String> {
     let there = versions_in(versions);
     let stated = there.iter().rev().find_map(|version| stated_id(&versions.folder(&format!("v{version}"))));
-    stated.or_else(|| there.contains(&1).then(|| version_hash(&versions.folder("v1"), name)[..32].to_string()))
+    stated.or_else(|| Some(version_hash(&versions.folder("v1"), name).filter(|_| there.contains(&1))?[..32].to_string()))
 }
 
 /// The id the `library.json` in `folder` states, if it does.

@@ -99,8 +99,10 @@ pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
 pub use crate::run_files::{code_files, is_kept, write_code_file, FILES_FOLDER};
 pub use crate::scenarios::{changed_value_words, scenario_words};
-pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, BUILT_IN_LIBRARY};
-pub use crate::library_folders::{LibraryCheck, LIBRARY_FOLDERS_FILE};
+pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, Kin, BUILT_IN_LIBRARY};
+pub use crate::library_folders::{
+    AnotherLibrary, CheckLibrariesOutput, CheckedLibrary, FolderLibrary, FolderProblem, LibraryCheck, LibraryFolderView, LibraryFoldersOutput, LibraryLock, ModelUse, LIBRARY_FOLDERS_FILE,
+};
 pub use crate::defaults::{
     crabsims_skills, example_skills, first_message, header_value, install_skills, skills, users_own, write_defaults, FirstMessage, Installed, Skill, SkillOrigin, AGENTS_FILE, AGENT_FOLDER,
     AGREE_AND_CHECK, COPY_MARK, DEFAULTS_FOLDER, EXAMPLES_FOLDER, FIRST_MESSAGE_FILE, HARNESS_SKILL_FOLDERS, INSTRUCTIONS_LIMIT, SKILLS_FOLDER, SKILL_FILE, SKILL_LIMIT,

@@ -2850,7 +2850,7 @@
           "type": "string"
         },
         "from": {
-          "description": "The library whose draft in this model becomes a new library, `library`, of its own (ADR 0049). Never with `module`.",
+          "description": "The library whose draft in this model becomes a new library, `library`, of its own (ADR 0049), always at version 1. Never with `module`.",
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]*$"
         },

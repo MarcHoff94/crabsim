@@ -54,7 +54,7 @@ fn a_library_from_before_ids_gets_one_from_its_version_1_and_never_another() {
     // one library for two.
     assert_eq!(first, "55da417e767b9b2941243053ee92d940");
     // However and wherever it was built, and with the line ends Git gives it on Windows.
-    for (file, text) in [("belts.wasm", "built"), ("belts/Cargo.toml", "[package]"), ("belts/Cargo.lock", "locked"), ("belts/target/debug/junk", "built"), ("belts/src/lib.rs", "// code\r\n")] {
+    for (file, text) in [("belts.wasm", "built"), ("belts/Cargo.toml", "[package]"), ("belts/Cargo.lock", "locked"), ("belts/target/debug/junk", "built"), ("belts/src/lib.rs", "// code\r\n"), (".DS_Store", "x"), ("belts/src/.lib.rs.swp", "x"), ("belts/src/lib.rs~", "x"), ("desktop.ini", "x"), ("Thumbs.db", "x")] {
         home.write(&format!("libraries/belts/v1/{file}"), text);
         assert_eq!(library_id(&home.versions(), "belts").as_ref(), Some(&first), "{file}");
     }
@@ -126,5 +126,72 @@ fn the_libraries_a_file_names_are_read_alone() {
     assert!(is_library_id(ID) && !is_library_id(&ID.to_uppercase()));
     let folder = Temp::new("hash");
     folder.library(1, 4, None);
-    assert_eq!(version_hash(&folder.versions().folder("v1"), "belts").len(), 64);
+    assert_eq!(version_hash(&folder.versions().folder("v1"), "belts").unwrap().len(), 64);
+}
+
+/// A library of belts with an MU class, an enum and code, and boxes that builds on it.
+fn belts_and_boxes(folder: &Temp) {
+    let belts = json!({ "format_version": 2, "name": "belts", "version": 1, "code": ["belts"], "enums": { "Colour": ["red", "blue"] }, "classes": [
+        { "name": "Belt", "parent": "Station", "attributes": { "process_time": "00:00:04" } }, { "name": "Kinds/Box", "parent": "MU" }] });
+    folder.write("libraries/belts/v1/library.json", &belts.to_string());
+    folder.write("libraries/own_belts/v1/library.json", &belts.to_string().replace("\"belts\"", "\"own_belts\""));
+    folder.write("libraries/boxes/v1/library.json", &json!({ "format_version": 2, "name": "boxes", "version": 1, "libraries": { "belts": 1 },
+        "classes": [{ "name": "Big box", "parent": "belts/Kinds/Box" }] }).to_string());
+}
+
+/// A model naming the library `belts` wherever a model can.
+fn naming_belts_everywhere() -> Value {
+    let line = |id: &str| json!({ "id": id, "text": "every belts/Belt.entering_mu.class = belts/Kinds/Box", "scenarios": ["Slow"] });
+    json!({
+        "format_version": 5, "libraries": { "belts": 1 },
+        "hooks": { "after_init": { "code": { "function": "belts.prepare" } }, "before_reset": { "code": { "function": "belts.tidy" } } },
+        "classes": [{ "name": "Slow belt", "parent": "belts/Belt", "attributes": { "own_attributes": { "colour": { "type": "belts/Colour" } } } }],
+        "instances": [
+            { "name": "In", "class": "Source", "position": { "x": 0, "y": 0 }, "attributes": { "interval": "10", "mu_class": "belts/Kinds/Box" } },
+            { "name": "Spare", "class": "belts/Belt", "position": { "x": 3, "y": 3 } },
+            { "name": "Work", "class": "Slow belt", "position": { "x": 3, "y": 0 }, "attributes": {
+                "on_entry": { "code": { "function": "belts.count" } },
+                "colour": "blue",
+                "distribution": { "rules": ["when class = belts/Kinds/Box then to Out", "otherwise to Out"] } } },
+            { "name": "Out", "class": "Drain", "position": { "x": 6, "y": 0 } }],
+        "connections": [{ "from": "In", "to": "Work", "exit": 1, "entrance": 1 }, { "from": "Work", "to": "Out", "exit": 1, "entrance": 1 }],
+        "expectations": [line("e1")],
+        "scenarios": [{ "name": "Slow", "length": "1h", "changes": [{ "classes": ["belts/Belt"], "attribute": "process_time", "value": "8" }] }],
+        "requests": [{ "id": "r1", "reason": "faster", "agent": "claude-code", "drafts": [line("r1.1")] }]
+    })
+}
+
+#[test]
+fn no_name_of_the_library_it_was_made_from_is_left_in_a_model() {
+    let folder = Temp::new("everywhere");
+    belts_and_boxes(&folder);
+    let places = LibraryPlaces::new(folder.0.as_path());
+    let file = naming_belts_everywhere();
+    let mut model = load_with_libraries(&file.to_string(), &places).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let as_own = model.save().replace("belts", "own_belts");
+    model.use_in_place_of("belts", "own_belts", 1, &places).unwrap();
+    assert_eq!(model.save(), as_own);
+    assert!(model.builders_on("belts").is_empty());
+}
+
+#[test]
+fn a_library_that_builds_on_the_one_replaced_still_brings_it_and_kept_versions_are_refused() {
+    let folder = Temp::new("brought");
+    belts_and_boxes(&folder);
+    let places = LibraryPlaces::new(folder.0.as_path());
+    let mut file: Value = serde_json::from_str(LINE).unwrap();
+    file["libraries"] = json!({ "belts": 1, "boxes": 1 });
+    let mut model = load_with_libraries(&file.to_string(), &places).unwrap();
+    model.use_in_place_of("belts", "own_belts", 1, &places).unwrap();
+    assert_eq!(model.builders_on("belts"), ["boxes"]);
+    assert!(model.classes.iter().any(|class| class.name == "belts/Kinds/Box"));
+
+    let second = std::fs::read_to_string(folder.0.join("libraries/belts/v1/library.json")).unwrap().replace("\"version\":1", "\"version\":2");
+    folder.write("libraries/belts/v2/library.json", &second);
+    file["libraries"] = json!({ "belts": { "version": 2, "kept": [1] }, "boxes": 1 });
+    let mut model = load_with_libraries(&file.to_string(), &places).unwrap();
+    let before = model.clone();
+    let refused = format!("{:?}", model.use_in_place_of("belts", "own_belts", 1, &places).unwrap_err());
+    assert!(refused.contains("keeps other versions"), "{refused}");
+    assert_eq!(model, before);
 }

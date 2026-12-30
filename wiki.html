@@ -1276,11 +1276,11 @@ related:
 
 ## Why it exists
 
-crabsim is AI-native: anything a person can do, an agent can do through the same operations (ADR 0007). So every capability is defined once, in `crabsim-catalogue`, as an operation with a name, a description written for an agent, a typed input and a typed output. Front-ends only translate: the MCP server (`crabsim-mcp`) offers every operation but the user's own as a tool, the CLI (`crabsim`) offers them as subcommands for people and runs any one with `crabsim call`, and the window and its chat use the same catalogue. Neither has logic of its own, so they can't drift apart. The full design is in `docs/design/operation-catalogue.md`.
+crabsim is AI-native: anything a person can do, an agent can do through the same operations (ADR 0007). So every capability is defined once, in `crabsim-catalogue`, as an operation with a name, a description written for an agent, a typed input and a typed output. Front-ends only translate: the MCP server (`crabsim-mcp`) offers those an agent may use as tools, the CLI (`crabsim`) offers them as subcommands for people and runs any one with `crabsim call`, and the window and its chat use the same catalogue. Neither has logic of its own, so they can't drift apart. The full design is in `docs/design/operation-catalogue.md`.
 
 ## Operations
 
-An operation implements `Operation`: `NAME`, `DESCRIPTION`, `EFFECT` (read-only, additive or destructive), flags such as `USER_ONLY` (an agent is refused it) and `CHANGES_MODELS`, an `Input` that deserialises and an `Output` that serialises, both deriving `schemars::JsonSchema`, and `run`. Front-ends use only two calls:
+An operation implements `Operation`: `NAME`, `DESCRIPTION`, `EFFECT` (read-only, additive or destructive), `AUDIENCE` (everyone, the user alone, agents whose profile names it, or agents while the user switched it on), flags such as `CHANGES_MODELS`, an `Input` that deserialises and an `Output` that serialises, both deriving `schemars::JsonSchema`, and `run`. Front-ends use only two calls:
 
 - `Catalogue::operations()`: every operation with its input and output JSON Schemas.
 - `Catalogue::call(name, json)`: runs one, giving JSON back, or an `OperationError` with a `kind` (such as `invalid_input`, `invalid_model`, `not_found`, `model_in_use`, `model_changed`, `conflict`, `agreed`, `outside_project`, `only_looking` or `cancelled`), a message and, for an invalid model, every problem. `call_cancellable` also says whether the caller has given up, which only a waiting operation looks at.
@@ -1294,9 +1294,13 @@ A model inside an input is the model file's text, whose schema carries the model
 | Layouts (ADR 0046) | `get_layouts`, `set_layout`, `read_drawing` (what a CAD drawing's layers hold, and the hall in those named); the operations on a file, from `claim_model` to `undo_model`, take a layout's path too |
 | Who may change it (ADR 0011, 0013) | `claim_model`, `release_model`, `get_editors`, and the user's `take_model`, `revoke_claim`, `block_agent`, `unblock_agent` |
 | History (ADR 0017) | `get_history`, `undo_model`, `redo_model` |
-| Runs | `start_run`, `run_status`, `cancel_run`, `run_results`, `compare_runs`, `find_bottleneck`, `label_run`, `forget_run`, `query_results`, `get_decisions` |
+| Runs | `start_run`, `run_status`, `cancel_run`, `run_results`, `compare_runs`, `find_bottleneck`, `label_run`, `forget_run`, `query_results`, `get_decisions`, `experiment_table`, `get_performance` |
 | Expectations, scenarios and requests (ADR 0030, ADR 0043) | `list_figures`, `run_scenarios`, `get_status`, `wait_for_answer`, and the user's `answer_request` and `take_answers` |
 | Structure | `describe_model`, `query_model`, `export_model`, `draw_model` |
+| Tables and enums (ADR 0044) | `get_rows`, `set_cells`, `add_rows`, `remove_rows`, `sort_rows`, `write_rows`, `set_enums`, `rename_enum` |
+| Code (ADR 0029) | `get_code`, `write_code`, `edit_code`, `undo_code`, `build_code`, the user's `allow_rust`, and `debug_start`, `debug_continue`, `debug_step`, `debug_try`, `debug_stop` |
+| Libraries (ADR 0040) | `get_library`, `list_libraries` (an agent's while the user switched it on), and the user's `use_library`, `import_library`, `export_library`, `remove_library`, `discard_library_draft`, `switch_operation` |
+| Other MCP servers, the user's alone (ADR 0035) | `list_mcp_servers`, `add_mcp_server`, `set_mcp_server`, `remove_mcp_server`, `try_mcp_server` |
 | Library folders, the user's alone (ADR 0049) | `check_libraries`, `get_library_folders`, `add_library_folder`, `remove_library_folder`, `put_in_library_folder`, `lock_library`, `skip_library_version` |
 | The crabsim file, the user's alone (ADR 0049) | `get_saving`, `set_saving`, `save_project`, `discard_unsaved`, `save_copy`, `share_copy`, `get_size`, `make_smaller`, `get_readable_folder`, `set_readable_folder`, `list_unseen`, `allow_unseen` |
 
@@ -1312,7 +1316,7 @@ Three places outside the file belong to it, and an agent's operations reach no o
 - **Its work folder** in crabsim's home: claims, process locks, agents' drafts and pictures, unpacked code, safety copies. Texts for agents call it `.crabsim/`.
 - **crabsim's home** itself: installed libraries, Rust and settings.
 
-While someone else has the file open on another computer, or it can't be written, the catalogue looks at a copy: everything reads and runs, and what would change it is refused as `only_looking`. A models folder from before crabsim files is made into one (`make_file_from_folder`), which refuses a folder of source code. `docs/design/crabsim-file.md` has the details.
+While someone else has the file open on another computer, or it can't be written, the catalogue looks at a copy: everything reads and runs, runs aren't kept, and what would change it is refused as `only_looking`. A models folder from before crabsim files is made into one (`make_file_from_folder`), which refuses a folder of source code. `docs/design/crabsim-file.md` has the details.
 
 ## Runs as jobs
 

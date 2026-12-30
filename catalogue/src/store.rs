@@ -1,4 +1,4 @@
-//! The results store: one SQLite database, `<models folder>/.crabsim/results.sqlite`, keeping
+//! The results store: tables in the crabsim file, keeping
 //! every run's settings, its model's canonical text, each observation and each figure, so results
 //! survive restarts and can be queried with SQL (ADR 0010). WAL mode lets a CLI and an MCP server
 //! use it at once.
@@ -207,13 +207,13 @@ CREATE INDEX IF NOT EXISTS files_written_by_run ON files_written (run);
 "
 );
 
-/// The file in the models folder's `.crabsim` describing the results store's tables, columns and
+/// The file in the work folder describing the results store's tables, columns and
 /// statistics for `query_results` (issue 58), which once took up most of its description.
 pub const RESULTS_TABLES_FILE: &str = "results-tables.md";
 
 const RESULTS_TABLES: &str = include_str!("results-tables.md");
 
-/// Writes the description of the results store's tables into the models folder's `.crabsim` if it
+/// Writes the description of the results store's tables into the work folder if it
 /// is missing or differs, and gives its path. Its line ends are `\n` whatever git checked out, as
 /// the model file format's are, so every build writes the same text.
 pub fn write_results_tables(folder: &crate::project::Project) -> std::io::Result<PathBuf> {
@@ -427,7 +427,7 @@ impl Store {
         Ok(())
     }
 
-    /// Every library version a stored run used (ADR 0040), each once: the models folder keeps
+    /// Every library version a stored run used (ADR 0040), each once: the project keeps
     /// their copies.
     pub(crate) fn run_libraries(&self) -> rusqlite::Result<Vec<(String, u32)>> {
         let mut statement = self.connection.prepare("SELECT DISTINCT library, version FROM run_libraries ORDER BY library, version")?;
@@ -461,7 +461,7 @@ impl Store {
                 _ => Authorization::Allow,
             }))?;
         }
-        // No other databases, so a query can't read files outside the models folder.
+        // No other databases, so a query can't read other files.
         connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
         let deadline = Instant::now() + QUERY_TIME_LIMIT;
         connection.progress_handler(10_000, Some(move || Instant::now() > deadline))?;
@@ -558,7 +558,7 @@ pub struct QueryResultsOutput {
 
 impl Operation for QueryResults {
     const NAME: &'static str = "query_results";
-    const DESCRIPTION: &'static str = "Runs one read-only SQL query (SQLite) on the results store, every run's settings and results, for anything run_results and compare_runs don't answer. At most 1,000 rows and 5 seconds. Tables: runs (id such as 'run-3', model_path, model_text, seed, length_s, observations, scenario, agent and more), observations, statistics (one row per figure: run, observation, object, class, built_in_class, statistic such as working_share or throughput_per_hour, value), expectation_values, violations, findings, histograms and failure_profiles. Every table, column and statistic with its meaning and unit is in the models folder's .crabsim/results-tables.md; SELECT sql FROM sqlite_master gives the columns alone. Shares are 0 to 1 and times in seconds; sqrt, power, ln, exp and log10 are there besides SQLite's own functions. Example: SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object";
+    const DESCRIPTION: &'static str = "Runs one read-only SQL query (SQLite) on the results store, every run's settings and results, for anything run_results and compare_runs don't answer. At most 1,000 rows and 5 seconds. Tables: runs (id such as 'run-3', model_path, model_text, seed, length_s, observations, scenario, agent and more), observations, statistics (one row per figure: run, observation, object, class, built_in_class, statistic such as working_share or throughput_per_hour, value), expectation_values, violations, findings, histograms and failure_profiles. Every table, column and statistic with its meaning and unit is in the project's .crabsim/results-tables.md; SELECT sql FROM sqlite_master gives the columns alone. Shares are 0 to 1 and times in seconds; sqrt, power, ln, exp and log10 are there besides SQLite's own functions. Example: SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = QueryResultsInput;
     type Output = QueryResultsOutput;

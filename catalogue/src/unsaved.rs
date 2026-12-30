@@ -341,7 +341,7 @@ pub struct GetSaving;
 
 impl Operation for GetSaving {
     const NAME: &'static str = "get_saving";
-    const DESCRIPTION: &'static str = "For the user: whether crabsim saves automatically, and what waits in this crabsim file to be saved: how many changes and runs came since the last save. Something may wait while it saves automatically, after a crash or in a copy made of a file with unsaved changes: ask whether to keep it. A models folder saves at once.";
+    const DESCRIPTION: &'static str = "For the user: whether crabsim saves automatically, and what waits in this crabsim file to be saved: how many changes and runs came since the last save. Something may wait while it saves automatically, after a crash or in a copy made of a file with unsaved changes: ask whether to keep it.";
     const EFFECT: Effect = Effect::ReadOnly;
     const AUDIENCE: Audience = Audience::User;
     type Input = NoInput;

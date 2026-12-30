@@ -1,7 +1,6 @@
 //! The MCP servers the user adds for agents in Settings (ADR 0035 as amended, spec issue 417, PR
 //! M1): added, tried, switched on, given to a new conversation and called, with a small MCP server
-//! made for these tests; and an environment value set for one kept out of the models folder, the
-//! results store and the chat's recording.
+//! made for these tests; and an environment value set for one kept out of the crabsim file and the chat's recording.
 
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
 use crabsim_chat::{Chat, Conversation, Entry, FakeAgent, Operations, Phase, Recording, SERVERS_CHANGED, Project, Setup};
@@ -14,23 +13,25 @@ use std::time::{Duration, Instant};
 
 const KEY: &str = "k3y-of-the-layout-server";
 
-/// A models folder and crabsim's home beside it, removed when dropped.
+/// A crabsim file and crabsim's home beside it, removed when dropped.
 struct Place(PathBuf);
 
 impl Place {
     fn new(name: &str) -> Place {
         let root = std::env::temp_dir().join(format!("crabsim-mcp-servers-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("models")).unwrap();
-        Place(root)
+        std::fs::create_dir_all(&root).unwrap();
+        let place = Place(root);
+        crabsim_catalogue::make_file(&place.file()).unwrap();
+        place
     }
 
-    fn models(&self) -> PathBuf {
-        self.0.join("models")
+    fn file(&self) -> PathBuf {
+        self.0.join("Seat line.crabsim")
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(self.models(), source);
+        let mut settings = Settings::new(self.file(), source);
         settings.home = Some(self.0.join("home"));
         Catalogue::open(settings).unwrap()
     }
@@ -51,10 +52,10 @@ fn names(server: &Value) -> Vec<&str> {
     server["found"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect()
 }
 
-fn setup(place: &Place, catalogue: &Catalogue, profile: &str) -> Setup {
+fn setup(catalogue: &Catalogue, profile: &str) -> Setup {
     let profile = catalogue.profile(profile).unwrap();
     assert!(profile.problems.is_empty(), "{:?}", profile.problems);
-    Setup { project: Project::Folder(place.models()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: String::new(), profile: Some(profile) }
+    Setup { project: Project::of(catalogue.project()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: String::new(), profile: Some(profile) }
 }
 
 /// The conversation up to its session, and the `session/new` crabsim sent.
@@ -144,7 +145,7 @@ fn a_new_conversation_gets_the_servers_switched_on_and_an_open_one_says_it_keeps
     user.call("add_mcp_server", layout_reader(&[], KEY)).unwrap();
     user.call("try_mcp_server", json!({ "name": "layout-reader" })).unwrap();
     let others = |new: &Value| new["params"]["mcpServers"].as_array().unwrap()[1..].to_vec();
-    let (mut conversation, new) = opened(setup(&place, &user, "crabsim"));
+    let (mut conversation, new) = opened(setup(&user, "crabsim"));
     assert_eq!(others(&new), Vec::<Value>::new(), "off, no agent gets it");
     assert!(new["params"].get("_meta").is_none());
 
@@ -174,21 +175,21 @@ fn a_new_conversation_gets_the_servers_switched_on_and_an_open_one_says_it_keeps
     server.wait().unwrap();
 
     // A profile of the user's says exactly which tools its agent has.
-    let profiles = place.models().join("agent").join("profiles");
+    let profiles = place.0.join("home").join("agent").join("profiles");
     std::fs::create_dir_all(&profiles).unwrap();
     std::fs::write(profiles.join("plain.md"), "---\ndescription: Mine.\n---\nRead models.\n").unwrap();
     std::fs::write(profiles.join("planner.md"), "---\ntools:\n  - Read\n  - crabsim: all\n  - mcp: layout-reader\n---\nPlan.\n").unwrap();
     assert!(user.profile("plain").unwrap().mcp_servers.is_empty());
-    let (_, new) = opened(setup(&place, &user, "planner"));
+    let (_, new) = opened(setup(&user, "planner"));
     assert_eq!(others(&new)[0]["name"], "layout-reader");
     user.call("set_mcp_server", json!({ "name": "layout-reader", "on": false })).unwrap();
     assert_eq!(user.profile("planner").unwrap().problems, ["its MCP server layout-reader is switched off in Settings"]);
 }
 
-/// The key set for a server is in crabsim's home alone: not in the models folder, its results
-/// store and history, nor in the recording of a conversation whose agent even says it.
+/// The key set for a server is in crabsim's home alone: not in the crabsim file, with its results
+/// and history, nor in the recording of a conversation whose agent even says it.
 #[test]
-fn an_environment_value_is_in_no_recording_and_nowhere_in_the_models_folder() {
+fn an_environment_value_is_in_no_recording_and_nowhere_in_the_crabsim_file() {
     let place = Place::new("hidden");
     let user = place.open(Source::Cli);
     user.call("add_mcp_server", layout_reader(&[], KEY)).unwrap();
@@ -198,8 +199,8 @@ fn an_environment_value_is_in_no_recording_and_nowhere_in_the_models_folder() {
     let recording = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings/mcp-server.acp");
     let text = std::fs::read_to_string(recording).unwrap().replace("LAYOUT-KEY-HERE", KEY);
     let (fake, link) = FakeAgent::start(Recording::parse(&text).unwrap(), Arc::new(|| {}));
-    let mut chat = Chat::on(link, setup(&place, &user, "crabsim"));
-    let log = place.models().join("chat.acp");
+    let mut chat = Chat::on(link, setup(&user, "crabsim"));
+    let log = place.0.join("chat.acp");
     // `Chat::on` has sent only `initialize`; the session, with the key, is opened under the log.
     chat.record_to(&log).unwrap();
     until(&mut chat, |chat| *chat.conversation().phase() == Phase::Ready);
@@ -224,7 +225,5 @@ fn an_environment_value_is_in_no_recording_and_nowhere_in_the_models_folder() {
     user.call("start_run", json!({ "model": "demo.json", "length": "1h", "observations": 1 })).unwrap();
     user.wait_for_runs();
     drop(user);
-    assert!(place.models().join(".crabsim").join("results.sqlite").is_file());
-    assert_eq!(holding(&place.models(), KEY), Vec::<PathBuf>::new());
     assert_eq!(holding(&place.0, KEY), [place.0.join("home").join("mcp-servers.json")], "in crabsim's home alone");
 }

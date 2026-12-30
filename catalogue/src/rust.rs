@@ -1,7 +1,7 @@
 //! The Rust crabsim builds code modules with (spec issue 156, PR 3b-2): Rust 1.99.1's `rustc`,
 //! `cargo` and WebAssembly standard library, downloaded from static.rust-lang.org as the archives
 //! pinned here by their SHA-256, unpacked into crabsim's own folder for the interface version,
-//! without rustup. Only the user allows the install, for one models folder or for good
+//! without rustup. Only the user allows the install, for one project or for good
 //! (`allow_rust`, `crabsim allow rust`, or the window's card); an agent's `build_code` asks for
 //! it and waits for it. A module builds against crabsim's own copy of `crabsim-guest`, offline,
 //! locked, with no build scripts, the module's `Cargo.toml` and `Cargo.lock` written by crabsim.
@@ -468,18 +468,18 @@ fn allowed_for_good(home: &Path) -> PathBuf {
     home.join("rust").join("allowed")
 }
 
-/// Where the user allowed it for one models folder, in its `.crabsim`.
+/// Where the user allowed it for one project, in its work folder.
 fn allowed_here(work_folder: &Path) -> PathBuf {
     work_folder.join("rust-allowed")
 }
 
-/// Where an agent's wish for Rust waits for the user, in the models folder's `.crabsim`, which
+/// Where an agent's wish for Rust waits for the user, in the work folder, which
 /// the window shows as a card.
 pub fn wanted_file(work_folder: &Path) -> PathBuf {
     work_folder.join("rust-wanted")
 }
 
-/// Whether the user allowed the install for this models folder or for good.
+/// Whether the user allowed the install for this project or for good.
 pub fn allowed(home: &Path, work_folder: &Path) -> bool {
     allowed_for_good(home).is_file() || allowed_here(work_folder).is_file()
 }
@@ -491,7 +491,7 @@ pub fn allow(home: &Path, work_folder: &Path, for_good: bool) -> Result<(), Stri
     Ok(())
 }
 
-/// Keeps the user's allowance for every models folder.
+/// Keeps the user's allowance for every project.
 pub fn allow_for_good(home: &Path) -> Result<(), String> {
     keep_allowance(&allowed_for_good(home))
 }

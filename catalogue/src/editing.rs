@@ -3,7 +3,7 @@
 //! there is no queue. Every change an agent makes needs a claim. The user may take the right at any
 //! time, which pauses the agent's claim until the user releases it, and after anyone else changes a
 //! file an agent holds, the agent's next change is refused once, so it reads the model again. The
-//! state is shared by every crabsim process on the models folder, in `.crabsim/editing.json`, read
+//! state is shared by every crabsim process on the crabsim file, in its work folder's `editing.json`, read
 //! and written only while holding an OS lock on `.crabsim/editing.lock`. See
 //! `docs/design/operation-catalogue.md`.
 //!
@@ -77,7 +77,7 @@ struct State {
     next_agent: u64,
     /// Every agent seen and still alive, by its process lock id.
     agents: BTreeMap<String, Agent>,
-    /// Every model file someone holds, by its path in the models folder.
+    /// Every model file someone holds, by its path in the project.
     files: BTreeMap<String, FileState>,
     /// What each agent was given of the user's answers and changes in its requests' threads
     /// (spec issue 172, PR 2): by model file, then by the agent's name as its requests name it,
@@ -364,7 +364,7 @@ impl Editing {
             .iter()
             .find(|(_, agent)| agent.id == id)
             .map(|(process, _)| process.clone())
-            .ok_or_else(|| OperationError::not_found(format!("there is no agent `{id}` on this models folder now")))
+            .ok_or_else(|| OperationError::not_found(format!("there is no agent `{id}` on this project now")))
     }
 
     /// Who holds `file`, as messages name it.
@@ -387,7 +387,7 @@ impl Editing {
         {
             return Err(OperationError::new(
                 ErrorKind::Blocked,
-                "the user has blocked this agent from changing models in this folder: waiting won't help, so stop and tell your user",
+                "the user has blocked this agent from changing models in this project: waiting won't help, so stop and tell your user",
             ));
         }
         Ok(())
@@ -587,7 +587,7 @@ impl Catalogue {
     }
 }
 
-/// The key of a model file in the edit state: its path in the models folder, as listed.
+/// The key of a model file in the edit state: its path in the project, as listed.
 fn key(catalogue: &Catalogue, path: &str) -> Result<String, OperationError> {
     catalogue.project().model_key(path)
 }
@@ -1136,7 +1136,7 @@ fn set_blocked(catalogue: &Catalogue, agent: &str, blocked: bool) -> Result<Bloc
 
 impl Operation for BlockAgent {
     const NAME: &'static str = "block_agent";
-    const DESCRIPTION: &'static str = "For the user: blocks an agent session from changing models in this folder. Its claims end, and every claim or change it makes is refused as blocked, until unblock_agent or the end of its session.";
+    const DESCRIPTION: &'static str = "For the user: blocks an agent session from changing models in this project. Its claims end, and every claim or change it makes is refused as blocked, until unblock_agent or the end of its session.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;

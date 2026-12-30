@@ -1,4 +1,4 @@
-//! User code in the catalogue (spec issue 156, PR 3a): the code modules in the models folder's
+//! User code in the catalogue (spec issue 156, PR 3a): the code modules in the project's
 //! `code/`, with their functions and the sources beside them (`get_code`), and how a run's code
 //! performed apart from the engine (`get_performance`).
 
@@ -61,7 +61,7 @@ pub struct CodeFunction {
     pub gives: Option<String>,
 }
 
-/// A code module in the models folder.
+/// A code module in the project.
 #[derive(Serialize, JsonSchema)]
 pub struct CodeModule {
     pub module: String,
@@ -204,7 +204,7 @@ impl Operation for GetCode {
 struct UsedLibrary {
     name: String,
     version: u32,
-    /// Its version folder, relative to the models folder: `libraries/<name>/v<N>`, or phase 4's
+    /// Its version folder, relative to the project: `libraries/<name>/v<N>`, or phase 4's
     /// `code/lib/<name>`, which holds `v<N>.wasm` and the sources in `v<N>/`.
     place: String,
     phase_4: bool,
@@ -377,7 +377,7 @@ fn source_text(catalogue: &Catalogue, place: &str, module: &str, file: &str, fro
     if from_line == 0 {
         return Err(OperationError::invalid_input("`from_line` counts from 1"));
     }
-    // Checked as every path is: inside the models folder after following links.
+    // Checked as every path is: inside the project after following links.
     let key = catalogue.project().key(&format!("{place}/{module}/{file}"))?;
     let tree = catalogue.project().tree();
     if !tree.has_file(&key) {

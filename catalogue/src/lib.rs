@@ -92,7 +92,7 @@ pub use crate::layouts::word_layout_call;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};
-pub use crate::crabsim_file::{is_crabsim_file, make_file, project_place, Looking, FILE_EXTENSION};
+pub use crate::crabsim_file::{is_crabsim_file, make_file, project_file, Looking, FILE_EXTENSION};
 pub use crate::open_folder::{make_file_from_folder, models_in_folder, FromFolder};
 pub use crate::safety_copies::{safety_copies, SafetyCopy};
 pub use crate::beside::EXPORTS_FOLDER;
@@ -391,7 +391,7 @@ pub enum Source {
     CliAgent,
     /// A person through the command line.
     Cli,
-    /// A person through the UI, which holds the models folder while it is open.
+    /// A person through the UI, which holds the crabsim file while it is open.
     Ui,
 }
 
@@ -414,7 +414,7 @@ impl Source {
 /// What an agent through the CLI's key starts with, where an agent over MCP has its process lock.
 pub(crate) const CLI_AGENT_PREFIX: &str = "cli:";
 
-/// The file in `.crabsim` a UI holds an OS lock on while it has the models folder open.
+/// The file in the work folder a UI holds an OS lock on while it has the crabsim file open.
 pub const USER_LOCK_FILE: &str = "user.lock";
 
 /// How to open a catalogue.
@@ -454,7 +454,7 @@ impl Settings {
     }
 }
 
-/// Every operation, on one models folder.
+/// Every operation, on one crabsim file.
 pub struct Catalogue {
     project: Project,
     source: Source,
@@ -468,7 +468,7 @@ pub struct Catalogue {
     /// An agent through the CLI's name, which makes it the same agent from command to command.
     agent_name: Option<String>,
     /// For an agent through the CLI, the lock id of the one MCP process of its name holding the
-    /// models folder as it opened, whose claims, history and runs it shares (ADR 0033).
+    /// crabsim file as it opened, whose claims, history and runs it shares (ADR 0033).
     joined: Option<String>,
     /// For the user: changes go through even while an agent holds the right, which keeps it.
     take_over: std::sync::atomic::AtomicBool,
@@ -483,7 +483,7 @@ pub struct Catalogue {
     history_limits: (usize, u64),
     /// While a group is open, the group its changes join: none yet until the first is kept.
     group: Mutex<Option<Option<i64>>>,
-    /// A UI's hold on the models folder, released when the catalogue is dropped or the process
+    /// A UI's hold on the crabsim file, released when the catalogue is dropped or the process
     /// ends however it does.
     _user_lock: Option<std::fs::File>,
     /// crabsim's own folder for the user, where Rust is installed.
@@ -523,13 +523,13 @@ impl Catalogue {
         libraries::read(self, Some(path), text)
     }
 
-    /// The first message an agent is given on this folder (ADR 0035): crabsim's, with the user's
-    /// `agents.md` from this folder's `agent/` or the user's crabsim folder's.
+    /// The first message an agent is given on this project (ADR 0035): crabsim's, with the user's
+    /// `agents.md` from this project's `agent/` or the user's crabsim folder's.
     pub fn first_message(&self) -> FirstMessage {
         FirstMessage::find(self.texts_for_agents(), &self.home)
     }
 
-    /// The first message an agent working with `profile` is given on this folder.
+    /// The first message an agent working with `profile` is given on this project.
     pub fn first_message_of(&self, profile: &Profile) -> FirstMessage {
         profile.first_message(self.texts_for_agents(), &self.home)
     }
@@ -547,18 +547,18 @@ impl Catalogue {
     }
 
     /// The skills an agent on this folder can have (ADR 0035): crabsim's, replaced by the user's
-    /// of the same name in their crabsim folder's `agent/skills/`, and those by this folder's.
+    /// of the same name in their crabsim folder's `agent/skills/`, and those by this project's.
     pub fn skills(&self) -> Vec<Skill> {
         crate::defaults::skills(self.texts_for_agents(), &self.home)
     }
 
-    /// The agent profiles on this folder (ADR 0035): crabsim's first, replaced by the user's of the
-    /// same name in their crabsim folder's `agent/profiles/`, and those by this folder's.
+    /// The agent profiles on this project (ADR 0035): crabsim's first, replaced by the user's of the
+    /// same name in their crabsim folder's `agent/profiles/`, and those by this project's.
     pub fn profiles(&self) -> Vec<Profile> {
         crate::profiles::profiles(self.texts_for_agents(), &self.home)
     }
 
-    /// The profile named `name` on this folder, if there is one.
+    /// The profile named `name` on this project, if there is one.
     pub fn profile(&self, name: &str) -> Option<Profile> {
         crate::profiles::profile(self.texts_for_agents(), &self.home, name)
     }
@@ -576,9 +576,8 @@ impl Catalogue {
         self.fetch.lock().expect("fetch lock").clone()
     }
 
-    /// The catalogue on a models folder. Refused if the folder can't be opened or holds source
-    /// code: see [`Project::open`]. A UI's catalogue holds the folder, and is refused with
-    /// `folder_in_use` if another UI already does.
+    /// The catalogue on a crabsim file. Refused if it can't be opened: see [`Project::open`]. A UI's
+    /// catalogue holds the file, and is refused with `file_in_use` if another UI already does.
     pub fn open(settings: Settings) -> Result<Catalogue, OperationError> {
         let agent_name = match (settings.source, settings.agent.as_deref().map(str::trim)) {
             (Source::CliAgent, Some(name)) if !name.is_empty() => Some(name.to_string()),
@@ -625,7 +624,7 @@ impl Catalogue {
         })
     }
 
-    /// Every operation, with its description and schemas, without a models folder, as
+    /// Every operation, with its description and schemas, without a crabsim file, as
     /// `crabsim operations` lists them.
     pub fn all_operations() -> Vec<OperationInfo> {
         model_files::entries().into_iter().map(|entry| entry.info).collect()
@@ -665,7 +664,7 @@ impl Catalogue {
         if entry.changes_models && self.source == Source::Cli && window_holds(&self.project.work_folder()) {
             return Err(OperationError::new(
                 ErrorKind::FileInUse,
-                format!("a crabsim window has this models folder open, so `{name}` is refused here: change models and who edits them in the window. Reading and running work here"),
+                format!("a crabsim window has this crabsim file open, so `{name}` is refused here: change models and who edits them in the window. Reading and running work here"),
             ));
         }
         if entry.changes_models && let Some(looking) = self.looking() {
@@ -756,7 +755,7 @@ impl Catalogue {
     }
 
     /// Whether the user has switched the operation `name` on for agents (`Audience::Switched`),
-    /// for every models folder: a file in crabsim's home, `switched-on/<name>`.
+    /// for every project: a file in crabsim's home, `switched-on/<name>`.
     pub fn switched_on(&self, name: &str) -> bool {
         switches::is_on(&self.home, name)
     }
@@ -882,7 +881,7 @@ impl Catalogue {
     }
 }
 
-/// Takes the models folder for a UI: an OS lock on `.crabsim/user.lock`, released however the
+/// Takes the crabsim file for a UI: an OS lock on `user.lock` in its work folder, released however the
 /// process ends.
 fn hold(project: &Project) -> Result<std::fs::File, OperationError> {
     let work = project.work_folder();
@@ -922,7 +921,7 @@ pub fn window_on(file: &std::path::Path, home: &std::path::Path) -> Option<PathB
     window_holds(&work).then_some(work)
 }
 
-/// Whether a UI has the models folder open. If the lock can't be tested, no UI counts as holding
+/// Whether a UI has the crabsim file open. If the lock can't be tested, no UI counts as holding
 /// it, so the CLI is never refused by mistake.
 pub(crate) fn window_holds(work_folder: &std::path::Path) -> bool {
     let Ok(file) = std::fs::File::options().write(true).open(work_folder.join(USER_LOCK_FILE)) else {

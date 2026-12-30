@@ -9,7 +9,7 @@ A large model, or a long batch of changes, costs context every time you read it 
 
 ## Your drafts folder
 
-Every agent has its own drafts folder in the models folder, `.crabsim/drafts/<your name>/`, your name being the one your claims show; crabsim's instructions give its path. Save there what your script writes, then load it:
+Every agent has its own drafts folder, `.crabsim/drafts/<your name>/`, your name being the one your claims show; crabsim's instructions give its path. Save there what your script writes, then load it:
 
 - a whole model with `write_model`'s `file`;
 - a long list for a change operation with its `file`, such as `add_instances`' instances or `connect`'s connections, a JSON list;
@@ -19,9 +19,9 @@ crabsim removes the file once the model is written and keeps it when it refuses,
 
 Read the model file format first (`.crabsim/format/index.md` and the topic you need), and `syntax` for lines such as rules and expectations, so the script writes what crabsim reads. Every attribute has one type (`syntax types`), and one value of the wrong type refuses the whole batch, each such value named, so have the script write a time as text (`"90s"`) and a share as a percentage (`"97%"`).
 
-## Run in this models folder
+## Run in this project
 
-Run experiments with `start_run` in this models folder, never in a scratch copy, so the user sees them and their results stay in the results store. Call `validate_model` with the model's `path` after your script's last change: a run needs it, or `quick: true` for a try of one observation. A variant in `variants` is a label and `commands`, the same lines `run_commands` takes. Compare runs with `compare_runs` and read them with `run_results` or `query_results`.
+Run experiments with `start_run` in this project, never in a scratch copy, so the user sees them and their results stay in the results store. Call `validate_model` with the model's `path` after your script's last change: a run needs it, or `quick: true` for a try of one observation. A variant in `variants` is a label and `commands`, the same lines `run_commands` takes. Compare runs with `compare_runs` and read them with `run_results` or `query_results`.
 
 ## User code that stays fast
 

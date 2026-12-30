@@ -2,7 +2,7 @@
 //! agent asks to use it. crabsim answers for its own operations: the read-only ones run without
 //! asking, once each, and still show; the changing ones ask the user in crabsim's words, once or
 //! for the conversation, and "always" is never passed on for them, so the agent writes no rule
-//! for them into the models folder. The agent's own tools are the agent's: their prompts come
+//! for them into the folder it works in. The agent's own tools are the agent's: their prompts come
 //! through as it words them, with all their options.
 
 use crabsim_catalogue::McpServer;
@@ -176,7 +176,7 @@ pub fn decide(whose: &Whose, options: &[AgentOption], allowed: &dyn Fn(&str) -> 
                 }
             }
             // Only the options for once: "always" would make the agent keep a rule of its own,
-            // in the models folder, for one of crabsim's operations.
+            // in the folder it works in, for one of crabsim's operations.
             let mut choices = Vec::new();
             if let Some(once) = once {
                 choices.push(Choice { label: "Allow once".into(), hint: format!("Lets the agent run {operation} this time"), option: once.id.clone(), for_conversation: false });

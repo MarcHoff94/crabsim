@@ -67,10 +67,10 @@ pub(crate) struct CodeFile {
     pub file: String,
     /// The library whose draft it is in, for a draft's module (ADR 0040).
     pub draft: Option<String>,
-    /// The folder holding the module's crate, relative to the models folder: the model's own code
+    /// The folder holding the module's crate, relative to the project: the model's own code
     /// folder, or its draft's folder.
     pub folder: String,
-    /// Relative to the models folder, `/` between its parts: the key it is recorded and kept by.
+    /// Relative to the project, `/` between its parts: the key it is recorded and kept by.
     pub key: String,
 }
 
@@ -196,7 +196,7 @@ pub struct WriteCodeInput {
 
 #[derive(Serialize, JsonSchema)]
 pub struct CodeWritten {
-    /// Where it is, relative to the models folder.
+    /// Where it is, relative to the project.
     pub file: String,
     /// Its hash now, for `expected_hash`.
     pub file_hash: String,
@@ -731,9 +731,9 @@ fn older(model: &crabsim_model::Model) -> Vec<(&crabsim_model::LinkedLibrary, u3
 /// issue 339, question 3). Any other module stays as it was built, since it runs as it did: a
 /// module built again can read what an older one didn't, so what ran the older one is outdated.
 ///
-/// A version's copies in the models folder and in crabsim's home are kept alike: one built later
+/// A version's copies in the project and in crabsim's home are kept alike: one built later
 /// already serves the other, and what is built is written to both, where their sources are the
-/// same. Another models folder's copy is left alone, and takes the home's once it needs it.
+/// same. Another project's copy is left alone, and takes the home's once it needs it.
 pub(crate) fn build_older(catalogue: &Catalogue, path: &str, model: &crabsim_model::Model) -> Result<(), OperationError> {
     for (linked, addition) in older(model) {
         let (library, version) = (linked.library.name.as_str(), linked.library.version);
@@ -785,19 +785,19 @@ pub struct LibraryRemoved {
     pub version: u32,
     /// Whether it was taken out of crabsim's home, where it was installed.
     pub uninstalled: bool,
-    /// Whether the models folder's copy was taken away too: it stays while a model or a stored
+    /// Whether the project's copy was taken away too: it stays while a model or a stored
     /// run uses it.
     pub removed_from_folder: bool,
-    /// Why the models folder's copy stays, if it does.
+    /// Why the project's copy stays, if it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<String>,
-    /// The library's versions still there, installed or in the models folder.
+    /// The library's versions still there, installed or in the project.
     pub left: Vec<u32>,
 }
 
 impl Operation for RemoveLibrary {
     const NAME: &'static str = "remove_library";
-    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, and the models folder's copy of it unless a model file or a stored run uses that version, which keeps it: a model there with no copy yet gets one first.";
+    const DESCRIPTION: &'static str = "For the user: removes a version of a library (ADR 0040) from crabsim's home, where it is installed, and the project's copy of it unless a model file or a stored run uses that version, which keeps it: a model there with no copy yet gets one first.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -820,7 +820,7 @@ impl Operation for RemoveLibrary {
         let phase_4 = crabsim_model::library_folder(&library);
         let in_phase_4 = library_versions(folder.tree(), &library).contains(&version);
         if !installed.is_dir() && !in_folder() && !in_phase_4 {
-            return Err(OperationError::not_found(format!("there is no library `{library}` version {version}, installed or in the models folder")));
+            return Err(OperationError::not_found(format!("there is no library `{library}` version {version}, installed or in the project")));
         }
         // A model naming the version may have it only in the home, as one written by hand does
         // until it runs: the folder keeps a copy for it.
@@ -837,7 +837,7 @@ impl Operation for RemoveLibrary {
         let mut kept = None;
         if in_folder() || in_phase_4 {
             if used {
-                kept = Some(format!("a model file or a stored run uses `{library}` version {version}, so the models folder keeps its copy: forget those runs and move those models to another version first"));
+                kept = Some(format!("a model file or a stored run uses `{library}` version {version}, so the project keeps its copy: forget those runs and move those models to another version first"));
             } else {
                 let sources = format!("{phase_4}/v{version}");
                 let wasm = format!("{sources}.wasm");
@@ -865,7 +865,7 @@ pub struct AllowRust;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AllowRustInput {
-    /// For every models folder, rather than this one alone.
+    /// For every project, rather than this one alone.
     #[serde(default)]
     pub for_good: bool,
 }
@@ -882,7 +882,7 @@ pub struct RustAllowed {
 
 impl Operation for AllowRust {
     const NAME: &'static str = "allow_rust";
-    const DESCRIPTION: &'static str = "The user's own: allows crabsim to install its pinned Rust, which builds code modules, for this models folder or for good. Installing starts with the next build_code.";
+    const DESCRIPTION: &'static str = "The user's own: allows crabsim to install its pinned Rust, which builds code modules, for this project or for good. Installing starts with the next build_code.";
     const EFFECT: Effect = Effect::Additive;
     const AUDIENCE: crate::Audience = crate::Audience::User;
     type Input = AllowRustInput;

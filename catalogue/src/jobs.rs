@@ -742,7 +742,7 @@ pub struct StartRun;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartRunInput {
-    /// The model file to run, in the models folder, such as `line.json`.
+    /// The model file to run, in the project, such as `line.json`.
     pub model: String,
     /// It alone reproduces every observation.
     #[serde(default)]
@@ -951,7 +951,7 @@ pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<P
 /// Checks `model`, the model file `path`'s or a variant of it, called `what` in a refusal, for
 /// running, with its code.
 pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model: crabsim_model::Model) -> Result<Prepared, OperationError> {
-    // Each library version it uses is kept in the models folder, so the run can be read back
+    // Each library version it uses is kept in the project, so the run can be read back
     // and run again after the version leaves crabsim's home (ADR 0040).
     crate::libraries::keep_in_folder(catalogue, &model)?;
     // A variant or a scenario may call a library's code where the model file doesn't.
@@ -1055,7 +1055,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
         for (module, hash) in &prepared.modules {
             connection.execute("INSERT INTO code_modules (run, module, hash) VALUES (?1, ?2, ?3)", params![format!("run-{number}"), module, hash])?;
         }
-        // And which library versions it used (ADR 0040), whose copies the models folder then keeps.
+        // And which library versions it used (ADR 0040), whose copies the project then keeps.
         for linked in &model.linked {
             // A draft keeps its library.json and a hash of its files, so the run isn't read again
             // once the draft changed (ADR 0040).
@@ -1099,7 +1099,7 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
 
 impl Operation for StartRun {
     const NAME: &'static str = "start_run";
-    const DESCRIPTION: &'static str = "Starts an experiment on a model file in the models folder: its observations run in the background, in parallel, one per CPU core, and their results go into the results store. Returns the run's id at once, or with `wait` once it ended: poll run_status until it's done, then read run_results. The model is read and checked now, and an invalid one is refused with every problem. Later changes to the file don't reach the run. Observation k (from 1) gets the seed splitmix64(seed + k), reported with its results. Runs with the same seed and number of observations are paired, even of different models: each instance's random numbers come from the seed and its stream, which it keeps through every edit, so the difference between a variant and its original has a far narrower interval than either alone. 10 observations is a start: run more if an interval is too wide to decide. `variants` runs variants beside it, needing no file or claim: each a label with `commands` as run_commands reads them on a copy never saved, not touching expectations, requests or scenarios, its own run with the same seeds; `sweep` makes a variant of every combination of attributes' values, such as `Buffer 1.capacity 1..10`; at most 10,000 observations in all. experiment_table compares them. To check the model as agreed, use run_scenarios.";
+    const DESCRIPTION: &'static str = "Starts an experiment on a model file in the project: its observations run in the background, in parallel, one per CPU core, and their results go into the results store. Returns the run's id at once, or with `wait` once it ended: poll run_status until it's done, then read run_results. The model is read and checked now, and an invalid one is refused with every problem. Later changes to the file don't reach the run. Observation k (from 1) gets the seed splitmix64(seed + k), reported with its results. Runs with the same seed and number of observations are paired, even of different models: each instance's random numbers come from the seed and its stream, which it keeps through every edit, so the difference between a variant and its original has a far narrower interval than either alone. 10 observations is a start: run more if an interval is too wide to decide. `variants` runs variants beside it, needing no file or claim: each a label with `commands` as run_commands reads them on a copy never saved, not touching expectations, requests or scenarios, its own run with the same seeds; `sweep` makes a variant of every combination of attributes' values, such as `Buffer 1.capacity 1..10`; at most 10,000 observations in all. experiment_table compares them. To check the model as agreed, use run_scenarios.";
     const EFFECT: Effect = Effect::Additive;
     type Input = StartRunInput;
     type Output = StartRunOutput;

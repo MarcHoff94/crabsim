@@ -47,7 +47,7 @@ pub(crate) fn is_layout_text(text: &str) -> bool {
     text.contains("\"layout_version\"") && serde_json::from_str(text).is_ok_and(|file: Value| is_layout(&file))
 }
 
-/// The path of the layout `name` in the models folder.
+/// The path of the layout `name` in the project.
 pub(crate) fn path_of(name: &str) -> String {
     format!("{LAYOUTS_FOLDER}/{name}.json")
 }
@@ -82,7 +82,7 @@ fn files_in(folder: &TreeFolder, extension: &str) -> Vec<String> {
     files
 }
 
-/// Where the DXF file `file` of a layout lies in the models folder.
+/// Where the DXF file `file` of a layout lies in the project.
 pub(crate) fn drawing_key(file: &str) -> String {
     format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{file}")
 }
@@ -229,8 +229,8 @@ pub(crate) fn warnings_of(catalogue: &Catalogue, model: &Model) -> Vec<ModelProb
     warnings
 }
 
-/// Refuses `name` for a model to stand in unless there is a layout of that name in the models
-/// folder `models`: a mistyped one would only be a warning later.
+/// Refuses `name` for a model to stand in unless there is a layout of that name in the
+/// project `models`: a mistyped one would only be a warning later.
 pub(crate) fn refuse_missing(models: &TreeFolder, name: &str) -> Result<(), String> {
     if let Some(why) = layout_name_problem(name) {
         return Err(why);
@@ -619,7 +619,7 @@ fn said(value: &Value) -> String {
 /// its own, removed again unless it is placed.
 struct Coming {
     file: String,
-    /// Its place, in the models folder.
+    /// Its place, in the project.
     key: String,
     replace: bool,
     copy: PathBuf,

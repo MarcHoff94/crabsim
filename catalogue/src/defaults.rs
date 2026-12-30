@@ -1,16 +1,16 @@
 //! crabsim's defaults for agents (ADR 0035, spec issue 254): the first message, the user's own
-//! guidance beside it, and skills. crabsim writes its defaults into the models folder's `.crabsim/defaults/` on
+//! guidance beside it, and skills. crabsim writes its defaults into the work folder's `defaults/` on
 //! every start, to read and copy, not to edit; the user's own are in `agent/`, in the user's
-//! crabsim folder or in the models folder, the models folder's replacing the user's of the same name.
+//! crabsim folder or in the project, the project's replacing the user's of the same name.
 
 use crate::project::Project;
 use crate::contents::{contents_of, write_into};
 use crabsim_model::TreeFolder;
 use std::path::{Path, PathBuf};
 
-/// The folder in the models folder's `.crabsim` that crabsim writes its defaults into.
+/// The folder in the work folder that crabsim writes its defaults into.
 pub const DEFAULTS_FOLDER: &str = "defaults";
-/// The user's own folder for agents, in the user's crabsim folder or in a models folder.
+/// The user's own folder for agents, in the user's crabsim folder or in a project.
 pub const AGENT_FOLDER: &str = "agent";
 /// The user's own guidance for agents in `agent/`, added after the first message.
 pub const AGENTS_FILE: &str = "agents.md";
@@ -29,7 +29,7 @@ pub const SKILL_FILE: &str = "SKILL.md";
 /// The file crabsim puts in a skill folder it copied into a harness's folder: crabsim replaces or
 /// removes only folders holding it, never the user's own.
 pub const COPY_MARK: &str = ".crabsim-copy";
-/// The folders in a models folder where harnesses look for skills: Claude Code's and the shared
+/// The folders where harnesses look for skills: Claude Code's and the shared
 /// `.agents` one other harnesses read.
 pub const HARNESS_SKILL_FOLDERS: [&str; 2] = [".claude/skills", ".agents/skills"];
 /// The most bytes a skill crabsim ships may have: it costs context only when loaded (issue 58).
@@ -56,7 +56,7 @@ pub fn first_message() -> String {
     FIRST_MESSAGE.replace("\r\n", "\n").trim_end().to_string()
 }
 
-/// Writes crabsim's defaults into the models folder's `.crabsim/defaults/`, each only when missing
+/// Writes crabsim's defaults into the work folder's `defaults/`, each only when missing
 /// or different, and gives that folder's path.
 pub fn write_defaults(folder: &Project) -> std::io::Result<PathBuf> {
     let directory = folder.work_folder().join(DEFAULTS_FOLDER);
@@ -75,7 +75,7 @@ pub fn write_defaults(folder: &Project) -> std::io::Result<PathBuf> {
     Ok(directory)
 }
 
-/// The user's own file `name` in `agent/`: the models folder's, else the one in the user's crabsim
+/// The user's own file `name` in `agent/`: the project's, else the one in the user's crabsim
 /// folder `home`, else none.
 pub fn users_own(models: impl Into<TreeFolder>, home: &Path, name: &str) -> Option<PathBuf> {
     users_own_in(&models.into(), home, name).map(|agent| agent.place_of(name))
@@ -96,7 +96,7 @@ pub struct FirstMessage {
 }
 
 impl FirstMessage {
-    /// crabsim's first message, with the user's `agents.md` from the models folder or the user's
+    /// crabsim's first message, with the user's `agents.md` from the project or the user's
     /// crabsim folder `home`.
     pub fn find(models: impl Into<TreeFolder>, home: &Path) -> FirstMessage {
         let agents = users_own_in(&models.into(), home, AGENTS_FILE)
@@ -130,12 +130,12 @@ pub enum SkillOrigin {
     Crabsim,
     /// The user's, in `agent/skills/` in the user's crabsim folder.
     User,
-    /// The user's, in `agent/skills/` in the models folder.
+    /// The user's, in `agent/skills/` in the project.
     Folder,
 }
 
 /// A skill an agent can be given: crabsim's, or the user's own, which replaces crabsim's of the
-/// same name, the models folder's replacing the user's crabsim folder's.
+/// same name, the project's replacing the user's crabsim folder's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Skill {
     pub name: String,
@@ -178,8 +178,8 @@ pub fn example_skills() -> Vec<Skill> {
     crabsims(&EXAMPLES)
 }
 
-/// The skills an agent on the models folder `models` can have, by name: crabsim's, the user's in
-/// their crabsim folder `home`, and the models folder's, each replacing one of the same name.
+/// The skills an agent on the project `models` can have, by name: crabsim's, the user's in
+/// their crabsim folder `home`, and the project's, each replacing one of the same name.
 pub fn skills(models: impl Into<TreeFolder>, home: &Path) -> Vec<Skill> {
     let mut skills = crabsims_skills();
     for (folder, origin) in [(home.into(), SkillOrigin::User), (models.into(), SkillOrigin::Folder)] {
@@ -217,7 +217,7 @@ pub struct Installed {
     pub removed: Vec<String>,
 }
 
-/// Copies `skills` into a harness's skill folder `into`, such as the models folder's
+/// Copies `skills` into a harness's skill folder `into`, such as the work folder's
 /// `.claude/skills`, each a folder of its name marked as crabsim's copy, replacing only crabsim's
 /// own earlier copies and taking away those no longer among them.
 pub fn install_skills(skills: &[Skill], into: &Path) -> std::io::Result<Installed> {
@@ -250,7 +250,7 @@ pub fn install_skills(skills: &[Skill], into: &Path) -> std::io::Result<Installe
         }
         std::fs::write(
             folder.join(COPY_MARK),
-            "crabsim copied this skill here and replaces or removes this folder whenever it installs skills again. To change it, copy it into agent/skills/ under the models folder or your crabsim folder, and change it there.\n",
+            "crabsim copied this skill here and replaces or removes this folder whenever it installs skills again. To change it, copy it into agent/skills/ in your crabsim folder, and change it there.\n",
         )?;
         installed.copied.push(skill.name.clone());
     }
@@ -341,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn the_models_folders_agents_file_replaces_the_users() {
+    fn the_projects_agents_file_replaces_the_users() {
         let root = std::env::temp_dir().join(format!("crabsim-defaults-{}", std::process::id()));
         let (models, home) = (root.join("models"), root.join("home"));
         for folder in [&models, &home] {

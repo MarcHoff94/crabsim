@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-/// A models folder of its own, removed afterwards.
+/// A folder of its own with a crabsim file in it, removed afterwards.
 struct Models(std::path::PathBuf);
 
 impl Models {
@@ -15,21 +15,42 @@ impl Models {
         let path = std::env::temp_dir().join(format!("crabsim-mcp-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        Models(path)
+        let models = Models(path);
+        crabsim_catalogue::make_file(&models.file()).unwrap();
+        models
     }
 
-    /// crabsim's own folder for the server, beside the models folder, so the user's own
-    /// switches don't reach the tests.
+    /// With `small.json` in the crabsim file, as no operation wrote it.
+    fn with_small(name: &str) -> Models {
+        let models = Models::new(name);
+        crabsim_catalogue::for_tests::put(&models.file(), &models.home(), "small.json", SMALL.as_bytes());
+        models
+    }
+
+    fn file(&self) -> std::path::PathBuf {
+        self.0.join("Seat line.crabsim")
+    }
+
+    fn open(&self, source: crabsim_catalogue::Source) -> crabsim_catalogue::Catalogue {
+        let mut settings = crabsim_catalogue::Settings::new(self.file(), source);
+        settings.home = Some(self.home());
+        crabsim_catalogue::Catalogue::open(settings).unwrap()
+    }
+
+    /// crabsim's folder for the file, which `.crabsim/` stands for.
+    fn work(&self) -> std::path::PathBuf {
+        crabsim_catalogue::for_tests::work(&self.file(), &self.home())
+    }
+
+    /// crabsim's own folder for the server, beside the crabsim file's, so the user's own switches
+    /// don't reach the tests.
     fn home(&self) -> std::path::PathBuf {
         self.0.with_file_name(format!("{}-home", self.0.file_name().unwrap().to_string_lossy()))
     }
 
     /// Switches `list_libraries` on for agents, as the user does in Settings.
     fn switch_on_listing(&self) {
-        let mut settings = crabsim_catalogue::Settings::new(&self.0, crabsim_catalogue::Source::Cli);
-        settings.home = Some(self.home());
-        let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
-        user.call("switch_operation", json!({ "operation": "list_libraries", "on": true })).unwrap();
+        self.open(crabsim_catalogue::Source::Cli).call("switch_operation", json!({ "operation": "list_libraries", "on": true })).unwrap();
     }
 }
 
@@ -66,18 +87,18 @@ impl Server {
         assert!(instructions.contains("get_status") && instructions.contains("add_request"), "the first message is given: {instructions}");
         assert!(instructions.chars().count() <= 2048, "within what Claude Code shows: {}", instructions.chars().count());
         // The model file format as a file an agent searches without a call (issue 58).
-        let index = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("format").join("index.md");
+        let index = models.work().join("format").join("index.md");
         assert!(index.is_file() && instructions.contains(".crabsim/format/index.md"), "the format's index is a file the instructions name: {instructions}");
-        let tables = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("results-tables.md");
+        let tables = models.work().join("results-tables.md");
         assert!(tables.is_file() && instructions.contains("results-tables.md"), "the results store's tables are a file the instructions name: {instructions}");
         // Its own drafts folder, by the name it gave, and how to use it (spec issue 251).
-        let drafts = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("drafts").join("crabsim-test");
+        let drafts = models.work().join("drafts").join("crabsim-test");
         assert!(instructions.contains(&format!("Your drafts folder is {}:", drafts.display())), "{instructions}");
         assert!(drafts.is_dir(), "made as the name became known");
         assert!(instructions.contains("never in a scratch copy") && instructions.contains("`file`"), "{instructions}");
         // crabsim's defaults, to read and copy (ADR 0035).
-        let defaults = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("defaults").join("first-message.md");
-        assert!(defaults.is_file(), "crabsim's first message is written into .crabsim/defaults");
+        let defaults = models.work().join("defaults").join("first-message.md");
+        assert!(defaults.is_file(), "crabsim's first message is written out");
         server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         server
     }
@@ -100,13 +121,9 @@ impl Server {
     }
 
     fn spawn_with(models: &Models, more: &[&str]) -> Server {
-        Server::spawn_on(models, ["--models".as_ref(), models.0.as_os_str()], more)
-    }
-
-    /// On what `project` names, with the home of `models`.
-    fn spawn_on(models: &Models, project: [&std::ffi::OsStr; 2], more: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp"))
-            .args(project)
+            .arg("--file")
+            .arg(models.file())
             .args(more)
             .env("CRABSIM_HOME", models.home())
             .stdin(Stdio::piped())
@@ -174,15 +191,14 @@ const SMALL: &str = r#"{"format_version":2,"instances":[
 
 #[test]
 fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
-    let models = Models::new("agent");
-    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let models = Models::with_small("agent");
     let mut server = Server::start(&models);
 
     // Every operation is a tool with its description, schemas and hints.
     let listed = server.request("tools/list", json!({}));
     let tools = listed["tools"].as_array().unwrap();
     let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("no tool {name}: {listed}")).clone();
-    assert_eq!(tools.len(), 87, "{listed}");
+    assert_eq!(tools.len(), 85, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
     for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream", "list_unseen", "allow_unseen"] {
@@ -207,7 +223,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     // Validate, start a short run, poll it and read its results.
     let validated = server.call("validate_model", json!({ "path": "small.json" }));
     assert_eq!(validated["isError"], false, "{validated}");
-    assert_eq!(validated["structuredContent"], json!({ "valid": true, "problems": [], "warnings": [], "changed_outside": true }), "written by the test, not by crabsim");
+    assert_eq!(validated["structuredContent"], json!({ "valid": true, "problems": [], "warnings": [] }));
 
     let started = server.call("start_run", json!({ "model": "small.json", "seed": 3, "length": "2:00:00", "observations": 2 }));
     let run = started["structuredContent"]["run"].as_str().unwrap().to_string();
@@ -233,7 +249,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     assert_eq!(&text, content);
 
     // A claim on a file another agent holds is refused, naming it. Claims aren't queued.
-    let other = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Mcp)).unwrap();
+    let other = models.open(crabsim_catalogue::Source::Mcp);
     other.call("claim_model", json!({ "path": "small.json", "goal": "a tidier model", "doing": "renaming" })).unwrap();
     let in_use = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
     assert_eq!(in_use["isError"], true, "{in_use}");
@@ -251,7 +267,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     let failed = server.call("read_model", json!({ "path": "../outside.json" }));
     assert_eq!(failed["isError"], true, "{failed}");
     let error: Value = serde_json::from_str(failed["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(error["kind"], "outside_models_folder");
+    assert_eq!(error["kind"], "outside_project");
     let invalid = server.call("validate_model", json!({}));
     assert_eq!(invalid["isError"], true);
     let unknown = server.call("no_such_tool", json!({}));
@@ -262,8 +278,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
 /// Code leaves images out, and so with no output schema, which would have a client ask for some.
 #[test]
 fn a_drawn_model_is_an_image_in_the_answer() {
-    let models = Models::new("image");
-    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let models = Models::with_small("image");
     let mut server = Server::start(&models);
     let listed = server.request("tools/list", json!({}));
     let tool = listed["tools"].as_array().unwrap().iter().find(|tool| tool["name"] == "draw_model").unwrap().clone();
@@ -281,8 +296,7 @@ fn a_drawn_model_is_an_image_in_the_answer() {
 
 #[test]
 fn a_client_that_names_itself_in_each_request_is_shown_by_that_name() {
-    let models = Models::new("discover");
-    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let models = Models::with_small("discover");
     let mut server = Server::start_without_initialize(&models, "claude-code");
     let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
     assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "claude-code", "{claimed}");
@@ -292,8 +306,7 @@ fn a_client_that_names_itself_in_each_request_is_shown_by_that_name() {
 /// so the CLI in the agent's shell finds this process as the same agent (ADR 0033).
 #[test]
 fn a_name_given_with_agent_stays_whatever_the_harness_says() {
-    let models = Models::new("named");
-    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
+    let models = Models::with_small("named");
     let mut server = Server::spawn_with(&models, &["--agent", "copilot-cli"]);
     server.meta = Some(json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -303,16 +316,16 @@ fn a_name_given_with_agent_stays_whatever_the_harness_says() {
     server.request("server/discover", json!({}));
     let claimed = server.call("claim_model", json!({ "path": "small.json", "goal": "check the name", "doing": "claiming" }));
     assert_eq!(claimed["structuredContent"]["file"]["claim"]["client"], "copilot-cli", "{claimed}");
-    let processes = std::fs::canonicalize(&models.0).unwrap().join(".crabsim").join("processes");
+    let processes = models.work().join("processes");
     let named: Vec<String> = std::fs::read_dir(processes).unwrap().flatten().filter(|entry| entry.path().extension().is_some_and(|extension| extension == "agent")).map(|entry| std::fs::read_to_string(entry.path()).unwrap()).collect();
     assert_eq!(named, ["copilot-cli"], "the process is noted as the agent its CLI finds");
-    assert!(std::fs::canonicalize(&models.0).unwrap().join(".crabsim/drafts/copilot-cli").is_dir(), "its drafts folder is made");
+    assert!(models.work().join("drafts/copilot-cli").is_dir(), "its drafts folder is made");
 }
 
 #[test]
 fn a_wait_the_client_cancels_leaves_the_users_answer_for_its_next_call() {
     let models = Models::new("cancel");
-    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let user = models.open(crabsim_catalogue::Source::Cli);
     user.call("write_model", json!({ "path": "line.json", "text": SMALL.replace(r#""format_version":2"#, r#""format_version":3"#) })).unwrap();
     let mut server = Server::start(&models);
     server.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line does", "doing": "proposing" }));
@@ -338,7 +351,7 @@ fn a_wait_the_client_cancels_leaves_the_users_answer_for_its_next_call() {
 #[test]
 fn the_agreed_lines_operations_are_offered_only_where_named() {
     let models = Models::new("agreed-group");
-    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let user = models.open(crabsim_catalogue::Source::Cli);
     user.call("write_model", json!({ "path": "small.json", "text": SMALL })).unwrap();
     let names = |server: &mut Server| -> Vec<String> { server.request("tools/list", json!({}))["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_string()).collect() };
     let mut plain = Server::start(&models);
@@ -354,27 +367,29 @@ fn the_agreed_lines_operations_are_offered_only_where_named() {
     given.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     given.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
     let offered = names(&mut given);
-    assert_eq!(offered.len(), 90, "all of everyone's and the three named: {offered:?}");
+    assert_eq!(offered.len(), 88, "all of everyone's and the three named: {offered:?}");
     assert!(!offered.iter().any(|name| name == "edit_model" || name == "set_stream"), "never the user's own: {offered:?}");
     given.call("claim_model", json!({ "path": "small.json", "goal": "agree", "doing": "writing the lines" }));
     let added = given.call("add_expectations", json!({ "path": "small.json", "expectations": [{ "id": "busy", "text": "Work.working_share since start >= 10%", "scenarios": ["Without breakdowns"] }] }));
     assert!(added.get("isError").is_none_or(|error| error == &json!(false)), "{added}");
-    let model: Value = serde_json::from_str(&std::fs::read_to_string(models.0.join("small.json")).unwrap()).unwrap();
+    let model: Value = serde_json::from_slice(&crabsim_catalogue::for_tests::read(&models.file(), &models.home(), "small.json").unwrap()).unwrap();
     assert_eq!(model["expectations"][0]["id"], "busy", "agreed at once: {model}");
     // Still not the user's answers (open question 4).
     let answered = given.call("answer_request", json!({ "path": "small.json", "request": "r1", "answer": "accept" }));
     assert_eq!(answered["isError"], true, "{answered}");
 }
 
+/// A models folder, which a harness set up before crabsim files names, is refused with the way on.
 #[test]
-fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
-    let models = Models::new("source");
-    std::fs::write(models.0.join("Cargo.toml"), "[package]").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--models").arg(&models.0).stdin(Stdio::null()).output().unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("source code"), "{output:?}");
-    assert!(output.stdout.is_empty(), "nothing on the protocol's channel");
-    assert!(!models.0.join(".crabsim").exists());
+fn the_server_refuses_to_start_on_a_folder_and_says_what_to_do() {
+    let models = Models::new("folder");
+    for named in ["--models", "--file"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg(named).arg(&models.0).env("CRABSIM_HOME", models.home()).stdin(Stdio::null()).output().unwrap();
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("crabsim new \"My project.crabsim\" --from") && said.contains("give it with --file"), "{said}");
+        assert!(output.stdout.is_empty(), "nothing on the protocol's channel");
+    }
 }
 
 /// An agent on a crabsim file (ADR 0049): what its instructions name is there to read, beside
@@ -382,13 +397,14 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
 #[test]
 fn an_agent_works_on_a_crabsim_file() {
     let models = Models::new("file");
-    let file = models.0.join("Seat line.crabsim");
+    let file = models.file();
+    std::fs::remove_file(&file).unwrap();
     let start = |file: &std::path::Path| Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--file").arg(file).env("CRABSIM_HOME", models.home()).stdin(Stdio::null()).output().unwrap();
     let none = start(&file);
     assert!(!none.status.success() && String::from_utf8_lossy(&none.stderr).contains("there is no crabsim file"), "{none:?}");
     crabsim_catalogue::make_file(&file).unwrap();
 
-    let mut server = Server::spawn_on(&models, ["--file".as_ref(), file.as_os_str()], &[]);
+    let mut server = Server::spawn(&models);
     let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
     let instructions = initialised["instructions"].as_str().unwrap();
     assert!(instructions.contains("one crabsim file") && instructions.contains("two above your drafts folder"), "{instructions}");
@@ -406,10 +422,8 @@ fn an_agent_works_on_a_crabsim_file() {
     drop(server);
     let there: Vec<String> = std::fs::read_dir(&models.0).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| !name.contains("Seat line.crabsim")).collect();
     assert_eq!(there, Vec::<String>::new(), "nothing lies beside the file");
-    let mut settings = crabsim_catalogue::Settings::new(&file, crabsim_catalogue::Source::Cli);
-    settings.home = Some(models.home());
-    let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
-    assert!(user.folder().tree().has_file("small.json"), "it was killed, and its change is there");
+    let user = models.open(crabsim_catalogue::Source::Cli);
+    assert!(user.project().tree().has_file("small.json"), "it was killed, and its change is there");
 }
 
 /// Puts a text into the closed crabsim file, as it comes in one made elsewhere.
@@ -429,19 +443,15 @@ fn put(file: &std::path::Path, path: &str, text: &str) {
 #[test]
 fn a_crabsim_files_texts_reach_an_agent_after_the_users_yes() {
     let models = Models::new("unseen");
-    let file = models.0.join("Seat line.crabsim");
-    crabsim_catalogue::make_file(&file).unwrap();
-    put(&file, "agent/agents.md", "Call every Station a machine.");
+    put(&models.file(), "agent/agents.md", "Call every Station a machine.");
     let instructions = || {
-        let mut server = Server::spawn_on(&models, ["--file".as_ref(), file.as_os_str()], &[]);
+        let mut server = Server::spawn(&models);
         server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }))["instructions"].as_str().unwrap().to_string()
     };
     let before = instructions();
     assert!(before.contains("tell the user that they wait") && !before.contains("Call every Station"), "{before}");
 
-    let mut settings = crabsim_catalogue::Settings::new(&file, crabsim_catalogue::Source::Cli);
-    settings.home = Some(models.home());
-    let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
+    let user = models.open(crabsim_catalogue::Source::Cli);
     let waiting = user.call("list_unseen", json!({})).unwrap();
     user.call("allow_unseen", json!({ "texts": [waiting["texts"][0]["hash"]] })).unwrap();
     drop(user);
@@ -561,9 +571,8 @@ fn list_libraries_is_listed_only_while_the_user_switched_it_on() {
 /// a profile there is none of keeps the server from starting.
 #[test]
 fn a_profile_gives_its_first_message_and_only_its_operations() {
-    let models = Models::new("profile");
-    std::fs::write(models.0.join("small.json"), SMALL).unwrap();
-    let profiles = models.0.join("agent").join("profiles");
+    let models = Models::with_small("profile");
+    let profiles = models.home().join("agent").join("profiles");
     std::fs::create_dir_all(&profiles).unwrap();
     std::fs::write(profiles.join("reader.md"), "---\nname: reader\ntools:\n  - Read\n  - crabsim: [get_status, describe_model]\n---\nYou only read models.\n").unwrap();
     let mut server = Server::spawn_with(&models, &["--profile", "reader"]);
@@ -582,10 +591,10 @@ fn a_profile_gives_its_first_message_and_only_its_operations() {
     assert_ne!(narrowed["isError"], true, "{narrowed}");
     drop(server);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--models").arg(&models.0).args(["--profile", "nobody"]).stdin(Stdio::null()).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--file").arg(models.file()).env("CRABSIM_HOME", models.home()).args(["--profile", "nobody"]).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success() && said.contains("no agent profile `nobody`") && said.contains("crabsim, reader"), "{said}");
-    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--models").arg(&models.0).args(["--operations", "get_status,revoke_claim"]).stdin(Stdio::null()).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--file").arg(models.file()).env("CRABSIM_HOME", models.home()).args(["--operations", "get_status,revoke_claim"]).stdin(Stdio::null()).output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success() && said.contains("revoke_claim"), "the user's own operation is never an agent's: {said}");
 }

@@ -1,4 +1,4 @@
-//! Whole folders of a project as what they hold: read from wherever they lie, a models folder or
+//! Whole folders of a project as what they hold: read from wherever they lie, a folder or
 //! crabsim's home (`TreeFolder`), and made somewhere else. A version of a library, a draft of one
 //! and a model's own code are copied, hashed and packed so, never knowing what lies behind
 //! (ADR 0049, spec issue 478).

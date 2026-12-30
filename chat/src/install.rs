@@ -3,7 +3,7 @@
 //! package installed by the npm of a Node.js runtime crabsim fetches once, pinned here with its
 //! checksums, as ADR 0030 plans a pinned Rust. Each agent stays at the version installed until the
 //! user installs another, and `agents.json` there keeps which agent the user chose, so it is the
-//! user's choice rather than a models folder's. Fetching is the window's (`Fetch`), so this crate
+//! user's choice rather than a project's. Fetching is the window's (`Fetch`), so this crate
 //! needs no network.
 //!
 //! The folder: `agents.json`, `node/<version>/`, `agents/<id>/<version>/`, and `downloads/` while

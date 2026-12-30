@@ -1,9 +1,8 @@
-//! crabsim's MCP server: every operation of the catalogue as a tool, over stdio, on one models
-//! folder or crabsim file. It only translates between MCP and the catalogue, so it has no logic of its own: see
+//! crabsim's MCP server: every operation of the catalogue as a tool, over stdio, on one crabsim
+//! file. It only translates between MCP and the catalogue, so it has no logic of its own: see
 //! `docs/design/operation-catalogue.md`.
 //!
 //! ```text
-//! crabsim-mcp --models C:/Users/me/crabsim-models
 //! crabsim-mcp --file "C:/Users/me/Seat line.crabsim"
 //! ```
 
@@ -23,14 +22,13 @@ use std::sync::Arc;
 #[derive(Parser, Debug)]
 #[command(name = "crabsim-mcp", about = "crabsim's MCP server over stdio: validate, manage and run models, and read their results")]
 struct Opts {
-    /// The models folder: the only place crabsim's operations touch. It must not hold source
-    /// code, such as a Cargo.toml, a .git or .rs files.
-    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
-    models: Option<PathBuf>,
-    /// Or the crabsim file, such as `Seat line.crabsim`, which holds models, results and history in
+    /// The crabsim file, such as `Seat line.crabsim`, which holds models, results and history in
     /// one (ADR 0049). Drafts and pictures lie in a folder of its own on this computer.
-    #[arg(long)]
+    #[arg(long, required_unless_present = "models")]
     file: Option<PathBuf>,
+    /// The models folder crabsim worked on before crabsim files, refused with how to make one of it.
+    #[arg(long, hide = true)]
+    models: Option<PathBuf>,
     /// How long an agent's right to change a model file, or its place waiting for one, lasts
     /// unused, such as `10min`, `600s` or `10:00`.
     #[arg(long, default_value = "10:00", value_parser = timeout)]
@@ -40,7 +38,7 @@ struct Opts {
     #[arg(long)]
     agent: Option<String>,
     /// The agent profile whose first message and crabsim operations the agent gets, from the
-    /// models folder's `agent/profiles/`, the user's crabsim folder's, or crabsim's own (ADR 0035).
+    /// crabsim file's `agent/profiles/`, the user's crabsim folder's, or crabsim's own (ADR 0035).
     #[arg(long, default_value = crabsim_catalogue::DEFAULT_PROFILE)]
     profile: String,
     /// Only these of crabsim's operations, separated by commas, in place of those the profile
@@ -56,10 +54,7 @@ fn timeout(typed: &str) -> Result<std::time::Duration, String> {
 }
 
 /// How an agent uses its drafts folder, after its path (spec issue 251).
-const DRAFTS: &str = "save a model or a list a script of yours writes there and load it with an operation's `file`, rather than reading it into your context and sending it again.";
-
-/// Where a crabsim file has what the first message names in the models folder's `.crabsim`.
-const IN_FILE: &str = "This project is one crabsim file, not a folder: `.crabsim/` stands for the folder two above your drafts folder.";
+const DRAFTS: &str = "save a model or a list a script of yours writes there and load it with an operation's `file`, rather than sending it through your context.";
 
 /// What the instructions say while a crabsim file's own texts for agents wait for the user's yes,
 /// without a word of theirs (spec issue 478 F7).
@@ -95,7 +90,7 @@ impl Server {
     /// The instructions, with the agent's drafts folder: its own path once its name is known, or
     /// where it is.
     fn instructions(&self) -> String {
-        let drafts = self.catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER);
+        let drafts = self.catalogue.project().work_folder().join(crabsim_catalogue::DRAFTS_FOLDER);
         let known = self.name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let folder = match (known, self.catalogue.drafts_folder()) {
             (Some(_), Some(folder)) => folder.display().to_string(),
@@ -170,14 +165,14 @@ impl Server {
             })
             .collect();
         // The files the first message points at, written for an agent with file tools (issue 58).
-        if let Err(error) = crabsim_catalogue::write_format_files(catalogue.folder()) {
-            eprintln!("the model file format couldn't be written into the models folder's .crabsim: {error}");
+        if let Err(error) = crabsim_catalogue::write_format_files(catalogue.project()) {
+            eprintln!("the model file format couldn't be written into crabsim's folder for the file: {error}");
         }
-        if let Err(error) = crabsim_catalogue::write_results_tables(catalogue.folder()) {
-            eprintln!("the results store's tables couldn't be described in the models folder's .crabsim: {error}");
+        if let Err(error) = crabsim_catalogue::write_results_tables(catalogue.project()) {
+            eprintln!("the results store's tables couldn't be described in crabsim's folder for the file: {error}");
         }
-        if let Err(error) = crabsim_catalogue::write_defaults(catalogue.folder()) {
-            eprintln!("crabsim's defaults for agents couldn't be written into the models folder's .crabsim: {error}");
+        if let Err(error) = crabsim_catalogue::write_defaults(catalogue.project()) {
+            eprintln!("crabsim's defaults for agents couldn't be written into crabsim's folder for the file: {error}");
         }
         // The profile's first message, the user's `agents.md` named in it (ADR 0035).
         let first = catalogue.first_message_of(&profile).naming_agents();
@@ -188,9 +183,8 @@ impl Server {
             }
             None => first,
         };
-        let instructions = if catalogue.folder().is_file() { format!("{instructions}\n\n{IN_FILE}") } else { instructions };
         let instructions = if catalogue.texts_waiting() > 0 { format!("{instructions}\n\n{TEXTS_WAIT}") } else { instructions };
-        let longest = with_drafts(&instructions, &catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER).join("an-agents-name").display().to_string());
+        let longest = with_drafts(&instructions, &catalogue.project().work_folder().join(crabsim_catalogue::DRAFTS_FOLDER).join("an-agents-name").display().to_string());
         if longest.chars().count() > crabsim_catalogue::INSTRUCTIONS_LIMIT {
             eprintln!(
                 "crabsim-mcp's instructions are {} characters, more than the {} a harness such as Claude Code may show its agent: it may cut them short. Shorten the user's own guidance for agents (agent/agents.md).",
@@ -276,7 +270,7 @@ fn main() -> ExitCode {
     // Logging goes to stderr: stdout carries the protocol.
     let _ = env_logger::Builder::from_default_env().target(env_logger::Target::Stderr).try_init();
     let opts = Opts::parse();
-    let opened = crabsim_catalogue::project_place(opts.models.as_deref(), opts.file.as_deref()).and_then(|place| {
+    let opened = crabsim_catalogue::project_file(opts.file.as_deref(), opts.models.as_deref()).and_then(|place| {
         let mut settings = Settings::new(place, Source::Mcp);
         settings.edit_timeout = opts.edit_timeout;
         Catalogue::open(settings)
@@ -324,7 +318,7 @@ mod tests {
     #[test]
     fn crabsims_instructions_stay_within_what_a_harness_shows() {
         let warning = staleness(OutOfDate::of("abc1234", Some("def5678"))).expect("out of date");
-        let drafts = r"C:\Users\someone-with-a-long-name\Documents\crabsim-models\.crabsim\drafts\claude-agent-acp";
+        let drafts = r"C:\Users\someone-with-a-long-name\.crabsim\files\Seat line hall 3-1a2b3c4d5e6f7a8b\drafts\claude-agent-acp";
         let instructions = with_drafts(&format!("{warning}\n\n{}", first_message()), drafts);
         assert!(instructions.chars().count() <= INSTRUCTIONS_LIMIT, "{} characters: {instructions}", instructions.chars().count());
     }

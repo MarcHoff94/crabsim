@@ -425,12 +425,12 @@ pub struct AddRowsInput {
     /// Each a list of its cells by column, null for an empty one, or an object of them by heading; for
     /// a list, its values.
     pub rows: Option<Vec<Value>>,
-    /// Instead, a file of them: JSON in your drafts folder, or CSV there or in the models folder, its
+    /// Instead, a file of them: JSON in your drafts folder, or CSV there or beside the crabsim file, its
     /// first line the headings in any order.
     pub file: Option<String>,
     /// The row to put them before: last if left out.
     pub before: Option<Value>,
-    /// In place of the rows it has. A CSV file of the models folder is then the table's `csv_file`.
+    /// In place of the rows it has. A CSV file beside the crabsim file is then the table's `csv_file`.
     #[serde(default)]
     pub replace: bool,
     pub expected_hash: Option<String>,
@@ -599,7 +599,7 @@ pub struct WriteRowsInput {
     pub run: Option<String>,
     /// As get_rows takes it.
     pub table: String,
-    /// A `.csv` in the models folder.
+    /// A `.csv` beside the crabsim file.
     pub file: String,
     /// Whether to replace a file that is there.
     #[serde(default)]

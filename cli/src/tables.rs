@@ -308,9 +308,6 @@ pub fn ran(edited: &Value) -> String {
 pub fn attributes(name: &str, got: &Value) -> String {
     let chain: Vec<String> = got["chain"].as_array().into_iter().flatten().map(cell).collect();
     let mut text = format!("{name} ({})\n", chain.join(", "));
-    if got["changed_outside"] == true {
-        text += "The file was changed outside crabsim, or crabsim never saved it: crabsim adopt it before changing it\n";
-    }
     let rows: Vec<Vec<String>> = got["attributes"]
         .as_array()
         .into_iter()
@@ -335,16 +332,6 @@ pub fn attributes(name: &str, got: &Value) -> String {
             let names: Vec<String> = list.iter().map(cell).collect();
             text += &format!("{what}: {}\n", if names.is_empty() { "none".to_string() } else { names.join(", ") });
         }
-    }
-    text
-}
-
-/// What `adopt_model` did.
-pub fn adopted(adopted: &Value) -> String {
-    let mut text = format!("{} adopted as it is, SHA-256 {}\n", cell(&adopted["path"]), cell(&adopted["file_hash"]));
-    let problems = adopted["problems"].as_array().map_or(0, Vec::len);
-    if problems > 0 {
-        text += &format!("It has {problems} problem{}: crabsim validate it, or write it again\n", if problems == 1 { "" } else { "s" });
     }
     text
 }
@@ -814,7 +801,7 @@ pub fn operations(operations: &[crabsim_catalogue::OperationInfo]) -> String {
         })
         .collect();
     let mut text = table(&["Operation", "Effect", "What it does"], &rows);
-    text += "\n`crabsim operations <name>` gives one in full, with its input and output schemas, and `crabsim call --models <folder> [--agent <name>] <name> '<json>'` runs it.\n";
+    text += "\n`crabsim operations <name>` gives one in full, with its input and output schemas, and `crabsim call --file <file> [--agent <name>] <name> '<json>'` runs it.\n";
     text
 }
 

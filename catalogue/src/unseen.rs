@@ -13,7 +13,6 @@
 //! nobody is asked about their own work, and a stranger's code doesn't become the user's by a
 //! change to it or by being built here.
 //!
-//! A models folder asks nothing: whoever works in one made it, as before.
 
 use crate::contents::write_into;
 use crate::crabsim_file::CrabsimFile;

@@ -1,10 +1,10 @@
 //! Libraries for the catalogue (ADR 0040, spec issue 339, PR A1): where installed versions and
-//! the models folder's copies live, reading models with the libraries they use, copying a
-//! version a model comes to use into the models folder, reading phase 4's code libraries in as
+//! the project's copies live, reading models with the libraries they use, copying a
+//! version a model comes to use into the project, reading phase 4's code libraries in as
 //! libraries once, and `get_library`.
 //!
 //! Installed versions live in crabsim's home, `<home>/libraries/<name>/v<N>/`; each version a
-//! model uses is copied into the models folder's `libraries/<name>/v<N>/` (#339, question 2), so
+//! model uses is copied into the project's `libraries/<name>/v<N>/` (#339, question 2), so
 //! a folder zipped or kept in git carries what its models and stored runs need. A model, a person
 //! and an agent see only the libraries the model uses.
 
@@ -34,7 +34,7 @@ pub fn installed_root(home: &Path) -> PathBuf {
     home.join(LIBRARIES_FOLDER)
 }
 
-/// Where the catalogue's models find their libraries: the models folder's copies first, then
+/// Where the catalogue's models find their libraries: the project's copies first, then
 /// those installed in crabsim's home.
 pub(crate) fn places(catalogue: &Catalogue) -> LibraryPlaces {
     LibraryPlaces::new(catalogue.project().tree()).and_installed(installed_root(catalogue.home()))
@@ -96,7 +96,7 @@ pub(crate) fn load_ran(catalogue: &Catalogue, connection: &rusqlite::Connection,
 /// The folder in a library's folder holding its drafts, one per model.
 pub const DRAFTS_FOLDER: &str = "drafts";
 
-/// Where the model at `model`'s draft of `library` is, relative to the models folder:
+/// Where the model at `model`'s draft of `library` is, relative to the project:
 /// `libraries/<library>/drafts/<model without .json>`, holding a `library.json` of the version it
 /// started from, its code module's sources in `<library>/` and its built `<library>.wasm`, as a
 /// version's folder does.
@@ -122,7 +122,7 @@ pub fn drafts_of(root: impl Into<TreeFolder>, model: &str) -> Vec<(String, TreeF
 /// The model at `path`'s draft of `library`, made if it has none (ADR 0040): a copy of the version
 /// the model uses, its `library.json`, its code module's sources and its built module. A phase 4 code library
 /// is drafted in a version's shape: a `library.json` holding only its module. Made as part of a
-/// step saving `files`. Returns the draft's folder, relative to the models folder, and whether it
+/// step saving `files`. Returns the draft's folder, relative to the project, and whether it
 /// was made now.
 pub(crate) fn make_draft(catalogue: &Catalogue, files: &mut Files<'_>, path: &str, library: &str) -> Result<(String, bool), OperationError> {
     let relative = catalogue.project().key(&draft_folder(path, library))?;
@@ -233,7 +233,7 @@ pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connecti
 }
 
 /// Adds `module` to the code modules the `library.json` of the draft in `folder` (relative to the
-/// models folder) lists, unless it does, as part of a step saving `files`. The file's text before,
+/// project) lists, unless it does, as part of a step saving `files`. The file's text before,
 /// if it changed, and its text now.
 pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: &str, module: &str) -> Result<Option<(String, String)>, OperationError> {
     let text = catalogue.project().tree().read_text(&format!("{folder}/{LIBRARY_FILE}")).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be read: {error}")))?;
@@ -268,7 +268,7 @@ pub(crate) fn copy_drafts(catalogue: &Catalogue, files: &mut Files<'_>, from: &s
 /// What a refusal to use a version adds when a request asked for it.
 pub(crate) const STAYS_WAITING: &str = ". The request stays waiting";
 
-/// Makes `model`, the one at `path` with its library drafts, use a library version, as a request accepted or the user asks: copied into the models folder with
+/// Makes `model`, the one at `path` with its library drafts, use a library version, as a request accepted or the user asks: copied into the project with
 /// what it builds on, then added to the model's `libraries`, or upgraded to from the version in
 /// use, its recorded moves rewriting the model. Refused, the model as it was, if the result has
 /// problems, the refusal ending with `after`.
@@ -340,7 +340,7 @@ fn roots(places: &LibraryPlaces) -> impl Iterator<Item = TreeFolder> {
     std::iter::once(places.project.folder(LIBRARIES_FOLDER)).chain(places.installed.iter().cloned())
 }
 
-/// The versions of `name` in `places`, the models folder's copies and those installed, each
+/// The versions of `name` in `places`, the project's copies and those installed, each
 /// once, in order, but none of another library than the project's that is installed under its name.
 pub(crate) fn installed_versions(places: &LibraryPlaces, name: &str) -> Vec<u32> {
     let mut versions = versions_in(&places.copies(name));
@@ -427,7 +427,7 @@ pub(crate) fn new_id(name: &str) -> String {
     crate::edit::hash(&format!("{name} {now} {} {} {}", std::process::id(), random(), random()))[..32].to_string()
 }
 
-/// Every version of `name` there is: installed, in the models folder's copies, or phase 4's in
+/// Every version of `name` there is: installed, in the project's copies, or phase 4's in
 /// `code/lib/`, each once, in order. A new version takes the next number after them.
 pub(crate) fn known_versions(places: &LibraryPlaces, name: &str) -> Vec<u32> {
     let mut versions = installed_versions(places, name);
@@ -647,7 +647,7 @@ pub(crate) fn take_back(catalogue: &Catalogue, published: &Published) {
 
 /// Freezes `library` as its version: its `library.json`, its code module's `sources` and built
 /// `wasm`, building the module from the sources when no `.wasm` is given or it is older than them
-/// and Rust is installed, into the models folder's `libraries/<name>/v<N>/` and crabsim's home.
+/// and Rust is installed, into the project's `libraries/<name>/v<N>/` and crabsim's home.
 /// Returns whether its module is built. Refused, leaving nothing behind, if the version is there
 /// already or its code doesn't build.
 fn freeze(catalogue: &Catalogue, library: crabsim_model::Library, sources: Option<&TreeFolder>, wasm: Option<&BuiltAt<'_>>) -> Result<bool, OperationError> {
@@ -728,7 +728,7 @@ pub(crate) fn listed(versions: &[u32]) -> String {
 }
 
 /// Copies `name` at `version`, and the versions it builds on, from wherever they are installed
-/// into the models folder's `libraries/`, each unless it is there already. Returns those copied.
+/// into the project's `libraries/`, each unless it is there already. Returns those copied.
 pub(crate) fn copy_into_folder(catalogue: &Catalogue, name: &str, version: u32) -> Result<Vec<(String, u32)>, OperationError> {
     let mut copied = Vec::new();
     copy_with_dependencies(catalogue, name, version, &mut copied, 0)?;
@@ -741,12 +741,12 @@ fn copy_with_dependencies(catalogue: &Catalogue, name: &str, version: u32, copie
     }
     let places = places(catalogue);
     let Some(found) = places.find(name, version) else {
-        return Err(OperationError::invalid_input(format!("library `{name}` version {version} isn't installed: crabsim looked in the models folder's {LIBRARIES_FOLDER}/ and {}", installed_root(catalogue.home()).display())));
+        return Err(OperationError::invalid_input(format!("library `{name}` version {version} isn't installed: crabsim looked in the project's {LIBRARIES_FOLDER}/ and {}", installed_root(catalogue.home()).display())));
     };
     if found != places.project.folder(&copy_of(name, version)) {
         contents_of(&found)
             .and_then(|contents| catalogue.project().make_folder(&copy_of(name, version), &contents))
-            .map_err(|error| OperationError::run_error(format!("library `{name}` version {version} can't be copied into the models folder: {error}")))?;
+            .map_err(|error| OperationError::run_error(format!("library `{name}` version {version} can't be copied into the project: {error}")))?;
         copied.push((name.to_string(), version));
     }
     let text = found.read_text(LIBRARY_FILE).map_err(|error| OperationError::run_error(format!("library `{name}` version {version} can't be read: {error}")))?;
@@ -758,7 +758,7 @@ fn copy_with_dependencies(catalogue: &Catalogue, name: &str, version: u32, copie
     Ok(())
 }
 
-/// Copies into the models folder each library version `model` uses that it found only in
+/// Copies into the project each library version `model` uses that it found only in
 /// crabsim's home.
 pub(crate) fn keep_in_folder(catalogue: &Catalogue, model: &Model) -> Result<(), OperationError> {
     for linked in &model.linked {
@@ -782,7 +782,7 @@ fn versions_of(model: &Model) -> Vec<(String, u32)> {
 }
 
 /// The library versions named by model files in the folder and by stored runs, each once, as
-/// `(name, version)`: those the models folder keeps a copy of.
+/// `(name, version)`: those the project keeps a copy of.
 pub(crate) fn named_versions(catalogue: &Catalogue) -> Result<Vec<(String, u32)>, OperationError> {
     let mut named: Vec<(String, u32)> = Vec::new();
     let mut add = |name: &str, version: u32| {
@@ -807,7 +807,7 @@ pub(crate) fn named_versions(catalogue: &Catalogue) -> Result<Vec<(String, u32)>
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GetLibraryInput {
-    /// The model file using the library, relative to the models folder.
+    /// The model file using the library, relative to the project.
     pub path: String,
     /// The library's name, one the model uses or one those build on, or `crabsim` for the
     /// built-in classes.
@@ -824,7 +824,7 @@ pub struct GetLibraryOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// The model's draft of it, started from `version`, which the model uses in its place: its
-    /// folder, relative to the models folder.
+    /// folder, relative to the project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<String>,
     /// For the user alone: its versions installed, in order, so the window says when a newer one
@@ -964,7 +964,7 @@ pub struct UseLibrary;
 
 impl Operation for UseLibrary {
     const NAME: &'static str = "use_library";
-    const DESCRIPTION: &'static str = "For the user: makes the model use an installed library version (ADR 0040), or upgrades it to a later one, the moves and renames the versions recorded rewriting what the model names. The version, and those it builds on, are copied into the models folder's `libraries/`. One step of the history. Refused, the model unchanged, where versions of a library would meet that `versions` doesn't answer. An agent asks for it with a request's `use_library`.";
+    const DESCRIPTION: &'static str = "For the user: makes the model use an installed library version (ADR 0040), or upgrades it to a later one, the moves and renames the versions recorded rewriting what the model names. The version, and those it builds on, are copied into the project's `libraries/`. One step of the history. Refused, the model unchanged, where versions of a library would meet that `versions` doesn't answer. An agent asks for it with a request's `use_library`.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -1025,7 +1025,7 @@ impl Operation for ListLibraries {
     }
 }
 
-/// The libraries installed in crabsim's home or copied into the models folder, by name.
+/// The libraries installed in crabsim's home or copied into the project, by name.
 pub(crate) fn installed_libraries(catalogue: &Catalogue) -> Vec<ListedLibrary> {
     let places = places(catalogue);
     let mut names: Vec<String> = roots(&places).flat_map(|root| root.folders()).filter(|name| crabsim_model::is_library_name(name)).collect();

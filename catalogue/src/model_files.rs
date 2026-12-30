@@ -1,4 +1,4 @@
-//! Operations on the model files in the models folder: validate, list, read, write, copy and
+//! Operations on the model files in the project: validate, list, read, write, copy and
 //! delete, and the format they're written in. They touch only `.json` files inside the folder,
 //! never `.crabsim`.
 
@@ -71,12 +71,12 @@ pub(crate) fn model_text_schema(_: &mut SchemaGenerator) -> Schema {
     })
 }
 
-/// Reads the model file at `path` in the models folder: its path in the folder's tree, and its text.
+/// Reads the model file at `path` in the project: its path in the folder's tree, and its text.
 pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(String, String), OperationError> {
     let key = catalogue.project().model_key(path)?;
     let tree = catalogue.project().tree();
     if !tree.has_file(&key) {
-        return Err(OperationError::not_found(format!("there is no model file `{path}` in the models folder")));
+        return Err(OperationError::not_found(format!("there is no model file `{path}` in the project")));
     }
     let text = tree.read_text(&key).map_err(|error| OperationError::run_error(format!("`{path}` can't be read: {error}")))?;
     Ok((key, text))
@@ -216,7 +216,7 @@ pub struct ListModels;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListModelsInput {
-    /// A subfolder of the models folder to list, such as `plant`. Left out, the whole folder.
+    /// A subfolder of the project to list, such as `plant`. Left out, the whole folder.
     pub folder: Option<String>,
     /// Also count each one's problems.
     #[serde(default)]
@@ -232,7 +232,7 @@ pub struct ProblemCount {
 
 #[derive(Serialize, JsonSchema)]
 pub struct ListModelsOutput {
-    /// The paths of the model files, relative to the models folder, sorted, including those in
+    /// The paths of the model files, relative to the project, sorted, including those in
     /// subfolders.
     pub models: Vec<String>,
     /// With `with_problems`: each model's count, in the same order.
@@ -242,7 +242,7 @@ pub struct ListModelsOutput {
 
 impl Operation for ListModels {
     const NAME: &'static str = "list_models";
-    const DESCRIPTION: &'static str = "Lists the model files in the models folder, or in one of its subfolders, including those further down: the .json files with `format_version` at their top level, also those with problems. Their paths are what the other operations take.";
+    const DESCRIPTION: &'static str = "Lists the model files in the project, or in one of its subfolders, including those further down: the .json files with `format_version` at their top level, also those with problems. Their paths are what the other operations take.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ListModelsInput;
     type Output = ListModelsOutput;
@@ -253,7 +253,7 @@ impl Operation for ListModels {
             None => String::new(),
         };
         if !catalogue.project().tree().has_folder(&start) {
-            return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
+            return Err(OperationError::not_found(format!("there is no folder `{}` in the project", input.folder.unwrap_or_default())));
         }
         let models = model_paths(catalogue, &start)?;
         let problems = input.with_problems.then(|| {
@@ -269,7 +269,7 @@ impl Operation for ListModels {
     }
 }
 
-/// The model files in `start`, a folder by its path in the models folder's tree, and further down, by their
+/// The model files in `start`, a folder by its path in the project's tree, and further down, by their
 /// paths, sorted.
 pub(crate) fn model_paths(catalogue: &Catalogue, start: &str) -> Result<Vec<String>, OperationError> {
     let mut models = Vec::new();
@@ -353,7 +353,7 @@ pub struct WriteModel;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WriteModelInput {
-    /// Where to save it in the models folder, such as `line.json`. Missing subfolders are made.
+    /// Where to save it in the project, such as `line.json`. Missing subfolders are made.
     pub path: String,
     // Without `expectations`, `requests` and `scenarios`, the file's own are kept (spec issue 251).
     #[serde(default)]
@@ -408,7 +408,7 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`. To change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A model with problems is saved exactly as given, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. With `expected_hash` only the version you read is replaced.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the project, such as a new model, given as `text` or as `file`. To change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A model with problems is saved exactly as given, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. With `expected_hash` only the version you read is replaced.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
@@ -582,7 +582,7 @@ pub struct CopyModelOutput {
 
 impl Operation for CopyModel {
     const NAME: &'static str = "copy_model";
-    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists.";
+    const DESCRIPTION: &'static str = "Copies a model file in the project to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = CopyModelInput;
@@ -627,7 +627,7 @@ pub struct DeleteModelOutput {
 
 impl Operation for DeleteModel {
     const NAME: &'static str = "delete_model";
-    const DESCRIPTION: &'static str = "Deletes a model file in the models folder, with its library drafts. Results of its runs stay in the results store. An agent needs its claim first (claim_model).";
+    const DESCRIPTION: &'static str = "Deletes a model file in the project, with its library drafts. Results of its runs stay in the results store. An agent needs its claim first (claim_model).";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -689,7 +689,7 @@ const EXAMPLE: &str = r#"{
 /// agent reads a topic at a time through `model_file_format`, or searches as a file in `.crabsim`.
 const DOCUMENT: &str = include_str!("model-file-format.md");
 
-/// The folder in the models folder's `.crabsim` holding the document as files (spec issue 258):
+/// The folder in the work folder holding the document as files (spec issue 258):
 /// `index.md`, the overview, and a file per topic, `<topic>.md`. The JSON Schema is beside it.
 pub const FORMAT_FOLDER: &str = "format";
 pub const FORMAT_INDEX_FILE: &str = "index.md";
@@ -751,7 +751,7 @@ fn format_part(document: &str, topic: Option<&str>) -> String {
     }
 }
 
-/// Writes the document as files into the models folder's `.crabsim/format/`, the overview as
+/// Writes the document as files into the work folder's `format/`, the overview as
 /// `index.md` and each topic as `<topic>.md`, the same text `model_file_format` gives, and the
 /// JSON Schema beside that folder, each only when it is missing or differs, as from another build,
 /// and gives the index's path and the schema's, for an agent that reads files rather than calling
@@ -784,8 +784,8 @@ pub(crate) fn write_if_different(directory: &Path, name: &str, text: &str) -> st
     Ok(plain(path))
 }
 
-/// A path as people and agents write it: on Windows, without the `\\?\` that canonicalising the
-/// models folder puts before it, which other programs' file tools may not read.
+/// A path as people and agents write it: on Windows, without the `\\?\` that canonicalising a
+/// folder puts before it, which other programs' file tools may not read.
 pub(crate) fn plain(path: PathBuf) -> PathBuf {
     let plain = match path.to_string_lossy().strip_prefix(r"\\?\") {
         Some(rest) if rest.starts_with(r"UNC\") => Some(format!(r"\\{}", &rest[4..])),

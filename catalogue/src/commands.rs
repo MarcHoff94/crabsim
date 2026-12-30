@@ -1574,7 +1574,7 @@ pub struct RunCommands;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RunCommandsInput {
-    /// The model file to change, in the models folder, such as `line.json`.
+    /// The model file to change, in the project, such as `line.json`.
     pub path: String,
     /// One line of commands separated by `;`, such as `add Mill as Drill; connect Split > Drill;
     /// set Drill.process_time 0:20`, applied all or nothing.

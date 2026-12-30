@@ -16,7 +16,7 @@ pub enum ErrorKind {
     InvalidModel,
     /// No such model file, folder, run, object or class.
     NotFound,
-    /// The path leaves the models folder, or names crabsim's own `.crabsim` folder.
+    /// The path leaves the project, or names crabsim's own `.crabsim` folder.
     OutsideProject,
     /// The target already exists, and the operation never overwrites.
     AlreadyExists,
@@ -29,11 +29,11 @@ pub enum ErrorKind {
     ModelInUse,
     /// The model file changed since your last change, by someone else: read it again.
     ModelChanged,
-    /// The user has blocked this agent from changing models in this folder.
+    /// The user has blocked this agent from changing models in this project.
     Blocked,
     /// The file isn't the version `expected_hash` names any more: read it again.
     Conflict,
-    /// A crabsim window has the models folder open, so it alone changes models and who edits them
+    /// A crabsim window has the crabsim file open, so it alone changes models and who edits them
     /// there, and no second window may open it.
     FileInUse,
     /// The crabsim file is open to look at only, since someone else has it open or it can't be

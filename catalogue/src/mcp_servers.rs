@@ -1,5 +1,5 @@
 //! The other MCP servers agents in crabsim's chat get beside crabsim's own (ADR 0035 as amended,
-//! spec issue 417, PR M1): the user's list in crabsim's home, for every models folder, and the
+//! spec issue 417, PR M1): the user's list in crabsim's home, for every project, and the
 //! user's operations on it. Each is a program with its arguments, environment values, the tools
 //! agents get and a switch, off until the user switches it on. An agent working with crabsim's own
 //! profile gets those switched on; a profile of the user's names one to get it
@@ -312,7 +312,7 @@ pub struct ListMcpServers;
 
 impl Operation for ListMcpServers {
     const NAME: &'static str = "list_mcp_servers";
-    const DESCRIPTION: &'static str = "For the user: the other MCP servers agents in crabsim's chat can get beside crabsim's own, kept in crabsim's home for every models folder. Environment values are never shown, only their names.";
+    const DESCRIPTION: &'static str = "For the user: the other MCP servers agents in crabsim's chat can get beside crabsim's own, kept in crabsim's home for every project. Environment values are never shown, only their names.";
     const EFFECT: Effect = Effect::ReadOnly;
     const AUDIENCE: Audience = Audience::User;
     type Input = ListMcpServersInput;
@@ -467,7 +467,7 @@ pub struct TryMcpServer;
 
 impl Operation for TryMcpServer {
     const NAME: &'static str = "try_mcp_server";
-    const DESCRIPTION: &'static str = "For the user: starts an MCP server in the models folder, asks which tools it has, and ends it. `found` in what it gives lists them. One that doesn't start is refused with what it said. It can take minutes the first time, while a program such as `npx` downloads it.";
+    const DESCRIPTION: &'static str = "For the user: starts an MCP server in the crabsim file's folder, asks which tools it has, and ends it. `found` in what it gives lists them. One that doesn't start is refused with what it said. It can take minutes the first time, while a program such as `npx` downloads it.";
     const EFFECT: Effect = Effect::Additive;
     const AUDIENCE: Audience = Audience::User;
     type Input = NamedMcpServerInput;

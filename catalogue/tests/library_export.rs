@@ -96,7 +96,7 @@ fn exported(name: &str) -> (Place, std::path::PathBuf) {
     from.install(&robots(), &ROBOT_FILES);
     let written = ok(&from.open(Source::Cli), "export_library", json!({ "library": "robots" }));
     let file = from.folder.join("robots-v1.crablib");
-    assert_eq!(written["file"], file.display().to_string(), "the latest version, in the models folder: {written}");
+    assert_eq!(written["file"], file.display().to_string(), "the latest version, beside the crabsim file: {written}");
     assert_eq!(written["libraries"], json!([{ "library": "robots", "version": 1 }, { "library": "conveyors", "version": 1 }]));
     (from, file)
 }
@@ -223,9 +223,9 @@ fn an_agent_proposes_an_import_and_the_users_accepting_imports_it() {
     ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "robots", "doing": "importing them" }));
     let propose = |import: Value| common::call(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "import_library": import }));
 
-    // Only a file in the models folder, its clashes answered.
+    // Only a file beside the crabsim file, its clashes answered.
     let outside = propose(json!({ "file": file.display().to_string() })).unwrap_err();
-    assert!(outside.message.contains("isn't a .crablib or folder in the models folder"), "{outside}");
+    assert!(outside.message.contains("isn't a .crablib or folder beside the crabsim file"), "{outside}");
     let unanswered = propose(json!({ "file": "robots-v1.crablib" })).unwrap_err();
     assert!(unanswered.message.contains("`conveyors` version 1 is installed already with other files: answer each in the entry's `clashes`"), "{unanswered}");
     propose(json!({ "file": "robots-v1.crablib", "clashes": [{ "library": "conveyors", "version": 1, "choice": "keep_both" }] })).unwrap();

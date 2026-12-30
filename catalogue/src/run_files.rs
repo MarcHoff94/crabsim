@@ -1,5 +1,5 @@
 //! The CSV files user code reads and writes (ADR 0047, spec issue 447's F4). The engine asks for a
-//! file and gives out what was written; this is where they are: files of the models folder, kept with
+//! file and gives out what was written; this is where they are: files beside the crabsim file, kept with
 //! a stored run.
 //!
 //! - **Reading.** `code_files` names and reads them, one for a whole experiment

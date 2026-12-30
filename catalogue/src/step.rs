@@ -30,7 +30,7 @@ pub(crate) struct Opening<'a> {
 /// folder until this is dropped.
 pub(crate) struct Opened<'c> {
     catalogue: &'c Catalogue,
-    /// Where it is in the models folder, as the caller named it.
+    /// Where it is in the project, as the caller named it.
     path: String,
     /// The same as the edit state and the history know it.
     key: String,
@@ -101,7 +101,7 @@ fn opened<'c>(catalogue: &'c Catalogue, path: &str, purpose: Purpose, editing: E
 }
 
 fn missing(path: &str) -> OperationError {
-    OperationError::not_found(format!("there is no model file `{path}` in the models folder"))
+    OperationError::not_found(format!("there is no model file `{path}` in the project"))
 }
 
 impl<'c> Opened<'c> {
@@ -116,7 +116,7 @@ impl<'c> Opened<'c> {
             Some(text) => Ok(text),
             None => match crate::model_files::read_file(self.catalogue, &self.path) {
                 Err(why) => Err(why),
-                Ok(_) => Err(OperationError::not_found(format!("there was no model file `{}` in the models folder when this began", self.path))),
+                Ok(_) => Err(OperationError::not_found(format!("there was no model file `{}` in the project when this began", self.path))),
             },
         }
     }
@@ -231,7 +231,7 @@ impl<'c> Opened<'c> {
     }
 }
 
-/// The files of a step of undo or redo, by their paths in the models folder.
+/// The files of a step of undo or redo, by their paths in the project.
 struct InStep<'a, 'c> {
     catalogue: &'c Catalogue,
     files: RefCell<&'a mut Files<'c>>,

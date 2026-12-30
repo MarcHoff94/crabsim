@@ -368,7 +368,7 @@ pub enum Change {
     /// `publish`: an own module, or your draft of `library`, as its next version.
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
-    /// you hold the claim. `import_library`: a `.crablib` or folder in the models folder to
+    /// you hold the claim. `import_library`: a `.crablib` or folder beside the crabsim file to
     /// install into crabsim. `discard_library_draft`: a library whose draft of the model's to throw
     /// away.
     AddRequest {
@@ -705,7 +705,7 @@ pub struct UseLibraryInput {
     pub versions: Option<std::collections::BTreeMap<String, crabsim_model::MeetingChoice>>,
 }
 
-// Libraries to import into crabsim from a `.crablib` or a folder in the models folder (ADR 0040),
+// Libraries to import into crabsim from a `.crablib` or a folder beside the crabsim file (ADR 0040),
 // with a choice for each version installed already with other files. Plain comments, its schema
 // being in add_request's budgeted tool.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -760,7 +760,7 @@ struct Draft {
     /// The agent making the changes, by the name its harness gave, which a request it adds
     /// names: none for the user.
     agent: Option<String>,
-    /// The models folder and the model file's path in it, where a request to publish finds its
+    /// The project and the model file's path in it, where a request to publish finds its
     /// module and the library's versions.
     folder: crabsim_model::TreeFolder,
     path: String,
@@ -904,11 +904,11 @@ impl Draft {
         Ok(serde_json::to_value(&using).expect("a use_library entry is JSON"))
     }
 
-    /// A request's import_library entry: a `.crablib` or folder in the models folder that can be
+    /// A request's import_library entry: a `.crablib` or folder beside the crabsim file that can be
     /// imported, with every clash answered.
     fn import_library(&self, import: ImportLibraryInput) -> Result<Value, Refusal> {
         let (beside, scratch) = crate::crablib::around(&self.folder);
-        let source = crate::crablib::in_models_folder(&beside, &import.file)?;
+        let source = crate::crablib::beside_the_file(&beside, &import.file)?;
         let installed = self.places.installed.first().map(crabsim_model::TreeFolder::place).unwrap_or_default();
         let clashes = import.clashes.unwrap_or_default();
         let bundle = crate::crablib::open(&source, &scratch, &self.places).map_err(|error| error.message)?;
@@ -2622,7 +2622,7 @@ impl Catalogue {
         if self.source() == crate::Source::Cli && crate::window_holds(&self.project().work_folder()) {
             return Err(OperationError::new(
                 ErrorKind::FileInUse,
-                "a crabsim window has this models folder open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",
+                "a crabsim window has this crabsim file open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",
             ));
         }
         let (_, text) = read_file(self, path)?;

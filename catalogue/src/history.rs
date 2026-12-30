@@ -662,7 +662,7 @@ pub(crate) fn since(catalogue: &Catalogue, path: &str, after: Option<i64>) -> (O
     catalogue.read_history(|history| history.since(&key, after)).unwrap_or((None, 0))
 }
 
-/// Keeps a change to a model's code file at `key` (its path in the models folder, spec issue 156,
+/// Keeps a change to a model's code file at `key` (its path in the project, spec issue 156,
 /// PR 3b), as `keep` does a model file's.
 pub(crate) fn keep_at(catalogue: &Catalogue, editing: &Editing, key: &str, change: Change<'_>) -> Option<String> {
     let kept = (|| -> Result<(), OperationError> {
@@ -703,7 +703,7 @@ pub(crate) fn forget(catalogue: &Catalogue, path: &str) {
 /// One change in a model file's history.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct EntryView {
-    /// Its number, rising with time across the models folder.
+    /// Its number, rising with time across the project.
     pub number: i64,
     /// Who made it: `the user`, or an agent such as `agent-3 (claude-code)`.
     pub author: String,

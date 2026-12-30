@@ -2,11 +2,11 @@
 //! then prints each object's final statistics and how long the run took, saving nothing. An invalid
 //! model file prints every problem in it and runs nothing.
 //!
-//! With a models folder it is people's front-end on the operation catalogue, the same one agents
+//! With a crabsim file it is people's front-end on the operation catalogue, the same one agents
 //! use through the MCP server: `run` starts an experiment and waits for it, `runs` lists the runs
 //! in the results store, `results` prints a run's results and `query` queries the store with SQL.
 //! `edit` changes a model with a batch of changes, `attributes` shows an object's values and where
-//! they come from, `adopt` accepts a file changed outside crabsim, and `editors` shows which agents
+//! they come from, and `editors` shows which agents
 //! hold which model files and manages their claims: the person using the CLI is the user.
 //! `describe` sums up a model, `graph` asks about its structure, and `export` writes it for graph
 //! tools.
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 #[derive(Parser, Debug)]
 #[command(
     name = "crabsim",
-    about = "Runs a crabsim model file headless and prints its statistics, or, with a models folder or a crabsim file, runs experiments and reads their results",
+    about = "Runs a crabsim model file headless and prints its statistics, or, with a crabsim file, runs experiments and reads their results",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
     after_help = "Example: crabsim --model models/demo.json --length 30d\n\nAgents with a shell use every operation through `crabsim operations` and `crabsim call --agent <name>`. The process: agree expectations and the scenarios they are checked in with the user, build without breakdowns, check, add breakdowns, check again: see `crabsim call --help`."
@@ -72,24 +72,19 @@ struct SingleRun {
 
 /// What a command works on.
 #[derive(Args, Debug)]
-#[group(required = true, multiple = false)]
 struct Project {
-    /// The models folder. It must not hold source code.
-    #[arg(long)]
-    models: Option<PathBuf>,
-    /// Or the crabsim file, such as `Seat line.crabsim`, which holds models, results and history
-    /// in one. `crabsim new` makes one.
-    #[arg(long)]
+    /// The crabsim file, such as `Seat line.crabsim`, which holds models, results and history in
+    /// one. `crabsim new` makes one.
+    #[arg(long, required_unless_present = "models")]
     file: Option<PathBuf>,
+    /// The models folder crabsim worked on before crabsim files, refused with how to make one of it.
+    #[arg(long, hide = true)]
+    models: Option<PathBuf>,
 }
 
 impl Project {
-    fn place(&self) -> Result<PathBuf, OperationError> {
-        crabsim_catalogue::project_place(self.models.as_deref(), self.file.as_deref())
-    }
-
-    fn word(&self) -> &'static str {
-        if self.file.is_some() { "this crabsim file" } else { "this models folder" }
+    fn file(&self) -> Result<PathBuf, OperationError> {
+        crabsim_catalogue::project_file(self.file.as_deref(), self.models.as_deref())
     }
 }
 
@@ -106,7 +101,8 @@ enum Command {
     New {
         /// The file, such as `Seat line.crabsim`.
         file: PathBuf,
-        /// The folder to make it of: a models folder, or the readable folder of a crabsim file.
+        /// The folder to make it of: a models folder of a crabsim before crabsim files, a folder of
+        /// model files, or the readable folder of a crabsim file.
         #[arg(long)]
         from: Option<PathBuf>,
         /// Only this model of the folder, by its path in it, with what it needs; again for more.
@@ -205,8 +201,8 @@ enum Command {
         #[arg(long)]
         agent: Option<String>,
     },
-    /// Runs one operation on a models folder or a crabsim file with a JSON input and prints its output as JSON,
-    /// or the error as JSON, failing. With --agent the call is that agent's, with its claims,
+    /// Runs one operation on a crabsim file with a JSON input and prints its output as JSON, or
+    /// the error as JSON, failing. With --agent the call is that agent's, with its claims,
     /// changes and refusals, as over MCP; without it, the user's. A run it starts runs to its
     /// end before the command returns, since a run lives in the process that started it.
     #[command(after_help = crabsim_catalogue::AGREE_AND_CHECK)]
@@ -287,12 +283,12 @@ enum Command {
         #[arg(long = "break")]
         breakpoints: Vec<String>,
     },
-    /// Runs an experiment on a model file in a models folder, waits for it, prints its results
-    /// and keeps them in the folder's results store.
+    /// Runs an experiment on a model file in a crabsim file, waits for it, prints its results
+    /// and keeps them there.
     Run {
         #[command(flatten)]
         project: Project,
-        /// The model file, as a path inside the models folder, such as `line.json`.
+        /// The model file, by its path in the crabsim file, such as `line.json`.
         #[arg(long)]
         model: String,
         /// The experiment's seed. Observation k gets its own seed from it.
@@ -340,7 +336,7 @@ enum Command {
         /// The kind, such as entering_mu.
         kind: String,
     },
-    /// Lists the runs in a models folder's results store, newest first, by people and agents.
+    /// Lists the runs a crabsim file keeps, newest first, by people and agents.
     Runs {
         #[command(flatten)]
         project: Project,
@@ -408,18 +404,17 @@ enum Command {
     },
     /// Allows crabsim to install the Rust that builds code modules (Rust 1.99.1, about 190 MB,
     /// from static.rust-lang.org, checked by SHA-256), then installs it, showing its progress:
-    /// for one models folder or crabsim file, or for good without it or with --for-good.
+    /// for one crabsim file, or for good without it or with --for-good.
     Allow {
         /// What to allow: `rust`.
         #[arg(value_parser = ["rust"])]
         what: String,
-        /// Only for this models folder.
-        #[arg(long)]
-        models: Option<PathBuf>,
         /// Only for this crabsim file.
-        #[arg(long, conflicts_with = "models")]
+        #[arg(long)]
         file: Option<PathBuf>,
-        /// For every models folder and crabsim file.
+        #[arg(long, hide = true)]
+        models: Option<PathBuf>,
+        /// For every crabsim file.
         #[arg(long)]
         for_good: bool,
     },
@@ -434,9 +429,9 @@ enum Command {
         #[arg(long, value_delimiter = ',', value_parser = ["texts", "code"])]
         allow: Vec<String>,
     },
-    /// Lists the skills an agent on a models folder can have, or copies them where a harness
-    /// started there looks for them (ADR 0035): crabsim's, replaced by your own of the same name in
-    /// agent/skills/ in your crabsim folder, and those by the models folder's. A copy is marked as
+    /// Lists the skills an agent on a crabsim file can have, or copies them where a harness
+    /// started in its folder looks for them (ADR 0035): crabsim's, replaced by your own of the same name in
+    /// agent/skills/ in your crabsim folder, and those by the crabsim file's. A copy is marked as
     /// crabsim's, so a folder of your own of the same name stays.
     Skills {
         /// `list` or `install`.
@@ -444,18 +439,10 @@ enum Command {
         action: String,
         #[command(flatten)]
         project: Project,
-        /// The harness's skill folder to copy into, inside the models folder, such as
-        /// `.claude/skills`; both `.claude/skills` and `.agents/skills` if left out.
+        /// The harness's skill folder to copy into, inside the folder the crabsim file lies
+        /// in, such as `.claude/skills`; both `.claude/skills` and `.agents/skills` if left out.
         #[arg(long)]
         into: Option<PathBuf>,
-    },
-    /// Accepts a model file changed outside crabsim, such as by a text editor or git, as it is,
-    /// so crabsim may change it again.
-    Adopt {
-        #[command(flatten)]
-        project: Project,
-        /// The model file, such as `line.json`.
-        path: String,
     },
     /// Lists a model file's change history, newest first: who changed what, and when.
     History {
@@ -476,8 +463,8 @@ enum Command {
         /// How many steps. A step is one change, or everything one command made.
         #[arg(long, default_value_t = 1)]
         steps: usize,
-        /// Undo also an agent's change or a change adopted from outside crabsim, which is
-        /// otherwise only listed.
+        /// Undo also an agent's change, or one made outside crabsim before the project was a crabsim
+        /// file, which is otherwise only listed.
         #[arg(long)]
         yes: bool,
         /// Undo even while an agent holds the file, which keeps its claim and reads the model
@@ -531,7 +518,7 @@ enum Command {
         #[command(subcommand)]
         kind: GraphKind,
     },
-    /// Writes a model as a graph for other tools into the models folder's `exports` folder,
+    /// Writes a model as a graph for other tools into the `exports` folder beside the crabsim file,
     /// replacing an earlier export of it in the same format.
     Export {
         #[command(flatten)]
@@ -670,7 +657,7 @@ enum EditorsAction {
         project: Project,
         path: String,
     },
-    /// Blocks an agent session from changing models in the folder until unblocked.
+    /// Blocks an agent session from changing models in the project until unblocked.
     Block {
         #[command(flatten)]
         project: Project,
@@ -945,17 +932,12 @@ fn main() -> ExitCode {
             print!("{}", tables::validated(&validated));
             Ok(validated["valid"] == true)
         }),
-        Some(Command::Allow { what: _, models, file, for_good }) => {
-            let project = (models.is_some() || file.is_some()).then_some(Project { models, file });
+        Some(Command::Allow { what: _, file, models, for_good }) => {
+            let project = (models.is_some() || file.is_some()).then_some(Project { file, models });
             allow_rust(project.as_ref(), for_good)
         }
-        Some(Command::Unseen { file, allow }) => catalogue(&Project { models: None, file: Some(file) }).and_then(|catalogue| unseen(&catalogue, &allow)),
+        Some(Command::Unseen { file, allow }) => catalogue(&Project { file: Some(file), models: None }).and_then(|catalogue| unseen(&catalogue, &allow)),
         Some(Command::Skills { action, project, into }) => catalogue(&project).and_then(|catalogue| skills(&catalogue, &action, into.as_deref())),
-        Some(Command::Adopt { project, path }) => catalogue(&project).and_then(|catalogue| {
-            let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
-            print!("{}", tables::adopted(&adopted));
-            Ok(true)
-        }),
         Some(Command::History { project, path, limit }) => catalogue(&project).and_then(|catalogue| {
             let mut input = json!({ "path": path });
             if let Some(limit) = limit {
@@ -1051,7 +1033,7 @@ fn editors(action: EditorsAction) -> Result<bool, OperationError> {
         EditorsAction::Block { project, agent } => {
             let catalogue = catalogue(&project)?;
             catalogue.call("block_agent", json!({ "agent": agent }))?;
-            println!("{agent} is blocked from changing models in this folder");
+            println!("{agent} is blocked from changing models in this project");
         }
         EditorsAction::Unblock { project, agent } => {
             let catalogue = catalogue(&project)?;
@@ -1177,10 +1159,10 @@ fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -
         }
         return Ok(true);
     }
-    let root = catalogue.folder().root();
+    let root = catalogue.project().root();
     let folders: Vec<PathBuf> = match into {
         Some(into) if !into.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir)) => {
-            return Err(OperationError::invalid_input(format!("{} is outside the models folder: name a folder inside it, such as .claude/skills", into.display())));
+            return Err(OperationError::invalid_input(format!("{} is outside the crabsim file's folder: name a folder inside it, such as .claude/skills", into.display())));
         }
         Some(into) => vec![root.join(into)],
         None => crabsim_catalogue::HARNESS_SKILL_FOLDERS.iter().map(|folder| root.join(folder)).collect(),
@@ -1198,7 +1180,7 @@ fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -
     Ok(true)
 }
 
-/// Allows the Rust that builds code modules, for a models folder or for good, and installs it.
+/// Allows the Rust that builds code modules, for a crabsim file or for good, and installs it.
 fn allow_rust(project: Option<&Project>, for_good: bool) -> Result<bool, OperationError> {
     use crabsim_catalogue::rust;
     let home = match project {
@@ -1214,8 +1196,8 @@ fn allow_rust(project: Option<&Project>, for_good: bool) -> Result<bool, Operati
         }
     };
     let whom = match project {
-        Some(project) if !for_good => project.word(),
-        _ => "every models folder and crabsim file",
+        Some(_) if !for_good => "this crabsim file",
+        _ => "every crabsim file",
     };
     println!("Allowed Rust {} for {whom}.", rust::RUST_VERSION);
     if let Some(toolchain) = rust::Toolchain::installed(&home) {
@@ -1295,7 +1277,7 @@ fn discard(catalogue: &Catalogue, yes: bool) -> Result<bool, OperationError> {
 
 /// The catalogue on `project` as the user, or as `agent`.
 fn opened(project: &Project, agent: Option<String>) -> Result<Catalogue, OperationError> {
-    let mut settings = Settings::new(project.place()?, if agent.is_some() { Source::CliAgent } else { Source::Cli });
+    let mut settings = Settings::new(project.file()?, if agent.is_some() { Source::CliAgent } else { Source::Cli });
     settings.agent = agent;
     Catalogue::open(settings)
 }
@@ -1386,11 +1368,11 @@ fn call(project: &Project, agent: Option<String>, operation: &str, input: Option
 }
 
 /// The output of an operation that gives an image, the image in a file and its path in its place:
-/// `.crabsim/images/` in the models folder, one for each model, written over by the next.
+/// `images/` in crabsim's folder for the file, one for each model, written over by the next.
 fn with_image_file(catalogue: &Catalogue, mut output: Value, model: &str) -> Result<Value, OperationError> {
     let Some(image) = crabsim_catalogue::take_image(&mut output) else { return Ok(output) };
     let name = model.trim_end_matches(".json").replace(['/', '\\'], " - ");
-    let file = catalogue.folder().crabsim_folder().join("images").join(format!("{name}.png"));
+    let file = catalogue.project().work_folder().join("images").join(format!("{name}.png"));
     let written = std::fs::create_dir_all(file.parent().expect("it is in a folder")).and_then(|()| std::fs::write(&file, crabsim_catalogue::image_bytes(&image)));
     written.map_err(|error| OperationError::run_error(format!("the image can't be written to `{}`: {error}", file.display())))?;
     output["file"] = json!(file.display().to_string());

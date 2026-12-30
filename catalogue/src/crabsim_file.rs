@@ -1,5 +1,5 @@
 //! The crabsim file (ADR 0049, spec issue 478 F4): one SQLite file, `Seat line.crabsim`, holding
-//! the tree a models folder has, under the same paths, with every model's history and the results.
+//! the project's tree of models, code, libraries and layouts, with every model's history and the results.
 //!
 //! Each content is kept once, compressed, by its hash: a file of the tree and the versions of its
 //! history name it. What one step changes is one transaction with its history ([`Step`]), so a file
@@ -274,15 +274,21 @@ pub(crate) fn own_schema() -> rusqlite::Result<Vec<(String, String, String, Opti
     schema(&connection)
 }
 
-/// What a front-end's `--models` or `--file` names, one of which is given: `file` is a crabsim file
-/// that is there.
-pub fn project_place(models: Option<&Path>, file: Option<&Path>) -> Result<PathBuf, OperationError> {
-    match (models, file) {
-        (Some(models), None) => Ok(models.to_path_buf()),
-        (None, Some(file)) if file.is_dir() => Err(OperationError::invalid_input(format!("{} is a folder, not a crabsim file: give a models folder with --models", plain(file)))),
-        (None, Some(file)) if !file.exists() => Err(OperationError::not_found(format!("there is no crabsim file {}: `crabsim new` makes one", plain(file)))),
-        (None, Some(file)) => Ok(file.to_path_buf()),
-        _ => Err(OperationError::invalid_input("give a models folder with --models or a crabsim file with --file")),
+/// The crabsim file a front-end's `--file` names, which is there. `models` is what a `--models` of
+/// before named, a models folder (ADR 0049), which gets the way to a crabsim file.
+pub fn project_file(file: Option<&Path>, models: Option<&Path>) -> Result<PathBuf, OperationError> {
+    let of_folder = |folder: &Path| {
+        let folder = plain(folder);
+        OperationError::invalid_input(format!(
+            "crabsim works on a crabsim file rather than a models folder: make one of {folder} with `crabsim new \"My project.{FILE_EXTENSION}\" --from \"{folder}\"`, which leaves the folder as it is, and give it with --file"
+        ))
+    };
+    match (file, models) {
+        (_, Some(models)) => Err(of_folder(models)),
+        (Some(file), None) if file.is_dir() => Err(of_folder(file)),
+        (Some(file), None) if !file.exists() => Err(OperationError::not_found(format!("there is no crabsim file {}: `crabsim new` makes one", plain(file)))),
+        (Some(file), None) => Ok(file.to_path_buf()),
+        (None, None) => Err(OperationError::invalid_input("give a crabsim file with --file")),
     }
 }
 

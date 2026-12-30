@@ -4,9 +4,9 @@
 //! can't be told any more. Plain Rust with no egui types.
 
 use crabsim::{SimTime, WrittenFile};
+use crabsim_catalogue::ModelsFolder;
 use crabsim_chat::Waker;
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -21,7 +21,7 @@ pub struct Written {
 }
 
 struct Waiting {
-    folder: PathBuf,
+    folder: ModelsFolder,
     run: u64,
     written: WrittenFile,
 }
@@ -51,16 +51,16 @@ fn locked<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl CodeWrites {
-    /// Writes `written` into `folder`, after what was given before it. Of a file written again before its turn came only the newest is, so that a run that
+    /// Writes `written` beside the project `folder`, after what was given before it. Of a file written again before its turn came only the newest is, so that a run that
     /// writes faster than the disk doesn't pile them up.
-    pub fn give(&mut self, folder: &Path, written: Vec<WrittenFile>, waker: Option<Waker>) {
+    pub fn give(&mut self, folder: &ModelsFolder, written: Vec<WrittenFile>, waker: Option<Waker>) {
         if written.is_empty() {
             return;
         }
         let mut queue = locked(&self.queue);
         for written in written {
-            queue.waiting.retain(|other| other.written.file != written.file || other.folder != folder);
-            queue.waiting.push_back(Waiting { folder: folder.to_path_buf(), run: self.run, written });
+            queue.waiting.retain(|other| other.written.file != written.file || other.folder.root() != folder.root());
+            queue.waiting.push_back(Waiting { folder: folder.clone(), run: self.run, written });
         }
         if std::mem::replace(&mut queue.at_work, true) {
             return;
@@ -140,7 +140,7 @@ fn write_all(queue: &Mutex<Queue>, waker: Option<&Waker>) {
             next
         };
         let Some(Waiting { folder, run, written }) = next else { return };
-        let why_not = crabsim_catalogue::write_code_file(&folder, &written).err();
+        let why_not = folder.write_code_file(&written).err();
         locked(queue).came.push((run, Written { file: written.file, time: written.time, why_not }));
         if let Some(waker) = waker {
             waker();
@@ -152,6 +152,11 @@ fn write_all(queue: &Mutex<Queue>, waker: Option<&Waker>) {
 mod tests {
     use super::*;
     use crabsim::CsvWrites;
+    use std::path::PathBuf;
+
+    fn project(folder: &std::path::Path) -> ModelsFolder {
+        ModelsFolder::open(folder).unwrap()
+    }
 
     fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-code-writes-{name}-{}", std::process::id()));
@@ -169,7 +174,7 @@ mod tests {
         let folder = folder("newest");
         let mut writes = CodeWrites::default();
         for number in 0..200 {
-            writes.give(&folder, vec![write(number, "left.csv", &format!("{number}\n")), write(number, "data/done.csv", "x\n")], None);
+            writes.give(&project(&folder), vec![write(number, "left.csv", &format!("{number}\n")), write(number, "data/done.csv", "x\n")], None);
         }
         writes.finish();
         assert_eq!(writes.take_in(), []);
@@ -188,7 +193,7 @@ mod tests {
         let mut writes = CodeWrites::default();
         let mut said = 0;
         for number in 0..3 {
-            writes.give(&folder, vec![write(number, "left.csv", "1\n"), write(number, "done.csv", "2\n")], None);
+            writes.give(&project(&folder), vec![write(number, "left.csv", "1\n"), write(number, "done.csv", "2\n")], None);
             writes.finish();
             said += writes.take_in().len();
         }
@@ -197,7 +202,7 @@ mod tests {
         assert!(folder.join("done.csv").is_file());
         // The next run says it again, of its own files alone.
         writes.another_run();
-        writes.give(&folder, vec![write(0, "left.csv", "1\n")], None);
+        writes.give(&project(&folder), vec![write(0, "left.csv", "1\n")], None);
         writes.finish();
         assert_eq!((writes.take_in().len(), writes.files().len()), (1, 1));
         let _ = std::fs::remove_dir_all(folder);

@@ -9,7 +9,7 @@ use crate::expecting::{in_words, Unready, COMPARISONS, MODEL};
 use crate::pick::Entry;
 use crate::status::{capitalised, ExpectationLine, Tone};
 use crabsim_model::expect::{Comparison, Verdict};
-use crabsim_model::{Expectation, Hall, Layout, LayoutFigure, LayoutRule, LayoutUnit, LinePlace, Model, RequestState};
+use crabsim_model::{Expectation, Hall, Layout, LayoutFigure, LayoutRule, LayoutUnit, LinePlace, Model, RequestState, TreeFolder};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -250,8 +250,8 @@ pub struct Answer {
 }
 
 impl Question {
-    /// Judges the rules of `model`, one without problems, in the models folder `models`.
-    pub fn judge(self, model: &Model, models: Option<&std::path::Path>) -> Answer {
+    /// Judges the rules of `model`, one without problems, in the project `models`.
+    pub fn judge(self, model: &Model, models: Option<&TreeFolder>) -> Answer {
         let layout = match self.hall {
             Some(hall) => Some(Layout { hall, ..Layout::default() }),
             None => models.and_then(|models| model.layout_in(models).ok().flatten()),

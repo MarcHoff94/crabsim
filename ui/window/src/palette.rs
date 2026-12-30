@@ -64,6 +64,20 @@ pub enum Opening {
     NewMcpServer,
     Paths,
     Performance,
+    File(OfFile),
+}
+
+/// What the File menu has for the project's file, of what the palette finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfFile {
+    New,
+    Open,
+    FromFolder,
+    Save,
+    SaveCopy,
+    Share,
+    Size,
+    Readable,
 }
 
 /// One thing the palette can find.
@@ -80,6 +94,10 @@ pub struct Entry {
 }
 
 impl Entry {
+    fn of_file(title: &str, detail: &str, key: Option<&'static str>, what: OfFile) -> Entry {
+        Entry { kind: Kind::Command, title: title.to_string(), detail: detail.to_string(), key, action: Action::Open(Opening::File(what)) }
+    }
+
     fn command(title: &str, key: &'static str, command: Command) -> Entry {
         Entry { kind: Kind::Command, title: title.to_string(), detail: String::new(), key: Some(key), action: Action::Do(command) }
     }
@@ -114,6 +132,14 @@ pub fn commands() -> Vec<Entry> {
         Entry { kind: Kind::Command, title: "Add an MCP server".to_string(), detail: "more tools for the chat's agents".to_string(), key: None, action: Action::Open(Opening::NewMcpServer) },
         Entry { kind: Kind::Command, title: "Paths settings".to_string(), detail: "routes, weights and strategies".to_string(), key: None, action: Action::Open(Opening::Paths) },
         Entry { kind: Kind::Command, title: "Performance".to_string(), detail: "what the model's code cost".to_string(), key: None, action: Action::Open(Opening::Performance) },
+        Entry::of_file("New crabsim file", "", Some("Ctrl N"), OfFile::New),
+        Entry::of_file("Open a crabsim file", "", Some("Ctrl O"), OfFile::Open),
+        Entry::of_file("Open a models folder", "makes a crabsim file of it", None, OfFile::FromFolder),
+        Entry::of_file("Save", "what waits to be saved", Some("Ctrl S"), OfFile::Save),
+        Entry::of_file("Save a copy", "the whole file under another name", None, OfFile::SaveCopy),
+        Entry::of_file("Share a copy", "for someone else, without the undo history", None, OfFile::Share),
+        Entry::of_file("Size of the file", "and making it smaller", None, OfFile::Size),
+        Entry::of_file("Readable folder", "each save as plain files, such as for Git", None, OfFile::Readable),
         Entry::command("Show or hide the chat", "C", Command::ToggleChat),
         Entry::command("Open the selection's window", "w", Command::OpenWindow),
         Entry::command("Close every object window", "gW", Command::CloseAllWindows),

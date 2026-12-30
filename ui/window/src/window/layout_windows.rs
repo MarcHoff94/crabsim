@@ -49,7 +49,7 @@ const LIST_HEIGHT: f32 = 160.0;
 /// frame, before the panel is drawn.
 pub fn follow(ui: &mut Ui) {
     let use_ = ui.workspace.latest().layout.clone().filter(|_| ui.workspace.opened().is_some());
-    ui.layouts.stand(ui.workspace.root(), use_.as_ref());
+    ui.layouts.stand(ui.workspace.tree(), use_.as_ref());
     let listing = ui.left.open == Some(Place::Layout) || ui.layouts.adding.is_some();
     while let Some(next) = ui.layouts.next(listing) {
         read_layouts_behind(ui, next);
@@ -869,7 +869,7 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while files.iter().any(|file| !matches!(layouts.standing(file), Some(Standing::Ready(_)))) {
             assert!(std::time::Instant::now() < deadline, "the drawings are read");
-            layouts.stand(Some(&folder), Some(&LayoutUse::new("hall".to_string())));
+            layouts.stand(Some(&(&folder).into()), Some(&LayoutUse::new("hall".to_string())));
             while let Some(next) = layouts.next(true) {
                 layouts.came(crate::layouts::read(&catalogue, &next));
             }

@@ -501,7 +501,7 @@ impl Catalogue {
     /// The folder the model at `path`'s draft of `library` is in, there or not, for a front-end
     /// that watches it for changes.
     pub fn draft_folder(&self, path: &str, library: &str) -> PathBuf {
-        self.folder.root().join(libraries::draft_folder(path, library))
+        self.folder.tree().place_of(&libraries::draft_folder(path, library))
     }
 
     /// Where the model at `path` finds the libraries it uses (ADR 0040): its library drafts, the
@@ -909,6 +909,13 @@ fn hold_folder(folder: &ModelsFolder) -> Result<std::fs::File, OperationError> {
         )),
         Err(std::fs::TryLockError::Error(error)) => Err(fail(error)),
     }
+}
+
+/// crabsim's folder for the crabsim file at `file`, in its `home`, if a window of this user has the
+/// file open on this computer: where another front-end leaves word for that window.
+pub fn window_on(file: &std::path::Path, home: &std::path::Path) -> Option<PathBuf> {
+    let work = crabsim_file::work_folder(home, &std::fs::canonicalize(file).ok()?);
+    window_holds(&work).then_some(work)
 }
 
 /// Whether a UI has the models folder open. If the lock can't be tested, no UI counts as holding

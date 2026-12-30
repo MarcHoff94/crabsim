@@ -56,7 +56,13 @@ impl ModelsFolder {
     /// The files code of the project's models may read, for a run of them outside the catalogue's
     /// own, such as the window's: each read once, until a Reset.
     pub fn code_files(&self) -> Arc<CodeFiles> {
-        CodeFiles::new(Arc::new(InFolder(self.clone())))
+        CodeFiles::new(self.files_for_code())
+    }
+
+    /// Where those are found and read, for a window that looks at what its run is given
+    /// (`is_kept`).
+    pub fn files_for_code(&self) -> Arc<dyn ModelFiles> {
+        Arc::new(InFolder(self.clone()))
     }
 
     /// Writes a file that code wrote where it named it, as a run in the window does. Whole or not at

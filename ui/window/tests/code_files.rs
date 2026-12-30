@@ -71,7 +71,7 @@ fn a_run_on_the_canvas_reads_and_writes_the_folders_files() {
     watched.session.start().unwrap();
     let mut by_now = |watched: &mut Watched, secs: u64| {
         watched.at(secs);
-        writes.give(workspace.models_folder().unwrap(), watched.view.take_written(), None);
+        writes.give(workspace.catalogue().unwrap().folder(), watched.view.take_written(), None);
         writes.finish();
         assert_eq!(writes.take_in(), []);
         (left(), writes.files().iter().map(|written| written.file.to_string()).collect::<Vec<_>>())
@@ -127,7 +127,7 @@ fn a_stored_run_lists_its_files_and_a_check_says_which_changed() {
 /// What a frame has to do for a file of 100,000 rows that code writes, and what is done beside it.
 #[test]
 fn a_long_file_is_written_beside_the_drawing_thread() {
-    let (folder, _workspace) = milling("long");
+    let (folder, workspace) = milling("long");
     let text: String = (0..100_000).map(|row| format!("{row},Frame,0:00:50,a note\r\n")).collect();
     let mut writes = CodeWrites::default();
     let mut most = Duration::ZERO;
@@ -136,7 +136,7 @@ fn a_long_file_is_written_beside_the_drawing_thread() {
         let from = std::time::Instant::now();
         let written = crabsim::WrittenFile { number, time: crabsim::SimTime::from_secs(number), table: 0, file: "long.csv".into(), text: text.as_str().into(), writes: crabsim::CsvWrites::PerRun };
         let made = from.elapsed();
-        writes.give(&folder.0, vec![written], None);
+        writes.give(workspace.catalogue().unwrap().folder(), vec![written], None);
         assert_eq!(writes.take_in(), []);
         most = most.max(from.elapsed() - made);
     }

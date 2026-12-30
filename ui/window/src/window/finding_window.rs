@@ -285,7 +285,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(20);
             while !done(layouts) {
                 assert!(Instant::now() < deadline, "{what}");
-                layouts.stand(Some(&folder), Some(&stands));
+                layouts.stand(Some(&(&folder).into()), Some(&stands));
                 while let Some(next) = layouts.next(false) {
                     layouts.came(crate::layouts::read(&catalogue, &next));
                 }

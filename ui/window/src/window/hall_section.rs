@@ -565,7 +565,7 @@ mod tests {
         settings.home = Some(folder.join("home"));
         let catalogue = Catalogue::open(settings).unwrap();
         let mut layouts = Layouts::default();
-        layouts.stand(Some(&folder), Some(&crabsim_model::LayoutUse::new("hall".to_string())));
+        layouts.stand(Some(&(&folder).into()), Some(&crabsim_model::LayoutUse::new("hall".to_string())));
         while let Some(next) = layouts.next(true) {
             layouts.came(crate::layouts::read(&catalogue, &next));
         }

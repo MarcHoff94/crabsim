@@ -48,7 +48,7 @@ impl Desk {
         let from = Instant::now();
         self.workspace.check();
         let use_ = self.workspace.latest().layout.clone();
-        self.layouts.stand(self.workspace.root(), use_.as_ref());
+        self.layouts.stand(self.workspace.tree(), use_.as_ref());
         while let Some(next) = self.layouts.next(true) {
             self.workspace.read_results_behind(move |catalogue| Box::new(read(catalogue, &next)));
         }

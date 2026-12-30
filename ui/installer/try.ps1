@@ -16,7 +16,7 @@ $who = New-Object System.Management.Automation.PSCredential "planner", (ConvertT
 $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $told = "$folder\told.txt"
 $wrong = "$folder\wrong.txt"
-$run = Start-Process $powershell "-NoProfile -ExecutionPolicy Bypass -File `"$folder\try-as-user.ps1`" `"$folder`"" -Credential $who -LoadUserProfile -WorkingDirectory $folder -RedirectStandardOutput $told -RedirectStandardError $wrong -PassThru
+$run = Start-Process $powershell "-WindowStyle Hidden -NoProfile -ExecutionPolicy Bypass -File `"$folder\try-as-user.ps1`" `"$folder`"" -Credential $who -LoadUserProfile -WorkingDirectory $folder -RedirectStandardOutput $told -RedirectStandardError $wrong -PassThru
 $ended = $run.WaitForExit(600000)
 Get-Content $told, $wrong
 New-Item -ItemType Directory -Force $Results | Out-Null

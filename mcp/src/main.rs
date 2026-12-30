@@ -291,6 +291,7 @@ fn main() -> ExitCode {
     if let Some(looking) = catalogue.looking() {
         eprintln!("{}", looking.notice());
     }
+    catalogue.check_libraries_aside();
     let server = match Server::new(catalogue, opts.agent.as_deref(), &opts.profile, opts.operations) {
         Ok(server) => server,
         Err(why) => {

@@ -9,26 +9,9 @@ use std::path::Path;
 /// The files of a folder and those in it, each by its path from there, with `/`, and what it holds.
 pub(crate) type Contents = Vec<(String, Vec<u8>)>;
 
-/// The folder a build leaves in a crate's folder, which is never read or copied.
-const BUILD_OUTPUT: &str = "target";
-
-/// How many folders lie in one another at most: a link that leads round in a circle ends there.
-const DEEPEST: usize = 32;
-
 /// The paths of every file in `folder` and the folders in it, but what a build left, sorted.
 pub(crate) fn files_of(folder: &TreeFolder) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut waiting = vec![(String::new(), 0)];
-    while let Some((at, depth)) = waiting.pop() {
-        let inside = |name: String| if at.is_empty() { name } else { format!("{at}/{name}") };
-        let here = folder.folder(&at);
-        found.extend(here.files().into_iter().map(inside));
-        if depth < DEEPEST {
-            waiting.extend(here.folders().into_iter().filter(|name| name != BUILD_OUTPUT).map(|name| (inside(name), depth + 1)));
-        }
-    }
-    found.sort();
-    found
+    folder.all_files()
 }
 
 /// What `folder` holds, but what a build left.

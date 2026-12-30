@@ -2849,6 +2849,11 @@
           "description": "The module, in the model's own code folder; left out to publish the model's draft of the library (ADR 0040).",
           "type": "string"
         },
+        "from": {
+          "description": "The library whose draft in this model becomes a new library, `library`, of its own (ADR 0049). Never with `module`.",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
         "library": {
           "description": "The library's name.",
           "type": "string",

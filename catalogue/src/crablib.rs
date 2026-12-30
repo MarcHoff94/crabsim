@@ -15,11 +15,11 @@
 //! `export_library` and `import_library` are the user's; an agent proposes an import with a
 //! request's `import_library`, its clashes answered, and the user's accepting it imports.
 
-use crate::error::OperationError;
-use crate::libraries::{frozen_hash, installed_root, known_versions, places, BUILT_IN_LIBRARY};
+use crate::error::{ErrorKind, OperationError};
+use crate::libraries::{installed_root, Held, Kin, known_versions, places, BUILT_IN_LIBRARY};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation};
 use crate::contents::{contents_of, files_of};
-use crabsim_model::{ClashAnswer, ClashChoice, Library, LibraryPlaces, TreeFolder, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
+use crabsim_model::{version_hash, ClashAnswer, ClashChoice, Library, LibraryPlaces, TreeFolder, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
@@ -51,6 +51,13 @@ struct Manifest {
     code_interface: String,
     /// Every library version it holds: the one exported first, then those it builds on.
     libraries: Vec<Versioned>,
+    /// By what the library exported is told from another of its name (ADR 0049): its id, and the
+    /// hash of each of its versions whoever exported it had. An older crabsim gives neither, and
+    /// passes over them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    hashes: std::collections::BTreeMap<u32, String>,
 }
 
 /// A library at a version.
@@ -70,6 +77,17 @@ fn code_interface() -> String {
 /// found where models find them: the models folder's copies, then crabsim's home. Returns the
 /// versions written, the one exported first.
 pub(crate) fn export(places: &LibraryPlaces, library: &str, version: u32, file: &Path) -> Result<Vec<Versioned>, OperationError> {
+    let partial = file.with_extension(format!("{CRABLIB_EXTENSION}.partial"));
+    let libraries = write(places, library, version, &partial)?;
+    if let Err(error) = std::fs::rename(&partial, file) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(OperationError::run_error(format!("{} can't be written: {error}", file.display())));
+    }
+    Ok(libraries)
+}
+
+/// `export`, straight into `file`, which is gone again if it can't be written whole.
+pub(crate) fn write(places: &LibraryPlaces, library: &str, version: u32, file: &Path) -> Result<Vec<Versioned>, OperationError> {
     let mut found: Vec<(Versioned, TreeFolder)> = Vec::new();
     let mut waiting = vec![Versioned { library: library.to_string(), version }];
     while let Some(next) = waiting.pop() {
@@ -85,6 +103,7 @@ pub(crate) fn export(places: &LibraryPlaces, library: &str, version: u32, file: 
         waiting.extend(read.libraries.iter().map(|(dependency, at)| Versioned { library: dependency.clone(), version: *at }));
         found.push((next, folder));
     }
+    let held = Held::by(places, library);
     let manifest = Manifest {
         crablib: CRABLIB_FORMAT,
         library: library.to_string(),
@@ -94,12 +113,11 @@ pub(crate) fn export(places: &LibraryPlaces, library: &str, version: u32, file: 
         model_format: crabsim_model::FORMAT_VERSION,
         code_interface: code_interface(),
         libraries: found.iter().map(|(versioned, _)| versioned.clone()).collect(),
+        id: held.id,
+        hashes: held.hashes,
     };
-    let partial = file.with_extension(format!("{CRABLIB_EXTENSION}.partial"));
-    let written = write_zip(&partial, &manifest, &found);
-    let written = written.and_then(|()| std::fs::rename(&partial, file).map_err(|error| error.to_string()));
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&partial);
+    if let Err(error) = write_zip(file, &manifest, &found) {
+        let _ = std::fs::remove_file(file);
         return Err(OperationError::run_error(format!("{} can't be written: {error}", file.display())));
     }
     Ok(manifest.libraries)
@@ -119,8 +137,60 @@ fn write_zip(file: &Path, manifest: &Manifest, found: &[(Versioned, TreeFolder)]
             zip.write_all(&folder.read(&relative).map_err(|error| format!("{}: {error}", folder.place_of(&relative).display()))?).map_err(|error| error.to_string())?;
         }
     }
-    zip.finish().map_err(|error| error.to_string())?;
-    Ok(())
+    zip.finish().and_then(|file| Ok(file.sync_all()?)).map_err(|error| error.to_string())
+}
+
+/// What a `.crablib` says of the library exported into it, without unpacking it.
+#[derive(Debug, Clone)]
+pub(crate) struct Peek {
+    pub library: String,
+    pub version: u32,
+    pub held: Held,
+    pub description: Option<String>,
+}
+
+/// Looks into the `.crablib` at `file`. One an older crabsim exported says nothing of the library's
+/// id, so its version is unpacked to work it out.
+pub(crate) fn peek(file: &Path) -> Result<Peek, String> {
+    #[derive(Deserialize)]
+    struct Said {
+        id: Option<String>,
+        description: Option<String>,
+    }
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(file).map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
+    let mut text_of = |name: &str| -> Result<String, String> {
+        let mut text = String::new();
+        archive.by_name(name).map_err(|error| format!("its {name}: {error}"))?.read_to_string(&mut text).map_err(|error| format!("its {name}: {error}"))?;
+        Ok(text)
+    };
+    let manifest: Manifest = serde_json::from_str(&text_of(MANIFEST_FILE)?).map_err(|error| format!("its {MANIFEST_FILE}: {error}"))?;
+    let (library, version) = (manifest.library, manifest.version);
+    let said: Said = serde_json::from_str(&text_of(&format!("{library}/v{version}/{LIBRARY_FILE}"))?).map_err(|error| format!("its {LIBRARY_FILE}: {error}"))?;
+    let mut held = Held { id: manifest.id.or(said.id).filter(|id| crabsim_model::is_library_id(id)), hashes: manifest.hashes };
+    if held.hashes.is_empty() {
+        let scratch = Scratch::new(&std::env::temp_dir());
+        unpack(file, &scratch.0)?;
+        let unpacked = Held::in_folder(&scratch.0.join(&library).into(), &library);
+        held = Held { id: held.id.or(unpacked.id), hashes: unpacked.hashes };
+    }
+    Ok(Peek { library, version, held, description: said.description })
+}
+
+/// A folder of its own to unpack into, gone with this.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(inside: &Path) -> Scratch {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+        Scratch(inside.join(format!("importing-{}-{since}-{}", std::process::id(), COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 // --- reading what an import brings ---
@@ -132,7 +202,7 @@ pub(crate) struct Bundle {
     /// What the import warns of, such as another crabsim version.
     pub warnings: Vec<String>,
     /// The folder a `.crablib` was unpacked into, removed with the bundle.
-    unpacked: Option<PathBuf>,
+    _unpacked: Option<Scratch>,
 }
 
 struct Item {
@@ -141,32 +211,21 @@ struct Item {
     library: Library,
 }
 
-impl Drop for Bundle {
-    fn drop(&mut self) {
-        if let Some(folder) = &self.unpacked {
-            let _ = std::fs::remove_dir_all(folder);
-        }
-    }
-}
-
 /// Reads what `source` brings: a `.crablib`, unpacked into `scratch` first, an unpacked one, or a
 /// library version's folder. Refused, saying why, for a newer format or code interface, a
 /// library file with problems, or a version it builds on that neither it nor `places` has.
 pub(crate) fn open(source: &Path, scratch: &Path, places: &LibraryPlaces) -> Result<Bundle, OperationError> {
     let shown = source.display();
     let (root, unpacked) = if source.is_file() {
-        let folder = scratch.join(format!("importing-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos())));
-        // Removed with the bundle, or here if unpacking fails.
-        let bundle = Bundle { items: Vec::new(), warnings: Vec::new(), unpacked: Some(folder.clone()) };
-        unpack(source, &folder).map_err(|why| OperationError::invalid_input(format!("{shown} can't be read as a .{CRABLIB_EXTENSION}: {why}")))?;
-        std::mem::forget(bundle);
-        (folder.clone(), Some(folder))
+        let folder = Scratch::new(scratch);
+        unpack(source, &folder.0).map_err(|why| OperationError::invalid_input(format!("{shown} can't be read as a .{CRABLIB_EXTENSION}: {why}")))?;
+        (folder.0.clone(), Some(folder))
     } else if source.is_dir() {
         (source.to_path_buf(), None)
     } else {
         return Err(OperationError::invalid_input(format!("there is no file or folder {shown}")));
     };
-    let mut bundle = Bundle { items: Vec::new(), warnings: Vec::new(), unpacked };
+    let mut bundle = Bundle { items: Vec::new(), warnings: Vec::new(), _unpacked: unpacked };
     let listed: Vec<(Versioned, TreeFolder)> = if root.join(MANIFEST_FILE).is_file() {
         let text = std::fs::read_to_string(root.join(MANIFEST_FILE)).map_err(|error| OperationError::run_error(format!("{shown}'s {MANIFEST_FILE} can't be read: {error}")))?;
         let manifest: Manifest = serde_json::from_str(&text).map_err(|error| OperationError::invalid_input(format!("{shown}'s {MANIFEST_FILE} isn't one crabsim reads: {error}")))?;
@@ -290,7 +349,7 @@ pub(crate) fn plan(bundle: &Bundle, installed: &Path, places: &LibraryPlaces, cl
         let there = TreeFolder::from(LibraryPlaces::version_folder(installed, &item.versioned.library, item.versioned.version));
         match there.has_file(LIBRARY_FILE) {
             false => None,
-            true => Some(frozen_hash(&there, &item.versioned.library) != frozen_hash(&item.folder, &item.versioned.library)),
+            true => Some(version_hash(&there, &item.versioned.library) != version_hash(&item.folder, &item.versioned.library)),
         }
     };
     for choice in clashes {
@@ -302,6 +361,16 @@ pub(crate) fn plan(bundle: &Bundle, installed: &Path, places: &LibraryPlaces, cl
                 choice.version,
                 listed_clashes(bundle.items.iter().filter(|item| clashing(item) == Some(true)).map(|item| &item.versioned))
             )));
+        }
+    }
+    // One stating another id than the library installed under its name shares nothing but the name:
+    // their versions are never mixed (ADR 0049).
+    for item in &bundle.items {
+        let name = &item.versioned.library;
+        if let (Some(theirs), Some(ours)) = (&item.library.id, crabsim_model::library_id(&installed.join(name).into(), name))
+            && *theirs != ours
+        {
+            return Err(OperationError::new(ErrorKind::AlreadyExists, format!("the import's library `{name}` is another one than the `{name}` installed here: they share only the name, so crabsim can't have both. Whoever made one of them can publish it as a library of its own under another name")));
         }
     }
     let mut taken: Vec<Versioned> = Vec::new();
@@ -424,6 +493,7 @@ pub(crate) fn import_from(catalogue: &Catalogue, source: &Path, clashes: &[Clash
     let places = places(catalogue);
     let installed = installed_root(catalogue.home());
     let bundle = open(source, &catalogue.folder().crabsim_folder(), &places)?;
+    let _lock = lock(catalogue.home()).map_err(|error| OperationError::run_error(format!("nothing can be installed in crabsim's home: {error}")))?;
     let planned = plan(&bundle, &installed, &places, clashes)?;
     let imported = !planned.iter().any(|imported| imported.outcome == Outcome::Clash);
     let mut warnings = bundle.warnings.clone();
@@ -432,6 +502,37 @@ pub(crate) fn import_from(catalogue: &Catalogue, source: &Path, clashes: &[Clash
         warnings.extend(take_newer_builds(&bundle, &planned, &installed)?);
     }
     Ok(ImportOutput { libraries: planned, imported, warnings })
+}
+
+/// Held while something is installed in crabsim's `home`, one import at a time over every crabsim.
+fn lock(home: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(home)?;
+    let lock = std::fs::File::options().create(true).truncate(false).write(true).open(home.join("libraries.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Installs `library` version `version` from the `.crablib` at `file` in crabsim's `home`, with what it
+/// builds on, for `places` having `ours` of it already. Refused, saying why, if the file holds
+/// something else, or a version that is there with other files.
+pub(crate) fn bring(places: &LibraryPlaces, home: &Path, file: &Path, library: &str, version: u32, ours: &Held) -> Result<(), String> {
+    let bundle = open(file, &std::env::temp_dir(), places).map_err(|error| error.to_string())?;
+    let shown = file.display();
+    let Some(item) = bundle.items.iter().find(|item| item.versioned.library == library && item.versioned.version == version) else {
+        return Err(format!("{shown} doesn't hold `{library}` version {version}"));
+    };
+    let hash = version_hash(&item.folder, library);
+    let theirs = Held { id: item.library.id.clone().or_else(|| (version == 1).then(|| hash[..32].to_string())), hashes: [(version, hash)].into() };
+    if ours.is_here() && ours.kin(&theirs) == Kin::Another {
+        return Err(format!("{shown} holds another library called `{library}`"));
+    }
+    let _lock = lock(home).map_err(|error| format!("nothing can be installed in crabsim's home: {error}"))?;
+    let installed = installed_root(home);
+    let planned = plan(&bundle, &installed, places, &[]).map_err(|error| error.to_string())?;
+    if let Some(clashes) = unanswered(&planned, "import the file and answer for each") {
+        return Err(format!("{shown}: {clashes}"));
+    }
+    install(&bundle, &planned, &installed).map_err(|error| error.to_string())
 }
 
 /// Imports what an accepted request's `import_library` names, refused, the request waiting, if

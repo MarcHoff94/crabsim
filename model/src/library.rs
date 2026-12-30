@@ -9,7 +9,7 @@
 //! library names a class of one it builds on the same way, `conveyors/Pallet`. What a class of
 //! another library is, and the lines naming one, are checked where a model uses both (PR M3).
 
-use crate::{Class, Model, Problem};
+use crate::{Class, Model, Problem, TreeFolder};
 use std::collections::HashMap;
 
 /// The library file format version this crabsim writes. Version 2 writes its classes' values as a
@@ -59,6 +59,58 @@ pub struct Library {
 /// Whether a text is a library's id: 32 lowercase hexadecimal digits.
 pub fn is_library_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The hash of what the version of library `name` in `folder` is, however it was built, in
+/// lowercase hexadecimal digits: every file by its path and content but its built module and the
+/// `Cargo.toml` and `Cargo.lock` crabsim writes at a build. A module without sources is all there is
+/// of its code, so it counts. Ids are worked out from it ([`library_id`]), so it never changes.
+pub fn version_hash(folder: &TreeFolder, name: &str) -> String {
+    let mut but = vec![format!("{name}/Cargo.toml"), format!("{name}/Cargo.lock")];
+    if folder.has_folder(&format!("{name}/src")) {
+        but.push(format!("{name}.wasm"));
+    }
+    hash_of_files(folder, &but)
+}
+
+/// The hash of every file in `folder` but what a build left and those in `but`, by path and content.
+pub fn hash_of_files(folder: &TreeFolder, but: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for name in folder.all_files().into_iter().filter(|name| !but.contains(name)) {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update(folder.read(&name).unwrap_or_default());
+        hasher.update([0]);
+    }
+    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The versions of a library in `versions`, a folder holding each as `v<N>/library.json`, in order.
+pub fn versions_in(versions: &TreeFolder) -> Vec<u32> {
+    let whole = versions.folders().into_iter().filter(|version| versions.has_file(&format!("{version}/{LIBRARY_FILE}")));
+    let mut found: Vec<u32> = whole.filter_map(|version| version.strip_prefix('v')?.parse().ok()).collect();
+    found.sort_unstable();
+    found
+}
+
+/// The id of library `name` (ADR 0049), whose versions `versions` holds as `versions_in` reads them:
+/// the one its newest version that has one states, or for a library from before ids the first half of
+/// its version 1's hash, which every computer works out alike. `None` when neither is there.
+pub fn library_id(versions: &TreeFolder, name: &str) -> Option<String> {
+    let there = versions_in(versions);
+    let stated = there.iter().rev().find_map(|version| stated_id(&versions.folder(&format!("v{version}"))));
+    stated.or_else(|| there.contains(&1).then(|| version_hash(&versions.folder("v1"), name)[..32].to_string()))
+}
+
+/// The id the `library.json` in `folder` states, if it does.
+pub fn stated_id(folder: &TreeFolder) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Stated {
+        id: Option<String>,
+    }
+    let stated: Stated = serde_json::from_str(&folder.read_text(LIBRARY_FILE).ok()?).ok()?;
+    stated.id.filter(|id| is_library_id(id))
 }
 
 /// A class moved to another folder or renamed since a library's version before.

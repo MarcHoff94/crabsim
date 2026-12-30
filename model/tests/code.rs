@@ -175,11 +175,11 @@ fn libraries_and_publish_entries_are_read_and_written_back_the_same() {
     ]);
     let model = load(&file.to_string()).unwrap();
     assert_eq!(model.library_version("sorting"), Some(2));
-    assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: Some("routing".into()), library: "sorting".into(), version: 3 }));
+    assert_eq!(model.requests[0].publish, Some(crabsim_model::Publish { module: Some("routing".into()), from: None, library: "sorting".into(), version: 3 }));
     assert_eq!(model.requests[1].use_library, Some(crabsim_model::UseLibrary::new("conveyors", 4)));
     assert_eq!(model.requests[2].grant, Some(crabsim_model::Grant { library: "conveyors".into() }));
     assert_eq!(model.requests[5].discard_library_draft, Some(crabsim_model::DiscardLibraryDraft { library: "conveyors".into() }));
-    assert_eq!(model.requests[3].publish, Some(crabsim_model::Publish { module: None, library: "conveyors".into(), version: 5 }), "a draft's publishing names no module");
+    assert_eq!(model.requests[3].publish, Some(crabsim_model::Publish { module: None, from: None, library: "conveyors".into(), version: 5 }), "a draft's publishing names no module");
     let mut answered = crabsim_model::UseLibrary::new("robots", 2);
     answered.versions.insert("conveyors".into(), crabsim_model::MeetingChoice::KeepAll);
     answered.versions.insert("pallets".into(), crabsim_model::MeetingChoice::Use(3));

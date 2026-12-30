@@ -10,12 +10,13 @@
 
 use crate::checks::Purpose;
 use crate::step::Opening;
-use crate::error::OperationError;
+use crate::error::{ErrorKind, OperationError};
 use crate::reading::ReadText;
 use crate::saving::Files;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
-use crate::contents::{contents_of, files_of, within, Contents};
-use crabsim_model::{LibraryPlaces, Model, Problem, TreeFolder, LIBRARIES_FOLDER, LIBRARY_FILE};
+use crate::contents::{contents_of, within, Contents};
+use crate::library_folders::Shelf;
+use crabsim_model::{library_id, version_hash, versions_in, LibraryPlaces, Model, Problem, TreeFolder, LIBRARIES_FOLDER, LIBRARY_FILE};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -190,18 +191,7 @@ pub(crate) fn is_draft(catalogue: &Catalogue, folder: &TreeFolder) -> bool {
 /// A hash of every file in the draft `folder` but `target/`: its `library.json`, sources and built
 /// module, by path and content, so a run knows whether the draft changed since.
 pub(crate) fn draft_hash(folder: &TreeFolder) -> String {
-    hash_of_files(folder, &[])
-}
-
-/// A hash of what the version of library `name` in `folder` is, however it was built: every file
-/// but its built module and the `Cargo.toml` and `Cargo.lock` crabsim writes at a build. A module
-/// without sources is all there is of its code, so it counts.
-pub(crate) fn frozen_hash(folder: &TreeFolder, name: &str) -> String {
-    let mut but = vec![format!("{name}/Cargo.toml"), format!("{name}/Cargo.lock")];
-    if folder.has_folder(&format!("{name}/src")) {
-        but.push(format!("{name}.wasm"));
-    }
-    hash_of_files(folder, &but)
+    crabsim_model::hash_of_files(folder, &[])
 }
 
 /// The other folders holding `version` of library `name`, among the project's copy and the one
@@ -209,7 +199,7 @@ pub(crate) fn frozen_hash(folder: &TreeFolder, name: &str) -> String {
 pub(crate) fn other_copies(catalogue: &Catalogue, name: &str, version: u32, folder: &TreeFolder) -> Vec<TreeFolder> {
     [catalogue.folder().tree().folder(&copy_of(name, version)), installed_at(catalogue.home(), name, version)]
         .into_iter()
-        .filter(|copy| copy != folder && copy.has_file(LIBRARY_FILE) && frozen_hash(copy, name) == frozen_hash(folder, name))
+        .filter(|copy| copy != folder && copy.has_file(LIBRARY_FILE) && version_hash(copy, name) == version_hash(folder, name))
         .collect()
 }
 
@@ -226,19 +216,6 @@ pub(crate) fn write_in(catalogue: &Catalogue, folder: &TreeFolder, name: &str, b
         Some(key) => catalogue.folder().write(&key, bytes),
         None => crate::contents::write_file(&place, bytes),
     }
-}
-
-/// A hash of every file in `folder` but what a build left and those in `but`, by path and content.
-fn hash_of_files(folder: &TreeFolder, but: &[String]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    for name in files_of(folder).into_iter().filter(|name| !but.contains(name)) {
-        hasher.update(name.as_bytes());
-        hasher.update([0]);
-        hasher.update(folder.read(&name).unwrap_or_default());
-        hasher.update([0]);
-    }
-    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Refused when stored run `run` used a library draft that changed since, or is gone: running
@@ -383,16 +360,84 @@ fn roots(places: &LibraryPlaces) -> impl Iterator<Item = TreeFolder> {
 }
 
 /// The versions of `name` in `places`, the models folder's copies and those installed, each
-/// once, in order.
+/// once, in order, but none of another library than the project's that is installed under its name.
 pub(crate) fn installed_versions(places: &LibraryPlaces, name: &str) -> Vec<u32> {
-    let there = |versions: &TreeFolder| -> Vec<u32> {
-        let whole = versions.folders().into_iter().filter(|version| versions.has_file(&format!("{version}/{LIBRARY_FILE}")));
-        whole.filter_map(|version| version.strip_prefix('v')?.parse().ok()).collect()
-    };
-    let mut versions: Vec<u32> = roots(places).flat_map(|root| there(&root.folder(name))).collect();
+    let mut versions = versions_in(&places.copies(name));
+    versions.extend(places.installed_as(name).iter().flat_map(versions_in));
     versions.sort_unstable();
     versions.dedup();
     versions
+}
+
+/// The id of the library `name` that the project uses, or else the one installed (ADR 0049), as far as
+/// anyone can tell.
+fn id_of(places: &LibraryPlaces, name: &str) -> Option<String> {
+    Held::by(places, name).id
+}
+
+/// By what a library is told from another of its name (ADR 0049): its id, and what the versions of it
+/// that are known here are.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Held {
+    pub id: Option<String>,
+    /// The hash of each version (`version_hash`).
+    pub hashes: std::collections::BTreeMap<u32, String>,
+}
+
+/// Whether two libraries of one name are one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kin {
+    Same,
+    /// They share only the name.
+    Another,
+    /// Nobody can tell: one is from before libraries had ids, and no version of it is here to compare.
+    Unknown,
+}
+
+impl Held {
+    /// The library `name` that `places` have: the project's copies and those installed that are of it.
+    pub fn by(places: &LibraryPlaces, name: &str) -> Held {
+        let mut held = Held::in_folder(&places.copies(name), name);
+        for versions in places.installed_as(name) {
+            let installed = Held::in_folder(&versions, name);
+            held.id = held.id.or(installed.id);
+            for (version, hash) in installed.hashes {
+                held.hashes.entry(version).or_insert(hash);
+            }
+        }
+        held
+    }
+
+    /// The one whose versions lie in `versions`, each in its folder `v<N>`.
+    pub fn in_folder(versions: &TreeFolder, name: &str) -> Held {
+        let hashes = versions_in(versions).into_iter().map(|version| (version, version_hash(&versions.folder(&format!("v{version}")), name))).collect();
+        Held { id: library_id(versions, name), hashes }
+    }
+
+    pub fn is_here(&self) -> bool {
+        !self.hashes.is_empty()
+    }
+
+    pub fn kin(&self, other: &Held) -> Kin {
+        if let (Some(ours), Some(theirs)) = (&self.id, &other.id) {
+            return if ours == theirs { Kin::Same } else { Kin::Another };
+        }
+        let mut shared = self.hashes.iter().filter_map(|(version, hash)| Some(other.hashes.get(version)? == hash)).peekable();
+        match shared.peek() {
+            None => Kin::Unknown,
+            Some(_) => if shared.any(|same| same) { Kin::Same } else { Kin::Another },
+        }
+    }
+}
+
+/// An id for a new library, which no other has.
+pub(crate) fn new_id(name: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    // The system's own random numbers, by which the standard library keeps its maps safe.
+    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    crate::edit::hash(&format!("{name} {now} {} {} {}", std::process::id(), random(), random()))[..32].to_string()
 }
 
 /// Every version of `name` there is: installed, in the models folder's copies, or phase 4's in
@@ -418,6 +463,13 @@ pub struct Published {
     /// For a draft: the model now uses the new version, its draft gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_draft: bool,
+    /// For a draft published as a new library of its own: the library it was a draft of, in whose
+    /// place the model uses the new one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    /// The library folder the version was put in too, where other computers find it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// For a draft: its classes that are where a newer version than the one it started from moved
     /// them, the model following.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -438,10 +490,22 @@ pub struct Moved {
 /// as it was, if the version is there already, its code doesn't build, it builds on a version
 /// that isn't published, or the model can't use it.
 pub(crate) fn publish(catalogue: &Catalogue, path: &str, model: &mut Model, publish: &crabsim_model::Publish) -> Result<Published, OperationError> {
-    match &publish.module {
-        Some(module) => publish_module(catalogue, path, module, &publish.library, publish.version),
-        None => publish_draft(catalogue, path, model, &publish.library, publish.version),
+    // Where the library lies in a library folder, its newer versions are installed first, so one
+    // published there since the request was made is known.
+    let shelf = crate::library_folders::before_publishing(catalogue, &publish.library)?;
+    let mut published = match (&publish.module, &publish.from) {
+        (Some(module), _) => publish_module(catalogue, path, module, &publish.library, publish.version),
+        (None, None) => publish_draft(catalogue, path, model, &publish.library, publish.version),
+        (None, Some(from)) => publish_as_own(catalogue, path, model, from, &publish.library, publish.version),
+    }?;
+    if let Some(shelf) = &shelf {
+        if let Err(error) = shelf.publish(&places(catalogue), &published.library, published.version) {
+            take_back(catalogue, &published);
+            return Err(error);
+        }
+        published.folder = Some(shelf.shown());
     }
+    Ok(published)
 }
 
 fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, version: u32) -> Result<Published, OperationError> {
@@ -456,21 +520,24 @@ fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, v
         .and_then(|newest| places.find(name, *newest))
         .and_then(|folder| folder.read_text(LIBRARY_FILE).ok())
         .and_then(|text| crabsim_model::load_library(&text).ok())
-        .unwrap_or_else(|| crabsim_model::Library { name: name.to_string(), ..crabsim_model::Library::default() });
+        .unwrap_or_else(|| crabsim_model::Library { name: name.to_string(), id: Some(new_id(name)), ..crabsim_model::Library::default() });
+    library.id = library.id.or_else(|| id_of(&places, name));
     library.version = version;
     library.moves.clear();
     if !library.code.iter().any(|code| code == name) {
         library.code.push(name.to_string());
     }
     let built = freeze(catalogue, library, Some(&source), None)?;
-    Ok(Published { library: name.to_string(), version, built, from_draft: false, moved: Vec::new() })
+    Ok(Published { library: name.to_string(), version, built, from_draft: false, was: None, folder: None, moved: Vec::new() })
 }
 
-fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &str, version: u32) -> Result<Published, OperationError> {
+/// The model at `path`'s draft of library `name`: where it is, its `library.json` and what that says.
+/// Refused if there is none, or it isn't of the version the model uses.
+fn draft_to_publish(catalogue: &Catalogue, path: &str, model: &Model, name: &str) -> Result<(String, TreeFolder, String, crabsim_model::Library), OperationError> {
     let relative = draft_folder(path, name);
     let folder = catalogue.folder().tree().folder(&catalogue.folder().key(&relative)?);
     let text = folder.read_text(LIBRARY_FILE).map_err(|_| OperationError::not_found(format!("`{path}` has no draft of library `{name}` to publish any more")))?;
-    let mut library = crabsim_model::load_library(&text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{relative}`"), &problems))?;
+    let library = crabsim_model::load_library(&text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{relative}`"), &problems))?;
     let Some(used) = model.library_version(name) else {
         return Err(OperationError::invalid_input(format!("`{path}` doesn't name library `{name}` in `libraries` any more, so its draft can't take its place")));
     };
@@ -484,6 +551,19 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
             return Err(OperationError::invalid_input(format!("the draft builds on `{dependency}` version {at}, which isn't published")));
         }
     }
+    Ok((relative, folder, text, library))
+}
+
+/// Freezes `library`, made of the draft of library `name` in `folder`, with its code.
+fn freeze_draft(catalogue: &Catalogue, library: crabsim_model::Library, folder: &TreeFolder, name: &str) -> Result<bool, OperationError> {
+    let sources = folder.folder(name);
+    let wasm = BuiltAt { folder, file: format!("{name}.wasm") };
+    freeze(catalogue, library, sources.has_file("Cargo.toml").then_some(&sources), wasm.is_there().then_some(&wasm))
+}
+
+fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &str, version: u32) -> Result<Published, OperationError> {
+    let (relative, folder, text, mut library) = draft_to_publish(catalogue, path, model, name)?;
+    let places = places(catalogue);
     // The version records the classes the draft moved, so a model upgrading follows them (spec
     // issue 353, PR E6), and has those a newer version moved meanwhile where that one put them
     // (issue 380).
@@ -492,10 +572,10 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
         .map_err(|why| OperationError::invalid_input(format!("publishing `{relative}` as `{name}` version {version}: {why}{STAYS_WAITING}")))?;
     library = crate::library_drafts::renamed(model, &own_places, path, library, &text, &settled.renames)?;
     library.version = version;
+    library.id = library.id.or_else(|| id_of(&places, name));
     library.moves = settled.moves;
-    let sources = folder.folder(name);
-    let wasm = BuiltAt { folder: &folder, file: format!("{name}.wasm") };
-    let built = freeze(catalogue, library, sources.has_file("Cargo.toml").then_some(&sources), wasm.is_there().then_some(&wasm))?;
+    let built = freeze_draft(catalogue, library, &folder, name)?;
+    let mut published = Published { library: name.to_string(), version, built, from_draft: true, was: None, folder: None, moved: Vec::new() };
     // The model runs on the draft, so it names its classes as the draft does, and only those a newer
     // version moved change. Refused, the version goes again.
     let mut changed = model.clone();
@@ -505,8 +585,43 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
     if let Some(entry) = changed.libraries.iter_mut().find(|(library, _)| library == name) {
         entry.1 = version;
     }
-    let moved = match changed.answer_meetings(&[], &own_places) {
-        Ok(()) => crabsim_model::load_with_libraries(&changed.save(), &own_places).map(|_| ()).map_err(|problems| OperationError::invalid_model(&format!("`{path}` on `{name}` version {version}"), &problems)),
+    let relinked = changed.answer_meetings(&[], &own_places);
+    move_to_published(catalogue, path, model, changed, relinked, &published, &relative)?;
+    published.moved = settled.classes_moved;
+    Ok(published)
+}
+
+/// Publishes the model's draft of `from` as `name`, a new library of its own (ADR 0049): with an id
+/// of its own, its code called by the new name, and the model using it in place of `from`.
+fn publish_as_own(catalogue: &Catalogue, path: &str, model: &mut Model, from: &str, name: &str, version: u32) -> Result<Published, OperationError> {
+    if version != 1 || !known_versions(&places(catalogue), name).is_empty() {
+        return Err(OperationError::new(ErrorKind::AlreadyExists, format!("there is a library `{name}` already, so the draft of `{from}` can't become a new one of that name: give it another{STAYS_WAITING}")));
+    }
+    let (relative, folder, _, mut library) = draft_to_publish(catalogue, path, model, from)?;
+    library.name = name.to_string();
+    library.version = version;
+    library.id = Some(new_id(name));
+    library.moves.clear();
+    library.classes.iter_mut().for_each(|class| class.attributes.rename_module(from, name));
+    library.code.iter_mut().filter(|module| *module == from).for_each(|module| *module = name.to_string());
+    let problems = library.check();
+    if !problems.is_empty() {
+        return Err(OperationError::invalid_model(&format!("the draft of `{from}` as library `{name}`"), &problems));
+    }
+    let built = freeze_draft(catalogue, library, &folder, from)?;
+    let published = Published { library: name.to_string(), version, built, from_draft: true, was: Some(from.to_string()), folder: None, moved: Vec::new() };
+    let mut changed = model.clone();
+    let relinked = changed.use_in_place_of(from, name, version, &places_for(catalogue, Some(path)));
+    move_to_published(catalogue, path, model, changed, relinked, &published, &relative)?;
+    Ok(published)
+}
+
+/// Has `model`, the one at `path`, be `changed`, which uses what was `published` of its draft in
+/// `relative`, `relinked` being what came of linking it. Refused, the version goes again.
+fn move_to_published(catalogue: &Catalogue, path: &str, model: &mut Model, changed: Model, relinked: Result<(), crabsim_model::LibraryRefused>, published: &Published, relative: &str) -> Result<(), OperationError> {
+    let (name, version) = (&published.library, published.version);
+    let moved = match relinked {
+        Ok(()) => crabsim_model::load_with_libraries(&changed.save(), &places_for(catalogue, Some(path))).map(|_| ()).map_err(|problems| OperationError::invalid_model(&format!("`{path}` on `{name}` version {version}"), &problems)),
         Err(crabsim_model::LibraryRefused::Problem(why)) => Err(OperationError::invalid_input(why)),
         Err(crabsim_model::LibraryRefused::Meetings(meetings)) => {
             let said: Vec<String> = meetings.iter().map(crabsim_model::VersionsMeeting::message).collect();
@@ -514,20 +629,28 @@ fn publish_draft(catalogue: &Catalogue, path: &str, model: &mut Model, name: &st
         }
     };
     if let Err(mut error) = moved {
-        take_back(catalogue, name, version);
+        take_back(catalogue, published);
         error.message = format!("publishing `{relative}` as `{name}` version {version}: {}. The request stays waiting", error.message);
         return Err(error);
     }
     *model = changed;
-    let moved = settled.classes_moved;
-    Ok(Published { library: name.to_string(), version, built, from_draft: true, moved })
+    Ok(())
 }
 
 /// Removes the version `publish` just wrote, the model that was to use it not being saved, so it
 /// leaves nothing behind.
-pub(crate) fn take_back(catalogue: &Catalogue, name: &str, version: u32) {
+pub(crate) fn take_back(catalogue: &Catalogue, published: &Published) {
+    let (name, version) = (published.library.as_str(), published.version);
+    if let Some(folder) = &published.folder {
+        Shelf::take_back(Path::new(folder), name, version);
+    }
+    let copy = catalogue.folder().tree().folder(&copy_of(name, version));
+    let installed = installed_at(catalogue.home(), name, version);
+    // Another library of that name may be installed, which `publish` left alone.
+    if version_hash(&installed, name) == version_hash(&copy, name) {
+        let _ = std::fs::remove_dir_all(installed.place());
+    }
     let _ = catalogue.folder().remove(&copy_of(name, version));
-    let _ = std::fs::remove_dir_all(LibraryPlaces::version_folder(&installed_root(catalogue.home()), name, version));
 }
 
 /// Freezes `library` as its version: its `library.json`, its code module's `sources` and built
@@ -539,7 +662,7 @@ fn freeze(catalogue: &Catalogue, library: crabsim_model::Library, sources: Optio
     let (name, version) = (library.name.clone(), library.version);
     if known_versions(&places(catalogue), &name).contains(&version) {
         return Err(OperationError::new(
-            crate::error::ErrorKind::Conflict,
+            ErrorKind::Conflict,
             format!("library `{name}` has a version {version} already, published since the request was made: decline it, and the agent proposes the next"),
         ));
     }
@@ -596,7 +719,8 @@ fn write_version(catalogue: &Catalogue, mut library: crabsim_model::Library, sou
     }
     catalogue.folder().make_folder(&copy_of(&name, version), &contents).map_err(failed)?;
     let installed = LibraryPlaces::version_folder(&installed_root(catalogue.home()), &name, version);
-    if !installed.exists() {
+    // Another library may be installed under this one's name: they are never mixed.
+    if !installed.exists() && places(catalogue).another_installed(&name).is_none() {
         crate::contents::make_folder(&installed, &contents).map_err(|error| OperationError::run_error(format!("library `{name}` version {version} can't be installed in crabsim's home: {error}")))?;
     }
     Ok(built)
@@ -657,10 +781,10 @@ pub(crate) fn keep_in_folder(catalogue: &Catalogue, model: &Model) -> Result<(),
 /// found in `places`. Read through the model crate, so a version kept or used in place of another
 /// counts.
 pub(crate) fn versions_used(places: &LibraryPlaces, path: &str, text: &str) -> Vec<(String, u32)> {
-    versions_in(&crabsim_model::load_with_libraries_what_can_be_read(text, &with_drafts(places.clone(), Some(path))).0)
+    versions_of(&crabsim_model::load_with_libraries_what_can_be_read(text, &with_drafts(places.clone(), Some(path))).0)
 }
 
-fn versions_in(model: &Model) -> Vec<(String, u32)> {
+fn versions_of(model: &Model) -> Vec<(String, u32)> {
     let linked = model.linked.iter().map(|linked| (linked.library.name.clone(), linked.library.version));
     linked.chain(model.named_library_versions()).collect()
 }
@@ -676,7 +800,7 @@ pub(crate) fn named_versions(catalogue: &Catalogue) -> Result<Vec<(String, u32)>
     };
     for path in crate::model_files::model_paths(catalogue, "")? {
         let Ok(text) = catalogue.folder().tree().read_text(&path) else { continue };
-        for (name, version) in versions_in(&load_what_can_be_read(catalogue, Some(&path), &text).0) {
+        for (name, version) in versions_of(&load_what_can_be_read(catalogue, Some(&path), &text).0) {
             add(&name, version);
         }
     }

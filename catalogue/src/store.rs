@@ -241,6 +241,24 @@ impl StoreAt {
 /// whose figures are there, since a large one's are written a piece at a time.
 pub(crate) const FINISHED: &str = "observation IN (SELECT number FROM observations WHERE run = ?1)";
 
+/// The tables holding what a run gave, beside its row in `runs`, each by its `run`. What files held
+/// is in `file_contents`, by the hashes in `files_read`.
+pub(crate) const OF_A_RUN: [&str; 13] = [
+    "observations",
+    "statistics",
+    "histograms",
+    "failure_profiles",
+    "expectation_values",
+    "violations",
+    "code_modules",
+    "run_libraries",
+    "performance",
+    "log_lines",
+    "findings",
+    "files_read",
+    "files_written",
+];
+
 /// Removes the figures of `run`'s observation numbered `of`, or of all it didn't finish.
 pub(crate) fn forget_figures(connection: &Connection, run: &str, of: Option<u32>) -> rusqlite::Result<()> {
     for table in ["statistics", "histograms", "failure_profiles", "log_lines"] {

@@ -697,6 +697,20 @@ impl Operation for LabelRun {
     }
 }
 
+/// Deletes the run numbered `number` with all it gave from the store. Whether it was there.
+pub(crate) fn forget(connection: &rusqlite::Connection, number: i64) -> rusqlite::Result<bool> {
+    if connection.execute("DELETE FROM runs WHERE number = ?1", [number])? == 0 {
+        return Ok(false);
+    }
+    let run = format!("run-{number}");
+    // Those of files with what no other run read.
+    crate::run_files::forget(connection, &run)?;
+    for table in crate::store::OF_A_RUN {
+        connection.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&run])?;
+    }
+    Ok(true)
+}
+
 // --- forget_run ---
 
 pub struct ForgetRun;
@@ -750,18 +764,9 @@ impl Operation for ForgetRun {
             )));
         }
         let transaction = store.connection_mut().transaction()?;
-        let deleted = transaction.execute("DELETE FROM runs WHERE number = ?1", [number])?;
-        if deleted == 0 {
+        if !forget(&transaction, number)? {
             return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
         }
-        transaction.execute("DELETE FROM observations WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM statistics WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM histograms WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM failure_profiles WHERE run = ?1", [&input.run])?;
-        for table in ["expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines", "findings"] {
-            transaction.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&input.run])?;
-        }
-        crate::run_files::forget(&transaction, &input.run)?;
         transaction.commit()?;
         drop(store);
         crate::run_files::remove_folder(catalogue.folder(), &input.run);

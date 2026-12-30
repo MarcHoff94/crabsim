@@ -246,7 +246,7 @@ fn failed(error: rusqlite::Error) -> OperationError {
 }
 
 /// Opens the history of a models folder.
-fn open(crabsim_folder: &Path) -> Result<Connection, OperationError> {
+pub(crate) fn open(crabsim_folder: &Path) -> Result<Connection, OperationError> {
     std::fs::create_dir_all(crabsim_folder).map_err(|error| OperationError::run_error(format!("the change history's folder can't be made: {error}")))?;
     let connection = Connection::open(crabsim_folder.join(HISTORY_FILE)).map_err(failed)?;
     connection.busy_timeout(Duration::from_secs(10)).map_err(failed)?;

@@ -27,7 +27,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 }
 
 /// The folder in `.crabsim` the drafts thrown away or published are kept in, for undo.
-const DISCARDED_FOLDER: &str = "discarded-drafts";
+pub(crate) const DISCARDED_FOLDER: &str = "discarded-drafts";
 
 /// What a draft's folder there is called, before its number.
 const DISCARDED: &str = "draft-";

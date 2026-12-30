@@ -19,6 +19,9 @@ use std::sync::Arc;
 /// crabsim's own folder inside the models folder, holding the results store.
 pub const CRABSIM_FOLDER: &str = ".crabsim";
 
+/// Git's own folder, or in a worktree its file.
+pub(crate) const GIT_FOLDER: &str = ".git";
+
 /// The folder inside `.crabsim` holding each agent's drafts (spec issue 251): a folder per agent,
 /// named as its claims show it, from which `write_model`, the change operations and `run_commands` load a
 /// `file`.
@@ -48,12 +51,16 @@ impl ModelsFolder {
     /// crabsim's operations can't be pointed at a source tree, such as crabsim's own repository,
     /// by mistake.
     pub fn open(folder: &Path) -> Result<ModelsFolder, OperationError> {
+        ModelsFolder::opened(folder, false)
+    }
+
+    fn opened(folder: &Path, may_be_a_clone: bool) -> Result<ModelsFolder, OperationError> {
         let root = std::fs::canonicalize(folder)
             .map_err(|error| OperationError::not_found(format!("the models folder {} can't be opened: {error}", folder.display())))?;
         if !root.is_dir() {
             return Err(OperationError::invalid_input(format!("the models folder {} isn't a folder", folder.display())));
         }
-        if let Some(found) = source_code_in(&root) {
+        if let Some(found) = source_code_in(&root, may_be_a_clone) {
             return Err(OperationError::invalid_input(format!(
                 "{} looks like source code, not a models folder: it holds {}. Choose a folder of models without code",
                 folder.display(),
@@ -61,6 +68,12 @@ impl ModelsFolder {
             )));
         }
         Ok(ModelsFolder::at(root))
+    }
+
+    /// `open`, for a folder that is only read, to make a crabsim file of it: one may be a clone, with
+    /// Git's own folder in it.
+    pub(crate) fn to_read(folder: &Path) -> Result<ModelsFolder, OperationError> {
+        ModelsFolder::opened(folder, true)
     }
 
     /// The folder a single model file is in, for a run of it alone: whatever else lies there.
@@ -455,8 +468,8 @@ fn outside(path: &str) -> OperationError {
 /// The first sign of source code in `folder`: a `Cargo.toml`, a `.git` or a `.rs` file at any
 /// depth, but in its `code/` folder, where code modules' sources belong, and its `libraries/`,
 /// where library versions keep theirs (ADR 0040). Links aren't followed, so
-/// a link can't make the search loop.
-fn source_code_in(folder: &Path) -> Option<PathBuf> {
+/// a link can't make the search loop. The `.git` of one that `may_be_a_clone` is none.
+fn source_code_in(folder: &Path, may_be_a_clone: bool) -> Option<PathBuf> {
     let root = folder.to_path_buf();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -464,7 +477,10 @@ fn source_code_in(folder: &Path) -> Option<PathBuf> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == "cargo.toml" || name == ".git" || name.ends_with(".rs") {
+            if may_be_a_clone && folder == root && name == GIT_FOLDER {
+                continue;
+            }
+            if name == "cargo.toml" || name == GIT_FOLDER || name.ends_with(".rs") {
                 return Some(path);
             }
             // A code module's sources may sit beside it in `code/` (spec issue 156), which

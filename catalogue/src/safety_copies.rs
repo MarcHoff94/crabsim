@@ -3,7 +3,8 @@
 //! folder on this computer, each copy a crabsim file of its own, and the last [`KEPT`] stay. They
 //! are for a file that can't be read any more, whose refusal names the newest.
 
-use crate::crabsim_file::{broken, copy_rows, fill_new, work_folder, Database, FILE_EXTENSION};
+use crate::crabsim_file::{broken, copy_rows, fill_new, range, work_folder, Database, FILE_EXTENSION};
+use crate::folder::CRABSIM_FOLDER;
 use rusqlite::Connection;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -96,8 +97,11 @@ fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
     Ok((!all.is_empty()).then(|| crate::edit::hash(&all)[..12].to_string()))
 }
 
-/// Copies the files of the tree with their contents, no version of their history.
-fn copy(from: &Connection, into: &Connection) -> rusqlite::Result<()> {
-    copy_rows(from, "SELECT path, content, changed FROM files", into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
-    copy_rows(from, "SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content FROM files)", into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
+/// Copies the files of the tree with their contents, but nothing of their history: no version of
+/// one, nor the library drafts kept for undo.
+pub(crate) fn copy(from: &Connection, into: &Connection) -> rusqlite::Result<()> {
+    let (first, end) = range(CRABSIM_FOLDER);
+    let files = format!("FROM files WHERE NOT (path >= '{first}' AND path < '{end}')");
+    copy_rows(from, &format!("SELECT path, content, changed {files}"), into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
+    copy_rows(from, &format!("SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content {files})"), into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
 }

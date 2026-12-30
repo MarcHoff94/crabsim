@@ -3,8 +3,19 @@
 param([string]$Folder)
 $ErrorActionPreference = "Stop"
 Set-Location $Folder
+
+# Started as another user, a program still gets the environment of who started it.
+function Own-Folder([string]$which) { [Environment]::GetFolderPath($which, "DoNotVerify") }
+$env:USERNAME = [Environment]::UserName
+$env:USERPROFILE = Own-Folder "UserProfile"
+$env:APPDATA = Own-Folder "ApplicationData"
+$env:LOCALAPPDATA = Own-Folder "LocalApplicationData"
+$env:TEMP = $env:TMP = "$env:LOCALAPPDATA\Temp"
+New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+"$env:USERNAME, with the folder $env:USERPROFILE"
+
 $app = "$env:LOCALAPPDATA\Programs\crabsim"
-$file = "$([Environment]::GetFolderPath('MyDocuments'))\Seat line.crabsim"
+$file = "$(Own-Folder "MyDocuments")\Seat line.crabsim"
 $first, $next = Get-ChildItem "$Folder\crabsim-*-setup.exe" | Sort-Object { [version]($_.Name -split '-')[1] }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing

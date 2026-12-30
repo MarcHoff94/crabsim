@@ -197,6 +197,9 @@ struct Shared {
     /// Wakes anyone waiting for a job to change, such as `cancel_run`.
     changed: Condvar,
     store: StoreAt,
+    /// Whose turn it is to store an observation. One at a time, or another thread's piece would
+    /// fill the time a piece leaves for a save ([`BETWEEN`]).
+    storing: Mutex<()>,
 }
 
 impl Shared {
@@ -214,7 +217,7 @@ pub(crate) struct Jobs {
 
 impl Jobs {
     pub fn new(store: StoreAt, threads: usize) -> Jobs {
-        let shared = Shared { pool: Mutex::default(), work: Condvar::new(), changed: Condvar::new(), store };
+        let shared = Shared { pool: Mutex::default(), work: Condvar::new(), changed: Condvar::new(), store, storing: Mutex::default() };
         Jobs { shared: Arc::new(shared), threads: threads.max(1), workers: Mutex::new(Vec::new()) }
     }
 
@@ -358,6 +361,7 @@ fn work(shared: &Shared) {
         }
         let outcome = observe(shared, &plan, k);
         if let Some(outcome) = &outcome {
+            let _turn = shared.storing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             with_store(shared, &mut store, |store| record(store, &plan, k, outcome));
         }
         let mut pool = shared.lock();

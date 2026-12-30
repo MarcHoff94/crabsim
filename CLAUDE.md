@@ -147,6 +147,9 @@ cargo bench -p crabsim-code --bench calls
 cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 cargo run -p crabsim-ui --profile ui
 
+# Make crabsim's installer for Windows, on Windows with Inno Setup 6 and cargo-about; GitHub builds and tries it on each PR that touches it. How a release is made is in ui/installer/README.md
+./ui/installer/build.ps1
+
 # Run the window's tests, the ones that open it and use it too, without Bevy or a screen; optimised (--profile ui) its speed is judged as well
 CARGO_PROFILE_DEV_DEBUG=0 cargo test -p crabsim-window
 cargo test -p crabsim-window --profile ui

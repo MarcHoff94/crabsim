@@ -1,0 +1,7 @@
+{
+  "path": "demo.json",
+  "expectations": [
+    { "text": "model.throughput_per_hour since start >= 170/h", "scenarios": ["Without breakdowns", "With breakdowns"] },
+    { "text": "model.mean_lead_time_s since start <= 5min", "scenarios": ["Without breakdowns", "With breakdowns"] }
+  ]
+}

@@ -40,6 +40,9 @@ pub struct Files {
     /// None where the operating system has no dialog: the window asks for a path then.
     pub picker: Option<Picker>,
     pub another: Option<Another>,
+    /// The crabsim file that came with the program, which the demo is a copy of. None for one built
+    /// from its source, whose demo is the model alone.
+    pub example: Option<PathBuf>,
     recent: Vec<Recent>,
     came: Arc<Mutex<Vec<Came>>>,
     /// What is being done to a file, in words, one thing at a time.
@@ -155,6 +158,7 @@ impl Files {
             begin_with: None,
             picker: None,
             another: None,
+            example: None,
             recent: remembered.map(project_file::recent).unwrap_or_default(),
             came: Arc::default(),
             doing: None,
@@ -383,7 +387,7 @@ fn chose(ui: &mut Ui, _session: &Session, target: Target, path: PathBuf) {
         Target::Rescue { copy, of } => {
             let to = with_ending(&path);
             let made = to.clone();
-            away(ui, format!("Copying {}", name_of(&of)), move || project_file::rescue(&copy, &to), move |ui, _, done| match done {
+            away(ui, format!("Copying {}", name_of(&of)), move || project_file::copy_file(&copy, &to), move |ui, _, done| match done {
                 Ok(()) => open(ui, made),
                 Err(why) => said(ui, "The copy couldn't be made", why, true, None),
             });
@@ -445,7 +449,12 @@ fn said(ui: &mut Ui, heading: &str, words: String, refused: bool, again: Option<
 /// Makes a new file and opens it.
 fn make(ui: &mut Ui, file: PathBuf, demo: bool) {
     let (home, at) = (ui.files.home.clone(), file.clone());
-    away(ui, format!("Making {}", name_of(&file)), move || project_file::make(&at, demo, &home), move |ui, _, made| match made {
+    let example = ui.files.example.clone().filter(|_| demo);
+    let makes = move || match example {
+        Some(example) => project_file::copy_file(&example, &at),
+        None => project_file::make(&at, demo, &home),
+    };
+    away(ui, format!("Making {}", name_of(&file)), makes, move |ui, _, made| match made {
         Ok(()) => open(ui, file),
         Err(why) => said(ui, "Nothing was made", why, true, (!demo).then_some(Target::New)),
     });
@@ -506,6 +515,7 @@ fn replace(ui: &mut Ui, session: &Session, project: Project) {
     next.clock = ui.clock;
     next.layouts.go_on_from(&ui.layouts);
     std::mem::swap(&mut next.files, &mut ui.files);
+    std::mem::swap(&mut next.updates, &mut ui.updates);
     next.files.another_project();
     next.files.forward = project_file::asked_forward_at(&next.workspace).map(|path| (path.clone(), crate::workspace::on_disk_stamp(&path)));
     if let Some(unsaved) = saving.unsaved.clone().filter(|_| !looking) {

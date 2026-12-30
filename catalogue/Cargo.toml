@@ -1,6 +1,6 @@
 [package]
 name = "crabsim-catalogue"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 description = "crabsim's operation catalogue: every capability as an operation, for the MCP server, the CLI and later the UI (ADR 0007)"

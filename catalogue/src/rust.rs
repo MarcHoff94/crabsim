@@ -618,6 +618,12 @@ fn build_as(toolchain: &Toolchain, crate_folder: &Path, module: &str, debug: boo
             command.env(kept, value);
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console window of its own when crabsim's window builds.
+        command.creation_flags(0x0800_0000);
+    }
     let mut child = command.spawn().map_err(|error| format!("cargo can't be started from {}: {error}", toolchain.cargo().display()))?;
     let mut stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");

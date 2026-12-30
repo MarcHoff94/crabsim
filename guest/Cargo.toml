@@ -1,6 +1,6 @@
 [package]
 name = "crabsim-guest"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 description = "Bindings for writing crabsim user code in Rust (ADR 0029): compiled to WebAssembly for crabsim to run, or natively to debug from your own tests"

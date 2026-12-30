@@ -1,0 +1,46 @@
+# Makes a release of crabsim from a tag such as v0.2.0: builds and tries the installer, then puts it
+# into a draft, which only the repository's owner sees until they publish it. A crabsim installed
+# before hears of it once it is published (ui/installer/README.md).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: The tag is crabsim's version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG and Cargo.toml says $version"
+            exit 1
+          fi
+
+  installer:
+    needs: version
+    uses: ./.github/workflows/installer.yml
+
+  draft:
+    name: Draft of the release
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --draft --verify-tag --generate-notes --title "crabsim ${TAG#v}" crabsim-*-setup.exe

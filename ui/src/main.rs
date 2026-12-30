@@ -8,10 +8,16 @@
 //!
 //! The window works on one crabsim file (ADR 0049), or without one starts on what there is to open.
 
+// On Windows a program of its own rather than a terminal's, which would open beside the window.
+// Started from a terminal it still writes there (`on_windows::write_to_the_terminal`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod drawing_scene;
 #[cfg(windows)]
 mod file_dialog;
 mod hall_scene;
+#[cfg(windows)]
+mod on_windows;
 
 use bevy::{
     camera::RenderTarget,
@@ -30,6 +36,7 @@ use crabsim_window::chat::{Placement, Remembered, Screen, WindowPlace};
 use crabsim_window::pace::{Alarm, FRAME_INTERVAL, Frames, Repaint};
 use crabsim_window::{logo, theme};
 use crabsim_window::view::{rgb, Point, Shade, ViewState};
+use crabsim_window::updates::{Install, Source};
 use crabsim_window::window::{self, stamp_of, Mouse, Overlay, CHAT_NARROWEST, HANDLE_PIXELS, PERFORMANCE_REMEMBERED};
 use crabsim_window::workspace::Workspace;
 use std::collections::HashMap;
@@ -114,7 +121,16 @@ struct Opts {
     /// agent replays in tests.
     #[arg(long)]
     chat_log: Option<PathBuf>,
+    /// Where crabsim looks for a newer one, when not at its releases on GitHub, such as a `file://`
+    /// address of an answer of one's own, to try an update. Given, one built from its source looks
+    /// too.
+    #[arg(long, hide = true)]
+    updates: Option<String>,
 }
+
+/// The crabsim file the installer puts beside the program, which the start screen's demo is a copy
+/// of (`ui/installer/`).
+const EXAMPLE: &str = "example.crabsim";
 
 /// The models folder that crabsim made in Documents before it had crabsim files.
 const OLD_MODELS_FOLDER: &str = "crabsim-models";
@@ -240,6 +256,8 @@ fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows
 }
 
 fn main() {
+    #[cfg(windows)]
+    on_windows::write_to_the_terminal();
     let opts = Opts::parse();
     let agent = match opts.agent.as_deref().map(AgentCommand::parse) {
         Some(Ok(command)) => Some(command),
@@ -274,19 +292,33 @@ fn main() {
     if let Some(mcp) = opts.mcp {
         workspace.set_mcp(mcp);
     }
-    let (mut window, session) = window::Ui::open(workspace, remembered_file);
+    let (mut window, session) = window::Ui::open(workspace, remembered_file.clone());
+    let beside = std::env::current_exe().ok().and_then(|program| Some(program.parent()?.to_path_buf()));
+    // The installer leaves its uninstaller beside the program. One built from its source is
+    // renewed by building it again.
+    let installed = cfg!(windows) && beside.as_ref().is_some_and(|folder| folder.join("unins000.exe").is_file());
+    let fetch = || Arc::new(crabsim_window::fetch::Https::default());
+    let releases = match opts.updates {
+        Some(latest) => Some(Source::trial(fetch(), latest)),
+        None => installed.then(|| Source::github(fetch())),
+    };
+    if let Some(releases) = releases {
+        window.updates.look_at(releases, remembered_file);
+    }
+    let install = window.updates.at_the_end();
     let documents = dirs::document_dir();
     window.files.old_folder = documents.as_ref().map(|documents| documents.join(OLD_MODELS_FOLDER)).filter(|folder| folder.is_dir());
     window.files.documents = documents;
     window.files.another = Some(Arc::new(open_another));
     window.files.begin_with = opts.models.map(|folder| std::path::absolute(&folder).unwrap_or(folder));
+    window.files.example = beside.map(|folder| folder.join(EXAMPLE)).filter(|example| example.is_file());
     #[cfg(windows)]
     {
         window.files.picker = Some(Arc::new(file_dialog::ask));
     }
 
-    App::new()
-        .insert_resource(ClearColor(BACKGROUND))
+    let mut app = App::new();
+    app.insert_resource(ClearColor(BACKGROUND))
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -350,11 +382,35 @@ fn main() {
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
         .add_systems(PerformanceWindowPass, performance_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
-        .run();
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)));
+    #[cfg(windows)]
+    on_windows::say_why_it_ended(move || {
+        app.run();
+    });
+    #[cfg(not(windows))]
+    app.run();
     // The window is gone, and its chat with it: an agent that doesn't end by itself is ended
     // before crabsim's threads end.
     crabsim_chat::wait_for_ended_agents();
+    // Last, so that the installer finds crabsim gone.
+    if let Some(install) = install.lock().ok().and_then(|mut install| install.take())
+        && let Err(error) = start_installer(&install)
+    {
+        let why = format!("The installer of the newer crabsim couldn't be started: {error}. It is {}", install.installer.display());
+        #[cfg(windows)]
+        on_windows::say(&why);
+        #[cfg(not(windows))]
+        eprintln!("{why}");
+    }
+}
+
+/// Starts the installer of a newer crabsim, which opens the file again once it is done.
+fn start_installer(install: &Install) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(&install.installer);
+    if let Some(file) = &install.reopen {
+        command.arg(format!("/OPEN={}", crabsim_window::project_file::plain(file)));
+    }
+    command.stdin(std::process::Stdio::null()).spawn().map(|_| ())
 }
 
 /// Opens a crabsim file in another window, a program of its own started as this one was.

@@ -1,4 +1,4 @@
-shortest way: 23
+shortest way: 22
 
 # S21 holds the line back, and any shorter time of it helps at once
 
@@ -32,4 +32,4 @@ Worked out with the command line on 2026-12-23, 8 runs of 20 days each:
 
 ## The shortest way through the window
 
-Counted by doing it, on 2026-12-23, and its fields and the first throughput looked at again on 2026-12-24: open the model (1), Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 46.4 ± 1.0 stators an hour and S21 as the likely bottleneck, with a `full_or_interrupted_share` of 96.7%. Reset (1), S21's window made large with Process unfolded (3), 1:06 for its `process_time` (4), close it (1), Go to 20d again (5), wait (1). It shows 50.1 ± 1.0.
+Counted by doing it, on 2026-12-23, and its fields and the first throughput looked at again on 2026-12-24: Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 46.4 ± 1.0 stators an hour and S21 as the likely bottleneck, with a `full_or_interrupted_share` of 96.7%. Reset (1), S21's window made large with Process unfolded (3), 1:06 for its `process_time` (4), close it (1), Go to 20d again (5), wait (1). It shows 50.1 ± 1.0. The model is open from the start since 2026-12-30, when a task became a crabsim file with one model in it, so opening it no longer counts.

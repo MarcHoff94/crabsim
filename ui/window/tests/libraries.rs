@@ -520,7 +520,7 @@ fn a_library_is_edited_in_this_models_draft_and_published_as_its_next_version() 
     workspace.take_libraries_changed();
     workspace.publish_draft("conveyors", 3, false).unwrap();
     let moved = vec![("conveyors/Belt".to_string(), "conveyors/Lines/Belt".to_string())];
-    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged { moved, discarded: Vec::new(), published: Some("conveyors v3 is published, and this model uses it".into()) }, "for the class window to follow");
+    assert_eq!(workspace.take_libraries_changed(), LibrariesChanged { moved, renamed: Vec::new(), discarded: Vec::new(), published: Some("conveyors v3 is published, and this model uses it".into()) }, "for the class window to follow");
     assert_eq!(workspace.take_libraries_changed(), LibrariesChanged::default(), "once");
     again(&mut workspace);
     assert!(workspace.drafts().is_empty());
@@ -596,7 +596,7 @@ fn a_module_of_the_models_own_is_published_as_a_librarys_first_version_and_its_n
 fn a_draft_is_thrown_away_unless_the_model_needs_it_and_undo_brings_it_back() {
     let place = Place::new("discard");
     let mut workspace = place.window();
-    let changed = |library: &str| LibrariesChanged { moved: Vec::new(), discarded: vec![library.to_string()], published: None };
+    let changed = |library: &str| LibrariesChanged { moved: Vec::new(), renamed: Vec::new(), discarded: vec![library.to_string()], published: None };
     workspace.set_class_attribute("conveyors/Belt", "process_time", json!("0:07"), false).unwrap();
     again(&mut workspace);
     let before = place.saved();

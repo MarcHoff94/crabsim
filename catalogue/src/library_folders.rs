@@ -540,7 +540,7 @@ impl Operation for CheckLibraries {
 // ---------- The folders and what lies in them ----------
 
 /// A library in a library folder, or installed in crabsim.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct FolderLibrary {
     pub library: String,
     pub versions: Vec<u32>,
@@ -560,7 +560,7 @@ pub struct FolderLibrary {
     pub problem: Option<String>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct LibraryFolderView {
     pub folder: String,
     /// Whether it is crabsim's own, which is always the first and stays on the list.
@@ -572,7 +572,7 @@ pub struct LibraryFolderView {
     pub libraries: Vec<FolderLibrary>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct LibraryFoldersOutput {
     pub folders: Vec<LibraryFolderView>,
 }

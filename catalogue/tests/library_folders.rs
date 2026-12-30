@@ -395,3 +395,37 @@ fn a_check_doesnt_keep_a_crabsim_file_open_and_can_be_given_up() {
     assert!(!ben.folder.join("~$Seat line.crabsim").exists(), "the file is closed");
     check.run(&|| false).unwrap();
 }
+
+/// Prints what the check costs on a project with a model of 3.4 MB and 30 small ones, using 20
+/// libraries that lie in a library folder in 5 versions each.
+#[test]
+#[ignore = "a measurement, printed: run it on demand in release"]
+fn how_long_a_check_takes() {
+    let shared = TempFolder::new("library-folders-long-shared");
+    let library = |n: usize, version: u32| {
+        let classes: Vec<Value> = (0..40).map(|class| json!({ "name": format!("Belt {class}"), "parent": "Station", "attributes": { "process_time": format!("{}", version + class) } })).collect();
+        json!({ "format_version": 1, "name": format!("belts_{n}"), "version": version, "classes": classes })
+    };
+    let (ana, ben) = (Desk::new("long-ana"), Desk::new("long-ben"));
+    ana.share(&shared);
+    for n in 0..20 {
+        (1..=5).for_each(|version| ana.install(&library(n, version)));
+        ana.ok("put_in_library_folder", json!({ "library": format!("belts_{n}") }));
+        ben.install(&library(n, 1));
+    }
+    let stations: Vec<Value> = (0..14_000).map(|n| json!({ "name": format!("Station {n}"), "class": "Station", "stream": n, "position": { "x": n % 100, "y": n / 100 }, "attributes": { "process_time": "8", "capacity": 2, "description": "one of a great many" } })).collect();
+    let used: serde_json::Map<String, Value> = (0..20).map(|n| (format!("belts_{n}"), json!(1))).collect();
+    ben.ok("write_model", json!({ "path": "large.json", "text": json!({ "format_version": 4, "libraries": used, "instances": stations }).to_string() }));
+    for n in 0..30 {
+        ben.ok("write_model", json!({ "path": format!("line {n}.json"), "text": LINE }));
+    }
+    ben.share(&shared);
+    let user = ben.open(Source::Cli);
+    for what in ["80 versions to install", "nothing new", "nothing new"] {
+        let started = std::time::Instant::now();
+        let check = user.library_check().unwrap();
+        let made = started.elapsed();
+        let found = check.run(&|| false).unwrap();
+        println!("{what}: made in {made:.1?}, run in {:.1?}, {} updates", started.elapsed() - made, found.libraries.iter().filter(|library| library.update.is_some()).count());
+    }
+}

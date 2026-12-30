@@ -56,6 +56,8 @@ jobs:
         run: cargo test -p crabsim-catalogue --test unseen
       - name: Copies of a crabsim file, folders made into one and written from one
         run: cargo test -p crabsim-catalogue --test sharing
+      - name: Libraries published through a shared folder
+        run: cargo test -p crabsim-catalogue --test library_folders
       - name: The crabsim file's lock and journals
         run: cargo test -p crabsim-catalogue --lib file
 

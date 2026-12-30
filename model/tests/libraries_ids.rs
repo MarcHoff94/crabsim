@@ -195,3 +195,40 @@ fn a_library_that_builds_on_the_one_replaced_still_brings_it_and_kept_versions_a
     assert!(refused.contains("keeps other versions"), "{refused}");
     assert_eq!(model, before);
 }
+
+/// A folder in which one file can't be read just now, as while another program holds it.
+#[derive(Debug)]
+struct Held(TreeFolder);
+
+impl crabsim_model::FileTree for Held {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if path.ends_with("lib.rs") { Err(std::io::ErrorKind::PermissionDenied.into()) } else { self.0.read(path) }
+    }
+    fn has_file(&self, path: &str) -> bool {
+        self.0.has_file(path)
+    }
+    fn has_folder(&self, path: &str) -> bool {
+        self.0.has_folder(path)
+    }
+    fn files(&self, folder: &str) -> Vec<String> {
+        self.0.folder(folder).files()
+    }
+    fn folders(&self, folder: &str) -> Vec<String> {
+        self.0.folder(folder).folders()
+    }
+    fn stamp(&self, path: &str) -> Option<crabsim_model::Stamp> {
+        self.0.stamp(path)
+    }
+    fn place(&self, path: &str) -> PathBuf {
+        self.0.place_of(path)
+    }
+}
+
+#[test]
+fn a_version_that_cant_be_read_whole_has_no_id_rather_than_another_one() {
+    let home = Temp::new("held");
+    home.library(1, 4, None);
+    home.write("libraries/belts/v1/belts/src/lib.rs", "// code\n");
+    assert!(library_id(&home.versions(), "belts").is_some());
+    assert_eq!(library_id(&TreeFolder::new(std::sync::Arc::new(Held(home.versions()))), "belts"), None);
+}

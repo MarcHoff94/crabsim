@@ -1,6 +1,6 @@
 # The crabsim file
 
-How a project lies in one crabsim file, `Seat line.crabsim` ([ADR 0049](../adr/0049-a-project-is-one-crabsim-file.md), spec issue 478). The code is `catalogue/src/crabsim_file.rs`, with `file_lock.rs`, `safety_copies.rs`, `unsaved.rs`, `unseen.rs`, `sharing.rs`, `open_folder.rs` and `readable_folder.rs` beside it. What each choice costs is in [performance-trade-offs.md](performance-trade-offs.md).
+How a project lies in one crabsim file, `Seat line.crabsim` ([ADR 0049](../adr/0049-a-project-is-one-crabsim-file.md), spec issue 478). The code is `catalogue/src/crabsim_file.rs`, with `file_lock.rs`, `safety_copies.rs`, `unsaved.rs`, `unseen.rs`, `sharing.rs`, `open_folder.rs`, `library_folders.rs` and `readable_folder.rs` beside it. What each choice costs is in [performance-trade-offs.md](performance-trade-offs.md).
 
 ## In the file
 
@@ -99,6 +99,19 @@ The code is `catalogue/src/open_folder.rs`. `models_in_folder` lists the models 
 - **CSV files stay beside,** and the answer names them, with whatever else is left and why. A model with problems goes along as it is.
 - **A folder with a `.git`** is fine here, though not as a models folder, since a readable folder that came through Git is opened this way.
 - **Strange folders** are refused with why: a database cut short, a name that leads out, a folder of source code.
+
+## Library folders
+
+The code is `catalogue/src/library_folders.rs`. The list belongs to the computer (`library-folders.json` in crabsim's home), so no crabsim file names a folder. crabsim's home counts as the first one.
+
+- **A version lies there as one file,** `<name>-v<N>.crablib`, with what it builds on. It is written beside its place under a name nobody reads and put there only where nothing is, so nobody sees half of one, and of two people publishing the same version one is refused (`conflict`). `crablib.json` in it has the library's id and the hashes of the versions the publisher had, so a library from before ids is known without its version 1.
+- **Which library it is** its id says, else a version both have (`Held::kin`). Where neither can, it is treated as another one, and the answer says that nobody can tell.
+- **The check** (`Catalogue::library_check`, then `LibraryCheck::run` in a thread, without the catalogue) reads which libraries the project's models name, looks into the folders, and installs every version after the lowest one used in crabsim's home: an upgrade reads what each on the way moved, so it stops before one that is missing. No model changes. A crabsim home holding another library of that name gets none of them.
+- **A folder that doesn't answer** within 10 seconds is given up and named with why. The list remembers which libraries each folder held, so one that lies in a folder out of reach isn't published: its next version's number is anyone's guess.
+- **Skipped versions** are the project's, in `.crabsim/skipped-libraries.json`, which no copy for someone else has.
+- **Publishing** installs the folder's newer versions first, so the rules for a draft of an older version (issue 380) hold for what someone else published. The file goes into the folder before the model is saved and is taken out again if that fails. Undo doesn't unpublish.
+- **A lock** is a file beside the library, `<name>.locked`, with who and when, in a library folder or in crabsim's home. It is a sign, not a barrier: whoever can write there can take it away.
+- **A library of one's own:** a request's publish entry with `from`, or accepting with `publish_as`, makes the model's draft version 1 of a new library with an id of its own, and the model uses it in the old one's place. A library the model uses that builds on the old one still brings it, and the answer names it (`still_brought_by`).
 
 ## The readable folder
 

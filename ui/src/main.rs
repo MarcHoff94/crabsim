@@ -29,6 +29,7 @@ use bevy::{
     window::{ExitCondition, ExitSystems, Monitor, MonitorSelection, OnMonitor, PrimaryWindow, RequestRedraw, WindowCloseRequested, WindowPosition, WindowRef, WindowResolution},
     winit::{EventLoopProxyWrapper, UpdateMode, WinitSettings, WinitUserEvent},
 };
+use bevy::render::{Render, RenderApp, RenderSystems, render_resource::PipelineCache};
 use bevy_egui::{EguiContext, EguiContexts, EguiFullOutput, EguiPlugin, EguiPostUpdateSet, EguiPrimaryContextPass, EguiSchedule, egui, input::EguiWantsInput};
 use clap::Parser;
 use crabsim_chat::AgentCommand;
@@ -384,6 +385,7 @@ fn main() {
         .add_systems(ChatWindowPass, chat_window_pass)
         .add_systems(PerformanceWindowPass, performance_window_pass)
         .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)));
+    draw_until_ready(&mut app);
     #[cfg(windows)]
     on_windows::say_why_it_ended(move || {
         app.run();
@@ -1088,6 +1090,21 @@ fn pace_frames(ui: Res<Ui>, mut winit: ResMut<WinitSettings>, mut streaming: Loc
             WinitSettings::desktop_app()
         };
     }
+}
+
+/// Draws on while something can't be drawn yet. The graphics card's programs are made on threads
+/// after a frame first asks for them, and what they draw is left out until they are there. An idle
+/// window draws no other frame, so on a slow computer it stayed black, or showed a model's labels
+/// without its objects, until the mouse came by.
+fn draw_until_ready(app: &mut App) {
+    let Some(proxy) = app.world().get_resource::<EventLoopProxyWrapper>().map(|proxy| (**proxy).clone()) else { return };
+    let Some(drawing) = app.get_sub_app_mut(RenderApp) else { return };
+    let still_waits = move |programs: Res<PipelineCache>| {
+        if programs.waiting_pipelines().next().is_some() {
+            let _ = proxy.send_event(WinitUserEvent::WakeUp);
+        }
+    };
+    drawing.add_systems(Render, still_waits.in_set(RenderSystems::Cleanup));
 }
 
 fn shade_colour(shade: Shade) -> Color {

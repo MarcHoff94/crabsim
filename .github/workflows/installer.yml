@@ -64,16 +64,6 @@ jobs:
           }
       - name: Try it as a person without admin rights
         run: ./ui/installer/try.ps1 -First (Get-Item out/crabsim-*-setup.exe) -Next (Get-Item out/later/crabsim-*-setup.exe) -Results tried
-      - name: TEMPORARY pictures as text
-        if: always()
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          Get-ChildItem tried/*.png | ForEach-Object {
-            $to = [IO.Path]::ChangeExtension($_.FullName, "jpg")
-            $picture = [System.Drawing.Image]::FromFile($_.FullName); $picture.Save($to, [System.Drawing.Imaging.ImageFormat]::Jpeg); $picture.Dispose()
-            "PICTURE $($_.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($to)))"
-            Remove-Item $to
-          }
       - name: What the person saw
         if: always()
         uses: actions/upload-artifact@v4

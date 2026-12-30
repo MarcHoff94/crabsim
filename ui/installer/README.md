@@ -8,7 +8,7 @@
 | `build.ps1` | Builds the programs, makes what goes in beside them, and the installer |
 | `example-expects.json` | What the example, `models/demo.json`, must do, so that it comes with checked results |
 | `about.toml`, `about.hbs` | What [cargo-about](https://github.com/EmbarkStudios/cargo-about) puts into `licences.html`. A crate under a licence nobody looked at stops the build |
-| `try.ps1`, `try-as-user.ps1` | Trying the installer as a new Windows user without admin rights, on GitHub's machine only |
+| `try.ps1`, `try-as-user.ps1` | Trying the installer as a new Windows user without admin rights, on GitHub's machine only: installing, a double-click, an update from the window and over an open one, and removing it. Its pictures lie with the run as `tried` |
 
 ## Building it
 
@@ -34,7 +34,7 @@ The installer isn't signed yet, so Windows warns before it runs one that was dow
 
 ## Updates
 
-An installed crabsim asks GitHub at most once a day for the newest release (`ui/window/src/updates.rs`). It sends nothing but the question. A newer one shows as a note, and Settings switches the question off. Download fetches the installer into crabsim's home and checks it against the SHA-256 GitHub gives. "Close and install" closes the window as its × does, starts the installer and opens the file again. Only an installed crabsim asks: it finds its uninstaller beside itself. Drafts, pre-releases and tags that aren't three numbers are passed over.
+An installed crabsim asks GitHub at most once a day for the newest release (`ui/window/src/updates.rs`). It sends nothing but the question. A newer one shows as a note, and Settings switches the question off. Download fetches the installer into crabsim's home and checks it against the SHA-256 GitHub gives. "Close and install" closes the window as its × does, starts the installer, where only Install and Finish are left to press, and opens the file again. Only an installed crabsim asks: it finds its uninstaller beside itself. Drafts, pre-releases and tags that aren't three numbers are passed over.
 
 To try it with a release of one's own, give the program an answer in the form of [GitHub's](https://docs.github.com/en/rest/releases/releases#get-the-latest-release):
 

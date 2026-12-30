@@ -11,7 +11,7 @@ jobs:
         run: |
           Get-ChildItem 'C:\Program Files (x86)\Inno Setup*'
           (Get-Item 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe').VersionInfo.ProductVersion
-          whoami; query session; [Environment]::OSVersion.Version
+          whoami; [Environment]::OSVersion.Version
           Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2

@@ -2763,17 +2763,21 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                         panel.weak("Open a model to see its changes.");
                     }
                     Place::Settings => {
-                        theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
-                        editor_setting(panel, ui);
-                        listing_setting(panel, ui);
-                        if let Some(asked) = library_windows::section(panel, ui) {
-                            library_asked = Some(LibraryAsk::Folders(asked));
-                        }
-                        servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
-                        panel.add_space(10.0);
-                        update_wish = update_notes::section(panel, &ui.updates);
-                        panel.add_space(10.0);
-                        editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
+                        // Here too: a folder is taken off its list at the panel's right edge.
+                        let beside = egui::Frame::new().inner_margin(egui::Margin { right: 8, ..Default::default() });
+                        beside.show(panel, |panel| {
+                            theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
+                            editor_setting(panel, ui);
+                            listing_setting(panel, ui);
+                            if let Some(asked) = library_windows::section(panel, ui) {
+                                library_asked = Some(LibraryAsk::Folders(asked));
+                            }
+                            servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
+                            panel.add_space(10.0);
+                            update_wish = update_notes::section(panel, &ui.updates);
+                            panel.add_space(10.0);
+                            editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
+                        });
                     }
                 });
             });

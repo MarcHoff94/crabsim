@@ -70,7 +70,7 @@ A crabsim file brings texts that agents follow and code that runs. The code is `
 ## Opening
 
 - **A file may come from a stranger.** Its tables must be exactly crabsim's own, so it brings no trigger, view or table of its own, and a damaged one is refused with why and where the newest safety copy is. SQLite's own check of a whole file (`quick_check`) isn't made, since it takes seconds.
-- **Someone else has it open,** on another computer or as another user, or it can't be written: crabsim looks at a copy in the work folder (`Looking`). Everything reads and runs, runs aren't kept, and what would change it is refused as `only_looking`. Several programs of one user on one computer share it as they share a models folder. A lock left by a crash counts for nothing, as the operating system holds it.
+- **Someone else has it open,** on another computer or as another user, or it can't be written: crabsim looks at a copy in the work folder (`Looking`). SQLite's log is copied with the file, since a program that still reads keeps the latest saves out of the file itself. Everything reads and runs, runs aren't kept, and what would change it is refused as `only_looking`. Several programs of one user on one computer share it as they share a models folder. A lock left by a crash counts for nothing, as the operating system holds it.
 - **Safety copies** are made behind the opening: the tree without results and history, at most one in ten minutes and none if nothing changed, the last 5 kept (`safety_copies`).
 - **A tree handed out doesn't keep the file open** (`InFile` holds it weakly): a model still in memory after the file closed finds nothing there.
 

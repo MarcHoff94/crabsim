@@ -1,0 +1,33 @@
+# TEMPORARY: tries ui/installer/try.ps1 without building crabsim. Goes before the merge.
+name: Trial
+on:
+  push:
+    branches: [claude/project-thread-5y6qg7]
+    paths: [.github/workflows/trial.yml, ui/installer/try*.ps1]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stand-ins for the installers
+        run: |
+          New-Item -ItemType Directory made, out, out-next | Out-Null
+          foreach ($name in "crabsim-ui", "crabsim", "crabsim-mcp") { Copy-Item C:\Windows\System32\whoami.exe "made/$name.exe" }
+          "x" > made/example.crabsim; "x" > made/licences.html
+          $made = (Resolve-Path made).Path
+          foreach ($one in @("0.1.0", "out"), @("99.0.0", "out-next")) {
+            & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" /Qp "/DVersion=$($one[0])" "/DPrograms=$made" "/DMade=$made" "/DOutput=$((Resolve-Path $one[1]).Path)" ui/installer/crabsim.iss
+          }
+      - run: ./ui/installer/try.ps1 -First (Get-Item out/crabsim-*-setup.exe) -Next (Get-Item out-next/crabsim-*-setup.exe) -Results tried
+      - if: always()
+        run: |
+          Get-ChildItem tried/*.log | ForEach-Object { "== $($_.Name)"; Get-Content $_ }
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem tried/*.png | ForEach-Object {
+            $to = [IO.Path]::ChangeExtension($_.FullName, "jpg")
+            $picture = [System.Drawing.Image]::FromFile($_.FullName); $picture.Save($to, [System.Drawing.Imaging.ImageFormat]::Jpeg); $picture.Dispose()
+            "PICTURE $($_.BaseName) $([Convert]::ToBase64String([IO.File]::ReadAllBytes($to)))"
+          }

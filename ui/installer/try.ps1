@@ -15,9 +15,10 @@ $who = New-Object System.Management.Automation.PSCredential "planner", (ConvertT
 
 $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 $told = "$folder\told.txt"
-$run = Start-Process $powershell "-NoProfile -ExecutionPolicy Bypass -Command `"& '$folder\try-as-user.ps1' '$folder' *>&1 | Out-File -Encoding utf8 '$told'; exit [int](-not `$?)`"" -Credential $who -LoadUserProfile -WorkingDirectory $folder -PassThru
+$wrong = "$folder\wrong.txt"
+$run = Start-Process $powershell "-NoProfile -ExecutionPolicy Bypass -File `"$folder\try-as-user.ps1`" `"$folder`"" -Credential $who -LoadUserProfile -WorkingDirectory $folder -RedirectStandardOutput $told -RedirectStandardError $wrong -PassThru
 $ended = $run.WaitForExit(600000)
-Get-Content $told
+Get-Content $told, $wrong
 New-Item -ItemType Directory -Force $Results | Out-Null
 Copy-Item "$folder\pictures\*", "$folder\*.log" $Results -ErrorAction Ignore
 if (-not $ended) { throw "It didn't end within ten minutes" }

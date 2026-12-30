@@ -164,7 +164,8 @@ while (-not (Windows) -and ((Get-Date) - $began).TotalSeconds -lt 120) {
         Start-Sleep -Milliseconds 300
         $page += 1
         Picture "5-installer-$page"
-        $keys.SendKeys("{ENTER}")
+        $keys.SendKeys("%i") # Install
+        $keys.SendKeys("%f") # Finish
     }
 }
 $window = Window "Seat line - crabsim"

@@ -71,3 +71,10 @@ begin
   if Result <> '' then
     Result := '"' + Result + '"';
 end;
+
+{ An update keeps what was chosen when crabsim was first installed. }
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectTasks) and
+    RegKeyExists(HKA, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{77B0C9AA-3E2B-420D-B338-D6294802E677}_is1');
+end;

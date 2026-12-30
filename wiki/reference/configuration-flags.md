@@ -21,30 +21,35 @@ Parsed by `clap` in `cli/src/main.rs`. Without a subcommand it runs one model fi
 | `--scenario` | none | Runs in a scenario of the model, with its length, warm-up and changed values, and judges the expectations that count there (ADR 0043) |
 | `--code-log <FILE>` | none | Writes the lines the model's code logs to this file |
 
-Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--models <FOLDER>`; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.
+Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--file <FILE>`, the crabsim file they work on, and `new <FILE> [--from <FOLDER>]` makes one; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.
 
 ## MCP server
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--models <FOLDER>` | required | The models folder, the only place its operations touch. It must not hold source code |
+| `--file <FILE>` | required | The crabsim file its operations work on |
 | `--edit-timeout <TIME>` | `10:00` | How long an agent's claim on a model file lasts unused |
+| `--agent <NAME>` | the harness's own | The name the agent goes by |
+| `--profile <NAME>` | `crabsim` | The agent profile whose first message and operations the agent gets (ADR 0035) |
+| `--operations <NAMES>` | the profile's | Only these operations, separated by commas |
 
 ## UI
 
 | Flag | Default | Effect |
 |---|---|---|
 | `[FILE]` | none | The crabsim file to open; without one, a start screen offers new, open and recent files. A file a window has already comes to the front |
-| `--models <FOLDER>` | none | A models folder to work on instead |
-| `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the models folder |
+| `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the crabsim file's work folder |
 | `--mcp <FILE>` | the one built beside the window | The `crabsim-mcp` the chat's agent starts |
 | `--chat-log <FILE>` | none | Records the chat's session, which the chat's tests can replay |
+
+`--models <FOLDER>`, from before crabsim files, is refused by the CLI and the MCP server with the command that makes a crabsim file of the folder. The UI begins with the dialog that makes one.
 
 ## Environment
 
 | Variable | Effect |
 |---|---|
 | `RUST_LOG` | `env_logger` level, such as `info`, `debug` or `crabsim=debug`. Per-event logging slows a run down a lot |
+| `CRABSIM_HOME` | crabsim's home, else `crabsim` in the local data folder: installed libraries, agents, Rust, settings and each crabsim file's work folder |
 
 ## Cargo profiles
 

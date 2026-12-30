@@ -48,6 +48,7 @@ What we knew before deciding:
 - **ADR 0043:** a check is current only while the files its code read are as they were.
 - **ADR 0044:** settles the functions and the files by code that it left open.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
-- Code reads and writes CSV files beside the crabsim file, which keeps the content last read.
+- Code reads and writes CSV files beside the crabsim file, not in a models folder. The file keeps the content last read, which code gets where the CSV file is missing, and the run says so.
+- In a file from someone else, code that uses CSV files waits for the user's yes. Until then it reads what the file kept and writes nothing beside it.

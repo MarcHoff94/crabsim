@@ -85,3 +85,12 @@ One save of a 3.4 MB model beside 200 MB of other data, flushed to the disk, med
 - **ADR 0046:** layouts and their drawings lie in the crabsim file.
 - **ADR 0047:** code reads and writes CSV files beside the crabsim file.
 - **ADR 0048:** its module stays the one way in, and saves a step as one transaction instead of swapping files.
+
+## Built on 2026-12-30
+
+All of spec issue 478 but the first release is built. How it works is in `docs/design/crabsim-file.md`. What building it added to the decisions above, for the owner to overrule:
+
+- **Code from someone else also waits for a yes before it uses CSV files,** since the folder the file lies in may be Downloads. Any other code runs at once, as decided.
+- **Saving a crabsim file, throwing unsaved changes away, copying, sharing and shrinking it, and choosing its readable folder are the user's alone,** never an agent's. Like claims, this is a deliberate exception to ADR 0007.
+- **Nothing is adopted from outside any more** (ADR 0011).
+- **The models folder is gone from the operations.** crabsim makes a crabsim file of one and leaves the folder as it is.

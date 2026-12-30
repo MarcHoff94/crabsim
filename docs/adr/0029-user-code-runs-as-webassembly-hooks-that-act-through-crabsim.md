@@ -39,3 +39,7 @@ A function declares what it gives back, and crabsim offers and accepts it only w
 ## Amended on 2026-12-25, in the design round on functions for tables (ADR 0047)
 
 Code may ask crabsim to read a CSV file of the models folder into a table, or to write one from it. The module still reaches no file itself, and a run keeps the content it read until Reset, so results stay reproducible.
+
+## Amended on 2026-12-30 (ADR 0049)
+
+A module lies in the project's `code/`, inside the crabsim file, and crabsim unpacks sources into the file's work folder to build them. CSV files lie beside the crabsim file. Code in a file from someone else runs without a question, since its sandbox reaches nothing outside the run, but waits for the user's yes before it uses CSV files.

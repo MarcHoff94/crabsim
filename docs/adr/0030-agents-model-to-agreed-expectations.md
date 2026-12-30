@@ -240,3 +240,7 @@ During the Studies design round (ADR 0039), distinguishing an as-is baseline val
 ## Amended on 2026-12-23, in the design round on scenarios
 
 ADR 0043 replaces the stages with scenarios the user defines. The stages `verification`, `goal` (never built) and `validation`, the progression draft, verified, goal_met and validated, and an expectation's own length, warm-up and observations go. Agreeing, requests, the form of a line, verdicts, limits, bounds and reference figures stay as this ADR says, a verdict now being given for each scenario an expectation counts in.
+
+## Amended on 2026-12-30 (ADR 0049)
+
+The guard on every way to change a file has one way less to watch: adopting a change from outside is gone, since nothing but crabsim changes a model in a crabsim file.

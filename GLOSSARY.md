@@ -52,7 +52,7 @@ The number an instance gets when it's placed in a model, which together with the
 _Avoid_: Object seed (the seed belongs to the run)
 
 **Study**:
-An optional project folder holding `study.json` beside its candidate models: a brief, agreed premises, shared scenarios, expectations and requests, an optional baseline model and candidate models judged against those shared goals (ADR 0039). Parameter variations of a single model are experiments with variants instead.
+An optional folder inside a crabsim file holding `study.json` beside its candidate models: a brief, agreed premises, shared scenarios, expectations and requests, an optional baseline model and candidate models judged against those shared goals (ADR 0039). Parameter variations of a single model are experiments with variants instead.
 _Avoid_: Simulation study
 
 **Baseline**:
@@ -122,7 +122,7 @@ The column of icons on the window's far left that switches what the left panel s
 _Avoid_: Activity bar, toolbar
 
 **Left panel**:
-The panel beside the icon rail for finding things: the study's steps, the folder's models, the libraries of classes and the model's history.
+The panel beside the icon rail for finding things: the study's steps, the project's models, the libraries of classes and the model's history.
 _Avoid_: Sidebar, left column
 
 **Bottom dock**:
@@ -163,7 +163,7 @@ _Avoid_: Taskbar (the operating system's)
 A dedicated OS window for comparing stored runs, experiments of one model, or candidates in a study side by side against a reference run, and authoring a report whose figures and verdicts come directly from the results store (ADR 0039).
 
 **Layout**:
-A file in the models folder saying where a line has to fit: its **drawings** and its **hall**. A model stands in at most one, several models can share one, and it has no effect on results (ADR 0046).
+A file in the project saying where a line has to fit: its **drawings** and its **hall**. A model stands in at most one, several models can share one, and it has no effect on results (ADR 0046).
 _Avoid_: Layout for where a model's objects stand: say their placement
 
 **Drawing**:
@@ -413,7 +413,7 @@ What a search in a table compares each row with, such as `Status = open and Due 
 _Avoid_: Filter, query
 
 **CSV file** (of a table):
-A file in the models folder whose rows are read into a table, or written from it, only when the user, an agent or code asks for it. The rows always lie in the model, and the table remembers the file's name. A run keeps the content its code read until Reset (ADR 0047).
+A file beside the crabsim file whose rows are read into a table, or written from it, only when the user, an agent or code asks for it. The rows always lie in the model, and the table remembers the file's name. A run keeps the content its code read until Reset (ADR 0047), and the crabsim file keeps the content last read, for a computer where the CSV file is missing (ADR 0049).
 _Avoid_: Linked file, data source
 
 **Order list**:
@@ -423,7 +423,7 @@ _Avoid_: Delivery table, schedule
 ### Libraries
 
 **Library**:
-A named tree of folders holding classes, MU classes and the code modules their hooks and observers call, which people and agents use to organise their classes and code and to share them between models and models folders (ADR 0040). A model uses a library at a pinned version and stays linked to it; a library may build on other libraries. Folders only organise, but they are part of a class's path. Macros are never in a library.
+A named tree of folders holding classes, MU classes and the code modules their hooks and observers call, which people and agents use to organise their classes and code and to share them between models and projects (ADR 0040). A model uses a library at a pinned version and stays linked to it; a library may build on other libraries. Folders only organise, but they are part of a class's path. Macros are never in a library.
 _Avoid_: Package, crate, plugin
 
 **Default library**:
@@ -435,7 +435,7 @@ A class's full name: its folders and its own name joined by `/`, starting with i
 _Avoid_: Path alone (the line a conveyor's MUs follow)
 
 **Library version**:
-A library frozen as it was published, numbered 1, 2 and so on, which models pin by number. It records the moves and renames since the version before, so upgrading a model to it rewrites the model's references. Each version a model uses is copied into its models folder.
+A library frozen as it was published, numbered 1, 2 and so on, which models pin by number. It records the moves and renames since the version before, so upgrading a model to it rewrites the model's references. Each version a model uses is copied into its crabsim file.
 _Avoid_: Release, tag
 
 **Library draft**:
@@ -447,7 +447,7 @@ Another library, at a version, that a library builds on: its classes derive from
 _Avoid_: Requirement (a request's lines are what a model must do)
 
 **Installed library**:
-A library in crabsim's home, usable from every models folder of the user's, though a model's Libraries panel and its agent show only the libraries the model uses, and Add library… lists them all. An agent can list the installed libraries only while the user allows it in Settings.
+A library in crabsim's home, usable from every crabsim file of the user's, though a model's Libraries panel and its agent show only the libraries the model uses, and Add library… lists them all. An agent can list the installed libraries only while the user allows it in Settings.
 
 **Library folder**:
 A folder set once per PC, such as one on the company drive, in which libraries lie as library files, one for each version (ADR 0049). crabsim looks there for newer versions of the libraries a project uses, and publishes the next version of a library lying there into it. A crabsim file never names it.
@@ -461,8 +461,8 @@ A library with a mark beside it, naming who locked it and when, to which crabsim
 _Avoid_: Read-only library, frozen library
 
 **crabsim's home**:
-crabsim's own folder for the user, outside every models folder (`CRABSIM_HOME`, else `crabsim` in the local data folder), holding the Rust that builds code, the user's own agent files and the installed libraries.
-_Avoid_: Models folder (the one folder of model files crabsim's operations may touch)
+crabsim's own folder for the user, outside every crabsim file (`CRABSIM_HOME`, else `crabsim` in the local data folder), holding the Rust that builds code, the user's own agent files, the installed libraries and each crabsim file's work folder.
+_Avoid_: Work folder (one crabsim file's part of it)
 
 **Library file**:
 One file, such as `robots-v2.crablib`, holding an exported class, MU class, folder or library with every library it depends on, each kept as its own library, and the versions of crabsim, the formats and the code interface that made it.
@@ -748,7 +748,7 @@ An agent's hold on one model file, which it needs for every change: granted at o
 _Avoid_: Edit queue (there is none), lock
 
 **Change history**:
-A model file's changes in order, by the user and by agents, each with its author, its time and what it did. It is kept beside the models, so it is still there after a restart. A file keeps its newest changes, and a deleted file's history goes with it.
+A model file's changes in order, by the user and by agents, each with its author, its time and what it did. It is kept in the crabsim file, so it is still there after a restart. A file keeps its newest changes, and a deleted file's history goes with it.
 _Avoid_: Edit log, version history
 
 **Undo**:
@@ -756,15 +756,28 @@ Taking back the latest change in a model file's change history, after which the 
 _Avoid_: Revert, go back (what a live session does), checkpoint
 
 **User**:
-The one person working with a crabsim file (or a models folder), through either the UI or the CLI, who controls who edits its model files. Only one window can have a crabsim file open at a time: opening it again brings that window to the front, and a second file opens in a window of its own.
+The one person working with a crabsim file, through either the UI or the CLI, who controls who edits its model files. Only one window can have a crabsim file open at a time: opening it again brings that window to the front, and a second file opens in a window of its own.
 _Avoid_: Agent (never a user)
 
-**Models folder**:
-The one folder whose model files crabsim's operations may touch, given when the MCP server or the CLI starts. It also holds crabsim's own `.crabsim` folder, with the results store. A folder holding source code is refused.
-
 **Crabsim file** (ADR 0049):
-One file, such as `Seat line.crabsim`, holding everything a project needs: its models as readable text, their code, the library versions they use, layouts with drawings, results and undo history. One window works on one crabsim file, and it is what a person sends to someone else. It replaces the models folder.
+One file, such as `Seat line.crabsim`, holding everything a project needs: its models as readable text, their code, the library versions they use, layouts with drawings, results and undo history. One window works on one crabsim file, and it is what a person sends to someone else. crabsim's operations work on it alone, and on CSV files, exports and library files beside it.
 _Avoid_: Project file, package, model file (one model's text)
+
+**Project**:
+What a crabsim file holds, as crabsim's operations and texts name it: its files have paths in it, such as `line.json` or `code/sorter.wasm`.
+_Avoid_: Study (one folder of candidate models in it)
+
+**Models folder**:
+What a project was before crabsim files (ADR 0049): a folder of model files with crabsim's own `.crabsim` folder in it. crabsim no longer works on one, but makes a crabsim file of it, leaving the folder as it is.
+_Avoid_: Project, readable folder
+
+**Work folder**:
+A crabsim file's own folder in crabsim's home, for what doesn't belong in the file: claims, agents' drafts and pictures, code unpacked to be built, and safety copies. Texts for agents call it `.crabsim/` (ADR 0049).
+_Avoid_: The folder the crabsim file lies in, models folder
+
+**Safety copy**:
+A copy of a crabsim file's models, code, libraries and layouts, without results and history, which crabsim keeps in the work folder as the file is opened, to go back to if the file is ever damaged (ADR 0049).
+_Avoid_: Backup, a copy made with Save a copy or Share a copy
 
 **Unsaved changes**:
 The changes and runs in a crabsim file since the user last saved it, while "Save automatically" is off. They are in the file already, so a crash loses none, and are marked there. "Don't save" throws them away, back to the last save.
@@ -782,7 +795,7 @@ A job an agent starts to try its model out before it has passed `validate_model`
 _Avoid_: Test run (a run of crabsim's own tests), draft run
 
 **Results store**:
-The database in a models folder that keeps every job's settings, the model it ran and its results, for people and agents alike, until they are forgotten.
+The part of a crabsim file that keeps every job's settings, the model it ran and its results, for people and agents alike, until they are forgotten.
 
 **Report**:
 A saved comparison recipe in the results store (chosen runs, a reference run, figure columns and user- or agent-attributed narrative sections) whose figures, intervals, paired or Welch differences, verdicts, premises and reproducibility hashes crabsim renders directly into standalone HTML and Markdown under `reports/` (ADR 0039).

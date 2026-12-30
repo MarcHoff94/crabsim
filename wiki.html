@@ -385,7 +385,7 @@ section: root
 
 A discrete-event simulator for any material flow, such as a factory line, written in Rust. Sources create moveable units (MUs), Stations work on them, Buffers hold them and Drains take them out. crabsim exists to simulate long periods as fast as possible, and a live session can also play a run for a UI to show.
 
-`CLAUDE.md` describes what is built, `GLOSSARY.md` defines the words, `docs/adr/` records the decisions, and `docs/agents/handoff.md` holds the agreed design, including what isn't built yet. This wiki explains how the parts work.
+`CLAUDE.md` and each crate's own `CLAUDE.md` describe what is built, `GLOSSARY.md` defines the words, `docs/adr/` records the decisions, and `docs/agents/handoff.md` holds the agreed design, including what isn't built yet. This wiki explains how the parts work.
 
 ## Start here
 
@@ -533,6 +533,7 @@ let mut run = model.build(seed);
 - Each `add_` returns the new object's id. Ids follow the order objects are added, which is also the order Init visits them.
 - `connect(from, to)` adds `to` as the next successor of `from`. Successors are tried in the order they were connected.
 - One description builds any number of runs, each with its own seed.
+- `add_table` adds a table, an object without connections that lines and code read by index (ADR 0044); `set_table` gives it its rows later, once what they name is in the model.
 - It also holds each object's name, position and dimensions, for views. `build` leaves them behind, so they can't change a result.
 - It holds the model's MU kinds (an MU's footprint and booking point) and work plans, and each object's distribution strategy, rules and hooks.
 - `connect` refuses, panicking as it is made, a successor on a Drain, an edge into a Source, a self-loop and an id not in the model. It doesn't validate the rest of a model's connections; model files are checked by `crabsim-model` before they are built.
@@ -738,7 +739,8 @@ crabsim is a Cargo workspace:
 | `crabsim-catalogue` | `catalogue/` | The operation catalogue: every capability as an operation, runs as jobs, the results store (ADR 0007, 0010) |
 | `crabsim-cli` | `cli/` | The headless CLI, binary `crabsim`, and people's front-end on the catalogue |
 | `crabsim-mcp` | `mcp/` | The MCP server over stdio, binary `crabsim-mcp`, agents' front-end on the catalogue |
-| `crabsim-ui` | `ui/` | The UI, a Bevy application (ADR 0006) |
+| `crabsim-ui` | `ui/` | The UI's program, a Bevy application (ADR 0006) |
+| `crabsim-window` | `ui/window/` | The window itself without Bevy, so that tests open and use it (ADR 0050) |
 | `crabsim-code` | `code-host/` | The host for user code: WebAssembly modules run in wasmtime, implementing the engine's `Hooks` (ADR 0029) |
 | `crabsim-guest` | `guest/` | The bindings user code is written with, for `wasm32-unknown-unknown` or natively |
 | `crabsim-chat` | `chat/` | The window's chat: an Agent Client Protocol client hosting an existing agent, which reaches crabsim through `crabsim-mcp` (ADR 0031) |
@@ -785,7 +787,7 @@ ModelDescription::new()         or in code
   add_conveyor / add_cross_conveyor → ids
   connect(from, to), connect_at(from, to, side) for a cross conveyor's side
   build(seed) → SimulationRun
-  build_deterministic(seed) → a run without failures, for verification
+  build_deterministic(seed) → a run without failures
 
 run.init()          t = 0, every object's init in id order, first events queued
 run.advance_to(t)   process events up to and including t, clock left at t
@@ -827,6 +829,9 @@ src/
   routing.rs          work plans and destinations
   distribution.rs     distribution strategies: round robin, weighted, by destination
   rules.rs            when/then lines for distribution and process times
+  attributes.rs       MU attributes, and objects' own
+  tables.rs           tables read by index in lines and code
+  orders.rs           Sources working off an order list
   watch.rs            limits on which MUs an object takes
   decisions.rs        the decision record
   hooks.rs            the Hooks trait user code is reached through
@@ -844,22 +849,27 @@ src/
 model/src/
   lib.rs              Model, Instance, Attributes, Problem, load
   read.rs · check.rs  reading the JSON, then checking what it means
-  write.rs · build.rs canonical saving, building a ModelDescription
+  write.rs · form.rs  canonical saving, and the one order of the keys
+  build.rs · sketch.rs  building a ModelDescription, and a drawing of a model with problems
   warn.rs · overlap.rs · bounds.rs  warnings, overlapping objects, what can't be met
   path.rs             a conveyor's path
   rules.rs · code.rs  rule lines and code hooks in a file
-  expect.rs · agree.rs expectations, requests and stages
+  expect.rs · agree.rs expectations and requests
   decisions.rs        the decision record in words
   schema.rs           the published JSON Schema, generated with schemars
 catalogue/src/
   lib.rs              Catalogue, Operation, operations() and call()
-  folder.rs           the models folder and its scope rules
+  project.rs · beside.rs  the project in a crabsim file, and the paths beside it
+  crabsim_file.rs     the SQLite file: its tree, steps, opening, versions
+  sharing.rs · unsaved.rs · unseen.rs · open_folder.rs  copies, saving by hand, a stranger's file, a folder made into a file
+  libraries.rs · library_folders.rs  library versions, and folders they are shared through
+  saving.rs · step.rs · checks.rs  one step: opened, checked and saved
   model_files.rs      validate, list, read, write, copy, delete, the format document
-  edit.rs · commands.rs  edit_model, and the command language
+  edit.rs · edits.rs · commands.rs  the change core and operations, and the command language
   editing.rs · history.rs · agreeing.rs  claims, undo, what the user agreed
   jobs.rs · results.rs · compare.rs  runs as jobs, reading and comparing results
-  stages.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
-  store.rs            the SQLite results store, query_results
+  scenarios.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
+  store.rs            the results in the crabsim file, query_results
   graph.rs · export.rs  describe_model, query_model, export_model
 cli/src/main.rs       the headless CLI and its subcommands
 mcp/src/main.rs       the MCP server
@@ -867,10 +877,12 @@ chat/src/             the ACP client: conversation, permissions, registry, insta
 code-host/src/        Code, Library, Host, the wasmtime host
 guest/src/            the bindings for user code
 models/demo.json      the demo model as a file, and model-file.schema.json its schema
-ui/src/
-  main.rs             Bevy and egui, drawing what the view state says
+ui/src/main.rs        the Bevy program around the window, drawing the canvas's shapes
+ui/window/src/        the window without Bevy, which tests open (ADR 0050)
+  window.rs           what is drawn with egui, from what the view state says
   view.rs             the view state, plain Rust
-  workspace.rs        the models folder through the catalogue, the open model
+  workspace.rs        the project through the catalogue, the open model
+  project_file.rs · window/file_windows.rs  the crabsim file open: start, opening, saving, sharing
   inspector.rs · status.rs · keys.rs · paths.rs · history.rs · chat.rs · agents.rs
   camera.rs · marks.rs · pace.rs
 ```
@@ -937,7 +949,10 @@ A `ScheduledEvent` is 32 bytes (time, seq, object id, event type), because it is
 | `state` | The full typed `RunState`, including each object's statistics |
 | `schedule_event` | Queues an event from outside, such as a Pause |
 | `set_process_time` | Changes a Station's process time from the next MU on, scheduling nothing |
-| `keep_changes_as_default` | Makes changed process times the default state, so Reset keeps them |
+| `set_object_value` | Changes an object's own attribute (ADR 0044) from now on, scheduling nothing |
+| `edit_table` | Changes a table by hand (ADR 0044): a cell, a row, all rows, or back to its class's, scheduling nothing but a look at it by the Sources waiting for an order of it. Unlike a change by code, it stays over Reset |
+| `keep_tables` | Makes every table's rows as they are now what Reset puts back |
+| `keep_changes_as_default` | Makes changed process times and own attributes the default state, so Reset keeps them |
 | `clear_statistics` | Starts every object's statistics afresh, such as after a warm-up, and changes nothing else |
 | `set_measuring_period` | Measures in periods from when statistics begin, each period's figures one sample, reported in `RunState::periods` |
 | `watch` | Which MUs watched objects may take (ADR 0030), a setting Reset keeps; only runs judging expectations use it |
@@ -1053,6 +1068,7 @@ Every object must:
 - Creates an MU every interval (`proc_time`), the first at Init, recording `MuCreated` with its kind, and schedules its `MUExit` for when the interval is over.
 - On `MUExit` it passes the MU on, and once it has moved, creates the next. Refused everywhere, it is `Blocked` and waits in line; it answers a retry only once its MU's interval is over.
 - It never takes an MU. Interrupted, its interval freezes, so its next MU comes later by the interruption's length.
+- With a limit it stays `Idle` for good once it has made that many. With an order list (`set_source_orders`, ADR 0044, `src/orders.rs`) it works off a table's rows in order, each row's count of its MU class from its start on, and is `Idle` while no order has begun. Its limit is then 0, so a Source without a list pays nothing for them.
 
 ## Station (`SingleStation` and `MultiStation`)
 
@@ -1191,14 +1207,14 @@ A headless run needs none of this. A live session plays a run on a clock for som
 
 `LiveSession` (`src/live_session.rs`, ADR 0002) owns a thread on which a builder closure creates the whole run. It knows nothing about any UI technology.
 
-- **Read-ahead:** the run computes ahead as fast as it can into a bounded buffer of instants, and the clock releases what it computed. Everything the user sees follows **shown time**, while the run is at a later **computed time**. One thread alternates between computing a slice and releasing.
+- **Read-ahead:** the run computes ahead as fast as it can into a buffer of instants, bounded by their number and by their memory, and the clock releases what it computed. Everything the user sees follows **shown time**, while the run is at a later **computed time**. One thread alternates between computing a slice and releasing.
 - **Commands in:** `start`, `halt`, `reset`, `set_speed`, `set_time_mode`, `go_back`, `step_forward`, `step_back`, `locate_step_back`, `set_reset_keeps_changes`, `set_end_time`, `set_animation`, `go_to`, `request_state`, `pause`, `resume`, `stop_object`, `end_stop`, `set_process_time`, `clear_statistics`.
 - **Outputs out:** `Occurrences`, `Decisions` (the decision record's, just before the occurrences that stand for them), `ShownTime`, `State`, `Status`, `Error`, and `StepBackTarget`, which answers `locate_step_back` with where stepping back would go, changing nothing. A full state comes only at Init, after Reset, after going back and on request. A session records everything, because its observers rebuild what they show from occurrences.
 - **End time:** `set_end_time(Some(t))`, later than shown time, makes the session compute no further than `t` and halt there by itself, with everything at `t` done, as status `ReachedEnd`. Start and stepping forward are refused there (`AtEndTime`) until it moves later or is cleared, and stepping forward goes no further than it. It isn't an intervention: it isn't logged, and Reset and going back keep it, like the speed. Each computed slice stops at it, so it costs nothing per event.
 - **Animation off** (`set_animation(false)`): a session advancing races instead. It records nothing, ignores its speed and computes in slices as fast as the machine allows, to its end time or a time gone to, finishing each instant, with shown time following the run and a full state a few times a second and when it stops. Halted, it records again, so stepping and going back work as ever.
-- **Go to** (`go_to(t)`): goes back to an earlier time, or advances to a later one and halts there, as `Halted` rather than `ReachedEnd`: at the speed when animated, racing otherwise.
+- **Go to** (`go_to(t)`): goes back to an earlier time, or advances to a later one and halts there, as `Halted` rather than `ReachedEnd`: at the speed when animated, racing otherwise. A race to a time the run was computed past already replays to there instead.
 - **Time modes:** `Continuous`, or `Skipping`, where no gap between instants takes longer than a set wall time (0.25 s to start with). Results don't depend on it.
-- **Interventions** (Pause, a stop by hand, a process time, clearing statistics) take effect at shown time and discard the computed future. They go in an intervention log, so the same seed and the same log give the same result.
+- **Interventions** (Pause, a stop by hand, a process time, clearing statistics) take effect at shown time, after everything else at it, and discard the computed future. What is left of that instant, such as at a breakpoint, is sent first. They go in an intervention log, so the same seed and the same log give the same result.
 - **Backlog:** sending never blocks the session thread. Past `OUTPUT_BACKLOG_LIMIT` (256) unread outputs it stops releasing until they are read, keeps handling commands and drops nothing. A UI drains the channel every frame.
 - **Clock:** wall time comes from a `Clock`. Tests use a fake clock with `sync`, which blocks until the session has handled earlier commands and shown time has reached the clock.
 
@@ -1212,25 +1228,29 @@ A checkpoint is a clone of the run plus how much of the intervention log is in i
 
 ## UI
 
-`crabsim-ui` (`ui/`) is a Bevy application with egui panels (ADR 0006). `CLAUDE.md`'s "UI" paragraph describes every part in detail; this is the map.
+`crabsim-ui` (`ui/`) is a Bevy application with egui panels (ADR 0006). All of its window but the canvas's shapes is a crate without Bevy, `crabsim-window` (`ui/window/`), so tests can open it (ADR 0050). `ui/window/CLAUDE.md` describes every part in detail; this is the map.
 
-- **The folder:** started with `--models <folder>`, or without it on `crabsim-models` in the user's Documents, made on the first start with the demo in it. It reaches the folder only through the catalogue, as `Source::Ui`, holding `.crabsim/user.lock`, so a second window gets a banner and opens nothing. A Models panel lists the model files, marking those with problems, and a Classes panel shows the classes by inheritance, with the MU classes and the macros under them.
-- **Running:** the model clicked runs in a live session, at 60 times real time to start with, drawn in 2D as flat meshes under an orthographic camera: state colours, connections, names that shrink with the model, conveyors as bands with their paths, cross conveyors with their sides, MUs at their own footprint when zoomed in and slow enough to follow. The top bar has Init, Start, Halt, Reset (with Keep changes), stepping back and forward, Go to, Animate, speed, time mode, the seed, an end time and a measuring period. Each intervention leaves a mark on a strip under the top bar, and going back past one asks first.
-- **Object windows:** each instance can have a floating window of its own (`inspector.rs`), with its States, Now, Interventions, Statistics, Attributes and Actions; the docked Inspector tab sums up the selection. Before Init or after Reset every attribute is edited through `edit_model`, with where each value comes from.
-- **Building** with no run in progress: new models, classes dragged onto the canvas, connections dragged from a handle, moving, renaming, removing, making a class from an instance, a conveyor's path and attach, all as `edit_model` batches; refused ones while an agent holds the file offer "Change anyway".
+- **The project:** started on a crabsim file, or without one on a start screen (new, open, a models folder to make a crabsim file of, the files last open, the demo). It reaches the project only through the catalogue, as `Source::Ui`, holding `user.lock`: opening a file again brings its window to the front, and a second file opens in a window of its own. The File menu saves, shares a copy, shows what takes the room and writes a readable folder, all off the drawing thread. A Models panel lists the model files, marking those with problems, which open, are drawn as far as they can be read and can be edited, but run only once fixed (ADR 0041), and a Libraries panel shows one tree of the model's own classes and code in folders, crabsim's built-in classes and the libraries the model uses, with the macros under it.
+- **Running:** the model clicked runs in a live session, at 60 times real time to start with, drawn in 2D as flat meshes under an orthographic camera: state colours, connections, names that shrink with the model, conveyors as bands with their paths, cross conveyors with their sides, MUs at their own footprint when zoomed in and slow enough to follow. The top bar has Play, which chooses the model as it is or one of its scenarios (`playing.rs`, ADR 0043), Init, Start, Halt, Reset (with Keep changes), stepping back and forward, Go to, Animate, speed, time mode, the seed, an end time and a measuring period. Each intervention leaves a mark on a strip under the top bar, and going back past one asks first.
+- **Object windows:** each instance can have a floating window of its own (`inspector.rs`), with its States, Now, Interventions, Statistics, Attributes and Actions; the docked Inspector tab sums up the selection. Before Init or after Reset every attribute is edited through the change operations (`set_instance_values`), with where each value comes from.
+- **Building** with no run in progress: new models, classes dragged onto the canvas, connections dragged from a handle, moving, renaming, removing, making a class from an instance, a conveyor's path and attach, all through the change operations, a gesture of several as one `call_together` step; refused ones while an agent holds the file offer "Change anyway".
 - **Keyboard** (`keys.rs`): vim-like keys for moving, selecting and running, `:` for the command language (`run_commands`), macros, and `u` and Ctrl+R for undo and redo through the change history (`history.rs`).
-- **Tabs and windows:** Paths (routes, weights and strategies drawn on the canvas, `paths.rs`), Agents (who holds which model, with the user's controls, and the model's history), a statistics window (throughput, lead time, the likely bottleneck, every Station's shares, intervals once measuring periods are complete), a Status window of its own on the system (stages, requests, what the model must do, `status.rs`), and the chat, docked or popped out, hosting an agent over ACP (`chat.rs`, `agents.rs`, `markdown.rs`).
+- **Tabs and windows:** Paths (routes, weights and strategies drawn on the canvas, `paths.rs`), Agents (who holds which model, with the user's controls, and the model's history), a statistics window (throughput, lead time, the likely bottleneck, every Station's shares, intervals once measuring periods are complete), What the model must do in the dock under the canvas (a block per scenario with its changed values as one table, `scenario_table.rs` drawn by `scenario_grid.rs`, and its expectations, the requests waiting, the next step, `status.rs`, `scenarios.rs`, drawn by `must_do.rs`, with the layout rules above them, judged by the window itself after each change, `layout_rules.rs`), read away from the drawing thread (`behind.rs`), and the chat, docked or popped out, hosting an agent over ACP (`chat.rs`, `agents.rs`, `markdown.rs`).
+- **Tables and lists:** each has an icon on the canvas, and a double-click opens its grid (`tables.rs`, `table_window.rs`). Cells are typed or pasted from a spreadsheet, columns are changed in a form, and a CSV file is read or written only when its button is pressed (`table_files.rs`). During a run the grid shows the run's rows (`run_tables.rs`), and Reset saves those of tables that keep their changes.
+- **Layouts** (ADR 0046): the Layout panel (`layouts.rs`, `layout_windows.rs`) lists the project's layouts with the models that stand in each, adds a DXF drawing to one, and sets its strength, layers and place. The drawing shows under the open model, or alone for a layout it doesn't stand in. A DXF is read by `crabsim-dxf` (`ui/dxf/`) away from the drawing thread and drawn below everything (`drawing_files.rs`, `drawing_scene.rs`, `docs/design/drawings.md`). The panel's Hall section (`hall.rs`, `hall_section.rs`, `hall_scene.rs`) sets the hall's walls, pillars and areas kept clear, typed or dragged on the canvas, where the objects that don't fit in it are outlined in red, also while they are dragged. It can also find them in a drawing: the user ticks the layers that show walls, pillars and areas, checks what was found on the canvas, and uses it as the hall (`finding.rs`, `finding_window.rs`).
 - **Pacing** (`pace.rs`): a halted window draws nothing once things settle, a running one at most about 60 frames a second; egui's delayed repaints wake the window through an `Alarm` thread. Every wall time the view state gets reads the window's own clock, since Bevy's `Time<Real>` is a frame old, seconds old after an idle spell.
 
-Its logic is in plain Rust, tested without a window (`ui/tests/`, against a real live session on a fake clock and a real catalogue on a temporary folder):
+Its logic is in plain Rust, tested without a window (`ui/window/tests/`, against a real live session on a fake clock and a real catalogue on a temporary crabsim file):
 
-- `ui/src/workspace.rs` — what the window works on: the models folder through the catalogue, the model list, the model open and laid out, its problems, the seed, sessions built from them, and the building actions, each one `edit_model` batch. `check` is the one seam for noticing the open file changed.
-- `ui/src/view.rs` — the view state: from the `ModelDescription`, the session's outputs and wall time, it works out what is drawn, which controls are offered and whether frames are needed.
-- `ui/src/inspector.rs`, `attributes.rs`, `help.rs`, `decisions.rs` — object windows, their fields, what each state means, and an MU's decisions.
-- `ui/src/editing.rs`, `history.rs`, `status.rs` — claims, the change history and the Status window as the window shows them.
-- `ui/src/keys.rs`, `paths.rs`, `camera.rs`, `marks.rs`, `pace.rs` — the keyboard, the Paths tab, where the view looks, the interventions made, and how often the window draws.
-- `ui/src/chat.rs`, `agents.rs`, `markdown.rs`, `fetch.rs` — the chat panel, its agent, the agent's Markdown with objects linked, and fetching over HTTPS.
-- `ui/src/main.rs` — Bevy and egui, drawing only what the view state says. Panels are plain functions taking `&mut egui::Ui`.
+- `ui/window/src/flaws.rs` — what is wrong with the open model: its problems, each with what it is about, the objects drawn as placeholders and the connections a run can't have.
+- `ui/window/src/workspace.rs` — what the window works on: the project through the catalogue, the model list, the model open and laid out, its problems, the seed, sessions built from them, and the building actions, each one call of a change operation or one `call_together` step. `check` is the one seam for noticing the open file changed.
+- `ui/window/src/view.rs` — the view state: from the `ModelDescription`, the session's outputs and wall time, it works out what is drawn, which controls are offered and whether frames are needed.
+- `ui/window/src/inspector.rs`, `attributes.rs`, `help.rs`, `decisions.rs` — object windows, their fields, what each state means, and an MU's decisions.
+- `ui/window/src/editing.rs`, `history.rs`, `status.rs` — claims, the change history and the Status window as the window shows them.
+- `ui/window/src/keys.rs`, `paths.rs`, `camera.rs`, `marks.rs`, `pace.rs` — the keyboard, the Paths tab, where the view looks, the interventions made, and how often the window draws.
+- `ui/window/src/chat.rs`, `agents.rs`, `markdown.rs`, `fetch.rs` — the chat panel, its agent, the agent's Markdown with objects linked, and fetching over HTTPS.
+- `ui/src/main.rs` — the program: Bevy, the canvas's shapes and the operating system's windows.
+- `ui/window/src/window.rs` — the window: what the mouse does on the canvas and everything egui draws, only what the view state says. Panels are plain functions taking `&mut egui::Ui`.
 
 The rules from ADR 0006: the engine never depends on Bevy, Bevy's ECS stays in the UI crate, and the Picture has no Bevy types.
 
@@ -1238,7 +1258,7 @@ The rules from ADR 0006: the engine never depends on Bevy, Bevy's ECS stays in t
 
 - `LiveSession`, `SessionOutput`, `SessionSettings`, `TimeMode`, `Clock` — `src/live_session.rs`
 - `Picture`, `ObjectPicture` — `src/picture.rs`
-- `ViewState` — `ui/src/view.rs`
+- `ViewState` — `ui/window/src/view.rs`
 - ADR 0002 (read-ahead session), ADR 0006 (UI technology) — `docs/adr/`
 </script>
 
@@ -1263,39 +1283,50 @@ crabsim is AI-native: anything a person can do, an agent can do through the same
 An operation implements `Operation`: `NAME`, `DESCRIPTION`, `EFFECT` (read-only, additive or destructive), flags such as `USER_ONLY` (an agent is refused it) and `CHANGES_MODELS`, an `Input` that deserialises and an `Output` that serialises, both deriving `schemars::JsonSchema`, and `run`. Front-ends use only two calls:
 
 - `Catalogue::operations()`: every operation with its input and output JSON Schemas.
-- `Catalogue::call(name, json)`: runs one, giving JSON back, or an `OperationError` with a `kind` (such as `invalid_input`, `invalid_model`, `not_found`, `model_in_use`, `model_changed`, `changed_outside`, `conflict`, `agreed` or `cancelled`), a message and, for an invalid model, every problem. `call_cancellable` also says whether the caller has given up, which only a waiting operation looks at.
+- `Catalogue::call(name, json)`: runs one, giving JSON back, or an `OperationError` with a `kind` (such as `invalid_input`, `invalid_model`, `not_found`, `model_in_use`, `model_changed`, `conflict`, `agreed`, `outside_project`, `only_looking` or `cancelled`), a message and, for an invalid model, every problem. `call_cancellable` also says whether the caller has given up, which only a waiting operation looks at.
 
 A model inside an input is the model file's text, whose schema carries the model file's own schema as `contentSchema`, generated from `crabsim_model::schema`. `crabsim operations` lists them all. By group:
 
 | Group | Operations |
 |---|---|
-| Model files | `validate_model`, `list_models`, `read_model`, `write_model`, `copy_model`, `delete_model`, `adopt_model`, `model_file_format`, `syntax` |
-| Changing a model | `edit_model`, `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`) |
+| Model files | `validate_model`, `list_models`, `read_model`, `write_model`, `copy_model`, `delete_model`, `model_file_format`, `syntax` |
+| Changing a model | the change operations, one per action, each on a list (`add_instances`, `remove_instances`, `rename_instance`, `move_instances`, `change_class`, `set_instance_values`, `connect`, `disconnect`, `set_connection`, `set_model_description`, `use_layout`, `add_classes`, `remove_classes`, `rename_class`, `set_parent`, `set_class_values`, `add_folder`, `move_to_folder`, `add_request`, `revise_request`, `withdraw_request`, `add_draft`, `set_draft`, `remove_draft`; a profile's `add_expectations`, `set_expectation`, `remove_expectations`, `add_scenario`, `set_scenario`, `remove_scenario`; the user's `set_stream`), `get_attributes`, `run_commands`, macros (`list_macros`, `save_macro`, `remove_macro`, `keep_macro`). `edit_model`, one tool taking a batch, went with spec issue 353's PR E8 (ADR 0041) |
+| Layouts (ADR 0046) | `get_layouts`, `set_layout`, `read_drawing` (what a CAD drawing's layers hold, and the hall in those named); the operations on a file, from `claim_model` to `undo_model`, take a layout's path too |
 | Who may change it (ADR 0011, 0013) | `claim_model`, `release_model`, `get_editors`, and the user's `take_model`, `revoke_claim`, `block_agent`, `unblock_agent` |
 | History (ADR 0017) | `get_history`, `undo_model`, `redo_model` |
 | Runs | `start_run`, `run_status`, `cancel_run`, `run_results`, `compare_runs`, `find_bottleneck`, `label_run`, `forget_run`, `query_results`, `get_decisions` |
-| Expectations and requests (ADR 0030) | `list_figures`, `check_stage`, `get_status`, `wait_for_answer`, and the user's `answer_request` and `take_answers` |
-| Structure | `describe_model`, `query_model`, `export_model` |
+| Expectations, scenarios and requests (ADR 0030, ADR 0043) | `list_figures`, `run_scenarios`, `get_status`, `wait_for_answer`, and the user's `answer_request` and `take_answers` |
+| Structure | `describe_model`, `query_model`, `export_model`, `draw_model` |
+| Library folders, the user's alone (ADR 0049) | `check_libraries`, `get_library_folders`, `add_library_folder`, `remove_library_folder`, `put_in_library_folder`, `lock_library`, `skip_library_version` |
+| The crabsim file, the user's alone (ADR 0049) | `get_saving`, `set_saving`, `save_project`, `discard_unsaved`, `save_copy`, `share_copy`, `get_size`, `make_smaller`, `get_readable_folder`, `set_readable_folder`, `list_unseen`, `allow_unseen` |
 
 Every change to a model file goes through `edit.rs`'s or `model_files.rs`'s operations, which check the caller's claim (`editing.rs`), keep the change in the history (`history.rs`) and refuse an agent anything that would change what the user agreed (`agreeing.rs`).
 
-## The models folder
+## The project
 
-A catalogue is opened on one models folder, and that is all its operations touch: `.json` model files inside it and crabsim's own `.crabsim/` folder there. A folder holding a `Cargo.toml`, a `.git` or any `.rs` file outside its `code/` folder (where code modules' sources may sit) is refused, so crabsim's own code can't be exposed by mistake. Every path must be relative, without `..`, and stay inside the folder after following links. Paths naming `.crabsim` are refused, and `list_models` doesn't follow links into folders.
+A catalogue is opened on one crabsim file (`Project`, ADR 0049), an SQLite database holding the project's tree: models, `code/`, `libraries/`, `layouts/`, `agent/` and `macros.json`, with their history and the results. A path an operation is given names a file in that tree. It must be relative, without `..`, and paths naming `.crabsim` are refused. A step is one transaction with its history, so it is there whole or not at all, and nothing but crabsim changes a model.
+
+Three places outside the file belong to it, and an agent's operations reach no others:
+
+- **Beside it:** CSV files, exports and `.crablib` files. `beside.rs` checks that such a path stays in the folder the file lies in after following links.
+- **Its work folder** in crabsim's home: claims, process locks, agents' drafts and pictures, unpacked code, safety copies. Texts for agents call it `.crabsim/`.
+- **crabsim's home** itself: installed libraries, Rust and settings.
+
+While someone else has the file open on another computer, or it can't be written, the catalogue looks at a copy: everything reads and runs, and what would change it is refused as `only_looking`. A models folder from before crabsim files is made into one (`make_file_from_folder`), which refuses a folder of source code. `docs/design/crabsim-file.md` has the details.
 
 ## Runs as jobs
 
-`start_run` reads and checks the model, builds it with its code from the folder's `code/`, keeps its canonical text and returns an id such as `run-3` at once. The observations run on a pool of one thread per core, started on the first run. Each thread runs one observation from Init to its end, in chunks of 100,000 events, recording the simulated time reached and checking the job's cancel flag between chunks. Jobs take turns: a freed thread takes the next observation of the next job in turn, so a quick run started during a long one doesn't wait for all of it.
+`start_run` reads and checks the model, builds it with its code from the project's `code/`, keeps its canonical text and returns an id such as `run-3` at once. The observations run on a pool of one thread per core, started on the first run. Each thread runs one observation from Init to its end, in chunks of 100,000 events, recording the simulated time reached and checking the job's cancel flag between chunks. Jobs take turns: a freed thread takes the next observation of the next job in turn, so a quick run started during a long one doesn't wait for all of it.
 
 Observation *k* gets `splitmix64(seed + k)` (`observation_seed`), so the experiment's seed reproduces everything, and results don't depend on the number of threads. With a warm-up, the observation advances to it, clears statistics and advances on. A `deterministic` run builds the model without randomness (one observation by default), and each observation runs with its expectations' watches, stopping where the model's `last` stretches begin. A run error fails only its observation, which is recorded with the error and its simulated time and gives no figures.
 
 ## The results store
 
-`<models folder>/.crabsim/results.sqlite`, opened on first use in WAL mode, so a CLI and an MCP server can share it (ADR 0010). Tables `runs`, `observations`, a long, thin `statistics` with one row per figure, `histograms`, `failure_profiles`, `expectation_values` and `violations`, written once per observation at its end; `catalogue/src/results-tables.md` describes them and is written into `.crabsim`. `run_results` gives, to 4 significant digits, a one-observation run's values alone, and otherwise the mean and a 95% interval (Student's *t*), with `min_max` the minimum and maximum, by default a small model whole, otherwise every Drain, the busiest, the most blocked and the clearly most failed, with the expectations' verdicts. `query_results` runs one `SELECT` on a read-only connection with no attached databases, capped at 1,000 rows and 5 seconds.
+The results lie in the crabsim file, which SQLite writes through its log, so the window, a CLI and an MCP server share it and no save waits for a query (ADR 0010, ADR 0049). Tables `runs`, `observations`, a long, thin `statistics` with one row per figure, `histograms`, `failure_profiles`, `expectation_values` and `violations`, written once per observation at its end; `catalogue/src/results-tables.md` describes them and is written into the work folder. `run_results` gives, to 4 significant digits, a one-observation run's values alone, and otherwise the mean and a 95% interval (Student's *t*), with `min_max` the minimum and maximum, by default a small model whole, otherwise every Drain, the busiest, the most blocked and the clearly most failed, with the expectations' verdicts. `query_results` runs one `SELECT` on a read-only connection with no attached databases, capped at 1,000 rows and 5 seconds.
 
 ## Interrupted runs
 
-A crashed or killed process can't mark its runs finished. So each catalogue holds an exclusive lock on `.crabsim/processes/<id>.lock` while it lives, and every run records that id in `runs.process`. The operating system releases a lock however its process ends, so another process that can take the lock knows the run's process is gone, and marks the run `interrupted`, keeping the observations it finished. This happens when a catalogue opens the store, and in `run_status`, `cancel_run` and `forget_run`. A run another live process is running can be neither cancelled nor forgotten from here.
+A crashed or killed process can't mark its runs finished. So each catalogue holds an exclusive lock on `processes/<id>.lock` in the work folder while it lives, and every run records that id in `runs.process`. The operating system releases a lock however its process ends, so another process that can take the lock knows the run's process is gone, and marks the run `interrupted`, keeping the observations it finished. This happens when a catalogue opens the store, and in `run_status`, `cancel_run` and `forget_run`. A run another live process is running can be neither cancelled nor forgotten from here.
 
 ## Performance
 
@@ -1305,13 +1336,14 @@ Nothing here touches the per-event path: a run is built from a `ModelDescription
 
 - `Catalogue`, `Operation`, `Effect`, `Settings` — `catalogue/src/lib.rs`
 - `OperationError`, `ErrorKind` — `catalogue/src/error.rs`
-- `ModelsFolder` — `catalogue/src/folder.rs`
+- `Project` — `catalogue/src/project.rs`; paths beside the file — `catalogue/src/beside.rs`
+- The crabsim file — `catalogue/src/crabsim_file.rs`; copies and size — `catalogue/src/sharing.rs`; saving by hand — `catalogue/src/unsaved.rs`; a folder made into a file — `catalogue/src/open_folder.rs`; library folders — `catalogue/src/library_folders.rs`
 - Model file operations — `catalogue/src/model_files.rs`
 - Jobs, the pool, `observation_seed` — `catalogue/src/jobs.rs`
 - `run_results`, `label_run`, `forget_run`, `STATISTICS` — `catalogue/src/results.rs`
-- `edit_model`, `get_attributes` — `catalogue/src/edit.rs`; the command language — `catalogue/src/commands.rs`
+- the change core, `call_together` and `get_attributes` — `catalogue/src/edit.rs`; the change operations — `catalogue/src/edits.rs`; the command language — `catalogue/src/commands.rs`
 - Claims — `catalogue/src/editing.rs`; history — `catalogue/src/history.rs`; agreeing — `catalogue/src/agreeing.rs`
-- Stages and `get_status` — `catalogue/src/stages.rs`; answers — `catalogue/src/answers.rs`
+- Scenarios and `get_status` — `catalogue/src/scenarios.rs`; answers — `catalogue/src/answers.rs`
 - `describe_model`, `query_model` — `catalogue/src/graph.rs`; `export_model` — `catalogue/src/export.rs`
 - `Store`, `Store::sweep`, `query_results` — `catalogue/src/store.rs`
 - `ProcessLock`, `is_alive` — `catalogue/src/process.rs`
@@ -1329,7 +1361,7 @@ related:
 
 # Running crabsim
 
-There are four ways to run a model: the headless CLI, experiments on a models folder through the CLI or the MCP server, the UI, and a `SimulationRun` in your own code. The CLI and the UI run model files; `src/demo.rs` holds the demo in code for the engine's tests and the benchmark, and `models/demo.json` is the same model as a file.
+There are four ways to run a model: the headless CLI, experiments in a crabsim file through the CLI or the MCP server, the UI, and a `SimulationRun` in your own code. The CLI and the UI run model files; `src/demo.rs` holds the demo in code for the engine's tests and the benchmark, and `models/demo.json` is the same model as a file.
 
 ## Headless CLI
 
@@ -1341,24 +1373,27 @@ cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 
 cargo run --release --bin crabsim -- --model models/demo.json --length 8:00:00 --deterministic
 ```
 
-`--deterministic` runs it without randomness (no failures), as verification does. A model with user code runs with the modules in the `code/` folder beside it, and `--code-log <file>` writes the lines the code logs.
+`--deterministic` runs it without randomness (no failures). `--scenario <name>` runs it in a scenario of the model (ADR 0043), with its length and changed values, and judges the expectations that count there. A model with user code runs with the modules in the `code/` folder beside it, and `--code-log <file>` writes the lines the code logs.
 
 An invalid model file prints every problem in it, one per line with where it is, and runs nothing. `models/demo.json` is the demo model as a file, and `docs/design/model-file.md` describes the format.
 
 `--length` is a time in any form crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` for seconds, `1:30`, `8:00:00` or `30d 12:00:00`. The same seed always gives the same statistics. A run error still prints the statistics up to it, then exits with failure. Build in release for long lengths: a debug build is about ten times slower.
 
-## Experiments on a models folder
+## Experiments in a crabsim file
 
-With a models folder, the CLI runs experiments of several observations in parallel and keeps their results in the folder's results store, `.crabsim/results.sqlite`, the same store an agent uses through the MCP server. Keep the folder outside the repository: a folder holding source code is refused.
+A crabsim file holds a project whole: its models, their history, code, libraries, layouts and results (ADR 0049). `new` makes one, empty or, with `--from`, of a folder of model files, which stays as it is. With `--file` the CLI runs experiments of several observations in parallel and keeps their results in the file, where the window and an agent through the MCP server read the same ones.
 
 ```bash
-cargo run --release --bin crabsim -- run --models my-models --model line.json --length 30d --warm-up 1d --observations 10 --label baseline
-cargo run --release --bin crabsim -- runs --models my-models
-cargo run --release --bin crabsim -- results --models my-models run-1 --class Station
-cargo run --release --bin crabsim -- query --models my-models "SELECT id, label, state FROM runs"
+cargo run --release --bin crabsim -- new demo.crabsim --from models
+cargo run --release --bin crabsim -- run --file demo.crabsim --model demo.json --length 30d --warm-up 1d --observations 10 --label baseline
+cargo run --release --bin crabsim -- runs --file demo.crabsim
+cargo run --release --bin crabsim -- results --file demo.crabsim run-1 --class Station
+cargo run --release --bin crabsim -- query --file demo.crabsim "SELECT id, label, state FROM runs"
 ```
 
-Each observation's seed is printed with its results, and `crabsim --model <file> --seed <that seed>` reruns it alone. More subcommands work on the folder: `status`, `answer` and `check` for where a model stands and its requests, `edit`, `attributes`, `history`, `undo` and `redo`, `editors`, `compare`, `figures`, `syntax`, `describe`, `validate`, `graph` and `export`. `crabsim operations` lists every operation, and `crabsim call --models <folder> [--agent <name>] <operation> '<json>'` runs any one, as the user or as that agent. See [Operation Catalogue](../architecture/operation-catalogue.md).
+Each observation's seed is printed with its results, and `crabsim --model <file> --seed <that seed>` reruns it alone. More subcommands work on the file: `status`, `answer` and `check` for where a model stands and its requests, `edit`, `attributes`, `history`, `undo` and `redo`, `editors`, `compare`, `figures`, `syntax`, `describe`, `validate`, `graph` and `export`, and for the file itself `saving`, `save`, `discard`, `copy`, `share`, `size`, `make-smaller`, `readable-folder` and `unseen`. `crabsim operations` lists every operation, and `crabsim call --file <file> [--agent <name>] <operation> '<json>'` runs any one, as the user or as that agent. See [Operation Catalogue](../architecture/operation-catalogue.md).
+
+`--models <folder>`, which these commands took before crabsim files, is refused with the command that makes a crabsim file of that folder.
 
 ## MCP server
 
@@ -1366,15 +1401,15 @@ Each observation's seed is printed with its results, and `crabsim --model <file>
 cargo build --release -p crabsim-mcp
 ```
 
-Then point a harness at `target/release/crabsim-mcp` with `--models <folder>`, over stdio. Every operation but the user's own is a tool. Nothing at the root rebuilds it, so rebuild it after pulling: a stale one warns in its instructions and on stderr.
+Then point a harness at `target/release/crabsim-mcp` with `--file <file>`, over stdio. Every operation but the user's own is a tool. Nothing at the root rebuilds it, so rebuild it after pulling: a stale one warns in its instructions and on stderr.
 
 ## UI
 
 ```bash
-cargo run -p crabsim-ui --profile ui -- --models models
+cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 ```
 
-Without `--models` it opens `crabsim-models` in the user's Documents, made with the demo on the first start. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
+It opens the crabsim file named. Without one it shows a start screen: new, open, a models folder to make a crabsim file of, the files last open, and the demo. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
 
 ## In your own code
 
@@ -1552,11 +1587,11 @@ Tests go through the engine's seams, never into an object's insides:
 | `src/` unit tests | What can't be seen from outside: a failure part way through an event (`RecordsThenFails`), and in `live_session.rs` the buffer limit and thinning |
 | `tests/*.rs` beside them | One feature each at the run's interface: `buffer`, `station_capacity`, `conveyor`, `cross_conveyor`, `work_plans`, `distribution`, `rules`, `time_rules`, `watches`, `decisions`, `figures`, `measuring_periods`, `hooks` (user code through Rust hooks) |
 | `model/tests/` | Model files beside `model_file.rs`: rules, expectations, requests, bounds, overlaps, code, and `schema.rs`, which keeps the published schema matching the reader |
-| `catalogue/tests/` | Operations called as JSON, the way an agent calls them, on temporary models folders, as the user (`Setup::new`) or as an agent (`Setup::agent`) |
+| `catalogue/tests/` | Operations called as JSON, the way an agent calls them, on a temporary crabsim file, as the user (`Setup::new`) or as an agent (`Setup::agent`). `crabsim_catalogue::for_tests` puts a file into one as it is, such as a model no operation would write |
 | `code-host/tests/wasm.rs` | User code's host, with modules from `code-host/tests/modules/` built for WebAssembly |
 | `chat/tests/` | The chat against recorded ACP sessions (`chat/tests/recordings/`) replayed by a fake agent: no Node, login or tokens |
 | `mcp/tests/stdio.rs` | The MCP server's binary, spoken to over JSON-RPC by hand, and its tool list's size |
-| `ui/tests/` | The UI's view state against a real live session on a fake clock, and its workspace against a real catalogue on a temporary folder, with no window. `ui/src/main.rs` has a few tests of Bevy and egui themselves |
+| `ui/window/tests/` | The UI's view state against a real live session on a fake clock, and its workspace against a real catalogue on a temporary crabsim file, with no window. `ui/window/src/window/gestures.rs` opens the whole window and uses it as a person does (ADR 0050); `ui/src/main.rs` has a few tests of Bevy itself |
 
 ## A run test
 
@@ -1745,32 +1780,39 @@ Parsed by `clap` in `cli/src/main.rs`. Without a subcommand it runs one model fi
 | `--model <FILE>` | required | A model file to run. An invalid one prints every problem and runs nothing |
 | `--seed <N>` | `0` | Seed for the run's random numbers. The same seed gives the same results |
 | `--length <TIME>` | `1d` | Simulated length, as any time crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` (seconds), `1:30`, `8:00:00`, `30d 12:00:00`. Anything else is refused |
-| `--deterministic` | off | Runs without randomness, for verification: no object fails (ADR 0030) |
+| `--deterministic` | off | Runs without randomness: no object fails (ADR 0030) |
+| `--scenario` | none | Runs in a scenario of the model, with its length, warm-up and changed values, and judges the expectations that count there (ADR 0043) |
 | `--code-log <FILE>` | none | Writes the lines the model's code logs to this file |
 
-Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--models <FOLDER>`; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.
+Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the rest) take `--file <FILE>`, the crabsim file they work on, and `new <FILE> [--from <FOLDER>]` makes one; `crabsim <subcommand> --help` gives each one's flags. `call` and the subcommands that change models take `--agent <NAME>` to act as that agent.
 
 ## MCP server
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--models <FOLDER>` | required | The models folder, the only place its operations touch. It must not hold source code |
+| `--file <FILE>` | required | The crabsim file its operations work on |
 | `--edit-timeout <TIME>` | `10:00` | How long an agent's claim on a model file lasts unused |
+| `--agent <NAME>` | the harness's own | The name the agent goes by |
+| `--profile <NAME>` | `crabsim` | The agent profile whose first message and operations the agent gets (ADR 0035) |
+| `--operations <NAMES>` | the profile's | Only these operations, separated by commas |
 
 ## UI
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--models <FOLDER>` | `crabsim-models` in Documents | The models folder, made with the demo in it the first time |
-| `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the models folder |
+| `[FILE]` | none | The crabsim file to open; without one, a start screen offers new, open and recent files. A file a window has already comes to the front |
+| `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the crabsim file's work folder |
 | `--mcp <FILE>` | the one built beside the window | The `crabsim-mcp` the chat's agent starts |
 | `--chat-log <FILE>` | none | Records the chat's session, which the chat's tests can replay |
+
+`--models <FOLDER>`, from before crabsim files, is refused by the CLI and the MCP server with the command that makes a crabsim file of the folder. The UI begins with the dialog that makes one.
 
 ## Environment
 
 | Variable | Effect |
 |---|---|
 | `RUST_LOG` | `env_logger` level, such as `info`, `debug` or `crabsim=debug`. Per-event logging slows a run down a lot |
+| `CRABSIM_HOME` | crabsim's home, else `crabsim` in the local data folder: installed libraries, agents, Rust, settings and each crabsim file's work folder |
 
 ## Cargo profiles
 
@@ -1789,6 +1831,7 @@ The Rust version is pinned in `rust-toolchain.toml`.
 | Setting | Default | Effect |
 |---|---|---|
 | `buffer_instants` | 100,000 | How many instants the run may compute ahead of what has been released |
+| `buffer_bytes` | 64 MB | How much memory what was computed ahead may take. Many things happening at the same time reach it long before the limit on instants |
 | `checkpoint_spacing` | 100,000 events | How far apart checkpoints are |
 | `checkpoint_budget_bytes` | 256 MB | Memory for checkpoints. Past it, every other one in the older half goes |
 | `time_mode` | `Continuous` | Or `Skipping`, where no gap between instants takes longer than a set wall time (`TimeMode::SKIPPING`: 0.25 s) |

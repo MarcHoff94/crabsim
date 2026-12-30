@@ -8,7 +8,7 @@ related:
 
 # Running crabsim
 
-There are four ways to run a model: the headless CLI, experiments on a models folder through the CLI or the MCP server, the UI, and a `SimulationRun` in your own code. The CLI and the UI run model files; `src/demo.rs` holds the demo in code for the engine's tests and the benchmark, and `models/demo.json` is the same model as a file.
+There are four ways to run a model: the headless CLI, experiments in a crabsim file through the CLI or the MCP server, the UI, and a `SimulationRun` in your own code. The CLI and the UI run model files; `src/demo.rs` holds the demo in code for the engine's tests and the benchmark, and `models/demo.json` is the same model as a file.
 
 ## Headless CLI
 
@@ -26,18 +26,21 @@ An invalid model file prints every problem in it, one per line with where it is,
 
 `--length` is a time in any form crabsim reads: `300s`, `5min`, `8h`, `30d`, `90` for seconds, `1:30`, `8:00:00` or `30d 12:00:00`. The same seed always gives the same statistics. A run error still prints the statistics up to it, then exits with failure. Build in release for long lengths: a debug build is about ten times slower.
 
-## Experiments on a models folder
+## Experiments in a crabsim file
 
-With a models folder, the CLI runs experiments of several observations in parallel and keeps their results in the folder's results store, `.crabsim/results.sqlite`, the same store an agent uses through the MCP server. Keep the folder outside the repository: a folder holding source code is refused.
+A crabsim file holds a project whole: its models, their history, code, libraries, layouts and results (ADR 0049). `new` makes one, empty or, with `--from`, of a folder of model files, which stays as it is. With `--file` the CLI runs experiments of several observations in parallel and keeps their results in the file, where the window and an agent through the MCP server read the same ones.
 
 ```bash
-cargo run --release --bin crabsim -- run --models my-models --model line.json --length 30d --warm-up 1d --observations 10 --label baseline
-cargo run --release --bin crabsim -- runs --models my-models
-cargo run --release --bin crabsim -- results --models my-models run-1 --class Station
-cargo run --release --bin crabsim -- query --models my-models "SELECT id, label, state FROM runs"
+cargo run --release --bin crabsim -- new demo.crabsim --from models
+cargo run --release --bin crabsim -- run --file demo.crabsim --model demo.json --length 30d --warm-up 1d --observations 10 --label baseline
+cargo run --release --bin crabsim -- runs --file demo.crabsim
+cargo run --release --bin crabsim -- results --file demo.crabsim run-1 --class Station
+cargo run --release --bin crabsim -- query --file demo.crabsim "SELECT id, label, state FROM runs"
 ```
 
-Each observation's seed is printed with its results, and `crabsim --model <file> --seed <that seed>` reruns it alone. More subcommands work on the folder: `status`, `answer` and `check` for where a model stands and its requests, `edit`, `attributes`, `history`, `undo` and `redo`, `editors`, `compare`, `figures`, `syntax`, `describe`, `validate`, `graph` and `export`. `crabsim operations` lists every operation, and `crabsim call --models <folder> [--agent <name>] <operation> '<json>'` runs any one, as the user or as that agent. See [Operation Catalogue](../architecture/operation-catalogue.md).
+Each observation's seed is printed with its results, and `crabsim --model <file> --seed <that seed>` reruns it alone. More subcommands work on the file: `status`, `answer` and `check` for where a model stands and its requests, `edit`, `attributes`, `history`, `undo` and `redo`, `editors`, `compare`, `figures`, `syntax`, `describe`, `validate`, `graph` and `export`, and for the file itself `saving`, `save`, `discard`, `copy`, `share`, `size`, `make-smaller`, `readable-folder` and `unseen`. `crabsim operations` lists every operation, and `crabsim call --file <file> [--agent <name>] <operation> '<json>'` runs any one, as the user or as that agent. See [Operation Catalogue](../architecture/operation-catalogue.md).
+
+`--models <folder>`, which these commands took before crabsim files, is refused with the command that makes a crabsim file of that folder.
 
 ## MCP server
 
@@ -45,15 +48,15 @@ Each observation's seed is printed with its results, and `crabsim --model <file>
 cargo build --release -p crabsim-mcp
 ```
 
-Then point a harness at `target/release/crabsim-mcp` with `--models <folder>`, over stdio. Every operation but the user's own is a tool. Nothing at the root rebuilds it, so rebuild it after pulling: a stale one warns in its instructions and on stderr.
+Then point a harness at `target/release/crabsim-mcp` with `--file <file>`, over stdio. Every operation but the user's own is a tool. Nothing at the root rebuilds it, so rebuild it after pulling: a stale one warns in its instructions and on stderr.
 
 ## UI
 
 ```bash
-cargo run -p crabsim-ui --profile ui -- --models models
+cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 ```
 
-With a crabsim file in place of `--models models`, such as `"Seat line.crabsim"`, it opens that. With neither it shows a start screen: new, open, the files last open, and the demo. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
+It opens the crabsim file named. Without one it shows a start screen: new, open, a models folder to make a crabsim file of, the files last open, and the demo. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
 
 ## In your own code
 

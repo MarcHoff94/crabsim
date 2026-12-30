@@ -113,6 +113,8 @@ The same design round settled what the trials asked for, and building decided:
 - **Backticks in tool titles** are drawn as code, as the Status window draws crabsim's.
 - **A message sent while the agent works** (#233) shows dimmed, "waiting for the agent", until the agent takes it in: Claude's adapter answers the running prompt when it does, so crabsim marks the next prompt still open as taken; at the latest when its own prompt is answered. A message for an agent that doesn't steer waits in the field's foot as before.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
 - Node.js isn't bundled with crabsim's installer, but fetched when first needed, as today.
+- The chat's agent works in the crabsim file's work folder in crabsim's home, not where the file lies, which may be the user's downloads: an agent would take what lies there for the project's own instructions and settings. crabsim starts `crabsim-mcp` with `--file`.
+- The agent lists its earlier conversations by that folder, so a file that is moved or renamed starts without them.

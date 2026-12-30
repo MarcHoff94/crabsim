@@ -96,6 +96,9 @@ We decided it with the owner on 2026-12-21 in a grilling session of five rounds 
 - **Left for the build specs:** whether checks made on a draft count toward a stage, what a click on edit in library opens, the name a hook's code is given for a library MU class, and the editor command behind Open in my editor.
 - **Follow-ups:** issue 334 (cutting `edit_model` and `edit_library`), issue 335 (compile-time Rust sharing between libraries), issue 336 (the window bar) and a design round on exporting groups of placed objects.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
 - The versions a model uses are copied into its crabsim file. Library folders, set once per PC, join crabsim's home as places where libraries live, each library has an id, and one can be locked.
+- Where this ADR says models folder, read the crabsim file, except that a `.crablib` an agent proposes to import lies beside the crabsim file, and an export is written there.
+- `adopt_code` is gone, since nothing changes code from outside. Phase 4's code libraries are read in as a crabsim file is made of their folder, which itself stays as it is.
+- A library can also start from a draft of another: "Publish as my own library" makes the draft version 1 of a new one, with an id of its own.

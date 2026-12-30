@@ -122,9 +122,9 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 
 #### Code locations
 - `src/simulation_run.rs` SimulationRun · `src/model.rs` ModelDescription · `src/event.rs` events · `src/report.rs` occurrences and state · `src/statistics.rs` · `src/figures.rs` · `src/locations.rs` · `src/routing.rs` · `src/distribution.rs` · `src/rules.rs` · `src/watch.rs` · `src/decisions.rs` · `src/hooks.rs` · `src/live_session.rs` · `src/picture.rs` · `src/time.rs` · `src/demo.rs`
-- `model/src/`: `lib.rs` (Model, Problem, load), `read.rs`, `check.rs`, `write.rs`, `build.rs`, `warn.rs`, `overlap.rs`, `bounds.rs`, `path.rs`, `rules.rs`, `code.rs`, `expect.rs`, `agree.rs`, `decisions.rs`, `schema.rs`; `cli/src/main.rs`; `models/demo.json`, `models/model-file.schema.json`
+- `model/src/`: `lib.rs` (Model, Problem, load), `read.rs`, `check.rs`, `write.rs`, `form.rs` (the order of keys, `fixed_form`), `sketch.rs` (`Model::sketch`, what a view draws of a model with problems), `build.rs`, `warn.rs`, `overlap.rs`, `bounds.rs`, `path.rs`, `rules.rs`, `code.rs`, `expect.rs`, `agree.rs`, `decisions.rs`, `schema.rs`; `cli/src/main.rs`; `models/demo.json`, `models/model-file.schema.json`
 - `src/materialflow_objects/`: `model_object.rs`, `flows.rs`, `interruptions.rs`, `source.rs`, `station.rs`, `multi_station.rs`, `buffer.rs`, `drain.rs`, `conveyor.rs`, `cross.rs`
-- `ui/src/`: `main.rs`, `view.rs`, `workspace.rs`, `inspector.rs`, `status.rs`, `chat.rs` and the rest; `chat/src/`, `code-host/src/`, `guest/src/`
+- `ui/src/main.rs`; `ui/window/src/`: `view.rs`, `workspace.rs`, `inspector.rs`, `status.rs`, `chat.rs` and the rest; `chat/src/`, `code-host/src/`, `guest/src/`
 
 ### Simulation Run
 
@@ -217,13 +217,16 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - Interventions act at shown time, after the rest of its instant (sent first), discard the computed future and go in an intervention log; Pause and a stop by hand reach the run through `schedule_event`
 - Checkpoint = clone of the run + log position; going back restores the nearest earlier one and replays with recording off; every 100,000 events within 256 MB, thinning the older half, Init's always kept
 - `Picture`: what the user knows at shown time, fed every output in order; contents, states, interruptions, MUs being received, conveyor motion, each MU in work with its completion time; statistics and waiting predecessors only from a full state; each MU's latest 20 decisions while it is in the run (`decisions_of`), a live session recording the decision record
-- UI (`ui/`, `ui/window/CLAUDE.md` has every detail): Bevy + egui; started on a crabsim file, else a start screen (New, Open, recent files, demo), one window a file, or on `--models <folder>`; reaches the project only through the catalogue as `Source::Ui` holding `user.lock`; opening, saving and sharing run off the drawing thread (`file_windows.rs`); Models and Libraries panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
+- UI (`ui/`, `ui/window/CLAUDE.md` has every detail): Bevy + egui; started on a crabsim file, else a start screen (New, Open, Open a models folder, recent files, demo), one window a file; reaches the project only through the catalogue as `Source::Ui` holding `user.lock`; opening, saving and sharing run off the drawing thread (`file_windows.rs`); Models and Libraries panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
+- A model with problems (`ui/window/src/flaws.rs`, ADR 0041) opens, is drawn from `Model::sketch` with a mark on each object and connection a problem is about, and is edited by hand, an edit refused only for a problem it would add; it never runs until fixed, its session being on an empty model
 - Top bar: Play (the model as it is or one of its scenarios, chosen before Init), Init, Start, Halt, Reset (Keep changes), step back/forward, Go to, Animate, speed, time mode, seed, end time, measuring period; intervention marks under it
 - Object windows per instance (`inspector.rs`) and a docked Inspector summary; attributes edited via the change operations (`set_instance_values`) before Init or after Reset; building with no run in progress (drag classes, connect handles, move, rename, remove, make class, paths, attach), "Change anyway" while an agent holds the file
 - Keyboard (`keys.rs`): vim-like motions and run keys, `:` command line (`run_commands`), macros, `u`/Ctrl+R undo/redo (`history.rs`)
-- Paths tab, Agents tab (claims, user's controls, history), statistics window, Status window (stages, requests, lines, `status.rs`), chat docked or popped out hosting an ACP agent (`chat.rs`, `agents.rs`, `markdown.rs`)
+- Paths tab, Agents tab (claims, user's controls, history), statistics window, What the model must do in the bottom dock (a block per scenario: changed values as one table (`scenario_table.rs`, `scenario_grid.rs`), expectations; requests; next step; `status.rs`, `scenarios.rs`, `must_do.rs`; above the scenarios the agreed layout rules, judged by the window after each change of the model or hall through `Model::judge_layout_rules`, `layout_rules.rs`), read off the drawing thread (`behind.rs`), chat docked or popped out hosting an ACP agent (`chat.rs`, `agents.rs`, `markdown.rs`)
+- Tables and lists (ADR 0044): an icon on the canvas, a double-click opens the grid (`tables.rs`, `table_window.rs`): typed, pasted from a spreadsheet, columns in a form, a CSV file read or written on a button only (`table_files.rs`). During a run it shows the run's rows (`run_tables.rs`); Reset saves those of tables with `reset_to_default` false.
+- Layout panel (ADR 0046; `layouts.rs`, `layout_windows.rs`): the project's layouts, who stands in them, a DXF drawing's strength, layers, unit and place; drawn under the open model or alone (`drawing_files.rs`, `drawing_scene.rs`, reader `ui/dxf/` = `crabsim-dxf`, `docs/design/drawings.md`); the hall's walls, pillars and areas typed or dragged, what doesn't fit outlined in red (`hall.rs`, `hall_section.rs`, `hall_scene.rs`) or found in the layers of a drawing the user ticks (`finding.rs`, `finding_window.rs`)
 - Pacing (`pace.rs`): frames capped at about 60/s, idle when halted, egui's delayed repaints woken by an `Alarm` thread; every wall time comes from the window's own clock (`Ui::clock`), since Bevy's `Time<Real>` is the previous frame's render instant, seconds old after idling
-- UI logic in plain Rust, tested without a window: `workspace.rs`, `view.rs`, `inspector.rs`, `attributes.rs`, `editing.rs`, `history.rs`, `status.rs`, `keys.rs`, `paths.rs`, `chat.rs`, `agents.rs`, `camera.rs`, `marks.rs`, `pace.rs`; `main.rs` only draws
+- UI logic in plain Rust, tested without a window: `workspace.rs`, `view.rs`, `inspector.rs`, `attributes.rs`, `editing.rs`, `history.rs`, `status.rs`, `scenarios.rs`, `behind.rs`, `keys.rs`, `paths.rs`, `chat.rs`, `agents.rs`, `camera.rs`, `marks.rs`, `pace.rs`; `main.rs` only draws
 
 #### Invariants
 - Sending never blocks the session thread; past 256 unread outputs it stops releasing, drops nothing
@@ -238,25 +241,28 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 #### Facts
 - `crabsim-catalogue` (`catalogue/`): every capability as an `Operation` (NAME, DESCRIPTION, EFFECT, flags such as `USER_ONLY` and `CHANGES_MODELS`, serde + JsonSchema Input/Output, `run`); front-ends use only `operations()` and `call(name, json)` / `call_cancellable`
 - Front-ends: `crabsim-mcp` (`mcp/`, rmcp `=3.9.0`, stdio, not a default member, every operation but the user's own), the CLI (subcommands and `crabsim call`), the window and its chat
-- Errors: `OperationError { kind, message, problems }`; kinds include invalid_input, invalid_model, not_found, model_in_use, model_changed, changed_outside, conflict, agreed, cancelled; MCP returns them as tool results marked as errors
-- Operation groups: model files (validate/list/read/write/copy/delete/adopt_model, model_file_format, syntax); changing (the change operations, one per action on a list: add/remove_instances, rename_instance, move_instances, change_class, set_instance_values, connect, disconnect, set_connection, set_model_description, use_layout, add/remove_classes, rename_class, set_parent, set_class_values, add_folder, move_to_folder, the request and draft ones, the profile's expectations and scenario ones, user's set_stream; call_together for the user's front-ends; get_attributes, run_commands, macros); layouts (get_layouts, set_layout, read_drawing = a DXF's layers and the hall in those named; claims, history, undo, copy, delete, adopt and validate take a layout's path too); claims (claim/release_model, get_editors, user's take_model, revoke_claim, block/unblock_agent); history (get_history, undo/redo_model); runs (start_run, run_status, cancel_run, run_results, compare_runs, find_bottleneck, label/forget_run, query_results, get_decisions); expectations (list_figures, run_scenarios, get_status, wait_for_answer, user's answer_request and take_answers); structure (describe_model, query_model, export_model)
-- Jobs: pool of one thread per core, one observation per thread, chunks of 100,000 events, jobs take turns; observation k seed = `splitmix64(seed + k)`; built with the folder's `code/`; `deterministic` runs; expectations' watches
-- Store: `<models>/.crabsim/results.sqlite`, WAL, tables runs, observations, statistics (long and thin), histograms, failure_profiles, expectation_values, violations, ADR 0010; described in `results-tables.md`
+- Errors: `OperationError { kind, message, problems }`; kinds include invalid_input, invalid_model, not_found, model_in_use, model_changed, conflict, agreed, outside_project, only_looking, cancelled; MCP returns them as tool results marked as errors
+- Operation groups: model files (validate/list/read/write/copy/delete_model, model_file_format, syntax); changing (the change operations, one per action on a list: add/remove_instances, rename_instance, move_instances, change_class, set_instance_values, connect, disconnect, set_connection, set_model_description, use_layout, add/remove_classes, rename_class, set_parent, set_class_values, add_folder, move_to_folder, the request and draft ones, the profile's expectations and scenario ones, user's set_stream; call_together for the user's front-ends; get_attributes, run_commands, macros); layouts (get_layouts, set_layout, read_drawing = a DXF's layers and the hall in those named; claims, history, undo, copy, delete and validate take a layout's path too); claims (claim/release_model, get_editors, user's take_model, revoke_claim, block/unblock_agent); history (get_history, undo/redo_model); runs (start_run, run_status, cancel_run, run_results, compare_runs, find_bottleneck, label/forget_run, query_results, get_decisions); expectations (list_figures, run_scenarios, get_status, wait_for_answer, user's answer_request and take_answers); structure (describe_model, query_model, export_model, draw_model); the user's alone: the crabsim file (get/set_saving, save_project, discard_unsaved, save_copy, share_copy, get_size, make_smaller, get/set_readable_folder, list/allow_unseen) and library folders (check_libraries, get_library_folders, add/remove/put_in_library_folder, lock_library, skip_library_version)
+- Jobs: pool of one thread per core, one observation per thread, chunks of 100,000 events, jobs take turns; observation k seed = `splitmix64(seed + k)`; built with the project's `code/`; `deterministic` runs; expectations' watches
+- Project: one crabsim file (`Project`, SQLite, ADR 0049) holding the tree (models, `code/`, `libraries/`, `layouts/`, `agent/`, `macros.json`), history and results; a step is one transaction with its history; nothing but crabsim changes a model; `docs/design/crabsim-file.md`
+- Outside it: beside the file CSV files, exports and `.crablib` files (`beside.rs`); its work folder in crabsim's home, called `.crabsim/` in texts for agents (claims, process locks, drafts, unpacked code, safety copies); crabsim's home (installed libraries, Rust, settings)
+- Results: in the crabsim file, written through SQLite's log; tables runs, observations, statistics (long and thin), histograms, failure_profiles, expectation_values, violations, ADR 0010; described in `results-tables.md`
 
 #### Invariants
-- Operations touch only model files inside the models folder, `.crabsim/`, `macros.json` and `exports/`; never commands or the network
-- A models folder with `Cargo.toml`, `.git` or `.rs` outside `code/` is refused; paths must stay inside after following links
+- An agent's operations reach only the project's tree, its work folder and the folder the file lies in, there staying inside after following links; paths in the project are relative, without `..`, and never name `.crabsim`
+- A models folder from before is made into a crabsim file (`make_file_from_folder`) and stays as it is; one holding source code is refused
+- A file someone else has open is only looked at: changes are refused as `only_looking`
 - Every model change checks the caller's claim, is kept in the history and refuses an agent changes to what the user agreed
 - A run error fails only its observation; a run is `failed` only if every observation failed
 - `query_results` can't write, attach a database, return more than 1,000 rows or run past 5 s
 
 #### Pitfalls
-- A run whose process ended first is marked `interrupted` (lock files in `.crabsim/processes/`, `runs.process`), when the store opens and in run_status, cancel_run and forget_run
+- A run whose process ended first is marked `interrupted` (lock files in the work folder's `processes/`, `runs.process`), when the store opens and in run_status, cancel_run and forget_run
 - Seeds are TEXT in the store: they use all 64 bits
 - Debug test builds run the engine unoptimised: keep test runs short
 
 #### Code locations
-- `catalogue/src/`: `lib.rs` (Catalogue, Operation), `error.rs`, `folder.rs`, `model_files.rs`, `edit.rs`, `commands.rs`, `editing.rs`, `history.rs`, `agreeing.rs`, `jobs.rs`, `results.rs`, `compare.rs`, `scenarios.rs`, `answers.rs`, `syntax.rs`, `graph.rs`, `export.rs`, `store.rs`, `process.rs`
+- `catalogue/src/`: `lib.rs` (Catalogue, Operation), `error.rs`, `project.rs`, `beside.rs`, `crabsim_file.rs`, `sharing.rs`, `unsaved.rs`, `unseen.rs`, `open_folder.rs`, `library_folders.rs`, `saving.rs`, `model_files.rs`, `edit.rs`, `commands.rs`, `editing.rs`, `history.rs`, `agreeing.rs`, `jobs.rs`, `results.rs`, `compare.rs`, `scenarios.rs`, `answers.rs`, `syntax.rs`, `graph.rs`, `export.rs`, `store.rs`, `process.rs`
 - `mcp/src/main.rs`; `cli/src/main.rs`, `cli/src/tables.rs`; design in `docs/design/operation-catalogue.md`
 
 ---
@@ -268,9 +274,10 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 #### Facts
 - CLI: `cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 365d` runs a model file headless and prints per-object statistics, Drain throughput and lead time, conveyors' lines, expectations' verdicts, events and wall time; `--model` is required
 - `--length` takes a time in any form crabsim reads (`300s`, `5min`, `8h`, `30d`, `90`, `1:30`, `8:00:00`, `30d 12:00:00`); defaults: seed 0, length `1d`; `--deterministic` runs without failures; `--code-log` for user code's lines
-- Experiments: `crabsim run --models <folder> --model line.json --length 30d --observations 10`, then `runs`, `results <run>`, `query "<sql>"`; also `status`, `answer`, `check`, `edit`, `history`, `undo`, `editors`, `compare`, `describe`, `validate`, `graph`, `export`; `crabsim operations` and `crabsim call --models <folder> [--agent <name>] <op> '<json>'`
-- MCP server: `cargo build --release -p crabsim-mcp`, run as `crabsim-mcp --models <folder>` over stdio; rebuild after pulling
-- UI: `cargo run -p crabsim-ui --profile ui -- --models models` (first build several minutes); `-- "Seat line.crabsim"` for a crabsim file, nothing for the start screen; `--agent` and `--chat-log` for the chat
+- Crabsim file: `crabsim new demo.crabsim --from models` makes one of a folder, which stays as it is, `crabsim new <file>` an empty one; `saving`, `save`, `discard`, `copy`, `share`, `size`, `make-smaller`, `readable-folder`, `unseen` work on it
+- Experiments: `crabsim run --file <file> --model line.json --length 30d --observations 10`, then `runs`, `results <run>`, `query "<sql>"`; also `status`, `answer`, `check`, `edit`, `history`, `undo`, `editors`, `compare`, `describe`, `validate`, `graph`, `export`; `crabsim operations` and `crabsim call --file <file> [--agent <name>] <op> '<json>'`
+- MCP server: `cargo build --release -p crabsim-mcp`, run as `crabsim-mcp --file <file>` over stdio; rebuild after pulling
+- UI: `cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"` (first build several minutes), without a file the start screen; `--agent` and `--chat-log` for the chat
 - In code: `crabsim_model::load(text)?.to_description().build(seed)` or `demo::model().build(seed)`, `init`, `advance_to`, `state`; `set_recording(Recording::ALL)` for occurrences
 - Benchmark: `cargo bench --bench reference` (about five minutes; demo, 6,006 objects, buffered, conveyor and cross lines, crowded buffer; `-- --scenario <name> --reps <n>`)
 - `RUST_LOG=info` logs every event (about 42,000 a simulated day for the demo)
@@ -278,7 +285,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 #### Pitfalls
 - Debug builds are about 10x slower; use release for long lengths
 - A run error still prints statistics, then exits with failure
-- A models folder must not hold source code: keep it outside the repository
+- `--models <folder>`, from before crabsim files, is refused with the command that makes a crabsim file of it; the UI begins with the dialog that does
 
 #### Code locations
 - CLI — `cli/src/main.rs`; MCP server — `mcp/src/main.rs`; catalogue — `catalogue/`; model files — `model/`, `models/demo.json`; demo — `src/demo.rs`; benchmark — `benches/reference.rs`
@@ -312,7 +319,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - `cli/tests/cli.rs`: the binary end to end
 - Unit tests in `src/`: failures part way through an event (`RecordsThenFails`), session buffer limit and thinning
 - One file per feature beside it in `tests/` (buffer, station_capacity, conveyor, cross_conveyor, work_plans, distribution, rules, time_rules, watches, decisions, figures, measuring_periods, hooks)
-- `model/tests/` (rules, expectations, requests, bounds, overlaps, code, schema drift); `catalogue/tests/` (operations as JSON on temp folders, `Setup::new` user / `Setup::agent`); `code-host/tests/wasm.rs`; `chat/tests/` (replayed ACP recordings); `mcp/tests/stdio.rs`
+- `model/tests/` (rules, expectations, requests, bounds, overlaps, code, schema drift); `catalogue/tests/` (operations as JSON on temporary crabsim files, `for_tests` to put a file into one as it is, `Setup::new` user / `Setup::agent`); `code-host/tests/wasm.rs`; `chat/tests/` (replayed ACP recordings); `mcp/tests/stdio.rs`
 - `ui/window/tests/`: view state against a real session and workspace against a real catalogue, no window
 - Build models through `ModelDescription`; `availability = 1.0` unless testing failures; `Recording::ALL` to read occurrences
 
@@ -352,10 +359,10 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 ### Configuration Flags
 
 #### Facts
-- CLI (`cli/src/main.rs`): `--model <FILE>` (required without a subcommand), `--seed <N>` (default 0), `--length <TIME>` (default `1d`, any time form), `--deterministic`, `--code-log <FILE>`; subcommands take `--models <FOLDER>`, `call` and changing ones `--agent <NAME>`
-- MCP server: `--models <FOLDER>` (required), `--edit-timeout <TIME>` (default `10:00`)
-- UI: `[FILE]`, a crabsim file (without one, a start screen), or `--models <FOLDER>`, `--agent "<COMMAND>"`, `--mcp <FILE>`, `--chat-log <FILE>`
-- `RUST_LOG` controls `env_logger`; per-event `info` logging is slow
+- CLI (`cli/src/main.rs`): `--model <FILE>` (required without a subcommand), `--seed <N>` (default 0), `--length <TIME>` (default `1d`, any time form), `--deterministic`, `--code-log <FILE>`; subcommands take `--file <FILE>`, the crabsim file (`new <FILE> [--from <FOLDER>]` makes one), `call` and changing ones `--agent <NAME>`
+- MCP server: `--file <FILE>` (required), `--edit-timeout <TIME>` (default `10:00`), `--agent <NAME>`, `--profile <NAME>` (default `crabsim`), `--operations <NAMES>`
+- UI: `[FILE]`, a crabsim file (without one, a start screen), `--agent "<COMMAND>"`, `--mcp <FILE>`, `--chat-log <FILE>`
+- `RUST_LOG` controls `env_logger`; per-event `info` logging is slow; `CRABSIM_HOME` moves crabsim's home (libraries, agents, Rust, settings, work folders)
 - Profiles: `dev` (deps optimised), `release` (thin LTO, 1 codegen unit, `panic = unwind` for `LiveSession`), `ui` (release without LTO)
 - Rust version pinned in `rust-toolchain.toml`
 - `SessionSettings`: `buffer_instants` 100,000; `buffer_bytes` 64 MB; `checkpoint_spacing` 100,000 events; `checkpoint_budget_bytes` 256 MB; `time_mode` Continuous; `reset_keeps_changes` off

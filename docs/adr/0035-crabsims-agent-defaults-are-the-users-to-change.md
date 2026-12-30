@@ -35,3 +35,10 @@ The user adds other MCP servers for agents on a page in Settings, rather than on
 - **Only the user adds, changes or switches on a server,** never an agent, since it is a program running on the user's PC.
 - **Kept in crabsim's home,** for every models folder, so a password or key in its settings never lies in a folder that is shared.
 - **Off until switched on.** A profile that names its own servers works as before.
+
+## Amended on 2026-12-30 (ADR 0049)
+
+- **A project's own texts lie in the crabsim file,** in `agent/`, and go before the user's own in crabsim's home, as those of the models folder did. No operation changes them, and no way to change them inside a crabsim file is built yet: they come in as a file is made of a folder.
+- **Texts from someone else wait for the user's yes,** since they tell an agent what to do and a profile may name programs to start. Until then agents get none of them and are told that some wait. Changed texts ask again.
+- **crabsim's defaults** and the skills for the chat's agent are written into the file's work folder in crabsim's home. `crabsim skills install` copies skills beside the crabsim file, for a harness the user starts there.
+- **The user's MCP servers** are the same for every crabsim file, and no file holds them.

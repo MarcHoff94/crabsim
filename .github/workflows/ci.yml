@@ -54,14 +54,10 @@ jobs:
         run: cargo test -p crabsim-catalogue --test crabsim_file
       - name: What a crabsim file from someone else brings
         run: cargo test -p crabsim-catalogue --test unseen
+      - name: Copies of a crabsim file, folders made into one and written from one
+        run: cargo test -p crabsim-catalogue --test sharing
       - name: The crabsim file's lock and journals
         run: cargo test -p crabsim-catalogue --lib file
-      - name: How long a save takes (to be removed once measured)
-        # D: is like a computer's own disk, C: a slow one over the network.
-        run: |
-          mkdir D:\speed
-          $env:TMP = "D:\speed"; $env:TEMP = "D:\speed"
-          cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture --test-threads 1 how_long
 
   # Opens crabsim's window without a screen and uses it as a person does (ADR 0050).
   window:

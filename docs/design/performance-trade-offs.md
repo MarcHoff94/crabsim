@@ -96,8 +96,9 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 | | Saved at once | First unsaved change | The next | Save | "Don't save" |
 |---|---|---|---|---|---|
 | Cloud container | 2.4 ms | 2.7 ms | 2.3 ms | 0.7 ms | 2.2 ms |
+| GitHub's Windows machine, `D:`, which is like a PC's own disk | 2.9 ms | 3.6 ms | 2.7 ms | 1.0 ms | 3.4 ms |
 | The same, copying every file's history at once | 2.3 ms | 20 ms | 2.6 ms | 15 ms | 74 ms |
-| That on GitHub's Windows machine, `D:` | 5.6 ms | 64 ms | 6.4 ms | 35 ms | 252 ms |
+| That on the Windows machine, while another measurement ran | 5.6 ms | 64 ms | 6.4 ms | 35 ms | 252 ms |
 
 - **Turned down:** copying every file's history at once, which was simpler and missed the 50 ms of a save on Windows. Going back through the undo history, which ends at the undo limit.
 - **"Don't save" with many results** also deletes the figures of the runs that go, which takes as long as forgetting them.
@@ -113,7 +114,16 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 | 2.3 MB (6,006 objects) | 11, 13, 17 ms | 7, 8, 12 ms |
 | 3.4 MB | 17, 19, 24 ms | 11, 13, 16 ms |
 
-  A step of undo on 3.4 MB took 5.6 ms in the folder and 4.5 ms in the file, opening the project 7 and 9 ms, and reading that model the first time 0.5 and 2.2 ms, as it is unpacked.
+  **On Windows** (GitHub's machine), the limit being 50 ms:
+
+| Copies of the demo | In a folder: median, 95%, longest | In a crabsim file |
+|---|---|---|
+| 6 kB, on `D:`, which is like a PC's own disk | 0.8, 1.0, 1.0 ms | 0.8, 0.9, 0.9 ms |
+| 2.3 MB | 27, 38, 43 ms | 7, 7, 11 ms |
+| 3.4 MB | 47, 54, 71 ms | 10, 18, 18 ms |
+| 3.4 MB on `C:`, a slow disk over the network | 115, 190, 249 ms | 39, 53, 89 ms |
+
+  In the cloud container a step of undo on 3.4 MB took 5.6 ms in the folder and 4.5 ms in the file, opening the project 7 and 9 ms, and reading that model the first time 0.5 and 2.2 ms, as it is unpacked.
 - **Memory:** the contents read or written last are kept unpacked, up to 32 MB in each program (`REMEMBERED`), so an operation doesn't unpack a large model each time.
 - **A safety copy** is made on a thread of its own as the file opens. A program that ends sooner waits for it.
 - **One observation is stored at a time** in a program (`Shared::storing`). With each thread storing its own, another's piece filled the 3 ms left for a save, and on GitHub's slow Windows disk a save once waited 7.6 s. The longest save beside a run of 12 observations of 3,000 objects, with an agent and queries (cloud container, unoptimised, 6 rounds each): 16 to 130 ms before, 14 to 24 ms after. The file has one writer, so storing them side by side gained nothing.

@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force $env:TEMP | Out-Null
 "$env:USERNAME, with the folder $env:USERPROFILE"
 
 $app = "$env:LOCALAPPDATA\Programs\crabsim"
-$file = "$([Environment]::GetFolderPath("MyDocuments", "DoNotVerify"))\Seat line.crabsim"
+$file = "$env:USERPROFILE\Documents\Seat line.crabsim"
 $first, $next = Get-ChildItem "$Folder\crabsim-*-setup.exe" | Sort-Object { [version]($_.Name -split '-')[1] }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing

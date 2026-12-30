@@ -82,6 +82,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
   A step of undo on 3.4 MB took 5.6 ms in the folder and 4.5 ms in the file, opening the project 7 and 9 ms, and reading that model the first time 0.5 and 2.2 ms, as it is unpacked.
 - **Memory:** the contents read or written last are kept unpacked, up to 32 MB in each program (`REMEMBERED`), so an operation doesn't unpack a large model each time.
 - **A safety copy** is made on a thread of its own as the file opens. A program that ends sooner waits for it.
+- **One observation is stored at a time** in a program (`Shared::storing`). With each thread storing its own, another's piece filled the 3 ms left for a save, and on GitHub's slow Windows disk a save once waited 7.6 s. The longest save beside a run of 12 observations of 3,000 objects, with an agent and queries (cloud container, unoptimised, 6 rounds each): 16 to 130 ms before, 14 to 24 ms after. The file has one writer, so storing them side by side gained nothing.
 - **An observation counts once its row in `observations` is there,** which goes in last, so every read of figures asks for it (`FINISHED`): a lookup in a small table, not measured apart.
 - **Decided by** Claude, after the owner's choice in the trial above.
 

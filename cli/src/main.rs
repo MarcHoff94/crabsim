@@ -101,11 +101,75 @@ enum OnOff {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Makes a new, empty crabsim file, which holds models, their history, code, libraries and
-    /// results in one. Commands work on it with --file.
+    /// Makes a new crabsim file, which holds models, their history, code, libraries and results in
+    /// one: empty, or of a folder with --from, which stays as it is. Commands work on it with --file.
     New {
         /// The file, such as `Seat line.crabsim`.
         file: PathBuf,
+        /// The folder to make it of: a models folder, or the readable folder of a crabsim file.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Only this model of the folder, by its path in it, with what it needs; again for more.
+        /// Every one if left out.
+        #[arg(long = "model", requires = "from")]
+        models: Vec<String>,
+    },
+    /// Writes a copy of a whole crabsim file, with its results and undo history, under another name.
+    Copy {
+        #[command(flatten)]
+        project: Project,
+        /// The copy, such as `Seat line 2.crabsim`, where nothing is yet.
+        to: PathBuf,
+    },
+    /// Writes a copy of a crabsim file for someone else, without the undo history and with the
+    /// results of the latest check of each scenario, or of the runs named. They can read its code.
+    Share {
+        #[command(flatten)]
+        project: Project,
+        /// The copy, such as `For Anna.crabsim`, where nothing is yet.
+        to: PathBuf,
+        /// A run whose results go along instead, such as run-3; again for more. `crabsim size` lists
+        /// them.
+        #[arg(long = "run")]
+        runs: Vec<String>,
+        /// No results go along.
+        #[arg(long, conflicts_with = "runs")]
+        no_results: bool,
+    },
+    /// Says how large a crabsim file is, by part, and lists its runs with their sizes.
+    Size {
+        #[command(flatten)]
+        project: Project,
+    },
+    /// Makes a crabsim file smaller: deletes the runs named and, if asked, the undo history, for
+    /// good, then gives the room nothing uses any more back to the disk.
+    MakeSmaller {
+        #[command(flatten)]
+        project: Project,
+        /// A run to delete with its results, such as run-3; again for more.
+        #[arg(long = "forget")]
+        runs: Vec<String>,
+        /// Deletes every old run: ended, without a label, and not the latest check of its scenario.
+        #[arg(long)]
+        old_runs: bool,
+        /// Deletes the undo history: nothing done so far can be undone any more.
+        #[arg(long)]
+        history: bool,
+    },
+    /// Has each save of a crabsim file write its models, code, library sources and layouts to a
+    /// folder as plain files, so Git shows what changed, or says which folder that is. crabsim never
+    /// reads changes made there back, and writes over them.
+    ReadableFolder {
+        #[command(flatten)]
+        project: Project,
+        /// The folder, made if it isn't there. Without it, the one chosen is shown.
+        folder: Option<PathBuf>,
+        /// Stops writing one, and leaves what is there.
+        #[arg(long, conflicts_with = "folder")]
+        off: bool,
+        /// Writes over files that are there already with other content.
+        #[arg(long, requires = "folder")]
+        replace: bool,
     },
     /// Says whether crabsim files are saved automatically and what waits in this one to be saved,
     /// or turns that on or off, for all of them. Off, changes and runs wait for you to save them
@@ -358,6 +422,17 @@ enum Command {
         /// For every models folder and crabsim file.
         #[arg(long)]
         for_good: bool,
+    },
+    /// Shows what a crabsim file brings that this computer hasn't seen: texts for agents, which no
+    /// agent gets, and code that may use CSV files beside the file, which it may not, before you say
+    /// yes with --allow. This computer remembers it, and asks again about what changes (ADR 0049).
+    Unseen {
+        /// The crabsim file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Says yes to the `texts` or the `code` shown, or to both, separated by a comma.
+        #[arg(long, value_delimiter = ',', value_parser = ["texts", "code"])]
+        allow: Vec<String>,
     },
     /// Lists the skills an agent on a models folder can have, or copies them where a harness
     /// started there looks for them (ADR 0035): crabsim's, replaced by your own of the same name in
@@ -661,9 +736,53 @@ fn main() -> ExitCode {
     }
     let outcome = match opts.command {
         None => return single_run(&opts.single),
-        Some(Command::New { file }) => crabsim_catalogue::make_file(&file).map(|()| {
+        Some(Command::New { file, from: None, .. }) => crabsim_catalogue::make_file(&file).map(|()| {
             println!("Made {}. Commands work on it with --file.", file.display());
             true
+        }),
+        Some(Command::New { file, from: Some(folder), models }) => {
+            let chosen = (!models.is_empty()).then_some(models.as_slice());
+            crabsim_catalogue::make_file_from_folder(&folder, chosen, &file, &crabsim_catalogue::default_home()).map(|made| {
+                print!("{}", tables::made_from_folder(&made, &file));
+                true
+            })
+        }
+        Some(Command::Copy { project, to }) => catalogue(&project).and_then(|catalogue| {
+            let copy = catalogue.call("save_copy", json!({ "to": from_here(&to) }))?;
+            println!("Wrote {}, {}.", to.display(), tables::size(copy["bytes"].as_u64().unwrap_or(0)));
+            Ok(true)
+        }),
+        Some(Command::Share { project, to, runs, no_results }) => catalogue(&project).and_then(|catalogue| {
+            let mut input = json!({ "to": from_here(&to) });
+            if no_results || !runs.is_empty() {
+                input["runs"] = json!(runs);
+            }
+            let copy = catalogue.call("share_copy", input)?;
+            print!("{}", tables::shared(&copy, &to));
+            Ok(true)
+        }),
+        Some(Command::Size { project }) => catalogue(&project).and_then(|catalogue| {
+            print!("{}", tables::sizes(&catalogue.call("get_size", json!({}))?));
+            Ok(true)
+        }),
+        Some(Command::MakeSmaller { project, mut runs, old_runs, history }) => catalogue(&project).and_then(|catalogue| {
+            if old_runs {
+                let size = catalogue.call("get_size", json!({}))?;
+                let old = size["runs"].as_array().into_iter().flatten().filter(|run| run["old"] == true);
+                runs.extend(old.filter_map(|run| run["run"].as_str().map(str::to_string)));
+            }
+            let done = catalogue.call("make_smaller", json!({ "runs": runs, "history": history }))?;
+            print!("{}", tables::made_smaller(&done, history));
+            Ok(true)
+        }),
+        Some(Command::ReadableFolder { project, folder, off, replace }) => catalogue(&project).and_then(|catalogue| {
+            let now = match folder {
+                Some(folder) => catalogue.call("set_readable_folder", json!({ "folder": from_here(&folder), "replace": replace }))?,
+                None if off => catalogue.call("set_readable_folder", json!({}))?,
+                None => catalogue.call("get_readable_folder", json!({}))?,
+            };
+            print!("{}", tables::readable_folder(&now));
+            Ok(now.get("problem").is_none())
         }),
         Some(Command::Saving { project, automatic }) => opened(&project, acting_agent()).and_then(|catalogue| saving(&catalogue, automatic)),
         Some(Command::Save { project }) => opened(&project, acting_agent()).and_then(|catalogue| {
@@ -830,6 +949,7 @@ fn main() -> ExitCode {
             let project = (models.is_some() || file.is_some()).then_some(Project { models, file });
             allow_rust(project.as_ref(), for_good)
         }
+        Some(Command::Unseen { file, allow }) => catalogue(&Project { models: None, file: Some(file) }).and_then(|catalogue| unseen(&catalogue, &allow)),
         Some(Command::Skills { action, project, into }) => catalogue(&project).and_then(|catalogue| skills(&catalogue, &action, into.as_deref())),
         Some(Command::Adopt { project, path }) => catalogue(&project).and_then(|catalogue| {
             let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
@@ -1015,9 +1135,38 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     Ok(true)
 }
 
+/// Shows what a crabsim file brings that this computer hasn't seen, and says yes to what `allow` names
+/// of exactly that.
+fn unseen(catalogue: &Catalogue, allow: &[String]) -> Result<bool, OperationError> {
+    let waiting = catalogue.call("list_unseen", json!({}))?;
+    print!("{}", tables::unseen(&waiting));
+    let allowed = |what: &str| allow.iter().any(|allowed| allowed == what);
+    let mut input = json!({});
+    if allowed("texts") {
+        input["texts"] = waiting["texts"].as_array().into_iter().flatten().map(|text| text["hash"].clone()).collect();
+    }
+    if allowed("code") && waiting["code"].is_object() {
+        input["code"] = waiting["code"]["hash"].clone();
+    }
+    if input["texts"].as_array().is_some_and(|texts| !texts.is_empty()) || input["code"].is_string() {
+        let (texts, code) = (input["texts"].as_array().is_some_and(|texts| !texts.is_empty()), input["code"].is_string());
+        catalogue.call("allow_unseen", input)?;
+        if texts {
+            println!("Allowed: agents started from now on get these texts.");
+        }
+        if code {
+            println!("Allowed: runs from now on use the CSV files.");
+        }
+    }
+    Ok(true)
+}
+
 /// Lists the skills an agent on the folder can have, or installs them into harnesses' folders.
 fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -> Result<bool, OperationError> {
     let skills = catalogue.skills();
+    if catalogue.texts_waiting() > 0 {
+        eprintln!("The crabsim file brings texts for agents this computer hasn't seen, left out here: `crabsim unseen` shows them");
+    }
     if action == "list" {
         for skill in &skills {
             let from = match skill.origin {
@@ -1096,10 +1245,18 @@ fn catalogue(project: &Project) -> Result<Catalogue, OperationError> {
     if let Some(looking) = catalogue.looking() {
         eprintln!("{}", looking.notice());
     }
+    if let Some(problem) = catalogue.take_readable_folder_problem() {
+        eprintln!("{problem}");
+    }
     if let Some(left) = catalogue.left_unsaved() {
         eprintln!("this crabsim file holds {} since {} that were never saved: `crabsim save` keeps them, `crabsim discard` goes back to the last save", left.count(), left.since);
     }
     Ok(catalogue)
+}
+
+/// `path` as the person typed it, from the folder their shell is in, whole.
+fn from_here(path: &std::path::Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// Says how crabsim files are saved and what waits, after turning saving automatically on or off.

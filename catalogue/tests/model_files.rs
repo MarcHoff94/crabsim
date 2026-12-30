@@ -314,6 +314,12 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("get_saving", json!({})),
         ("set_saving", json!({ "automatic": true })),
         ("save_project", json!({})),
+        ("save_copy", json!({ "to": "copy.crabsim" })),
+        ("share_copy", json!({ "to": "shared.crabsim" })),
+        ("get_size", json!({})),
+        ("make_smaller", json!({})),
+        ("set_readable_folder", json!({})),
+        ("get_readable_folder", json!({})),
         ("discard_unsaved", json!({})),
         ("list_mcp_servers", json!({})),
         ("add_mcp_server", json!({ "name": "cad", "command": "npx" })),
@@ -365,6 +371,8 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("set_expectation", json!({ "path": "line.json", "id": "e1" })),
         ("remove_expectations", json!({ "path": "line.json", "ids": [] })),
         ("set_stream", json!({ "path": "line.json", "name": "In", "stream": 1 })),
+        ("list_unseen", json!({})),
+        ("allow_unseen", json!({})),
     ];
     for operation in setup.catalogue.operations() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);

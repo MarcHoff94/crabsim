@@ -18,6 +18,11 @@ const APART: Duration = Duration::from_secs(600);
 
 const FOLDER: &str = "safety-copies";
 
+/// Of `files`, all but crabsim's own: the library drafts kept for undo, and what is kept of CSV
+/// files (`crabsim_file::CSV_KEPT`), which lie beside the file, may be large, and are kept again
+/// when code reads them.
+const NOT_CRABSIMS: &str = "path NOT LIKE '.crabsim/%'";
+
 /// A copy crabsim kept of a file's models, code, libraries and layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafetyCopy {
@@ -84,7 +89,7 @@ fn made(database: &Database, work: &Path) -> io::Result<()> {
 /// A short name for the files and their contents, by which two copies are the same. None for a file
 /// that holds nothing yet.
 fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
-    let mut statement = connection.prepare("SELECT f.path, c.hash FROM files f JOIN contents c ON c.id = f.content ORDER BY f.path")?;
+    let mut statement = connection.prepare(&format!("SELECT f.path, c.hash FROM files f JOIN contents c ON c.id = f.content WHERE {NOT_CRABSIMS} ORDER BY f.path"))?;
     let mut rows = statement.query([])?;
     let mut all = String::new();
     while let Some(row) = rows.next()? {
@@ -96,8 +101,10 @@ fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
     Ok((!all.is_empty()).then(|| crate::edit::hash(&all)[..12].to_string()))
 }
 
-/// Copies the files of the tree with their contents, no version of their history.
-fn copy(from: &Connection, into: &Connection) -> rusqlite::Result<()> {
-    copy_rows(from, "SELECT path, content, changed FROM files", into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
-    copy_rows(from, "SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content FROM files)", into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
+/// Copies the files of the tree with their contents, but nothing of their history: no version of
+/// one, nor what crabsim keeps for itself.
+pub(crate) fn copy(from: &Connection, into: &Connection) -> rusqlite::Result<()> {
+    let files = format!("FROM files WHERE {NOT_CRABSIMS}");
+    copy_rows(from, &format!("SELECT path, content, changed {files}"), into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
+    copy_rows(from, &format!("SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content {files})"), into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
 }

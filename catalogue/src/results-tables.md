@@ -152,7 +152,7 @@ The CSV files a run's code read with `read_csv` (ADR 0047), one row each: every 
 - `run`, `file`: in the models folder
 - `hash`: SHA-256 of what it held, NULL where there was no such file, it couldn't be read, or crabsim kept no content of it
 - `size`: in bytes
-- `modified_ns`: when it had last been changed, in nanoseconds since 1970
+- `modified_ns`: when it had last been changed, in nanoseconds since 1970. NULL beside a `hash` where the run read what the crabsim file had kept of it, not the file beside it
 - `error`: why it couldn't be read, else NULL
 
 ## file_contents

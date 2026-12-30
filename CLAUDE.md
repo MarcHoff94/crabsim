@@ -31,8 +31,25 @@ cargo run --release --bin crabsim -- saving off --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- save --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- discard --yes --file "Seat line.crabsim"
 
+# Make a crabsim file of a models folder, which stays as it is, copy it whole, or share a copy without its undo history and with the results of the runs named
+cargo run --release --bin crabsim -- new "Seat line.crabsim" --from my-models
+cargo run --release --bin crabsim -- copy "Seat line 2.crabsim" --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- share "For Anna.crabsim" --run run-3 --file "Seat line.crabsim"
+
+# What takes the room in a crabsim file, give room back, and have each save written to a folder as plain files for Git
+cargo run --release --bin crabsim -- size --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- make-smaller --old-runs --history --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- readable-folder texts --file "Seat line.crabsim"
+
+# See the texts for agents, and the code that uses CSV files, which a crabsim file from someone else brings, then allow them
+cargo run --release --bin crabsim -- unseen --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- unseen --allow texts,code --file "Seat line.crabsim"
+
 # What a save costs in a models folder and in a crabsim file, by the model's size, and what saving by hand costs
 cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture --test-threads 1 how_long
+
+# What copying, sharing and shrinking a crabsim file of 340 MB costs, and a readable folder at each save (under a minute)
+cargo test --release -p crabsim-catalogue --test sharing -- --ignored --nocapture how_long
 
 # Where a model stands (its scenarios, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and check it in its scenarios, or those --scenario names
 cargo run --release --bin crabsim -- status --models my-models line.json

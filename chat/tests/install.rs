@@ -5,7 +5,7 @@
 
 use crabsim_chat::install::{self, Chosen, Fetch, Home, Installing, Progress};
 use crabsim_chat::registry::{Registry, Route};
-use crabsim_chat::{AgentCommand, Chat, Operations, Phase, Setup};
+use crabsim_chat::{AgentCommand, Chat, Operations, Phase, Project, Setup};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
@@ -124,7 +124,7 @@ fn a_checked_download_is_unpacked_recorded_chosen_and_runs_as_the_chats_agent() 
     // The installed agent runs as the chat's agent.
     let models = folder("download-models");
     let command = home.agents().command().expect("an agent is chosen").unwrap();
-    let mut chat = Chat::start(&command, Setup { models, mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }, Arc::new(|| {}), None);
+    let mut chat = Chat::start(&command, Setup { project: Project::Folder(models), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }, Arc::new(|| {}), None);
     let deadline = Instant::now() + Duration::from_secs(10);
     while *chat.conversation().phase() != Phase::Ready {
         assert!(Instant::now() < deadline, "the installed agent never opened its session: {:#?}", chat.conversation().entries());

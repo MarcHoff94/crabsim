@@ -55,6 +55,40 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### Copies, the size and the readable folder of a crabsim file (2026-12-30, ADR 0049, spec issue 478 F5)
+- **Chosen:** whatever reads or writes the whole file does so only when the user asks. A save costs one look for a file more, and with a readable folder it wakes a thread that writes what changed, for which nobody waits.
+- **Measured** (`how_long_copies_take`, `catalogue/tests/sharing.rs`, release, cloud container, one round) on a file of 339 MB: a model of 14,000 Stations, a drawing of 60 MB, which packs to under 30 MB, and 60 runs with 2.1 million figures.
+
+| | Time |
+|---|---|
+| `get_size` | 0.36 s, then 0.25 s |
+| `save_copy`, 325 MB | 0.7 s |
+| `share_copy` without results, 30 MB | 0.2 s |
+| `share_copy` with half the runs, 187 MB | 3.2 s |
+| `make_smaller`, half the runs deleted | 4.6 s |
+| `make_smaller`, nothing to delete, 181 MB | 0.6 s |
+| Choosing a readable folder, all of it written | 0.29 s |
+| A folder of the same texts and drawing made into a file | 0.7 s |
+
+- **A change of that model** took 423 ms at the median with and without a readable folder, nearly all of it checking the model. The folder was up to date 2 ms after the last of 21.
+- **None of these belongs on the window's drawing thread.** While `make_smaller` writes the file anew, every save waits, 0.6 s here, so it is refused while a run goes.
+- **Turned down:** having SQLite give unused pages back little by little (`auto_vacuum`), which costs every save extra pages for something asked for once in a while. Copying only the changed part of a file, as nothing in it says what a copy already has. Writing the readable folder within the save, which a slow or missing drive would hold up.
+- **Decided by** Claude, within ADR 0049.
+
+### A crabsim file keeps what code read of CSV files (2026-12-30, ADR 0049, spec issue 478 F7)
+- **Chosen:** each time a run's code reads a CSV file, its content is compared by hash with the one kept, and kept if it is another, packed before the file is held for writing. Before that crabsim looks whether all of the file's code was seen on this computer. An experiment reads a file once for all its observations, so nothing changes on the per-event path, and a models folder does none of it.
+- **Measured** (`how_long_keeping_a_csv_file_takes`, `catalogue/src/saving.rs`, release, cloud container):
+
+| CSV file | Not kept yet | The same as kept | Changed |
+|---|---|---|---|
+| 1.2 MB (100,000 rows) | 7.5 ms | 0.8 ms | 7.7 ms |
+| 12 MB | 74 ms | 10 ms | 71 ms |
+| 119 MB | 0.72 s | 0.11 s | 0.71 s |
+
+  Each program's first look at a file kept earlier also unpacks and hashes it once, since the hash a stranger's file states isn't trusted. That is not measured apart. Whether code was seen took 0.1 to 0.5 ms the first time for 10 modules of 5 MB in all, just written and so still in memory, and 0.03 ms after.
+- **Size:** the file grows by each CSV file's compressed content, once. Safety copies leave it out.
+- **Decided by** the owner (ADR 0049: the content last read is kept). How is Claude's choice.
+
 ### The first unsaved change copies a few of the project's rows (2026-12-30, ADR 0049, spec issue 478 F6)
 - **Chosen:** with "Save automatically" off, the first change after a save copies the rows of the tree, and the first change to each file those of its undo history, without the contents, so that "Don't save" goes back exactly. Every other change costs a few lookups. With the setting on, a change costs one look for the setting's file.
 - **Measured** (`how_long_the_first_unsaved_change_takes`, `catalogue/src/saving.rs`, release) in a project of 100 small models with 200 changes each, 20,000 steps of history, medians of whole operations with reading and checking the model:

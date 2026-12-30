@@ -777,10 +777,12 @@ impl Operation for ForgetRun {
 
 /// Removes all that is kept of `run` but its row.
 pub(crate) fn forget_figures(connection: &rusqlite::Connection, run: &str) -> rusqlite::Result<()> {
-    for table in ["observations", "statistics", "histograms", "failure_profiles", "expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines", "findings"] {
+    // With what no other run read, which the lists of what each read say.
+    crate::run_files::forget(connection, run)?;
+    for table in crate::store::OF_A_RUN {
         connection.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [run])?;
     }
-    crate::run_files::forget(connection, run)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -98,6 +98,12 @@ fn last_run(connection: &Connection) -> rusqlite::Result<Option<i64>> {
     connection.prepare("SELECT last_run FROM unsaved")?.query_row([], |row| row.get(0)).optional()
 }
 
+/// Whether there is a mark. The files, versions and entries as last saved are then those of
+/// `saved_files`, `saved_versions` and `saved_entries`.
+pub(crate) fn is_marked(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.prepare("SELECT 1 FROM unsaved")?.exists([])
+}
+
 /// What is unsaved in `connection`'s file. None too where all of it was undone.
 pub(crate) fn unsaved(connection: &Connection) -> rusqlite::Result<Option<Unsaved>> {
     let mark = connection.prepare("SELECT since, last_run, changes FROM unsaved")?.query_row([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))).optional()?;
@@ -112,7 +118,7 @@ pub(crate) fn unsaved(connection: &Connection) -> rusqlite::Result<Option<Unsave
 /// Before every change to the file and every run, in its transaction: marks what is saved, if this
 /// change is the first that waits. A mark that nothing waits behind any more goes.
 pub(crate) fn before_change(connection: &Connection, when: Option<&When>) -> rusqlite::Result<()> {
-    let marked = last_run(connection)?.is_some();
+    let marked = is_marked(connection)?;
     if marked && unsaved(connection)?.is_some() {
         return Ok(());
     }
@@ -224,19 +230,21 @@ fn now_unsaved(catalogue: &Catalogue) -> Result<Option<Unsaved>, OperationError>
     file(catalogue).map_or(Ok(None), |file| file.with(unsaved).map_err(failed("read")))
 }
 
+/// Saves in `connection`'s file what waited, with no word to anyone: the runs forgotten meanwhile
+/// lose their figures too, and are given.
+pub(crate) fn settle(connection: &Connection) -> rusqlite::Result<Vec<i64>> {
+    let gone = numbers(connection, "SELECT number FROM saved_runs WHERE number NOT IN (SELECT number FROM runs)")?;
+    for number in &gone {
+        crate::results::forget_figures(connection, &format!("run-{number}"))?;
+    }
+    take_mark_away(connection)?;
+    Ok(gone)
+}
+
 /// Saves what waited, which is given.
 fn save(catalogue: &Catalogue) -> Result<Option<Unsaved>, OperationError> {
     let Some(file) = file(catalogue) else { return Ok(None) };
-    let (saved, gone) = file.change(|connection| {
-        let saved = unsaved(connection)?;
-        // The figures of the runs forgotten meanwhile.
-        let gone = numbers(connection, "SELECT number FROM saved_runs WHERE number NOT IN (SELECT number FROM runs)")?;
-        for number in &gone {
-            crate::results::forget_figures(connection, &format!("run-{number}"))?;
-        }
-        take_mark_away(connection)?;
-        Ok::<_, OperationError>((saved, gone))
-    })?;
+    let (saved, gone) = file.change(|connection| Ok::<_, OperationError>((unsaved(connection)?, settle(connection)?)))?;
     for number in gone {
         run_files::remove_folder(catalogue.folder(), &format!("run-{number}"));
     }

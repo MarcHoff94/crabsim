@@ -55,6 +55,13 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### The first unsaved change copies the project's rows (2026-12-30, ADR 0049, spec issue 478 F6)
+- **Chosen:** with "Save automatically" off, the first change after a save copies the rows of the tree and the undo history, without the contents, so that "Don't save" goes back exactly. Every change after it costs a few lookups. With the setting on, a change costs one look for the setting's file.
+- **Measured** (`how_long_the_first_unsaved_change_takes`, `catalogue/src/saving.rs`, release, cloud container) in a project of 100 small models with 200 changes each, 20,000 entries of history, whole operations with reading and checking the model: a change saved at once 2.3 ms, the first unsaved change 20 ms, the next 2.6 ms, Save 15 ms, "Don't save" 74 ms.
+- **Turned down:** keeping what each change replaces, which spreads the 20 ms over the changes but needs a second way of writing each table. Going back through the undo history, which ends at the undo limit.
+- **"Don't save" with many results** also deletes the figures of the runs that go, which takes as long as forgetting them.
+- **Decided by** Claude, within ADR 0049.
+
 ### A crabsim file saves a step as one transaction (2026-12-30, ADR 0049, spec issue 478 F4)
 - **Chosen:** texts kept once by their SHA-256 and compressed with zlib's fastest level, the log moved into the file after each save, a run's figures 2,000 at a time with 3 ms between, and programs that wait for one another asking every millisecond. Nothing changes on the per-event path.
 - **One save** with its history (`how_long_a_save_takes`, `catalogue/src/saving.rs`, release, cloud container, 40 saves each), without reading and checking the model, which cost the same in both:

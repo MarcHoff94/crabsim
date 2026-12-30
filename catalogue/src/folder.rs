@@ -92,7 +92,7 @@ impl ModelsFolder {
     /// Where the results store is.
     pub(crate) fn store_at(&self) -> StoreAt {
         match &self.file {
-            Some(file) => StoreAt::File(file.database().clone()),
+            Some(file) => StoreAt::File(file.database().clone(), file.when().cloned()),
             None => StoreAt::Folder(self.crabsim_folder()),
         }
     }

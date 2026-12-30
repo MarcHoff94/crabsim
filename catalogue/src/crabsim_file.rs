@@ -19,6 +19,7 @@ use crate::error::{ErrorKind, OperationError};
 use crate::file_lock::{Beside, Holder, Taking};
 use crate::process::ProcessLock;
 use crate::store::TABLES_VERSION;
+use crate::unsaved::When;
 use crabsim_model::{FileTree, Stamp};
 use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 use rusqlite::config::DbConfig;
@@ -58,7 +59,10 @@ CREATE INDEX files_by_content ON files (content);
 
 /// The tables `query_results` may not read: a project's files and their history go through the
 /// operations made for them.
-pub(crate) const NOT_RESULTS: [&str; 5] = ["about", "contents", "files", "versions", "entries"];
+pub(crate) const NOT_RESULTS: [&str; 10] = ["about", "contents", "files", "versions", "entries", "unsaved", "saved_files", "saved_versions", "saved_entries", "saved_runs"];
+
+/// Where crabsim keeps files of its own in the tree.
+const OWN_FOLDER: &str = ".crabsim/";
 
 /// How long a program waits for another that writes, asking every millisecond rather than as
 /// SQLite does, after up to 100: a save waits no longer than it must.
@@ -80,6 +84,7 @@ pub(crate) struct CrabsimFile {
     database: Database,
     /// Whoever can't write it looks at a copy, which goes with this.
     looking: Option<Looking>,
+    when: Option<When>,
     /// Reads, seeing what is saved.
     reading: Mutex<Connection>,
     /// Writes, one step at a time.
@@ -246,6 +251,7 @@ fn schema(connection: &Connection) -> rusqlite::Result<Vec<(String, String, Stri
 fn make_tables(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(TABLES)?;
     crate::history::make_tables(connection)?;
+    crate::unsaved::make_tables(connection)?;
     connection.execute_batch(crate::store::TABLES)
 }
 
@@ -415,12 +421,15 @@ impl CrabsimFile {
         })?;
         let reading = database.connect().map_err(failed)?;
         reading.pragma_update(None, "query_only", "ON").map_err(failed)?;
+        // In a copy to look at nothing is kept, so nothing waits to be.
+        let when = looking.is_none().then(|| When { home: home.to_path_buf(), work: work.clone() });
         let file = Arc::new(CrabsimFile {
             path,
             database,
             looking,
+            when: when.clone(),
             reading: Mutex::new(reading),
-            writing: ReentrantMutex::new(Writing { connection: writing, at: Cell::new(At::Idle) }),
+            writing: ReentrantMutex::new(Writing { connection: writing, at: Cell::new(At::Idle), when, changed: Cell::new(false), counted: Cell::new(false) }),
             remembered: Mutex::default(),
             work,
             copying: Mutex::default(),
@@ -448,6 +457,11 @@ impl CrabsimFile {
 
     pub(crate) fn database(&self) -> &Database {
         &self.database
+    }
+
+    /// What decides whether a change waits for the user to save it. None in a copy to look at.
+    pub(crate) fn when(&self) -> Option<&When> {
+        self.when.as_ref()
     }
 
     /// The tree in it, which doesn't keep the file open: whoever still reads from it once the file
@@ -740,6 +754,12 @@ impl FileTree for InFile {
 struct Writing {
     connection: Connection,
     at: Cell<At>,
+    /// What decides whether a change waits for the user to save it. None in a copy to look at.
+    when: Option<When>,
+    /// Whether the open transaction changed the tree, and whether the history counted that among
+    /// the unsaved changes.
+    changed: Cell<bool>,
+    counted: Cell<bool>,
 }
 
 /// Where the connection that writes is.
@@ -756,7 +776,18 @@ impl Writing {
     fn begin(&self) -> rusqlite::Result<()> {
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
         self.at.set(At::Begun);
-        Ok(())
+        self.changed.set(false);
+        self.counted.set(false);
+        crate::unsaved::before_change(&self.connection, self.when.as_ref()).inspect_err(|_| self.roll_back(At::Idle))
+    }
+
+    /// Ends the transaction, having counted a change to the tree that the history doesn't keep,
+    /// such as a new model.
+    fn end(&self) -> rusqlite::Result<()> {
+        if self.changed.get() && !self.counted.get() {
+            crate::unsaved::count(&self.connection, 1, None)?;
+        }
+        self.connection.execute_batch("COMMIT")
     }
 
     fn roll_back(&self, to: At) {
@@ -771,7 +802,7 @@ impl Writing {
 
     fn commit(&self, to: At) -> rusqlite::Result<()> {
         if self.at.get() == At::Begun
-            && let Err(error) = self.connection.execute_batch("COMMIT")
+            && let Err(error) = self.end()
         {
             self.roll_back(to);
             return Err(error);
@@ -865,19 +896,35 @@ impl CrabsimFile {
         done
     }
 
-    /// Refuses a change to a file that is only looked at.
-    fn may_change(&self) -> io::Result<()> {
-        match &self.looking {
-            Some(looking) => Err(io::Error::new(io::ErrorKind::PermissionDenied, looking.refusal("nothing in it changes"))),
-            None => Ok(()),
-        }
+    /// The history counted the open step among the unsaved changes.
+    pub(crate) fn counted(&self) {
+        self.writing.lock().counted.set(true);
     }
 
-    /// Keeps `bytes` once, giving its id.
+    /// `change` to the tree at `path`, refused in a file that is only looked at. What crabsim keeps
+    /// for itself, in `.crabsim/`, is no change the user would save.
+    fn change_tree<T>(&self, path: &str, work: impl FnOnce(&Connection) -> io::Result<T>) -> io::Result<T> {
+        if let Some(looking) = &self.looking {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, looking.refusal("nothing in it changes")));
+        }
+        self.change(|connection| {
+            let done = work(connection)?;
+            if !path.starts_with(OWN_FOLDER) {
+                self.writing.lock().changed.set(true);
+            }
+            Ok(done)
+        })
+    }
+
+    /// Keeps `bytes` once, giving its id. A stranger's file may hold other bytes under their hash,
+    /// which are never taken for them.
     pub(crate) fn keep_content(&self, connection: &Connection, bytes: &[u8]) -> rusqlite::Result<i64> {
         let hash = hash_of(bytes);
         if let Some(id) = connection.prepare("SELECT id FROM contents WHERE hash = ?1")?.query_row([&hash], |row| row.get(0)).optional()? {
-            return Ok(id);
+            return match self.content(connection, id) {
+                Ok(kept) if *kept == bytes => Ok(id),
+                _ => Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), Some("a content isn't what its hash says".to_string()))),
+            };
         }
         connection.prepare("INSERT INTO contents (hash, size, packed) VALUES (?1, ?2, ?3)")?.execute((&hash, bytes.len() as i64, packed(bytes)))?;
         let id = connection.last_insert_rowid();
@@ -887,8 +934,7 @@ impl CrabsimFile {
 
     /// Writes the file called `path`: over the one there, or, with `only_new`, only if there is none.
     pub(crate) fn put(&self, path: &str, bytes: &[u8], only_new: bool) -> io::Result<()> {
-        self.may_change()?;
-        self.change(|connection| {
+        self.change_tree(path, |connection| {
             if only_new && has_file(connection, path).map_err(broken)? {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
@@ -918,8 +964,7 @@ impl CrabsimFile {
     /// Makes the folder called `folder` hold `contents`: refused if any of them is there. A built
     /// module comes last, so it isn't older than its sources.
     pub(crate) fn put_folder(&self, folder: &str, contents: &Contents) -> io::Result<()> {
-        self.may_change()?;
-        self.change(|connection| {
+        self.change_tree(folder, |connection| {
             let is_module = |file: &str| file.ends_with(".wasm");
             let sources = contents.iter().filter(|(file, _)| !is_module(file));
             for (file, bytes) in sources.chain(contents.iter().filter(|(file, _)| is_module(file))) {
@@ -935,8 +980,7 @@ impl CrabsimFile {
 
     /// Moves files from the first path to the second of each.
     pub(crate) fn move_files(&self, moves: &[(String, String)]) -> io::Result<()> {
-        self.may_change()?;
-        self.change(|connection| {
+        self.change_tree("", |connection| {
             for (from, to) in moves {
                 if has_file(connection, to).map_err(broken)? {
                     return Err(io::ErrorKind::AlreadyExists.into());
@@ -952,9 +996,8 @@ impl CrabsimFile {
 
     /// Removes the file or folder called `path` with all in it.
     pub(crate) fn remove(&self, path: &str) -> io::Result<()> {
-        self.may_change()?;
         let (from, to) = range(path);
-        self.change(|connection| {
+        self.change_tree(path, |connection| {
             let found: rusqlite::Result<Vec<i64>> = (|| {
                 let mut statement = connection.prepare("SELECT content FROM files WHERE path = ?1 OR (path >= ?2 AND path < ?3)")?;
                 statement.query_map([path, &from, &to], |row| row.get(0))?.collect()
@@ -976,9 +1019,11 @@ fn next_change(connection: &Connection) -> rusqlite::Result<i64> {
     Ok(last.map_or(now, |last| now.max(last.saturating_add(1))))
 }
 
-/// Forgets those of `contents` that no file and no version of the history names any more.
+/// Forgets those of `contents` that no file and no version of the history names any more, now or as
+/// the user last saved them.
 pub(crate) fn release(connection: &Connection, contents: impl IntoIterator<Item = i64>) -> rusqlite::Result<()> {
-    let mut delete = connection.prepare("DELETE FROM contents WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE content = ?1) AND NOT EXISTS (SELECT 1 FROM versions WHERE content = ?1)")?;
+    let mut delete = connection.prepare("DELETE FROM contents WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM files WHERE content = ?1) AND NOT EXISTS (SELECT 1 FROM versions WHERE content = ?1)
+         AND NOT EXISTS (SELECT 1 FROM saved_files WHERE content = ?1) AND NOT EXISTS (SELECT 1 FROM saved_versions WHERE content = ?1)")?;
     for content in contents {
         delete.execute([content])?;
     }

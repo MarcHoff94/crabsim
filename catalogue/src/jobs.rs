@@ -259,6 +259,11 @@ impl Jobs {
         pool.jobs.get(id).map(Progress::of)
     }
 
+    /// Cancels a job of this process, and waits until nothing of it runs.
+    pub(crate) fn stop(&self, id: &str) {
+        self.cancel(id);
+    }
+
     /// Cancels a job of this process and waits until none of its observations runs. `None` if
     /// this process didn't run it.
     fn cancel(&self, id: &str) -> Option<Progress> {
@@ -1017,53 +1022,56 @@ pub(crate) fn launch_run(catalogue: &Catalogue, path: &str, prepared: &Prepared,
     let store = catalogue.store()?;
     let judged: Vec<&str> = if launch.scenario.is_some() { model.lines().iter().map(|line| line.expectation.id.as_str()).collect() } else { Vec::new() };
     let judged = serde_json::to_string(&judged).expect("ids serialise");
-    store.connection().execute(
-        "INSERT INTO runs (model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, label, source, crabsim_version, started, state, process, crabsim_build, agent, deterministic, checked_change, expectations, experiment, variant, quick, scenario, scenario_text, base_hash)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'queued', ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
-        params![
-            path,
-            prepared.canonical,
-            prepared.hash,
-            launch.seed.to_string(),
-            launch.length.as_secs_f64(),
-            launch.warm_up.as_secs_f64(),
-            launch.observations,
-            launch.label,
-            catalogue.source().name(),
-            env!("CARGO_PKG_VERSION"),
-            catalogue.process_id(),
-            env!("CRABSIM_BUILD"),
-            who,
-            launch.deterministic,
-            launch.check.flatten(),
-            judged,
-            launch.experiment,
-            launch.variant,
-            launch.quick,
-            launch.scenario.as_ref().map(|scenario| &scenario.name),
-            launch.scenario.as_ref().map(|scenario| &scenario.text),
-            launch.scenario.as_ref().map(|scenario| &scenario.base_hash),
-        ],
-    )?;
-    let number = store.connection().last_insert_rowid();
-    // Which code ran, exactly, as `crabsim_build` says which crabsim (spec issue 156).
-    for (module, hash) in &prepared.modules {
-        store.connection().execute("INSERT INTO code_modules (run, module, hash) VALUES (?1, ?2, ?3)", params![format!("run-{number}"), module, hash])?;
-    }
-    // And which library versions it used (ADR 0040), whose copies the models folder then keeps.
-    for linked in &model.linked {
-        // A draft keeps its library.json and a hash of its files, so the run isn't read again
-        // once the draft changed (ADR 0040).
-        let draft = crate::libraries::is_draft(catalogue, &linked.files).then(|| (linked.library.save(), crate::libraries::draft_hash(&linked.files)));
-        store.connection().execute(
-            "INSERT INTO run_libraries (run, library, version, needed_by, draft_file, draft_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by, draft.as_ref().map(|draft| &draft.0), draft.as_ref().map(|draft| &draft.1)],
+    let number = store.change(|connection| {
+        connection.execute(
+            "INSERT INTO runs (model_path, model_text, model_hash, seed, length_s, warm_up_s, observations, label, source, crabsim_version, started, state, process, crabsim_build, agent, deterministic, checked_change, expectations, experiment, variant, quick, scenario, scenario_text, base_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'queued', ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            params![
+                path,
+                prepared.canonical,
+                prepared.hash,
+                launch.seed.to_string(),
+                launch.length.as_secs_f64(),
+                launch.warm_up.as_secs_f64(),
+                launch.observations,
+                launch.label,
+                catalogue.source().name(),
+                env!("CARGO_PKG_VERSION"),
+                catalogue.process_id(),
+                env!("CRABSIM_BUILD"),
+                who,
+                launch.deterministic,
+                launch.check.flatten(),
+                judged,
+                launch.experiment,
+                launch.variant,
+                launch.quick,
+                launch.scenario.as_ref().map(|scenario| &scenario.name),
+                launch.scenario.as_ref().map(|scenario| &scenario.text),
+                launch.scenario.as_ref().map(|scenario| &scenario.base_hash),
+            ],
         )?;
-    }
-    // A check has a number, its run's, which an experiment hasn't.
-    if launch.check.is_some() {
-        store.connection().execute("UPDATE runs SET check_number = ?1 WHERE number = ?1", [number])?;
-    }
+        let number = connection.last_insert_rowid();
+        // Which code ran, exactly, as `crabsim_build` says which crabsim (spec issue 156).
+        for (module, hash) in &prepared.modules {
+            connection.execute("INSERT INTO code_modules (run, module, hash) VALUES (?1, ?2, ?3)", params![format!("run-{number}"), module, hash])?;
+        }
+        // And which library versions it used (ADR 0040), whose copies the models folder then keeps.
+        for linked in &model.linked {
+            // A draft keeps its library.json and a hash of its files, so the run isn't read again
+            // once the draft changed (ADR 0040).
+            let draft = crate::libraries::is_draft(catalogue, &linked.files).then(|| (linked.library.save(), crate::libraries::draft_hash(&linked.files)));
+            connection.execute(
+                "INSERT INTO run_libraries (run, library, version, needed_by, draft_file, draft_hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![format!("run-{number}"), linked.library.name, linked.library.version, linked.needed_by, draft.as_ref().map(|draft| &draft.0), draft.as_ref().map(|draft| &draft.1)],
+            )?;
+        }
+        // A check has a number, its run's, which an experiment hasn't.
+        if launch.check.is_some() {
+            connection.execute("UPDATE runs SET check_number = ?1 WHERE number = ?1", [number])?;
+        }
+        Ok(number)
+    })?;
     drop(store);
     let id = format!("run-{number}");
     let expectations = if launch.scenario.is_some() { model.bound_expectations() } else { Vec::new() };

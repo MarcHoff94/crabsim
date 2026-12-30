@@ -759,6 +759,9 @@ The one folder whose model files crabsim's operations may touch, given when the 
 One file, such as `Seat line.crabsim`, holding everything a project needs: its models as readable text, their code, the library versions they use, layouts with drawings, results and undo history. One window works on one crabsim file, and it is what a person sends to someone else. It replaces the models folder.
 _Avoid_: Project file, package, model file (one model's text)
 
+**Unsaved changes**:
+The changes and runs in a crabsim file since the user last saved it, while "Save automatically" is off. They are in the file already, so a crash loses none, and are marked there. "Don't save" throws them away, back to the last save.
+
 **Readable folder** (decided, not built yet, ADR 0049):
 A folder the user may choose for a crabsim file, into which each save writes its models, code, libraries and layouts as plain files, so that Git shows what changed. crabsim never reads changes back from it.
 _Avoid_: Models folder, export

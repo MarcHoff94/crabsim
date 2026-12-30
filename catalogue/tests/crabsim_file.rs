@@ -574,3 +574,200 @@ fn a_files_tree_answers_as_a_folder_does() {
     both("undo_model", json!({ "path": "line.json" }));
     same("after an undo");
 }
+
+// ---------- Saving when the user says so ----------
+
+/// Every row of every table, as far as the project goes: the numbers given out to runs and
+/// changes since are never given again.
+fn everything(project: &Project) -> Vec<String> {
+    let connection = rusqlite::Connection::open(project.file()).unwrap();
+    let list = |sql: &str| -> Vec<String> { connection.prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect() };
+    let mut all = Vec::new();
+    for table in list("SELECT name FROM sqlite_schema WHERE type = 'table' AND name != 'sqlite_sequence' ORDER BY name") {
+        let mut statement = connection.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let columns = statement.column_count();
+        let rows = statement.query_map([], |row| (0..columns).map(|at| row.get::<_, rusqlite::types::Value>(at)).collect::<rusqlite::Result<Vec<_>>>()).unwrap();
+        let mut rows: Vec<String> = rows.map(|row| format!("{table}: {:?}", row.unwrap())).collect();
+        rows.sort();
+        all.extend(rows);
+    }
+    all
+}
+
+/// A window on the project whose history keeps 5 changes, with saving left to the user.
+fn by_hand(project: &Project) -> Who {
+    let mut settings = Settings::new(project.file(), Source::Ui);
+    settings.home = Some(project.home("home"));
+    settings.history_changes = 5;
+    let window = Who(Catalogue::open(settings).unwrap());
+    window.ok("set_saving", json!({ "automatic": false }));
+    window
+}
+
+/// How many changes and runs wait to be saved.
+fn waiting(who: &Who) -> (u64, u64) {
+    let unsaved = &who.ok("get_saving", json!({}))["unsaved"];
+    (unsaved["changes"].as_u64().unwrap_or(0), unsaved["runs"].as_u64().unwrap_or(0))
+}
+
+#[test]
+fn not_saving_goes_back_to_exactly_the_last_save() {
+    let project = Project::new("discard");
+    let window = by_hand(&project);
+    window.ok("copy_model", json!({ "from": "line.json", "to": "second.json" }));
+    for x in 0..4 {
+        window.move_out(f64::from(x));
+    }
+    window.ok("undo_model", json!({ "path": "line.json" }));
+    let (first, second, third) = (window.run(), window.run(), window.run());
+    window.ok("label_run", json!({ "run": first, "label": "kept" }));
+    assert_eq!(window.ok("save_project", json!({}))["saved"]["runs"], 3);
+    assert_eq!(waiting(&window), (0, 0));
+    let saved = everything(&project);
+
+    // More changes than the history keeps, a new model, one deleted, and runs of before the save
+    // forgotten and relabelled.
+    for x in 0..12 {
+        window.move_out(f64::from(20 + x));
+    }
+    window.ok("write_model", json!({ "path": "new.json", "text": LINE }));
+    window.ok("delete_model", json!({ "path": "second.json" }));
+    assert_eq!(waiting(&window), (14, 0));
+    window.run();
+    window.ok("label_run", json!({ "run": first, "label": "other" }));
+    window.ok("forget_run", json!({ "run": first }));
+    window.ok("label_run", json!({ "run": second, "label": "other" }));
+    window.ok("forget_run", json!({ "run": third }));
+    assert_eq!(waiting(&window), (17, 1));
+    assert_eq!(window.runs(), 2);
+
+    let discarded = window.ok("discard_unsaved", json!({}));
+    assert_eq!((&discarded["discarded"]["changes"], &discarded["discarded"]["runs"]), (&json!(17), &json!(1)));
+    assert_eq!(waiting(&window), (0, 0));
+    assert_eq!(everything(&project), saved);
+    assert_eq!(window.ok("discard_unsaved", json!({}))["discarded"], Value::Null);
+
+    // The history goes on from there, back and forth, and no run gets a number a thrown away one had.
+    window.ok("redo_model", json!({ "path": "line.json" }));
+    window.ok("undo_model", json!({ "path": "line.json", "steps": 2 }));
+    assert_eq!(window.run(), "run-5");
+
+    // A run forgotten goes for good with the save.
+    window.ok("forget_run", json!({ "run": first }));
+    window.ok("save_project", json!({}));
+    assert_eq!(window.ok("query_results", json!({ "sql": "SELECT count(*) FROM statistics WHERE run = 'run-1'" }))["rows"][0][0], 0);
+}
+
+#[test]
+fn a_change_undone_waits_for_nothing() {
+    let project = Project::new("counting");
+    let window = by_hand(&project);
+    window.move_out(1.0);
+    window.move_out(2.0);
+    assert_eq!(waiting(&window), (2, 0));
+    window.ok("undo_model", json!({ "path": "line.json", "steps": 2 }));
+    assert_eq!(waiting(&window), (0, 0));
+    window.ok("redo_model", json!({ "path": "line.json", "steps": 2 }));
+    assert_eq!(waiting(&window), (2, 0));
+    window.ok("save_project", json!({}));
+    // One the last save had, undone, and done again.
+    window.ok("undo_model", json!({ "path": "line.json" }));
+    assert_eq!(waiting(&window), (1, 0));
+    window.ok("redo_model", json!({ "path": "line.json" }));
+    assert_eq!(waiting(&window), (0, 0));
+    // Several made by one command count once, as they are undone.
+    window.0.begin_group();
+    window.move_out(3.0);
+    window.move_out(4.0);
+    window.0.end_group();
+    assert_eq!(waiting(&window), (1, 0));
+    // A refused one counts nothing.
+    window.err("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Nobody", "position": { "x": 0, "y": 0 } }] }));
+    window.err("write_model", json!({ "path": "line.json/below.json", "text": LINE }));
+    assert_eq!(waiting(&window), (1, 0));
+    // Saving at once again saves them.
+    assert_eq!(window.ok("set_saving", json!({ "automatic": true }))["saved"]["changes"], 1);
+    window.move_out(5.0);
+    window.run();
+    assert_eq!(waiting(&window), (0, 0));
+}
+
+#[test]
+fn only_the_user_saves_and_an_agent_is_told_it_waits() {
+    let project = Project::new("waiting");
+    let window = by_hand(&project);
+    let agent = project.agent();
+    agent.ok("claim_model", json!({ "path": "line.json", "goal": "g", "doing": "d" }));
+    assert_eq!(agent.ok("get_status", json!({ "path": "line.json" })).get("unsaved"), None);
+    agent.move_out(1.0);
+    agent.ok("validate_model", json!({ "path": "line.json" }));
+    agent.run();
+    assert_eq!(waiting(&window), (1, 1), "the window sees what the agent's process marked");
+    let told = agent.ok("get_status", json!({ "path": "line.json" }))["unsaved"].as_str().unwrap().to_string();
+    assert!(told.starts_with("1 change and 1 run since ") && told.contains("wait for the user"), "{told}");
+    for name in ["get_saving", "save_project", "discard_unsaved"] {
+        agent.err(name, json!({}));
+    }
+    let cli = project.user();
+    assert_eq!(cli.err("discard_unsaved", json!({})).kind, ErrorKind::FolderInUse);
+    assert_eq!(cli.0.left_unsaved(), None, "the window asks");
+
+    // The agent reads the model again before it changes it once more.
+    window.ok("discard_unsaved", json!({}));
+    assert_eq!(agent.runs(), 0);
+    agent.err("move_instances", moved(2.0));
+    agent.ok("read_model", json!({ "path": "line.json" }));
+    agent.move_out(2.0);
+    assert_eq!(waiting(&window), (1, 0));
+
+    // Runs still going are stopped, but not another process's.
+    let long = json!({ "model": "line.json", "length": "36500d", "observations": 50, "quick": true });
+    let theirs = agent.ok("start_run", long.clone())["run"].clone();
+    assert!(window.err("discard_unsaved", json!({})).message.contains(theirs.as_str().unwrap()));
+    agent.ok("cancel_run", json!({ "run": theirs }));
+    window.ok("start_run", long);
+    window.ok("discard_unsaved", json!({}));
+    assert_eq!((window.runs(), waiting(&window)), (0, (0, 0)));
+}
+
+#[test]
+fn what_a_window_left_unsaved_waits_for_the_next_opening() {
+    let project = Project::new("left");
+    let window = by_hand(&project);
+    // Without a window, an agent's changes are saved at once.
+    drop(window);
+    let agent = project.agent();
+    agent.ok("claim_model", json!({ "path": "line.json", "goal": "g", "doing": "d" }));
+    agent.move_out(1.0);
+    let cli = project.user();
+    assert_eq!((waiting(&cli), cli.0.left_unsaved()), ((0, 0), None));
+    let saved = everything(&project);
+
+    // A window gone without an answer, as in a crash, leaves its changes waiting, and what comes
+    // after it waits with them.
+    let window = by_hand(&project);
+    window.ok("write_model", json!({ "path": "new.json", "text": LINE }));
+    drop(window);
+    agent.move_out(2.0);
+    assert_eq!(cli.0.left_unsaved().unwrap().changes, 2);
+    let window = project.try_as(Source::Ui, "home").unwrap();
+    assert_eq!(window.0.left_unsaved().unwrap().count(), "2 changes");
+    window.ok("discard_unsaved", json!({}));
+    assert_eq!(everything(&project), saved);
+}
+
+#[test]
+fn a_strangers_content_is_never_taken_for_another() {
+    let project = Project::empty("forged");
+    project.user().ok("write_model", json!({ "path": "line.json", "text": LINE.replace("Out", "Bad") }));
+    let connection = rusqlite::Connection::open(project.file()).unwrap();
+    let hash = {
+        let other = Project::new("honest");
+        rusqlite::Connection::open(other.file()).unwrap().query_row("SELECT hash FROM contents", [], |row| row.get::<_, String>(0)).unwrap()
+    };
+    connection.execute("UPDATE contents SET hash = ?1", [hash]).unwrap();
+    drop(connection);
+    let user = project.user();
+    assert!(user.err("write_model", json!({ "path": "new.json", "text": LINE })).message.contains("damaged"));
+    assert_eq!(user.ok("list_models", json!({}))["models"].as_array().unwrap().len(), 1);
+}

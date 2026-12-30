@@ -216,6 +216,15 @@ fn commands_work_on_a_crabsim_file() {
     assert!(stdout(&on(&["history", "demo.json"])).contains("Shipping"));
     assert!(on(&["undo", "demo.json", "--yes"]).status.success());
 
+    // Without a window nothing waits, whatever the setting.
+    assert!(stdout(&on(&["saving"])).contains("saved automatically"));
+    assert!(stdout(&on(&["saving", "off"])).contains("when you say so"));
+    assert!(on(&["edit", "demo.json", "rename Drain to Shipping"]).status.success());
+    assert!(!on(&["saving"]).stdout.is_empty() && !stdout(&on(&["saving"])).contains("never saved"));
+    assert!(stdout(&on(&["save"])).contains("Nothing waited"));
+    assert!(stdout(&on(&["discard"])).contains("Nothing is unsaved"));
+    assert!(stdout(&on(&["saving", "on"])).contains("saved automatically"));
+
     for (args, why) in [
         (vec!["runs"], "--models <MODELS>|--file <FILE>"),
         (vec!["runs", "--models", models.arg(), "--file", &file], "cannot be used with"),

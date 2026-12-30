@@ -74,6 +74,7 @@ mod drawings;
 mod hall_finder;
 mod paint;
 mod switches;
+mod unsaved;
 mod validated;
 mod wrong_types;
 
@@ -102,6 +103,7 @@ pub use crate::mcp_servers::{hide_values, MCP_SERVERS_FILE};
 pub use crate::profiles::{parse_header, profile, profiles, McpServer, NamedServer, Operations, Profile, ProfileOrigin, DEFAULT_PROFILE, PROFILES_FOLDER};
 pub use crate::model_files::{write_format_files, FORMAT_FOLDER, FORMAT_INDEX_FILE, FORMAT_SCHEMA_FILE, FORMAT_TOPICS};
 pub use crate::store::{write_results_tables, RESULTS_TABLES_FILE};
+pub use crate::unsaved::Unsaved;
 pub use crate::store::{Store, QUERY_ROW_LIMIT, STORE_FILE};
 
 /// The git commit this crabsim was built from, `-dirty` with uncommitted changes, or `unknown`
@@ -641,7 +643,7 @@ impl Catalogue {
                 format!("`{name}` is for an agent whose profile names it, and yours doesn't: propose the change as a request the user answers{}", edits::instead(name, &input).map(|call| format!(", instead: add_request {call}")).unwrap_or_else(|| " (add_request)".to_string())),
             ));
         }
-        if entry.changes_models && self.source == Source::Cli && ui_holds(&self.folder) {
+        if entry.changes_models && self.source == Source::Cli && window_holds(&self.folder.crabsim_folder()) {
             return Err(OperationError::new(
                 ErrorKind::FolderInUse,
                 format!("a crabsim window has this models folder open, so `{name}` is refused here: change models and who edits them in the window. Reading and running work here"),
@@ -868,7 +870,16 @@ fn hold_folder(folder: &ModelsFolder) -> Result<std::fs::File, OperationError> {
     let fail = |error: std::io::Error| OperationError::run_error(format!("the models folder can't be held for this window: {error}"));
     std::fs::create_dir_all(&crabsim).map_err(fail)?;
     let file = std::fs::File::options().create(true).truncate(false).write(true).open(crabsim.join(USER_LOCK_FILE)).map_err(fail)?;
-    match file.try_lock() {
+    // Whoever asks whether a window has it holds the lock for a moment too.
+    let mut held = file.try_lock();
+    for _ in 0..10 {
+        if !matches!(held, Err(std::fs::TryLockError::WouldBlock)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        held = file.try_lock();
+    }
+    match held {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(OperationError::new(
             ErrorKind::FolderInUse,
@@ -880,8 +891,8 @@ fn hold_folder(folder: &ModelsFolder) -> Result<std::fs::File, OperationError> {
 
 /// Whether a UI has the models folder open. If the lock can't be tested, no UI counts as holding
 /// it, so the CLI is never refused by mistake.
-pub(crate) fn ui_holds(folder: &ModelsFolder) -> bool {
-    let Ok(file) = std::fs::File::options().write(true).open(folder.crabsim_folder().join(USER_LOCK_FILE)) else {
+pub(crate) fn window_holds(crabsim_folder: &std::path::Path) -> bool {
+    let Ok(file) = std::fs::File::options().write(true).open(crabsim_folder.join(USER_LOCK_FILE)) else {
         return false;
     };
     matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))

@@ -12,9 +12,10 @@ One SQLite database with `application_id` `crab` (0x63726162) and the format's v
 | `contents` | Every content once, by its SHA-256: its size and its bytes, compressed (zlib) |
 | `files` | The tree a models folder has, under the same paths: a path, its content, and when it changed in ns |
 | `versions`, `entries` | The undo history, whose versions name contents |
+| `unsaved`, `saved_files`, `saved_versions`, `saved_entries`, `saved_runs` | What the user last saved, while something since waits (below). Empty otherwise |
 | `runs`, `observations`, `statistics` … | The results, table by table as in a models folder's `results.sqlite` (`catalogue/src/results-tables.md`) |
 
-- **A model's text is byte for byte what the models folder has.** It is kept once with its history, so a save writes one new content and changes one row. A content goes when neither a file nor a version names it. The history's limit of 50 MB (ADR 0017) counts compressed bytes here, so it reaches back further than in a models folder.
+- **A model's text is byte for byte what the models folder has.** It is kept once with its history, so a save writes one new content and changes one row. A content goes when no file and no version names it, now or as last saved. A stranger's content whose bytes aren't what its hash says is refused as damaged where crabsim would reuse it. The history's limit of 50 MB (ADR 0017) counts compressed bytes here, so it reaches back further than in a models folder.
 - **A path is one file whatever its capitals,** as on Windows, on every computer. No file is called as a folder is. There are no empty folders.
 - **Drafts of libraries thrown away** lie under `.crabsim/discarded-drafts/`, for undo. They belong to the history: a copy without the history leaves them out.
 - **What `query_results` may read** is the results. The project's files and their history are refused there by name (`NOT_RESULTS`).
@@ -31,6 +32,18 @@ Whoever changes a table, the results' among them, raises `FILE_VERSION`. Until s
 - **A step is one transaction** with its history (`Step`): the old step or the new one, whatever happens. It begins at the first change, so a step that is refused before wrote nothing and held nobody up. The thread making it reads what it changed, everyone else what was saved before.
 - **SQLite writes through its log,** which is moved into the file after each save. On a network drive it uses the older journal, since the log can't be used there.
 - **A run's figures** go in 2,000 at a time with 3 ms between, so other programs save in between. The row in `observations` comes last: an observation without one isn't finished, crabsim's own reads leave its figures out (`store::FINISHED`), and the next program to open the store removes them.
+
+## Saving when the user says so
+
+The code is `catalogue/src/unsaved.rs`. "Save automatically" is one setting for every file (`save-by-hand` in crabsim's home, there while it is off).
+
+- **Everything is written at once either way,** so a crash loses nothing. With the setting off, what came since the last save is only marked as unsaved, in the file, where every program sees it.
+- **The mark is the last save itself.** In the transaction of the first change that waits, the rows of `files`, `versions` and `entries` are copied, not their contents. So "Don't save" puts exactly those rows back, however many changes ago and past the undo limit, and Save drops them. What it costs is in [performance-trade-offs.md](performance-trade-offs.md).
+- **Runs** since the last save are those with a higher number. A run of before it that is forgotten keeps its row in `saved_runs` and its figures where they are until the save, so a query of the figures alone still finds them. A run given another label keeps the old one there. Numbers of runs and changes thrown away aren't given again.
+- **Changes are counted as steps of undo:** one undone counts no more, and with nothing left to save the mark goes. What crabsim keeps for itself in `.crabsim/` doesn't count.
+- **Changes wait only while a window has the file open,** since someone must be asked. Without one an agent's and the CLI's are saved at once, except after a window that left something waiting, as in a crash or in a copy made meanwhile: they build on it, so they wait with it for the answer at the next opening (`Catalogue::left_unsaved`).
+- **Only the user** calls `get_saving`, `set_saving`, `save_project` and `discard_unsaved`. An agent reads in `get_status` that changes wait. `discard_unsaved` cancels this program's runs that would go, and is refused while another program's go. An agent whose model went back is refused its next change once, as after any change by someone else.
+- **What it doesn't take back** is what lies outside the file: CSV files and exports beside it.
 
 ## Opening
 

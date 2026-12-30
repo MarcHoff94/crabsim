@@ -781,6 +781,12 @@ pub fn operations(operations: &[crabsim_catalogue::OperationInfo]) -> String {
     text
 }
 
+/// What waits to be saved, as `get_saving` gives it, such as `3 changes and 1 run since ...`.
+pub fn unsaved(unsaved: &Value) -> Option<String> {
+    let unsaved: crabsim_catalogue::Unsaved = serde_json::from_value(unsaved.clone()).ok()?;
+    Some(format!("{} since {}", unsaved.count(), unsaved.since))
+}
+
 /// Where a model stands, as `get_status` gives it.
 pub fn status(status: &Value) -> String {
     let mut text = format!("{}: {}\n", cell(&status["path"]), cell(&status["summary"]));

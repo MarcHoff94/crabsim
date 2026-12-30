@@ -52,10 +52,10 @@ CREATE TABLE IF NOT EXISTS versions (
 );
 ";
 
-const ENTRIES: &str = "
-CREATE TABLE IF NOT EXISTS entries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    path TEXT NOT NULL,
+/// An entry's columns after its id, for the table of those the user last saved too (`unsaved.rs`).
+macro_rules! entry_columns {
+    () => {
+        "path TEXT NOT NULL,
     at INTEGER NOT NULL,
     author TEXT NOT NULL,
     process TEXT,
@@ -65,11 +65,23 @@ CREATE TABLE IF NOT EXISTS entries (
     before INTEGER NOT NULL,
     after INTEGER NOT NULL,
     undone INTEGER NOT NULL DEFAULT 0,
-    doing TEXT
+    doing TEXT"
+    };
+}
+pub(crate) use entry_columns;
+
+const ENTRIES: &str = concat!(
+    "
+CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ",
+    entry_columns!(),
+    "
 );
 CREATE INDEX IF NOT EXISTS entries_by_path ON entries (path, id);
 CREATE INDEX IF NOT EXISTS versions_by_path ON versions (path);
-";
+"
+);
 
 /// A crabsim file's versions, whose texts are its `contents`, kept once with the file they are of.
 const VERSIONS_IN_FILE: &str = "
@@ -430,6 +442,10 @@ impl History<'_> {
             }
             self.connection.execute("DELETE FROM entries WHERE id = (SELECT MIN(id) FROM entries WHERE path = ?1)", [path])?;
         }
+        if let Some(file) = self.file {
+            crate::unsaved::count(self.connection, 1, Some(group))?;
+            file.counted();
+        }
         Ok(Some(group))
     }
 
@@ -549,6 +565,12 @@ impl History<'_> {
             for id in ids {
                 self.connection.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), id)).map_err(failed)?;
             }
+        }
+        if let Some(file) = self.file {
+            for step in taken.chunk_by(|a, b| a.group == b.group) {
+                crate::unsaved::count_step(self.connection, step[0].id, way == Way::Undo).map_err(failed)?;
+            }
+            file.counted();
         }
         check(&text)?;
         // The file itself goes last, so where another can't be written it was never touched.

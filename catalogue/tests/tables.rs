@@ -208,18 +208,18 @@ fn a_csv_file_is_read_and_written_only_when_asked() {
     };
     let model = setup.folder.read("line.json");
     assert_eq!(setup.ok("write_rows", write(json!({ "separator": ";" }))), json!({ "file": "data/times.csv", "count": 1 }));
-    assert_eq!(setup.folder.read("data/times.csv"), "\u{feff}Part;Mill\r\nFrame;00:00:45\r\n");
+    assert_eq!(setup.folder.read_beside("data/times.csv"), "\u{feff}Part;Mill\r\nFrame;00:00:45\r\n");
     assert_eq!(setup.folder.read("line.json"), model, "writing a file changes no model");
     let refused = setup.err("write_rows", write(json!({})));
     assert!(refused["message"].as_str().unwrap().contains("is there already"), "{refused}");
 
     // Changed outside, it changes nothing here until it is read.
-    setup.folder.write("data/times.csv", "Mill;Part\n47,5;Frame\n");
+    setup.folder.write_beside("data/times.csv", "Mill;Part\n47,5;Frame\n");
     assert_eq!(rows(&setup, json!({ "table": "Cycle times" }))["rows"], json!([["Frame", "00:00:45"]]));
     setup.ok("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "data/times.csv", "replace": true }));
     let read = rows(&setup, json!({ "table": "Cycle times" }));
     assert_eq!((&read["rows"], &read["csv_file"]), (&json!([["Frame", "00:00:47.500"]]), &json!("data/times.csv")));
-    assert!(setup.folder.join("data/times.csv").exists(), "a file of the models folder stays");
+    assert!(setup.folder.join("data/times.csv").is_file(), "a file beside the crabsim file stays");
     // The note goes with the rows.
     setup.ok("run_commands", json!({ "path": "line.json", "commands": "restore Cycle times.rows" }));
     assert_eq!(rows(&setup, json!({ "table": "Cycle times" })).get("csv_file"), None);
@@ -230,13 +230,13 @@ fn a_csv_file_is_read_and_written_only_when_asked() {
 
     // The separator there stays.
     setup.ok("write_rows", write(json!({ "overwrite": true })));
-    assert_eq!(setup.folder.read("data/times.csv"), "\u{feff}Part;Mill\r\nFrame;00:00:45\r\n");
+    assert_eq!(setup.folder.read_beside("data/times.csv"), "\u{feff}Part;Mill\r\nFrame;00:00:45\r\n");
     let run = setup.start(json!({ "model": "line.json", "length": "1h", "observations": 1 }));
     setup.finished(&run);
     setup.ok("write_rows", json!({ "run": run, "table": "Pauses", "file": "pauses.csv" }));
-    assert_eq!(setup.folder.read("pauses.csv"), "\u{feff}00:00:30\r\n");
+    assert_eq!(setup.folder.read_beside("pauses.csv"), "\u{feff}00:00:30\r\n");
 
-    setup.folder.write("bad.csv", "Part,Mill\nFrame,soon\n");
+    setup.folder.write_beside("bad.csv", "Part,Mill\nFrame,soon\n");
     let refused = setup.err("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "bad.csv" }));
     assert!(refused["message"].as_str().unwrap().contains("`bad.csv`, line 2, column `Mill`"), "{refused}");
     for outside in ["../times.csv", ".crabsim/times.csv", "line.json"] {
@@ -244,7 +244,7 @@ fn a_csv_file_is_read_and_written_only_when_asked() {
         setup.err("write_rows", json!({ "path": "line.json", "table": "Cycle times", "file": outside, "overwrite": true }));
     }
     // Rows added to those there aren't what the file held, so it isn't noted.
-    setup.folder.write("more.csv", "Part,Mill\nMU,5s\n");
+    setup.folder.write_beside("more.csv", "Part,Mill\nMU,5s\n");
     setup.ok("add_rows", json!({ "path": "line.json", "table": "Cycle times", "file": "more.csv" }));
     let more = rows(&setup, json!({ "table": "Cycle times" }));
     assert_eq!((&more["count"], more.get("csv_file")), (&json!(2), None));

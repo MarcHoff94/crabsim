@@ -169,14 +169,13 @@ fn a_batch_ending_invalid_is_refused_with_every_problem_pointing_into_the_result
 fn a_file_that_is_already_invalid_is_refused_and_write_model_stays_the_way_to_fix_it() {
     let setup = setup("already-invalid");
     setup.folder.write("broken.json", common::BROKEN);
-    setup.ok("adopt_model", json!({ "path": "broken.json" }));
     let error = setup.err("edit_model", json!({ "path": "broken.json", "changes": [{ "change": "set_model_description", "description": "x" }] }));
     assert_eq!(error["kind"], "invalid_model");
     assert!(error["message"].as_str().unwrap().contains("write_model"), "{error}");
     assert_eq!(setup.folder.read("broken.json"), common::BROKEN);
     let describe = json!([{ "change": "set_model_description", "description": "x" }]);
     assert_eq!(setup.err("edit_model", json!({ "path": "gone.json", "changes": describe }))["kind"], "not_found");
-    assert_eq!(setup.err("edit_model", json!({ "path": "../line.json", "changes": describe }))["kind"], "outside_models_folder");
+    assert_eq!(setup.err("edit_model", json!({ "path": "../line.json", "changes": describe }))["kind"], "outside_project");
 }
 
 #[test]
@@ -551,8 +550,8 @@ fn get_attributes_and_edit_model_on_6006_objects() {
     let undo = median("undo_model", timed("undo_model", &step));
     let redo = median("redo_model", timed("redo_model", &step));
     time("get_history", json!({ "path": "large.json" }), "get_history");
-    let history = std::fs::metadata(setup.folder.join(".crabsim/history.sqlite")).map_or(0, |file| file.len());
-    println!("the history of 7 changes: {history} bytes");
+    let history = std::fs::metadata(setup.folder.file()).map_or(0, |file| file.len());
+    println!("the crabsim file with the history of 7 changes: {history} bytes");
     assert!(undo <= edit && redo <= edit, "an undo or redo never takes longer than the edit it reverses: edit {edit:?}, undo {undo:?}, redo {redo:?}");
 }
 
@@ -582,7 +581,7 @@ fn a_new_or_duplicated_instance_gets_a_new_stream_and_a_removed_ones_leaves_a_ga
 #[test]
 fn only_the_user_sets_a_stream_and_it_must_be_unique() {
     let setup = setup("set-stream");
-    let agent = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&setup.folder.path, crabsim_catalogue::Source::Mcp)).unwrap();
+    let agent = setup.folder.open(crabsim_catalogue::Source::Mcp);
     agent.call("claim_model", json!({ "path": "line.json", "goal": "check the streams", "doing": "renumbering streams" })).unwrap();
     let refused = agent.call("set_stream", json!({ "path": "line.json", "name": "Mill 1", "stream": 40 })).unwrap_err().to_json();
     assert_eq!(refused["kind"], "invalid_input");

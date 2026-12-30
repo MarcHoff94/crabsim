@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, ErrorKind, Source};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -20,7 +20,7 @@ const LINE: &str = r#"{"format_version":3,"instances":[
   {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
 
 struct Both {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
@@ -32,8 +32,8 @@ impl Both {
 
     /// With claims lasting `timeout` unused.
     fn with_timeout(name: &str, timeout: Duration) -> Both {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         let agent = agent_named(&folder, "test-harness", timeout);
         agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "proposing" })).unwrap();
@@ -65,8 +65,8 @@ impl Both {
     }
 }
 
-fn agent_named(folder: &TempFolder, name: &str, timeout: Duration) -> Catalogue {
-    let mut settings = Settings::new(&folder.path, Source::Mcp);
+fn agent_named(folder: &TempProject, name: &str, timeout: Duration) -> Catalogue {
+    let mut settings = folder.settings(Source::Mcp);
     settings.edit_timeout = timeout;
     let agent = Catalogue::open(settings).unwrap();
     agent.set_client_name(name);
@@ -90,10 +90,9 @@ fn waiting_returns_as_soon_as_the_user_answers() {
     // ends the wait.
     common::edit(&both.agent, json!({ "path": "line.json", "changes": [{ "change": "add_request", "words": "ship 300 an hour", "drafts": [{ "id": "out", "text": "model.throughput_per_hour since start >= 300/h" }] }] }))
         .unwrap();
-    let folder = both.folder.path.clone();
+    let user = both.folder.open(Source::Cli);
     let answering = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(400));
-        let user = Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap();
         user.call("answer_request", json!({ "path": "line.json", "request": "r1", "answer": "ask_for_changes", "comment": "make it 75%" })).unwrap();
     });
     let started = Instant::now();
@@ -212,8 +211,8 @@ fn only_an_agent_waits_for_an_answer() {
 }
 
 /// A user catalogue whose sweep drops claims unused for `timeout`, as the agent's does.
-fn user_with_timeout(folder: &TempFolder, timeout: Duration) -> Catalogue {
-    let mut settings = Settings::new(&folder.path, Source::Cli);
+fn user_with_timeout(folder: &TempProject, timeout: Duration) -> Catalogue {
+    let mut settings = folder.settings(Source::Cli);
     settings.edit_timeout = timeout;
     Catalogue::open(settings).unwrap()
 }

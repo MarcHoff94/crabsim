@@ -5,23 +5,23 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
-use crabsim_catalogue::{Catalogue, Settings, Source, MCP_SERVERS_FILE};
+use common::{assert_fits_its_schema, TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source, MCP_SERVERS_FILE};
 use serde_json::{json, Value};
 
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) }
+        let home = TempFolder::new(&format!("{name}-home"));
+        Place { folder: TempProject::with_home(name, &home), home }
     }
 
-    fn open(&self, folder: &TempFolder, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&folder.path, source);
-        settings.home = Some(self.home.path.clone());
+    fn open(&self, folder: &TempProject, source: Source) -> Catalogue {
+        let mut settings = folder.settings(source);
         if source == Source::CliAgent {
             settings.agent = Some("claude-code".to_string());
         }
@@ -49,13 +49,13 @@ fn cad() -> Value {
 }
 
 #[test]
-fn a_server_is_added_switched_off_for_every_models_folder_and_its_values_are_never_shown() {
+fn a_server_is_added_switched_off_for_every_project_and_its_values_are_never_shown() {
     let place = Place::new("mcp-adding");
     let user = place.user();
     assert_eq!(ok(&user, "list_mcp_servers", json!({})), json!({ "servers": [] }));
     let added = ok(&user, "add_mcp_server", cad());
     assert_eq!(added["server"], json!({ "name": "cad", "command": "npx", "args": ["-y", "cad-server"], "env": ["CAD_KEY", "CAD_HOST"], "on": false }));
-    let elsewhere = TempFolder::new("mcp-elsewhere");
+    let elsewhere = TempProject::with_home("mcp-elsewhere", &place.home);
     let window = place.open(&elsewhere, Source::Ui);
     assert_eq!(ok(&window, "list_mcp_servers", json!({}))["servers"][0], added["server"]);
     #[cfg(unix)]

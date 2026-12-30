@@ -6,8 +6,8 @@
 
 mod common;
 
-use common::{Setup, TempFolder, assert_fits_its_schema};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{Setup, TempProject, assert_fits_its_schema};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{Value, json};
 
 /// A line whose Station `Work` names a class that isn't there: one problem.
@@ -141,7 +141,6 @@ fn a_file_with_problems_that_changes_cant_work_on_is_refused_naming_write_model(
         ),
     ] {
         setup.folder.write("odd.json", text);
-        setup.ok("adopt_model", json!({ "path": "odd.json" }));
         let refused = setup.edits_err(json!({ "path": "odd.json", "changes": [{ "change": "set_model_description", "description": "x" }] }));
         let message = refused["message"].as_str().unwrap();
         assert!(
@@ -197,7 +196,6 @@ fn renaming_what_has_a_problem_keeps_the_problem_under_its_new_name() {
     let setup = Setup::new("problems-renamed");
     // Its values of the wrong type, which no operation saves, came in from outside crabsim.
     setup.folder.write("line.json", NAMED);
-    setup.ok("adopt_model", json!({ "path": "line.json" }));
     let before = problems(&setup, "line.json").len();
     assert!(before >= 2, "{:?}", problems(&setup, "line.json"));
     for change in [
@@ -307,8 +305,8 @@ fn the_user_answers_a_request_in_a_file_with_problems() {
 
 #[test]
 fn an_agreed_line_stays_guarded_in_a_file_with_problems_and_may_be_mended() {
-    let folder = TempFolder::new("problems-agreed");
-    let open = |source| Catalogue::open(Settings::new(&folder.path, source)).unwrap();
+    let folder = TempProject::new("problems-agreed");
+    let open = |source| folder.open(source);
     let (user, agent) = (open(Source::Cli), open(Source::Mcp));
     let text = BROKEN.replacen("{\"format_version\":4,", r#"{"format_version":4,"scenarios":[{"name":"Without breakdowns"}],"expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 300/h","scenarios":["Without breakdowns"]}],"#, 1);
     user.call(
@@ -434,7 +432,7 @@ fn call_together_makes_several_calls_one_write_and_one_step() {
     assert!(refused.message.contains("goes in a call of its own"), "{refused}");
     assert_eq!(setup.folder.read("line.json"), before);
     // Only the user's front-ends call it.
-    let agent = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
+    let agent = setup.folder.open(Source::Mcp);
     assert!(
         agent
             .call_together(
@@ -473,7 +471,7 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
         json!({ "path": "line.json", "text": text, "overwrite": true }),
     );
     setup.folder.write("layouts/hall 3.json", "{ \"layout_version\": 1 }");
-    let agent = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
+    let agent = setup.folder.open(Source::Mcp);
     let path = json!("line.json");
     // In the order they are called, each with whether an agent calls it.
     let table: Vec<(&str, Value, Row, bool)> = vec![
@@ -567,12 +565,6 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             Works,
             false,
         ),
-        (
-            "adopt_code",
-            json!({ "path": path, "module": "helper", "file": "src/lib.rs" }),
-            NotForProblems,
-            false,
-        ),
         ("build_code", json!({ "path": path }), NotForProblems, false),
         (
             "start_run",
@@ -599,12 +591,6 @@ fn every_operation_taking_a_model_s_path_has_chosen_what_it_does_with_a_file_wit
             "copy_model",
             json!({ "from": path, "to": "copy.json" }),
             Works,
-            false,
-        ),
-        (
-            "adopt_model",
-            json!({ "path": path }),
-            NotForProblems,
             false,
         ),
         ("take_model", json!({ "path": path }), Works, false),

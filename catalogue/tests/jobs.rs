@@ -100,7 +100,7 @@ fn a_start_that_doesnt_fit_says_why() {
     assert_eq!(start(json!({ "model": "small.json", "seed": 0, "length": "1:00", "warm_up": "x", "observations": 1 }))["kind"], "invalid_input");
     assert_eq!(start(json!({ "model": "small.json", "seed": 0, "length": "1:00", "observations": 0 }))["kind"], "invalid_input");
     assert_eq!(start(json!({ "model": "gone.json", "seed": 0, "length": "1:00", "observations": 1 }))["kind"], "not_found");
-    assert_eq!(start(json!({ "model": "../small.json", "seed": 0, "length": "1:00", "observations": 1 }))["kind"], "outside_models_folder");
+    assert_eq!(start(json!({ "model": "../small.json", "seed": 0, "length": "1:00", "observations": 1 }))["kind"], "outside_project");
     assert_eq!(setup.err("run_status", json!({ "run": "run-9" }))["kind"], "not_found");
     assert_eq!(setup.err("run_status", json!({ "run": "nine" }))["kind"], "not_found");
 }
@@ -280,7 +280,6 @@ fn a_run_uses_the_model_as_it_was_when_it_started() {
     let long = setup.start(json!({ "model": "demo.json", "seed": 1, "length": "365d", "observations": 1 }));
     let run = setup.start(json!({ "model": "small.json", "seed": 5, "length": "2:00:00", "observations": 2 }));
     let changed = common::SMALL.replace(r#""process_time":"8""#, r#""process_time":"9""#);
-    setup.ok("adopt_model", json!({ "path": "small.json" }));
     setup.ok("write_model", json!({ "path": "small.json", "text": changed, "overwrite": true }));
     setup.ok("cancel_run", json!({ "run": long }));
     setup.finished(&run);
@@ -324,8 +323,7 @@ fn a_model_with_code_runs_with_its_module_from_the_code_folder() {
     let error = setup.err("start_run", json!({ "model": "every-nth.json", "length": "1:00:00", "observations": 1 }));
     assert_eq!(error["kind"], "invalid_model");
     assert_eq!(error["problems"][0]["pointer"], "/instances/1/attributes/distribution/code/function");
-    std::fs::create_dir_all(setup.folder.join("code")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/routing.wasm")).unwrap();
+    setup.folder.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
     let run = setup.start(json!({ "model": "every-nth.json", "length": "2:00:00", "observations": 2 }));
     assert_eq!(setup.finished(&run)["state"], "done");
     let rows = setup.ok("query_results", json!({ "sql": format!("SELECT object, value FROM statistics WHERE run = '{run}' AND observation = 1 AND statistic = 'mus_in' AND object IN ('Left', 'Right') ORDER BY object") }))["rows"].clone();

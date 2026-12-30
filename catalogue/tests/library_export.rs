@@ -6,27 +6,26 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 /// A models folder and crabsim's own folder beside it.
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         place
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 
     /// Installs a library version in crabsim's home, with `files` beside its `library.json`.
@@ -116,7 +115,7 @@ fn a_library_goes_to_another_crabsim_with_what_it_builds_on() {
     assert_eq!(to.home.read("libraries/robots/v1/robots.wasm"), "not really a module");
     assert!(!to.home.join("libraries/robots/v1/robots/target").exists());
     assert!(to.home.join("libraries/conveyors/v1/library.json").is_file());
-    assert!(!to.folder.join(".crabsim").read_dir().unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("importing")), "nothing unpacked is left");
+    assert!(!to.folder.work().read_dir().unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("importing")), "nothing unpacked is left");
 
     // The same again is passed over, and a model there can use it.
     let again = ok(&user, "import_library", json!({ "file": file.display().to_string() }));

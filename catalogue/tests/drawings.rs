@@ -187,7 +187,7 @@ fn pillars_that_stand_anywhere_are_folded_for_an_agent_and_all_given_when_asked(
     // Places from a fixed sequence, no three of them evenly apart.
     let at: Vec<(f64, f64)> = (0..200).map(|place: i64| ((place * place * 7 % 997) as f64 * 1.013, (place * 389 % 1009) as f64 * 1.007)).collect();
     let setup = of("drawings-anywhere", &pillars_at(at));
-    let agent = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&setup.folder.path, crabsim_catalogue::Source::Mcp)).unwrap();
+    let agent = setup.folder.open(crabsim_catalogue::Source::Mcp);
     let folded = agent.call("read_drawing", json!({ "path": PLACE, "pillars": ["P"] })).unwrap();
     assert_eq!((folded["hall"]["pillars"].as_array().unwrap().len(), &folded["pillar_count"]), (50, &json!(200)));
     assert!(notes(&folded).contains("`full: true` gives them all"), "{folded}");
@@ -232,7 +232,7 @@ fn what_is_found_in_a_damaged_drawing_can_still_be_set() {
     let mut found_something = 0;
     for name in ["plant.dxf", "hall_r2018.dxf", "hall_r12.dxf"] {
         let setup = showing(&format!("drawings-damaged-{name}"), name);
-        let whole = std::fs::read(setup.folder.join(&format!("layouts/drawings/{name}"))).unwrap();
+        let whole = setup.folder.read_bytes(&format!("layouts/drawings/{name}")).unwrap();
         // The tables of layers and blocks stay readable, the numbers after them don't.
         let numbers: Vec<usize> = (whole.len() / 2..whole.len()).filter(|&at| whole[at].is_ascii_digit() && whole[at - 1].is_ascii_digit()).collect();
         for _ in 0..12 {
@@ -240,7 +240,7 @@ fn what_is_found_in_a_damaged_drawing_can_still_be_set() {
             for _ in 0..60 {
                 broken[numbers[next() % numbers.len()]] = b"0123456789"[next() % 10];
             }
-            std::fs::write(setup.folder.join(&format!("layouts/drawings/{name}")), broken).unwrap();
+            setup.folder.write_bytes(&format!("layouts/drawings/{name}"), &broken);
             let Ok(told) = setup.catalogue.call("read_drawing", json!({ "path": PLACE })) else { continue };
             let layers: Vec<&Value> = told["layers"].as_array().unwrap().iter().map(|layer| &layer["name"]).collect();
             let found = setup.ok("read_drawing", json!({ "path": PLACE, "walls": layers, "pillars": layers, "keep_clear": layers, "full": true }));

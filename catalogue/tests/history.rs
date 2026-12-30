@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 const LINE: &str = r#"{"format_version":2,"instances":[
@@ -16,7 +16,7 @@ const LINE: &str = r#"{"format_version":2,"instances":[
 
 /// A models folder holding `line.json`, saved by crabsim as the user.
 struct Folder {
-    folder: TempFolder,
+    folder: TempProject,
     changes: usize,
     bytes: u64,
 }
@@ -31,13 +31,13 @@ impl Folder {
     }
 
     fn with_limits(name: &str, changes: usize, bytes: u64) -> Folder {
-        let folder = Folder { folder: TempFolder::new(name), changes, bytes };
+        let folder = Folder { folder: TempProject::new(name), changes, bytes };
         folder.user().ok("write_model", json!({ "path": "line.json", "text": LINE }));
         folder
     }
 
     fn open(&self, source: Source) -> Who {
-        let mut settings = Settings::new(&self.folder.path, source);
+        let mut settings = self.folder.settings(source);
         settings.history_changes = self.changes;
         settings.history_bytes = self.bytes;
         let catalogue = Catalogue::open(settings).unwrap();
@@ -122,8 +122,7 @@ fn an_undo_restores_the_files_exact_text_and_hash_after_removing_an_instance_wit
     assert_eq!(user.hash(), hash);
     assert_eq!(undone["undone"].as_array().unwrap().len(), 1);
     assert_eq!(what(&undone["undone"][0]), "remove Work; connect In > Out");
-    // crabsim saved it, so it isn't taken for changed outside, and changes go on.
-    assert_eq!(user.ok("read_model", json!({ "path": "line.json" }))["changed_outside"], false);
+    // Changes go on.
     user.describe("after the undo");
 }
 
@@ -247,7 +246,7 @@ fn everything_one_command_did_is_undone_in_one_step() {
     assert!(folder.text().contains("\"B\""));
 }
 
-// ---------- write_model and adopt_model ----------
+// ---------- write_model ----------
 
 #[test]
 fn writing_a_file_whole_is_an_entry_and_is_undone() {
@@ -262,35 +261,6 @@ fn writing_a_file_whole_is_an_entry_and_is_undone() {
     assert_eq!(what(&history[0]), "written whole");
     user.undo();
     assert_eq!(folder.text(), before);
-}
-
-#[test]
-fn a_change_from_outside_is_refused_until_adopted_and_then_undone_in_one_step() {
-    let folder = Folder::new("undo-adopted");
-    let user = folder.user();
-    user.describe("crabsim's own");
-    let saved = folder.text();
-    folder.folder.write("line.json", &saved.replace("crabsim's own", "edited by hand"));
-    let refused = user.err("undo_model", json!({ "path": "line.json" }));
-    assert_eq!(refused["kind"], "changed_outside", "{refused}");
-    assert!(folder.text().contains("edited by hand"), "nothing was changed");
-    user.ok("adopt_model", json!({ "path": "line.json" }));
-    let history = user.history();
-    assert_eq!(history[0]["kind"], "adopted");
-    assert_eq!(what(&history[0]), "changed outside crabsim");
-    user.undo();
-    assert_eq!(folder.text(), saved, "the file is as crabsim last saved it");
-    user.undo();
-    assert!(!folder.text().contains("crabsim's own"));
-}
-
-#[test]
-fn adopting_a_file_crabsim_never_saved_makes_no_entry() {
-    let folder = Folder::new("undo-never-saved");
-    let user = folder.user();
-    folder.folder.write("other.json", LINE);
-    user.ok("adopt_model", json!({ "path": "other.json" }));
-    assert!(user.ok("get_history", json!({ "path": "other.json" }))["entries"].as_array().unwrap().is_empty());
 }
 
 // ---------- Agents ----------
@@ -359,14 +329,9 @@ fn the_user_undoes_an_agents_change_past_its_claim_and_the_agent_reads_again() {
 // ---------- The store ----------
 
 #[test]
-fn an_agents_changes_say_what_its_claim_was_doing_and_an_older_history_goes_on_without() {
+fn an_agents_changes_say_what_its_claim_was_doing() {
     let folder = Folder::new("history-doing");
     folder.user().describe("by hand");
-    // A history kept before entries had an activity is read, and added to, as it is.
-    let file = folder.folder.join(".crabsim/history.sqlite");
-    let old = rusqlite::Connection::open(&file).unwrap();
-    old.execute_batch("ALTER TABLE entries DROP COLUMN doing").unwrap();
-    drop(old);
     let agent = folder.agent();
     agent.claim();
     agent.describe("by an agent");
@@ -379,7 +344,7 @@ fn an_agents_changes_say_what_its_claim_was_doing_and_an_older_history_goes_on_w
 }
 
 #[test]
-fn the_history_survives_a_new_catalogue_on_the_same_folder() {
+fn the_history_survives_a_new_catalogue_on_the_same_file() {
     let folder = Folder::new("history-survives");
     let before = folder.text();
     {
@@ -390,7 +355,6 @@ fn the_history_survives_a_new_catalogue_on_the_same_folder() {
     assert_eq!(what(&user.history()[0]), "describe the model as from the first window");
     user.undo();
     assert_eq!(folder.text(), before);
-    assert!(folder.folder.join(".crabsim/history.sqlite").is_file());
 }
 
 #[test]
@@ -409,8 +373,14 @@ fn the_history_keeps_only_its_newest_changes() {
 
 #[test]
 fn the_history_drops_its_oldest_changes_past_its_size() {
-    let size = Folder::new("history-size").text().len() as u64;
-    // Room for about three versions of the file: two changes at most.
+    // As a version takes it in the file, compressed.
+    let size = {
+        let folder = Folder::new("history-size");
+        folder.user().describe("1");
+        let file = rusqlite::Connection::open(folder.folder.file()).unwrap();
+        file.query_row("SELECT MAX(length(packed)) FROM contents", [], |row| row.get::<_, i64>(0)).unwrap() as u64
+    };
+    // Room for about three versions: two changes at most.
     let folder = Folder::with_limits("history-cap-size", 200, size * 7 / 2);
     let user = folder.user();
     for n in 1..=5 {
@@ -428,15 +398,15 @@ fn deleting_a_file_drops_its_history_and_a_copy_starts_with_none() {
     user.describe("changed");
     user.ok("copy_model", json!({ "from": "line.json", "to": "copy.json" }));
     assert!(user.ok("get_history", json!({ "path": "copy.json" }))["entries"].as_array().unwrap().is_empty());
-    // Also at a path whose file went without crabsim: a copy or a new file there starts afresh.
+    // Also at a path whose file went without its history: a copy or a new file there starts afresh.
     let copy_history = || user.ok("get_history", json!({ "path": "copy.json" }))["entries"].as_array().unwrap().len();
     user.ok("edit_model", json!({ "path": "copy.json", "changes": [{ "change": "set_model_description", "description": "the copy's own" }] }));
     assert_eq!(copy_history(), 1);
-    std::fs::remove_file(folder.folder.join("copy.json")).unwrap();
+    folder.folder.remove("copy.json");
     user.ok("copy_model", json!({ "from": "line.json", "to": "copy.json" }));
     assert_eq!(copy_history(), 0);
     user.ok("edit_model", json!({ "path": "copy.json", "changes": [{ "change": "set_model_description", "description": "the copy's own" }] }));
-    std::fs::remove_file(folder.folder.join("copy.json")).unwrap();
+    folder.folder.remove("copy.json");
     user.ok("write_model", json!({ "path": "copy.json", "text": LINE }));
     assert_eq!(copy_history(), 0);
     user.ok("delete_model", json!({ "path": "line.json" }));
@@ -469,18 +439,8 @@ fn a_history_that_no_longer_matches_the_file_is_dropped_rather_than_used() {
         user.describe("one");
         user.describe("two");
     }
-    // As if the history were from another copy of the folder: crabsim's record says the file is
-    // its own, but the history ends at another text. Closed first, so the file holds it all.
-    std::fs::copy(folder.folder.join(".crabsim/history.sqlite"), folder.folder.join("kept.sqlite")).unwrap();
-    {
-        let user = folder.user();
-        assert_eq!(user.history().len(), 2);
-        user.describe("three");
-    }
-    for extra in ["history.sqlite-wal", "history.sqlite-shm"] {
-        let _ = std::fs::remove_file(folder.folder.join(".crabsim").join(extra));
-    }
-    std::fs::copy(folder.folder.join("kept.sqlite"), folder.folder.join(".crabsim/history.sqlite")).unwrap();
+    // As if the file were changed without its history, which then ends at another text.
+    folder.folder.write("line.json", &folder.text().replace("two", "three"));
     let user = folder.user();
     let text = folder.text();
     let refused = user.err("undo_model", json!({ "path": "line.json" }));

@@ -6,8 +6,8 @@
 
 mod common;
 
-use common::{Setup, TempFolder};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{Setup, TempFolder, TempProject};
+use crabsim_catalogue::Source;
 use crabsim_model::{Attribute, Changeable, Model, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -155,7 +155,7 @@ fn saved(setup: &Setup) -> Value {
 #[test]
 fn a_scenarios_changed_value_of_a_wrong_type_is_refused_in_the_model_and_in_a_request() {
     let setup = line("wrong-types-scenarios");
-    let agent = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
+    let agent = setup.folder.open(Source::Mcp);
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a check", "doing": "proposing" })).unwrap();
     let before = setup.folder.read("line.json");
     for changeable in Changeable::ALL {
@@ -244,7 +244,6 @@ fn a_file_changed_outside_opens_with_its_wrong_values_and_is_mended_one_by_one()
     outside["instances"][1]["attributes"]["capacity"] = json!("many");
     outside["instances"][0]["attributes"]["mu_values"]["colour"] = json!("green");
     setup.folder.write("line.json", &outside.to_string());
-    setup.ok("adopt_model", json!({ "path": "line.json" }));
     assert_eq!(setup.ok("validate_model", json!({ "path": "line.json" }))["problems"].as_array().unwrap().len(), 3);
 
     // Another change, a rename of what holds one, and other words for the enum leave them be.
@@ -330,15 +329,14 @@ fn an_agent_reads_an_attributes_type_its_ways_and_its_words() {
 
 #[test]
 fn a_library_s_draft_defines_enums_and_takes_no_value_of_a_wrong_type() {
-    let (folder, home) = (TempFolder::new("wrong-types-library"), TempFolder::new("wrong-types-library-home"));
+    let home = TempFolder::new("wrong-types-library-home");
+    let folder = TempProject::with_home("wrong-types-library", &home);
     let robots = json!({ "format_version": 2, "name": "robots", "version": 1, "enums": { "Colour": ["red", "blue"] }, "classes": [
         { "name": "Part", "parent": "MU", "attributes": { "own_attributes": { "colour": { "type": "Colour" } } } },
         { "name": "Cell", "parent": "Station" }
     ] });
     home.write("libraries/robots/v1/library.json", &robots.to_string());
-    let mut settings = Settings::new(&folder.path, Source::Cli);
-    settings.home = Some(home.path.clone());
-    let user = Catalogue::open(settings).unwrap();
+    let user = folder.open(Source::Cli);
     let model = json!({ "format_version": 5, "libraries": { "robots": 1 }, "instances": [{ "name": "In", "class": "Source", "attributes": { "mu_class": "robots/Part", "mu_values": { "colour": "blue" } } }], "connections": [] });
     user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
     let library = || user.call("get_library", json!({ "path": "line.json", "library": "robots" })).unwrap();

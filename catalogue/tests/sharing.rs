@@ -6,7 +6,7 @@
 mod common;
 
 use common::TempFolder;
-use crabsim_catalogue::{make_file, make_file_from_folder, models_in_folder, Catalogue, ErrorKind, FromFolder, OperationError, Settings, Source};
+use crabsim_catalogue::{for_tests, make_file, make_file_from_folder, models_in_folder, Catalogue, ErrorKind, FromFolder, OperationError, Settings, Source};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ impl Who {
     }
 
     fn read(&self, path: &str) -> String {
-        self.0.folder().tree().read_text(path).unwrap()
+        self.0.project().tree().read_text(path).unwrap()
     }
 
     fn move_out(&self, path: &str, x: f64) {
@@ -106,7 +106,8 @@ fn open(place: &Path, home: &Path) -> Result<Catalogue, OperationError> {
     Catalogue::open(settings)
 }
 
-/// Folders of a test's own: `models`, a `home` and the crabsim files beside them.
+/// Folders of a test's own: a `home`, the crabsim files and `models`, a folder of a crabsim from
+/// before they were there.
 struct Place(TempFolder);
 
 impl Place {
@@ -141,27 +142,21 @@ impl Place {
     /// a library, of which they share one of each kind, with results and history.
     fn folder(name: &str) -> Place {
         let place = Place::new(name);
-        std::fs::create_dir_all(place.at("models")).unwrap();
+        make_file(&place.at("before.crabsim")).unwrap();
         let home = |library_name: &str, text: String| place.0.write(&format!("home/libraries/{library_name}/v1/library.json"), &text);
         home("rollers", library("rollers", 1, json!({})));
         home("belts", library("belts", 1, json!({ "rollers": 1 })));
         home("robots", library("robots", 1, json!({})));
-        let write = |path: &str, text: &str| place.0.write(&format!("models/{path}"), text);
+        let put = |path: &str, text: &str| for_tests::put(&place.at("before.crabsim"), &place.at("home"), path, text.as_bytes());
         for (layout, drawings) in [("hall 1", &["one.dxf", "both.dxf"][..]), ("hall 2", &["two.dxf", "both.dxf"]), ("hall 3", &["spare.dxf"])] {
             let drawings: Vec<Value> = drawings.iter().map(|file| json!({ "file": file })).collect();
-            write(&format!("layouts/{layout}.json"), &json!({ "layout_version": 1, "drawings": drawings }).to_string());
+            put(&format!("layouts/{layout}.json"), &json!({ "layout_version": 1, "drawings": drawings }).to_string());
         }
         for drawing in ["one", "two", "both", "spare"] {
-            write(&format!("layouts/drawings/{drawing}.dxf"), &format!("0\r\nSECTION {drawing}\r\n"));
+            put(&format!("layouts/drawings/{drawing}.dxf"), &format!("0\r\nSECTION {drawing}\r\n"));
         }
-        write("agent/agents.md", "Speak plainly.\n");
-        write("data/orders.csv", "part;count\n");
-        write("notes.txt", "mine");
-        write("settings.json", "{\"other\": true}");
-        write("exports/line.cypher", "x");
-        write(".git/config", "[core]");
-        std::fs::rename(place.at("models/.git"), place.at("git")).unwrap();
-        let user = place.open("models");
+        put("agent/agents.md", "Speak plainly.\n");
+        let user = place.open("before.crabsim");
         for (path, layout, uses) in [("line.json", "hall 1", "belts"), ("line/night.json", "hall 2", "robots")] {
             let mut model = if path == "line.json" { line() } else { plain_line() };
             model["libraries"] = json!({ uses: 1 });
@@ -173,18 +168,21 @@ impl Place {
         user.check("line.json");
         user.run("line/night.json", None);
         drop(user);
-        // Whoever closes a store last takes its log into it, which two threads ending at once leave.
-        for store in ["results", "history"] {
-            let store = rusqlite::Connection::open(place.at(&format!("models/.crabsim/{store}.sqlite"))).unwrap();
-            store.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
-        }
+        for_tests::leave_as_a_folder(&place.at("before.crabsim"), &place.at("home"), &place.at("models"));
+        std::fs::remove_file(place.at("before.crabsim")).unwrap();
+        let write = |path: &str, text: &str| place.0.write(&format!("models/{path}"), text);
+        write("data/orders.csv", "part;count\n");
+        write("notes.txt", "mine");
+        write("settings.json", "{\"other\": true}");
+        write("exports/line.cypher", "x");
+        write(".git/config", "[core]");
+        write(".crabsim/libraries-read-in", "");
         // After the runs, which would build it.
         for (file, text) in ROUTING {
             write(&format!("code/models/line/routing/{file}"), text);
             write(&format!("code/models/line/night/sorting/{file}"), text);
         }
         write("code/models/line/routing.wasm", "not really built");
-        std::fs::rename(place.at("git"), place.at("models/.git")).unwrap();
         place
     }
 
@@ -294,7 +292,7 @@ fn a_shared_copy_has_no_history_and_the_results_that_were_ticked() {
     let of_run_3 = "SELECT (SELECT count(*) FROM statistics WHERE run = 'run-3'), (SELECT count(*) FROM observations WHERE run = 'run-3'), (SELECT count(*) FROM expectation_values WHERE run = 'run-3')";
     assert_eq!(anna.query(of_run_3), user.query(of_run_3));
     assert_eq!(anna.query("SELECT count(*) FROM statistics WHERE run NOT IN (SELECT id FROM runs)"), json!([[0]]));
-    let has = |path: &str| anna.0.folder().tree().has_file(path);
+    let has = |path: &str| anna.0.project().tree().has_file(path);
     assert!(has(".crabsim/csv/orders.csv") && !has(".crabsim/discarded-drafts/1/library.json"), "what was last read of a CSV file goes along, a draft kept for undo doesn't");
     assert_eq!(anna.query("SELECT hash FROM file_contents"), json!([["h3"]]));
     assert_eq!(anna.query("SELECT path FROM files_written ORDER BY path"), json!([[".crabsim/files/run-3/2/left.csv"], ["all.csv"]]));
@@ -328,13 +326,13 @@ fn a_copy_takes_along_the_libraries_that_lie_on_this_computer_alone() {
     let mut model = line();
     model["libraries"] = json!({ "belts": 1 });
     user.ok("write_model", json!({ "path": "line.json", "text": model.to_string() }));
-    assert!(!user.0.folder().tree().has_folder("libraries"), "written as text, nothing copied it yet");
+    assert!(!user.0.project().tree().has_folder("libraries"), "written as text, nothing copied it yet");
     for operation in ["save_copy", "share_copy"] {
         let to = format!("{operation}.crabsim");
         user.ok(operation, json!({ "to": to }));
         let other = Who::open(&place.at(&to), &place.at("another home"));
         assert_eq!(other.ok("validate_model", json!({ "path": "line.json" }))["valid"], true, "{operation}");
-        assert!(other.0.folder().tree().has_file("libraries/rollers/v1/library.json"));
+        assert!(other.0.project().tree().has_file("libraries/rollers/v1/library.json"));
     }
 }
 
@@ -374,12 +372,6 @@ fn a_file_says_what_takes_its_room_and_gives_it_back() {
     assert_eq!(user.changes("line.json"), 1);
     drop(user);
     assert!(std::fs::metadata(place.at("line.crabsim")).unwrap().len() < size["bytes"].as_u64().unwrap());
-
-    let folder = Place::folder("size-folder");
-    let models = Who::open(&folder.at("models/line"), &folder.at("home"));
-    for (operation, input) in [("get_size", json!({})), ("make_smaller", json!({})), ("save_copy", json!({ "to": "a.crabsim" })), ("share_copy", json!({ "to": "a.crabsim" }))] {
-        assert!(models.err(operation, input).message.contains("this is a models folder"));
-    }
 }
 
 // ---------- A folder and back ----------
@@ -399,7 +391,7 @@ fn a_folder_becomes_a_file_and_the_file_the_same_folder() {
     let user = place.open("line.crabsim");
     let folder = snapshot(&place.at("models"), &[".git", ".crabsim", "exports", "data", "notes.txt", "settings.json"]);
     for (path, bytes) in &folder {
-        assert!(user.0.folder().tree().read(path).unwrap() == *bytes, "{path}");
+        assert!(user.0.project().tree().read(path).unwrap() == *bytes, "{path}");
     }
     user.ok("set_readable_folder", json!({ "folder": "texts" }));
     let texts = snapshot(&place.at("texts"), &[]);
@@ -422,7 +414,7 @@ fn a_folder_becomes_a_file_and_the_file_the_same_folder() {
     assert_eq!((again.models.len(), again.runs, again.left.len()), (3, 0, 0), "with plain.json, written since");
     let again = place.open("again.crabsim");
     for (path, bytes) in &texts {
-        assert!(again.0.folder().tree().read(path).unwrap() == *bytes, "{path}");
+        assert!(again.0.project().tree().read(path).unwrap() == *bytes, "{path}");
     }
 }
 
@@ -433,7 +425,7 @@ fn a_model_left_out_leaves_what_only_it_uses() {
     assert_eq!((made.models.as_slice(), made.runs), (&["line/night.json".to_string()][..], 1));
     assert!(!made.left.iter().any(|left| left.starts_with("line") || left.starts_with("code")), "{:?}", made.left);
     let user = place.open("night.crabsim");
-    let has = |path: &str| user.0.folder().tree().has_file(path);
+    let has = |path: &str| user.0.project().tree().has_file(path);
     for path in ["code/models/line/night/sorting/src/lib.rs", "layouts/hall 2.json", "layouts/hall 3.json", "layouts/drawings/two.dxf", "layouts/drawings/both.dxf", "layouts/drawings/spare.dxf", "libraries/robots/v1/library.json", "agent/agents.md"] {
         assert!(has(path), "{path} is missing");
     }
@@ -445,19 +437,16 @@ fn a_model_left_out_leaves_what_only_it_uses() {
     assert_eq!(place.open_folder(None, "night.crabsim").unwrap_err().kind, ErrorKind::AlreadyExists);
 }
 
+/// A run that an older crabsim still has going there isn't going in the file.
 #[test]
-fn a_folder_that_is_open_gives_what_was_saved_in_it() {
+fn a_folders_run_that_never_ended_is_interrupted_in_the_file() {
     let place = Place::folder("open");
-    std::fs::rename(place.at("models/.git"), place.at("git")).unwrap();
-    let user = place.open("models");
-    user.move_out("line.json", 30.0);
-    user.ok("write_model", json!({ "path": "plain.json", "text": plain_line().to_string() }));
-    let run = user.ok("start_run", json!({ "model": "plain.json", "length": "3000d", "observations": 50 }))["run"].as_str().unwrap().to_string();
-    let made = place.open_folder(None, "line.crabsim").unwrap();
-    user.0.call("cancel_run", json!({ "run": run })).unwrap();
+    let results = rusqlite::Connection::open(place.at("models/.crabsim/results.sqlite")).unwrap();
+    // The connection stays open, and its log unread, as while that crabsim runs.
+    results.execute("UPDATE runs SET state = 'running', process = 'another' WHERE number = 3", []).unwrap();
+    assert_eq!(place.open_folder(None, "line.crabsim").unwrap().runs, 3);
     let copy = place.open("line.crabsim");
-    assert_eq!((made.runs, copy.changes("line.json"), copy.read("line.json")), (4, 3, user.read("line.json")));
-    assert_eq!(copy.query("SELECT state, process FROM runs WHERE number = 4"), json!([["interrupted", null]]));
+    assert_eq!(copy.query("SELECT state, process FROM runs WHERE number = 3"), json!([["interrupted", null]]));
 }
 
 #[test]

@@ -116,15 +116,10 @@ fn a_store_of_the_ninth_version_gains_the_violations_class_and_step() {
     setup.ok("edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_expectation", "id": "frames-only", "text": "Mill.class always in Frame" }] }));
     let run = setup.start(json!({ "model": "line.json", "scenario": "Without breakdowns" }));
     setup.finished(&run);
-    let folder = setup.folder.join("");
-    drop(setup.catalogue);
-    {
-        let store = rusqlite::Connection::open(folder.join(".crabsim/results.sqlite")).unwrap();
+    let setup = common::from_an_older_store(setup, |store| {
         store.execute_batch("ALTER TABLE violations DROP COLUMN class; ALTER TABLE violations DROP COLUMN step; PRAGMA user_version = 9;").unwrap();
-    }
-    let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder, crabsim_catalogue::Source::Cli)).unwrap();
-    let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 18);
+    });
+    let catalogue = setup.catalogue;
     // The older run's violation has no class or step, and is still judged.
     let results = catalogue.call("run_results", json!({ "run": run })).unwrap();
     assert_eq!(results["expectations"][0]["verdict"], "not_met");

@@ -118,7 +118,7 @@ fn find_instances_and_exports_know_a_buffers_values() {
     assert_eq!(find(json!([{ "attribute": "capacity", "op": "=", "value": "unlimited" }])), Vec::<String>::new());
     assert_eq!(find(json!([{ "attribute": "dwelling_time", "op": ">=", "value": "0:30" }])), ["Store"]);
     let exported = setup.ok("export_model", json!({ "path": "line.json", "format": "cypher" }));
-    let script = setup.folder.read(exported["files"][0]["path"].as_str().unwrap());
+    let script = setup.folder.read_beside(exported["files"][0]["path"].as_str().unwrap());
     assert!(script.contains("capacity: 5") && script.contains("dwelling_time_s: 60") && script.contains("exit_strategy: 'first_in_first_out'"), "{script}");
 }
 

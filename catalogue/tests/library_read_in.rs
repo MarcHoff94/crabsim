@@ -1,41 +1,45 @@
-//! Reading in phase 4's code as libraries (ADR 0040, spec issue 339, PR A2c): on the first open
-//! of a models folder made before libraries, `code/lib/<name>/v<N>/` becomes library `<name>`'s
-//! version N and each module shared in `code/` library `<module>`'s version 1, the models calling
-//! a shared module name its library, a change of crabsim's own, and what was read in is kept in
-//! `.crabsim/read-in/`; a folder made since is only marked.
+//! Reading in phase 4's code as libraries (ADR 0040, spec issue 339, PR A2c), when a crabsim file is
+//! made of a folder an older crabsim worked on: `code/lib/<name>/v<N>/` becomes library `<name>`'s
+//! version N and each module shared in `code/` library `<module>`'s version 1, the models calling a
+//! shared module name its library, a change of crabsim's own. The folder stays as it was, and so does
+//! the code of one made since.
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{make_file_from_folder, Catalogue, FromFolder, Settings, Source};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 struct Place {
+    /// The folder the older crabsim worked on.
     folder: TempFolder,
     home: TempFolder,
+    file: PathBuf,
 }
 
 impl Place {
-    /// A models folder made before libraries: `every-nth.json` calls the shared module `routing`,
-    /// and `sorting.json` names `code/lib/`'s `sorting` version 1, both saved by crabsim.
+    /// A folder made before libraries: `every-nth.json` calls the shared module `routing`, and
+    /// `sorting.json` names `code/lib/`'s `sorting` version 1.
     fn older(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
-        let user = place.open(Source::Cli);
+        let folder = TempFolder::new(name);
+        let place = Place { file: folder.join("new.crabsim"), folder, home: TempFolder::new(&format!("{name}-home")) };
         place.add_module("code/routing", "code/routing.wasm");
         place.add_module("code/lib/sorting/v1", "code/lib/sorting/v1.wasm");
         let every_nth = std::fs::read_to_string(repository().join("code-examples/routing/every-nth.json")).unwrap();
-        user.call("write_model", json!({ "path": "every-nth.json", "text": every_nth })).unwrap();
+        place.folder.write("every-nth.json", &every_nth);
         let sorting = every_nth.replace("routing.", "sorting.").replacen("{", "{\"libraries\": {\"sorting\": 1},", 1);
-        user.call("write_model", json!({ "path": "sorting.json", "text": sorting })).unwrap();
-        drop(user);
-        // As crabsim before libraries left it: never read in.
-        std::fs::remove_file(place.folder.join(".crabsim/libraries-read-in")).unwrap();
+        place.folder.write("sorting.json", &sorting);
+        std::fs::create_dir(place.folder.join(".crabsim")).unwrap();
         place
     }
 
+    fn make_file(&self) -> FromFolder {
+        make_file_from_folder(&self.folder.path, None, &self.file, &self.home.path).unwrap()
+    }
+
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
+        let mut settings = Settings::new(&self.file, source);
         settings.home = Some(self.home.path.clone());
         Catalogue::open(settings).unwrap()
     }
@@ -45,17 +49,6 @@ impl Place {
         std::fs::copy(repository().join("code-examples/routing/src/lib.rs"), self.folder.join(&format!("{sources}/src/lib.rs"))).unwrap();
         std::fs::copy(repository().join("code-examples/routing/Cargo.toml"), self.folder.join(&format!("{sources}/Cargo.toml"))).unwrap();
         std::fs::copy(crabsim_code::testing::routing(), self.folder.join(wasm)).unwrap();
-    }
-
-    fn model(&self, path: &str) -> Value {
-        serde_json::from_str(&self.folder.read(path)).unwrap()
-    }
-
-    /// What was kept as it was read in.
-    fn kept(&self) -> PathBuf {
-        let times: Vec<PathBuf> = std::fs::read_dir(self.folder.join(".crabsim/read-in")).unwrap().flatten().map(|entry| entry.path()).collect();
-        assert_eq!(times.len(), 1, "{times:?}");
-        times[0].join("code")
     }
 }
 
@@ -67,39 +60,45 @@ fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
     common::call(catalogue, name, input.clone()).unwrap_or_else(|error| panic!("{name} {input} failed: {error}"))
 }
 
-/// A version read in holds only its code module, named like the library, in the models folder
-/// and crabsim's home.
-fn assert_read_in(place: &Place, name: &str, version: u32) {
-    for root in [&place.folder.path, &place.home.path] {
-        let folder = root.join(format!("libraries/{name}/v{version}"));
-        let library: Value = serde_json::from_str(&std::fs::read_to_string(folder.join("library.json")).unwrap()).unwrap();
+fn model(user: &Catalogue, path: &str) -> Value {
+    serde_json::from_str(&user.project().tree().read_text(path).unwrap()).unwrap()
+}
+
+/// A version read in holds only its code module, named like the library, in the crabsim file and
+/// crabsim's home.
+fn assert_read_in(place: &Place, user: &Catalogue, name: &str, version: u32) {
+    for root in [user.project().tree().clone(), crabsim_model::TreeFolder::from(place.home.path.clone())] {
+        let folder = root.folder(&format!("libraries/{name}/v{version}"));
+        let library: Value = serde_json::from_str(&folder.read_text("library.json").unwrap()).unwrap();
         assert_eq!((&library["name"], &library["version"], &library["code"]), (&json!(name), &json!(version), &json!([name])), "{library}");
-        assert!(folder.join(format!("{name}.wasm")).is_file(), "{}", folder.display());
-        assert!(folder.join(format!("{name}/src/lib.rs")).is_file());
-        assert!(std::fs::read_to_string(folder.join(format!("{name}/Cargo.toml"))).unwrap().contains(&format!("name = \"{name}\"")));
+        assert!(folder.has_file(&format!("{name}.wasm")), "{}", folder.place().display());
+        assert!(folder.has_file(&format!("{name}/src/lib.rs")));
+        assert!(folder.read_text(&format!("{name}/Cargo.toml")).unwrap().contains(&format!("name = \"{name}\"")));
     }
 }
 
 #[test]
-fn an_older_folder_s_code_is_read_in_as_libraries_once_and_its_models_run_as_before() {
+fn an_older_folder_s_code_is_read_in_as_libraries_and_its_models_run_as_before() {
     let place = Place::older("read-in");
+    let made = place.make_file();
+    assert_eq!(made.notes, ["The code its models shared is in libraries now: `sorting` version 1, `routing` version 1."]);
     let user = place.open(Source::Cli);
 
-    assert_read_in(&place, "sorting", 1);
-    assert_read_in(&place, "routing", 1);
+    assert_read_in(&place, &user, "sorting", 1);
+    assert_read_in(&place, &user, "routing", 1);
     // The model calling the shared module names its library; the one naming `code/lib/`'s
     // version needs no change.
-    assert_eq!(place.model("every-nth.json")["libraries"], json!({ "routing": 1 }));
-    assert_eq!(place.model("sorting.json")["libraries"], json!({ "sorting": 1 }));
+    assert_eq!(model(&user, "every-nth.json")["libraries"], json!({ "routing": 1 }));
+    assert_eq!(model(&user, "sorting.json")["libraries"], json!({ "sorting": 1 }));
     let history = ok(&user, "get_history", json!({ "path": "every-nth.json" }));
     assert_eq!(history["entries"][0]["author"], "crabsim", "{history:#}");
     assert!(history["entries"][0]["what"].as_str().unwrap().contains("`routing` as a library"), "{history:#}");
-    // What was read in is kept as it was, out of `code/`.
-    let kept = place.kept();
-    assert!(kept.join("lib/sorting/v1.wasm").is_file() && kept.join("routing/src/lib.rs").is_file() && kept.join("routing.wasm").is_file());
-    assert!(!place.folder.join("code/lib").exists() && !place.folder.join("code/routing").exists() && !place.folder.join("code/routing.wasm").exists());
+    // It is out of the file's `code/`, and the folder stays as it was.
+    assert!(!user.project().tree().has_folder("code"));
+    assert!(["code/lib/sorting/v1.wasm", "code/routing/src/lib.rs", "code/routing.wasm"].iter().all(|kept| place.folder.join(kept).is_file()));
+    assert!(!place.folder.join("libraries").exists());
 
-    // Both models are valid and run, and crabsim saved the changed one, so an agent changes it.
+    // Both models are valid and run, and an agent changes the one crabsim changed.
     let mut runs = Vec::new();
     for path in ["every-nth.json", "sorting.json"] {
         let valid = ok(&user, "validate_model", json!({ "path": path }));
@@ -115,41 +114,39 @@ fn an_older_folder_s_code_is_read_in_as_libraries_once_and_its_models_run_as_bef
     ok(&agent, "claim_model", json!({ "path": "every-nth.json", "goal": "x", "doing": "y" }));
     ok(&agent, "edit_model", json!({ "path": "every-nth.json", "changes": [{ "change": "set_model_description", "description": "routed" }] }));
     ok(&agent, "release_model", json!({ "path": "every-nth.json" }));
-
-    // Opened again, nothing more is read in.
-    std::fs::create_dir_all(place.folder.join("code/later/src")).unwrap();
-    drop(place.open(Source::Cli));
-    assert!(place.folder.join("code/later").is_dir());
-    assert!(!place.folder.join("libraries/later").exists());
 }
 
 #[test]
-fn a_shared_module_a_model_changed_outside_crabsim_calls_stays_in_code() {
-    let place = Place::older("read-in-outside");
-    let outside = place.folder.read("every-nth.json").replace("\"n\": 3", "\"n\": 4");
-    place.folder.write("outside.json", &outside);
+fn a_shared_module_a_model_with_problems_calls_stays_in_code() {
+    let place = Place::older("read-in-problems");
+    let mut broken: Value = serde_json::from_str(&place.folder.read("every-nth.json")).unwrap();
+    broken["connections"][0]["to"] = json!("Nowhere");
+    place.folder.write("broken.json", &broken.to_string());
+    let made = place.make_file();
+    assert!(made.notes.iter().any(|note| note.contains("Still shared in `code/`") && note.contains("`routing`")), "{:?}", made.notes);
     let user = place.open(Source::Cli);
 
-    // The library is there, and the model crabsim saved names it; the one changed outside crabsim
-    // is left as it is, so the module stays where it reads it.
-    assert_read_in(&place, "routing", 1);
-    assert_eq!(place.model("every-nth.json")["libraries"], json!({ "routing": 1 }));
-    assert!(place.model("outside.json").get("libraries").is_none());
-    assert!(place.folder.join("code/routing.wasm").is_file() && place.folder.join("code/routing/src/lib.rs").is_file());
-    let valid = ok(&user, "validate_model", json!({ "path": "outside.json" }));
-    assert_eq!(valid["valid"], true, "{valid}");
+    // The library is there, and the valid model names it; the other is left as it is, so the module
+    // stays where it reads it.
+    assert_read_in(&place, &user, "routing", 1);
+    assert_eq!(model(&user, "every-nth.json")["libraries"], json!({ "routing": 1 }));
+    assert!(model(&user, "broken.json").get("libraries").is_none());
+    assert!(user.project().tree().has_file("code/routing.wasm") && user.project().tree().has_file("code/routing/src/lib.rs"));
 }
 
 #[test]
-fn a_new_folder_is_only_marked() {
-    let folder = TempFolder::new("read-in-new");
-    std::fs::create_dir_all(folder.join("code/routing/src")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), folder.join("code/routing.wasm")).unwrap();
-    let home = TempFolder::new("read-in-new-home");
-    let mut settings = Settings::new(&folder.path, Source::Cli);
-    settings.home = Some(home.path.clone());
-    drop(Catalogue::open(settings).unwrap());
-    assert!(folder.join(".crabsim/libraries-read-in").is_file());
-    assert!(folder.join("code/routing.wasm").is_file());
-    assert!(!folder.join("libraries").exists());
+fn a_folder_made_since_libraries_keeps_its_shared_code() {
+    let place = Place::older("read-in-new");
+    place.folder.write(".crabsim/libraries-read-in", "");
+    assert_eq!(place.make_file().notes, Vec::<String>::new());
+    let user = place.open(Source::Cli);
+    assert!(user.project().tree().has_file("code/routing.wasm") && !user.project().tree().has_folder("libraries"));
+}
+
+#[test]
+fn a_crabsim_files_own_shared_code_is_never_read_in() {
+    let project = TempProject::new("read-in-never");
+    project.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
+    drop(project.open(Source::Cli));
+    assert_eq!(project.all_in(""), ["code/routing.wasm"]);
 }

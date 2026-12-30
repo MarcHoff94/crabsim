@@ -154,7 +154,9 @@ mod tests {
     use super::*;
     use crate::{Settings, Source};
     use serde_json::{json, Value};
+    use std::cell::Cell;
     use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     thread_local! {
         /// Which of the files saved next is refused, counted from 1.
@@ -173,6 +175,12 @@ mod tests {
         user: Catalogue,
     }
 
+    fn open(root: &Path, source: Source) -> Catalogue {
+        let mut settings = Settings::new(root.join("line.crabsim"), source);
+        settings.home = Some(root.join("home"));
+        Catalogue::open(settings).unwrap()
+    }
+
     impl Drop for Place {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.root);
@@ -180,23 +188,17 @@ mod tests {
     }
 
     impl Place {
-        /// A models folder or a crabsim file with `line.json`, which uses the library conveyors
-        /// installed in a crabsim home of its own.
-        fn new(name: &str, in_file: bool) -> Place {
-            let root = std::env::temp_dir().join(format!("crabsim-saving-{name}-{in_file}-{}", std::process::id()));
+        /// A crabsim file with `line.json`, which uses the library conveyors installed in a crabsim
+        /// home of its own.
+        fn new(name: &str) -> Place {
+            let root = std::env::temp_dir().join(format!("crabsim-saving-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let version = root.join("home/libraries/conveyors/v1");
             std::fs::create_dir_all(&version).unwrap();
-            std::fs::create_dir_all(root.join("models")).unwrap();
             let library = json!({ "format_version": 1, "name": "conveyors", "version": 1, "classes": [{ "name": "Belt", "parent": "Station" }] });
             std::fs::write(version.join("library.json"), library.to_string()).unwrap();
-            let project = root.join(if in_file { "models/line.crabsim" } else { "models" });
-            if in_file {
-                crate::make_file(&project).unwrap();
-            }
-            let mut settings = Settings::new(project, Source::Cli);
-            settings.home = Some(root.join("home"));
-            let place = Place { user: Catalogue::open(settings).unwrap(), root };
+            crate::make_file(&root.join("line.crabsim")).unwrap();
+            let place = Place { user: open(&root, Source::Cli), root };
             let line = json!({ "format_version": 3, "libraries": { "conveyors": 1 }, "instances": [{ "name": "Work", "class": "conveyors/Belt", "position": { "x": 0, "y": 0 } }] });
             place.ok("write_model", json!({ "path": "line.json", "text": line.to_string() }));
             place
@@ -217,14 +219,9 @@ mod tests {
             self.ok("get_history", json!({ "path": "line.json" }))
         }
 
-        fn being_saved(&self) -> usize {
-            // A crabsim file has nothing beside it.
-            std::fs::read_dir(self.root.join("models/.crabsim").join(SAVING_FOLDER)).map_or(0, Iterator::count)
-        }
-
         /// Calls `operation` with its first file refused, then its second and so on, each time
         /// leaving everything as it was, until it saves them all, which are `files`.
-        /// In a crabsim file making or moving a draft is refused in its turn too.
+        /// Making or moving a draft is refused in its turn too.
         fn refused_at_each(&self, operation: &str, input: Value, files: usize, nothing: &str) {
             let (before, history) = (self.files(), self.history());
             for turn in 1..=files {
@@ -233,33 +230,21 @@ mod tests {
                 assert!(error.message.ends_with(&format!(": the disk is full. {nothing}")) && error.message.contains("can't be "), "{operation}: {}", error.message);
                 assert_eq!(self.files(), before, "{operation}, file {turn}");
                 assert_eq!(self.history(), history, "{operation}, file {turn}");
-                assert_eq!(self.being_saved(), 0, "{operation}, file {turn}");
             }
             REFUSED.set(files + 1);
             self.ok(operation, input);
             assert_eq!(REFUSED.replace(0), 1, "{operation} saves more files than {files}");
             assert_ne!(self.files(), before);
-            assert_eq!(self.being_saved(), 0);
         }
     }
 
     #[test]
     fn a_step_saves_every_file_or_none() {
-        every_file_or_none(false);
-    }
-
-    #[test]
-    fn a_step_in_a_crabsim_file_saves_every_file_or_none() {
-        every_file_or_none(true);
-    }
-
-    fn every_file_or_none(in_file: bool) {
-        let place = Place::new("rollback", in_file);
-        let moved = usize::from(in_file);
+        let place = Place::new("rollback");
         let nothing = "Nothing was changed";
-        // The draft's library file, its moves and the model, and in a crabsim file the draft made.
+        // The draft made, its library file, its moves and the model.
         let rename = json!({ "path": "line.json", "library": "conveyors", "name": "Belt", "to": "Band" });
-        place.refused_at_each("rename_class", rename, 3 + moved, nothing);
+        place.refused_at_each("rename_class", rename, 4, nothing);
         let draft = "libraries/conveyors/drafts/line/library.json";
         assert!(place.files().contains_key(draft));
         // Undone and redone, the draft still there.
@@ -270,23 +255,12 @@ mod tests {
         let code = json!({ "path": "line.json", "library": "conveyors", "module": "conveyors", "file": "src/sorting.rs", "text": "// sorts" });
         place.refused_at_each("write_code", code, 4, nothing);
         // The model alone, whose draft is set aside before it, and comes back.
-        place.refused_at_each("discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }), 1 + moved, nothing);
+        place.refused_at_each("discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }), 2, nothing);
         assert!(!place.files().contains_key(draft));
-        place.refused_at_each("undo_model", json!({ "path": "line.json" }), 3 + moved, "Nothing was undone");
-        place.refused_at_each("copy_model", json!({ "from": "line.json", "to": "copies/line.json" }), 1 + moved, nothing);
-        place.refused_at_each("delete_model", json!({ "path": "copies/line.json" }), 1 + moved, nothing);
+        place.refused_at_each("undo_model", json!({ "path": "line.json" }), 4, "Nothing was undone");
+        place.refused_at_each("copy_model", json!({ "from": "line.json", "to": "copies/line.json" }), 2, nothing);
+        place.refused_at_each("delete_model", json!({ "path": "copies/line.json" }), 2, nothing);
         place.refused_at_each("set_layout", json!({ "path": "layouts/hall.json", "description": "Hall 3" }), 1, nothing);
-    }
-
-    #[test]
-    fn what_a_stopped_save_left_goes_with_the_next() {
-        let place = Place::new("left", false);
-        let saving = place.root.join("models/.crabsim").join(SAVING_FOLDER);
-        std::fs::create_dir_all(&saving).unwrap();
-        std::fs::write(saving.join("1.new"), "{\"format_ver").unwrap();
-        assert_eq!(place.being_saved(), 1);
-        place.ok("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 5, "y": 0 } }] }));
-        assert_eq!(place.being_saved(), 0);
     }
 
     /// A measurement, printed: `cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long`.
@@ -296,50 +270,45 @@ mod tests {
     fn how_long_a_save_takes() {
         let demo: Value = serde_json::from_str(include_str!("../../models/demo.json")).unwrap();
         for copies in [1, 429, 640] {
-            for in_file in [false, true] {
-                let place = Place::new(&format!("speed-{copies}"), in_file);
-                let mut model = demo.clone();
-                for list in ["instances", "connections"] {
-                    let one = demo[list].as_array().unwrap();
-                    let all = (0..copies).flat_map(|copy| {
-                        one.iter().cloned().map(move |mut entry| {
-                            for name in ["name", "from", "to"] {
-                                if let Some(value) = entry.get(name).and_then(Value::as_str) {
-                                    entry[name] = json!(format!("Copy {copy}: {value}"));
-                                }
+            let place = Place::new(&format!("speed-{copies}"));
+            let mut model = demo.clone();
+            for list in ["instances", "connections"] {
+                let one = demo[list].as_array().unwrap();
+                let all = (0..copies).flat_map(|copy| {
+                    one.iter().cloned().map(move |mut entry| {
+                        for name in ["name", "from", "to"] {
+                            if let Some(value) = entry.get(name).and_then(Value::as_str) {
+                                entry[name] = json!(format!("Copy {copy}: {value}"));
                             }
-                            if let Some(stream) = entry["stream"].as_u64() {
-                                entry["stream"] = json!(stream + 100 * copy);
-                            }
-                            entry
-                        })
-                    });
-                    model[list] = all.collect();
-                }
-                place.ok("write_model", json!({ "path": "large.json", "text": model.to_string() }));
-                let text = place.files()["large.json"].clone();
-                let mut times = Vec::new();
-                for n in 0..40 {
-                    let after = text.replacen("{", &format!("{{\n  \"description\": \"{n}\","), 1);
-                    let mut opened = crate::step::open(&place.user, "large.json", crate::checks::Purpose::Step, Default::default()).unwrap();
-                    let start = std::time::Instant::now();
-                    assert_eq!(opened.save(&after, (crate::history::Kind::Change, n.to_string()), &[]).unwrap(), None);
-                    times.push(start.elapsed());
-                }
-                times.sort();
-                let start = std::time::Instant::now();
-                place.ok("undo_model", json!({ "path": "large.json" }));
-                let undo = start.elapsed();
-                let project = if in_file { "models/line.crabsim" } else { "models" };
-                let start = std::time::Instant::now();
-                let mut settings = Settings::new(place.root.join(project), Source::Cli);
-                settings.home = Some(place.root.join("home"));
-                let again = Catalogue::open(settings).unwrap();
-                let open = start.elapsed();
-                again.project().tree().read_text("large.json").unwrap();
-                let read = start.elapsed() - open;
-                println!("{} kB in a {}: a save {:.1?}, 95% {:.1?}, longest {:.1?}; an undo {undo:.1?}; opening {open:.1?}, then reading it {read:.1?}", text.len() / 1000, if in_file { "file" } else { "folder" }, times[20], times[38], times[39]);
+                        }
+                        if let Some(stream) = entry["stream"].as_u64() {
+                            entry["stream"] = json!(stream + 100 * copy);
+                        }
+                        entry
+                    })
+                });
+                model[list] = all.collect();
             }
+            place.ok("write_model", json!({ "path": "large.json", "text": model.to_string() }));
+            let text = place.files()["large.json"].clone();
+            let mut times = Vec::new();
+            for n in 0..40 {
+                let after = text.replacen("{", &format!("{{\n  \"description\": \"{n}\","), 1);
+                let mut opened = crate::step::open(&place.user, "large.json", crate::checks::Purpose::Step, Default::default()).unwrap();
+                let start = std::time::Instant::now();
+                assert_eq!(opened.save(&after, (crate::history::Kind::Change, n.to_string()), &[]).unwrap(), None);
+                times.push(start.elapsed());
+            }
+            times.sort();
+            let start = std::time::Instant::now();
+            place.ok("undo_model", json!({ "path": "large.json" }));
+            let undo = start.elapsed();
+            let start = std::time::Instant::now();
+            let again = open(&place.root, Source::Cli);
+            let opened = start.elapsed();
+            again.project().tree().read_text("large.json").unwrap();
+            let read = start.elapsed() - opened;
+            println!("{} kB: a save {:.1?}, 95% {:.1?}, longest {:.1?}; an undo {undo:.1?}; opening {opened:.1?}, then reading it {read:.1?}", text.len() / 1000, times[20], times[38], times[39]);
         }
     }
 
@@ -348,14 +317,9 @@ mod tests {
     #[test]
     #[ignore = "a measurement, printed: run it on demand in release"]
     fn how_long_the_first_unsaved_change_takes() {
-        let place = Place::new("speed-by-hand", true);
+        let place = Place::new("speed-by-hand");
         let model = include_str!("../../models/demo.json");
-        let catalogue = |source| {
-            let mut settings = Settings::new(place.root.join("models/line.crabsim"), source);
-            settings.home = Some(place.root.join("home"));
-            Catalogue::open(settings).unwrap()
-        };
-        let window = catalogue(Source::Ui);
+        let window = open(&place.root, Source::Ui);
         let ok = |name: &str, input: Value| window.call(name, input).unwrap();
         for n in 0..100 {
             ok("write_model", json!({ "path": format!("model-{n}.json"), "text": model }));
@@ -396,8 +360,8 @@ mod tests {
     #[test]
     #[ignore = "a measurement, printed: run it on demand in release"]
     fn how_long_keeping_a_csv_file_takes() {
-        let place = Place::new("speed-csv", true);
-        let file = place.user.project().file().unwrap();
+        let place = Place::new("speed-csv");
+        let file = place.user.project().file();
         for module in 0..10u32 {
             let code: Vec<u8> = (0..500_000u32).map(|n| (n.wrapping_mul(2_654_435_761 + module) >> 24) as u8).collect();
             file.put(&format!("code/module-{module}.wasm"), &code, false).unwrap();

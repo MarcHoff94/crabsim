@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ const LINE: &str = r#"{"format_version":2,"instances":[
 
 /// A models folder holding `line.json`, and whoever works on it.
 struct Folder {
-    folder: TempFolder,
+    folder: TempProject,
     timeout: Duration,
 }
 
@@ -33,15 +33,15 @@ impl Folder {
     }
 
     fn with_timeout(name: &str, timeout: Duration) -> Folder {
-        let folder = TempFolder::new(name);
+        let folder = TempProject::new(name);
         // Saved by crabsim, as the user, so it isn't changed outside.
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         Folder { folder, timeout }
     }
 
     fn open(&self, source: Source) -> Who {
-        let mut settings = Settings::new(&self.folder.path, source);
+        let mut settings = self.folder.settings(source);
         settings.edit_timeout = self.timeout;
         let catalogue = Catalogue::open(settings).unwrap();
         catalogue.set_client_name("test-harness");
@@ -195,7 +195,6 @@ fn every_change_an_agent_makes_needs_a_claim_and_the_users_never_do() {
         ("write_model", json!({ "path": "line.json", "text": text, "overwrite": true })),
         ("write_model", json!({ "path": "new.json", "text": text })),
         ("delete_model", json!({ "path": "line.json" })),
-        ("adopt_model", json!({ "path": "line.json" })),
     ] {
         let refused = agent.err(name, input.clone());
         assert_eq!(refused["kind"], "not_editor", "{name} {input}");
@@ -228,14 +227,14 @@ fn a_copy_goes_nowhere_someone_else_holds_and_a_blocked_agent_makes_none() {
     assert_eq!(held["kind"], "not_editor", "{held}");
     assert!(message(&held).contains(&a.id()), "{held}");
     assert_eq!(user.err("copy_model", copy("new.json"))["kind"], "not_editor");
-    assert!(!folder.folder.join("new.json").exists());
+    assert!(!folder.folder.has("new.json"));
     // The one that holds it copies there, and its next change goes through.
     a.ok("copy_model", copy("new.json"));
     a.ok("set_model_description", json!({ "path": "new.json", "description": "a variant" }));
 
     user.ok("block_agent", json!({ "agent": b.id() }));
     assert_eq!(b.err("copy_model", copy("other.json"))["kind"], "blocked");
-    assert!(!folder.folder.join("other.json").exists());
+    assert!(!folder.folder.has("other.json"));
 }
 
 // ---------- How a claim ends ----------
@@ -464,45 +463,15 @@ fn only_the_user_takes_revokes_and_blocks() {
 #[test]
 fn an_agent_keeps_its_id_across_files_and_every_claim_is_listed() {
     let folder = Folder::new("ids");
-    Catalogue::open(Settings::new(&folder.folder.path, Source::Cli)).unwrap().call("write_model", json!({ "path": "other.json", "text": LINE })).unwrap();
+    folder.folder.open(Source::Cli).call("write_model", json!({ "path": "other.json", "text": LINE })).unwrap();
     let (a, b) = (folder.agent(), folder.agent());
     a.claim("one", "working");
     b.ok("claim_model", json!({ "path": "other.json", "goal": "two", "doing": "elsewhere" }));
     assert_eq!(a.err("claim_model", json!({ "path": "other.json", "goal": "x", "doing": "y" }))["kind"], "model_in_use");
-    let state: Value = serde_json::from_str(&folder.folder.read(".crabsim/editing.json")).expect("the edit state is JSON");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.folder.work().join("editing.json")).unwrap()).expect("the edit state is JSON");
     assert!(state.to_string().contains("working") && state.to_string().contains("elsewhere"), "{state}");
     let everything = folder.user().ok("get_editors", json!({}));
     let files: Vec<(&str, &str)> = everything["files"].as_array().unwrap().iter().map(|file| (file["path"].as_str().unwrap(), file["editor"].as_str().unwrap())).collect();
     assert_eq!(files, [("line.json", a.id().as_str()), ("other.json", b.id().as_str())]);
     assert_eq!(everything["you"], Value::Null, "the user has no agent id");
-}
-
-// ---------- The edit state from before claims ----------
-
-#[test]
-fn an_edit_state_from_before_claims_is_read_without_its_queues() {
-    let folder = Folder::new("old-state");
-    let a = folder.agent();
-    a.claim("one", "working");
-    let process = {
-        let state: Value = serde_json::from_str(&folder.folder.read(".crabsim/editing.json")).unwrap();
-        state["agents"].as_object().unwrap().keys().next().unwrap().clone()
-    };
-    let old = json!({
-        "version": 1,
-        "next_agent": 1,
-        "agents": { process.clone(): { "id": "agent-1", "client": "test-harness", "started": 0, "blocked": false } },
-        "files": { "line.json": {
-            "editor": { "process": process, "purpose": "the old purpose", "since": 0, "last_active": 9_999_999_999_999u64 },
-            "queue": [{ "process": "gone", "purpose": "waiting", "asked": 0, "last_asked": 0 }]
-        } },
-        "records": serde_json::from_str::<Value>(&folder.folder.read(".crabsim/editing.json")).unwrap()["records"].clone()
-    });
-    folder.folder.write(".crabsim/editing.json", &old.to_string());
-    let file = a.file();
-    assert_eq!(file["editor"], "agent-1");
-    assert_eq!(file["claim"]["goal"], "the old purpose", "the old purpose is read as the goal");
-    assert_eq!(file["claim"]["doing"], "");
-    assert!(file.get("queue").is_none());
-    a.change().unwrap();
 }

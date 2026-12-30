@@ -1,11 +1,11 @@
 //! Layouts through the catalogue (ADR 0046, spec issue 416, PR L2): reading them with the models
 //! that stand in each, making and changing one with its DXF files, having a model stand in one,
-//! and the operations every file has: claims, history, undo, adopting, copying and deleting.
+//! and the operations every file has: claims, history, undo, copying and deleting.
 
 mod common;
 
 use common::{Setup, TempFolder};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 const HALL: &str = "layouts/hall 3.json";
@@ -26,7 +26,7 @@ fn place(name: &str) -> Setup {
 }
 
 fn agent_on(setup: &Setup) -> Catalogue {
-    let mut settings = Settings::new(&setup.folder.path, Source::CliAgent);
+    let mut settings = setup.folder.settings(Source::CliAgent);
     settings.agent = Some("claude-code".to_string());
     Catalogue::open(settings).unwrap()
 }
@@ -69,7 +69,7 @@ fn a_layout_is_made_changed_and_read_with_the_models_that_stand_in_it() {
 
     setup.ok("set_layout", json!({ "path": HALL, "description": "", "remove_drawings": ["hall.dxf"] }));
     assert_eq!(drawings(&setup), json!([{ "file": "machines.dxf" }]));
-    assert!(setup.folder.join("layouts/drawings/hall.dxf").is_file(), "its DXF stays for other layouts");
+    assert!(setup.folder.has("layouts/drawings/hall.dxf"), "its DXF stays for other layouts");
     // It is saved in the layout's canonical form.
     assert_eq!(setup.folder.read(HALL), "{\n  \"layout_version\": 1,\n  \"drawings\": [\n    {\n      \"file\": \"machines.dxf\"\n    }\n  ]\n}\n");
 }
@@ -78,12 +78,13 @@ fn a_layout_is_made_changed_and_read_with_the_models_that_stand_in_it() {
 fn a_call_that_cant_all_apply_changes_nothing_and_says_why() {
     let setup = place("layouts-refused");
     setup.ok("set_layout", json!({ "path": HALL, "drawings": [{ "file": "hall.dxf" }] }));
+    setup.ok("set_layout", json!({ "path": "layouts/süd.json" }));
     let before = setup.folder.read(HALL);
     for (input, kind, says) in [
         (json!({ "path": "line.json", "description": "x" }), "invalid_input", "isn't a layout's path"),
         (json!({ "path": "layouts/north/hall.json" }), "invalid_input", "isn't a layout's path"),
-        (json!({ "path": "../layouts/hall.json" }), "outside_models_folder", "outside the models folder"),
-        (json!({ "path": "layouts/HALL 3.json" }), "already_exists", "differing only in capitals"),
+        (json!({ "path": "../layouts/hall.json" }), "outside_project", "outside the project"),
+        (json!({ "path": "layouts/SÜD.json" }), "already_exists", "differing only in capitals"),
         (json!({ "path": HALL, "drawings": [{ "file": "halls.dxf" }] }), "not_found", "which holds `hall.dxf`, `machines.dxf`"),
         (json!({ "path": HALL, "drawings": [{ "file": "../hall.dxf" }] }), "invalid_input", "without its folder"),
         (json!({ "path": HALL, "drawings": [{ "file": "hall.dwg" }] }), "invalid_input", "is no DXF file"),
@@ -132,13 +133,12 @@ fn a_dxf_is_copied_in_and_replaced_only_when_asked() {
     claim(&agent, HALL);
     let refused = agent.call("set_layout", set("site.dxf", true)).unwrap_err();
     assert!(refused.message.contains("outside your drafts folder"), "{refused}");
-    setup.folder.write(".crabsim/drafts/claude-code/walls.dxf", DXF);
+    setup.folder.write_draft("claude-code", "walls.dxf", DXF);
     agent.call("set_layout", json!({ "path": HALL, "drawings": [{ "file": "walls.dxf", "from": "walls.dxf" }] })).unwrap();
-    assert!(!setup.folder.join(".crabsim/drafts/claude-code/walls.dxf").exists(), "a draft goes once it is used");
+    assert!(!setup.folder.work().join("drafts/claude-code/walls.dxf").exists(), "a draft goes once it is used");
     // Nothing half copied stays, whatever was refused.
-    let mut left: Vec<String> = std::fs::read_dir(setup.folder.join("layouts/drawings")).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
-    left.sort();
-    assert_eq!(left, ["hall.dxf", "machines.dxf", "site.dxf", "walls.dxf"]);
+    let left = setup.folder.all_in("layouts/drawings");
+    assert_eq!(left, ["hall.dxf", "machines.dxf", "site.dxf", "walls.dxf"].map(|file| format!("layouts/drawings/{file}")));
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn a_layout_has_one_editor_at_a_time_and_a_history() {
 }
 
 #[test]
-fn a_layout_is_copied_deleted_and_adopted_as_a_model_is() {
+fn a_layout_is_copied_and_deleted_as_a_model_is() {
     let setup = place("layouts-files");
     setup.ok("set_layout", json!({ "path": HALL, "drawings": [{ "file": "hall.dxf" }] }));
     setup.ok("copy_model", json!({ "from": HALL, "to": "layouts/hall 4.json" }));
@@ -202,15 +202,12 @@ fn a_layout_is_copied_deleted_and_adopted_as_a_model_is() {
     assert!(refused["message"].as_str().unwrap().contains("`line.json` stands in this layout"), "{refused}");
     setup.ok("use_layout", json!({ "path": "line.json", "layout": "hall 4" }));
     setup.ok("delete_model", json!({ "path": HALL }));
-    assert!(!setup.folder.join(HALL).exists());
+    assert!(!setup.folder.has(HALL));
 
-    // Written by hand: read, validated, and changed only once adopted.
+    // Whatever is in it is read and validated.
     setup.folder.write("layouts/hall 4.json", "{ \"layout_version\": 1, \"drawings\": [{ \"file\": \"gone.dxf\" }] }");
-    let by_hand = &setup.ok("get_layouts", json!({}))["layouts"][0];
-    assert_eq!(by_hand["changed_outside"], true, "{by_hand}");
-    assert_eq!(by_hand["warnings"][0]["pointer"], "/drawings/0/file", "{by_hand}");
-    assert_eq!(setup.err("set_layout", json!({ "path": "layouts/hall 4.json", "description": "x" }))["kind"], "changed_outside");
-    assert_eq!(setup.ok("adopt_model", json!({ "path": "layouts/hall 4.json" }))["problems"], json!([]));
+    let told = &setup.ok("get_layouts", json!({}))["layouts"][0];
+    assert_eq!(told["warnings"][0]["pointer"], "/drawings/0/file", "{told}");
     setup.ok("set_layout", json!({ "path": "layouts/hall 4.json", "description": "x" }));
 
     setup.folder.write("layouts/hall 4.json", "{ \"layout_version\": 1, \"drawings\": [{ \"file\": \"hall.dxf\", \"strength\": \"140%\" }] }");
@@ -218,7 +215,6 @@ fn a_layout_is_copied_deleted_and_adopted_as_a_model_is() {
     assert_eq!(read["problems"][0]["pointer"], "/drawings/0/strength", "{read}");
     let validated = setup.ok("validate_model", json!({ "path": "layouts/hall 4.json" }));
     assert_eq!((&validated["valid"], &validated["problems"][0]["pointer"]), (&json!(false), &json!("/drawings/0/strength")), "{validated}");
-    assert_eq!(setup.ok("adopt_model", json!({ "path": "layouts/hall 4.json" }))["problems"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -236,7 +232,7 @@ fn a_model_stands_in_a_layout_where_it_is_put_and_a_missing_one_is_a_warning() {
     setup.ok("use_layout", json!({ "path": "line.json", "layout": "hall 4" }));
     assert_eq!(layout(), Some(json!({ "name": "hall 4" })));
     assert_eq!(setup.ok("validate_model", json!({ "path": "line.json" }))["warnings"], json!([]));
-    std::fs::remove_file(setup.folder.join("layouts/hall 4.json")).unwrap();
+    setup.folder.remove("layouts/hall 4.json");
     let warnings = setup.ok("validate_model", json!({ "path": "line.json" }))["warnings"].clone();
     assert_eq!((&warnings[0]["pointer"], warnings.as_array().unwrap().len()), (&json!("/layout/name"), 1), "{warnings}");
     let said: Vec<Value> = setup.ok("get_history", json!({ "path": "line.json" }))["entries"].as_array().unwrap().iter().map(|entry| entry["what"].clone()).collect();
@@ -351,7 +347,7 @@ fn a_pillar_without_a_size_is_refused_saying_to_ask_for_it() {
     assert!(pillar["message"].as_str().unwrap().contains("Ask for it, or write in the layout's `description` what is assumed"), "{refused}");
     assert!(problems.iter().any(|problem| problem["pointer"] == "/hall/walls"), "a part there is no such as is a problem: {refused}");
     assert!(refused["message"].as_str().unwrap().contains("`kind` `hall`"), "{refused}");
-    assert!(!setup.folder.join(HALL).exists());
+    assert!(!setup.folder.has(HALL));
 }
 
 #[test]
@@ -387,8 +383,7 @@ fn a_hall_in_the_wrong_place_is_told_once_rather_than_for_every_object() {
     assert!(told.iter().any(|warning| warning["name"] == "S0" && warning.get("count").is_none()), "{told:?}");
 
     // The window marks each object, so it gets every warning.
-    let folder = setup.folder.path.clone();
     drop(setup.catalogue);
-    let window = Catalogue::open(Settings::new(&folder, Source::Ui)).unwrap();
+    let window = setup.folder.open(Source::Ui);
     assert_eq!(about_hall(&window).len(), 41);
 }

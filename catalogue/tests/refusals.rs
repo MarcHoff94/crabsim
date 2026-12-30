@@ -6,8 +6,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, ErrorKind, Source};
 use serde_json::{json, Value};
 
 /// Source every 10 s, Press A 8 s, then a Drain.
@@ -19,17 +19,17 @@ const LINE: &str = r#"{"format_version":3,"instances":[
   {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
 
 struct Folder {
-    _folder: TempFolder,
+    _folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
 
 impl Folder {
     fn new(name: &str) -> Folder {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        let agent = folder.open(Source::Mcp);
         agent.set_client_name("test-harness");
         agent.call("claim_model", json!({ "path": "line.json", "goal": "extend the line", "doing": "adding Stations" })).unwrap();
         Folder { _folder: folder, user, agent }

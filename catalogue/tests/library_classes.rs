@@ -6,12 +6,12 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
@@ -22,16 +22,15 @@ impl Place {
     /// A models folder whose `line.json` uses conveyors 1, installed in crabsim's home, with an
     /// instance of `conveyors/Belt` and a class of its own deriving from it.
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         place.home.write("libraries/conveyors/v1/library.json", &conveyors().to_string());
         place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         place
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 
     fn draft(&self) -> Value {
@@ -110,7 +109,7 @@ fn a_library_s_class_changes_in_the_model_s_draft_only_with_the_grant() {
     let ungranted = refused(&agent, "set_class_values", json!({ "path": "line.json", "library": "conveyors", "values": [{ "name": "Belt", "attribute": "process_time", "value": "00:00:03" }] }));
     assert_eq!(ungranted["kind"], "not_editor", "{ungranted}");
     assert!(message(&ungranted).contains("add_request's `grant`"), "{ungranted}");
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
     ok(&agent, "release_model", json!({ "path": "line.json" }));
 
     // The user needs none: the draft is made from the version the model uses.
@@ -160,7 +159,7 @@ fn a_class_renamed_in_the_draft_is_renamed_in_the_model_and_undo_puts_both_back(
     assert_eq!(place.model()["instances"][1]["class"], "conveyors/Slow belt");
     ok(&agent, "undo_model", json!({ "path": "line.json" }));
     assert_eq!(names(&place.draft()["classes"]), ["Belt", "Fast belt"]);
-    assert!(!place.folder.join(MOVES).exists());
+    assert!(!place.folder.has(MOVES));
     assert_eq!(place.folder.read("line.json"), model_before);
     // Redone, both come back.
     ok(&agent, "redo_model", json!({ "path": "line.json" }));
@@ -236,7 +235,7 @@ fn a_class_another_used_library_builds_on_stays_as_it_is() {
     assert!(message(&refusal).contains("`robots/Cell` of library `robots` derives from `conveyors/Belt`"), "{refusal}");
     assert!(message(&refusal).ends_with("Nothing was changed"), "{refusal}");
     // The draft made for the refused call goes again.
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
     // A class of a library the draft builds on is that library's, in the draft too.
     let read_only = refused(&user, "set_class_values", json!({ "path": "line.json", "library": "robots", "values": [{ "name": "conveyors/Belt", "attribute": "capacity", "value": 2 }] }));
     assert!(message(&read_only).contains("which this library builds on and can't change"), "{read_only}");
@@ -258,7 +257,8 @@ fn a_published_draft_keeps_the_moves_it_recorded() {
 /// A model using `cells`, whose table classes name MU classes of `cells` in their cells: one has its
 /// columns from `base`, which `cells` builds on, the other gives an instance an attribute that is a table.
 fn with_tables(name: &str, libraries: Value) -> Place {
-    let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+    let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
     let columns = json!([{ "name": "Part", "type": "Class<MU>" }, { "name": "Time", "type": "Time" }]);
     for version in [1, 2] {
         let base = json!({ "format_version": 1, "name": "base", "version": version, "classes": [{ "name": "Times", "parent": "Table", "attributes": { "columns": columns } }] });
@@ -337,7 +337,7 @@ fn a_draft_thrown_away_takes_the_model_back_to_the_version_and_undo_brings_it_ba
 
     let discarded = discard(&user);
     assert_eq!((&discarded["library"], &discarded["version"]), (&json!("conveyors"), &json!(1)), "{discarded}");
-    assert!(!place.folder.join("libraries/conveyors/drafts").exists());
+    assert!(!place.folder.has("libraries/conveyors/drafts"));
     assert_eq!(place.model()["instances"][1]["class"], "conveyors/Belt");
     assert_eq!(place.model()["classes"][0]["parent"], "conveyors/Belt");
     assert_eq!(ok(&user, "validate_model", json!({ "path": "line.json" }))["valid"], true);
@@ -348,7 +348,7 @@ fn a_draft_thrown_away_takes_the_model_back_to_the_version_and_undo_brings_it_ba
 
     // One undo brings back the very draft, its code and built module with it, and redo takes it again.
     let whole = |there: bool| {
-        assert_eq!(place.folder.join(DRAFT_FOLDER).exists(), there);
+        assert_eq!(place.folder.has(DRAFT_FOLDER), there);
         if there {
             assert_eq!((place.folder.read(DRAFT), place.folder.read(MOVES)), (draft.clone(), moves.clone()));
             assert_eq!(place.folder.read(&format!("{DRAFT_FOLDER}/conveyors/src/lib.rs")), "// speeds\n");
@@ -384,7 +384,7 @@ fn a_draft_begun_again_after_one_was_thrown_away_undoes_past_both() {
     undo();
     assert_eq!(names(&place.draft()["classes"]), ["Belt", "Fast belt", "Second"]);
     undo();
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
     undo();
     assert_eq!(names(&place.draft()["classes"]), ["Belt", "Fast belt", "First"]);
     ok(&user, "redo_model", json!({ "path": "line.json", "steps": 2 }));
@@ -399,8 +399,8 @@ fn a_draft_stays_while_the_model_uses_what_only_it_has() {
     let try_it = || refused(&user, "discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }));
     let kept = |refusal: &Value, words: &str| {
         assert!(message(refusal).contains(words), "{refusal}");
-        assert!(place.folder.join(DRAFT).is_file());
-        assert!(!place.folder.join(".crabsim/discarded-drafts").exists());
+        assert!(place.folder.has(DRAFT));
+        assert!(!place.folder.has(".crabsim/discarded-drafts"));
     };
     // An instance of a class added there.
     ok(&user, "change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "conveyors/Roller" }] }));
@@ -413,7 +413,7 @@ fn a_draft_stays_while_the_model_uses_what_only_it_has() {
     kept(&try_it(), "`conveyors/Tote`");
     ok(&user, "remove_expectations", json!({ "path": "line.json", "ids": ["totes"] }));
     discard(&user);
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
 }
 
 #[test]
@@ -457,12 +457,12 @@ fn an_agent_only_asks_for_a_draft_to_be_thrown_away() {
     let stays = refused(&user, "answer_request", accept.clone());
     assert!(message(&stays).ends_with("The request stays waiting"), "{stays}");
     assert_eq!(place.folder.read("line.json"), before);
-    assert!(place.folder.join(DRAFT).is_file());
+    assert!(place.folder.has(DRAFT));
     ok(&agent, "change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "conveyors/Belt" }] }));
 
     let answered = ok(&user, "answer_request", accept);
     assert_eq!((&answered["state"], &answered["draft_discarded"]), (&json!("accepted"), &json!("conveyors")), "{answered}");
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
     // A change the agent reads before its next.
     let unread = refused(&agent, "set_model_description", json!({ "path": "line.json", "description": "x" }));
     assert!(message(&unread).contains("changed since your last change or read"), "{unread}");
@@ -501,8 +501,8 @@ fn a_deleted_model_takes_its_drafts_along_and_leaves_another_models() {
     let night = "libraries/conveyors/drafts/line/night/library.json";
     let deleted = ok(&user, "delete_model", json!({ "path": "line.json" }));
     assert_eq!(deleted["drafts"], json!(["conveyors"]), "{deleted}");
-    assert!(!place.folder.join(DRAFT).exists());
-    assert!(place.folder.join(night).is_file(), "the draft of a model in the folder `line` is its own");
+    assert!(!place.folder.has(DRAFT));
+    assert!(place.folder.has(night), "the draft of a model in the folder `line` is its own");
     // Written anew, the model starts from the version.
     ok(&user, "write_model", json!({ "path": "line.json", "text": LINE }));
     let library = ok(&user, "get_library", json!({ "path": "line.json", "library": "conveyors" }));
@@ -555,7 +555,7 @@ fn publishing_an_overtaken_draft_takes_over_the_classes_a_newer_version_moved() 
     assert_eq!(model["libraries"], json!({ "conveyors": 4 }), "{model}");
     assert_eq!((&model["instances"][1]["class"], &model["classes"][0]["parent"]), (&json!("conveyors/Lines/Main belt"), &json!("conveyors/Lines/Main belt")), "{model}");
     assert_eq!(ok(&user, "validate_model", json!({ "path": "line.json" }))["valid"], true);
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
 
     // Every other model follows, whichever version it is on.
     for version in 1..=3 {
@@ -575,7 +575,7 @@ fn an_overtaken_draft_with_another_class_where_one_moved_to_says_what_to_rename(
     let refusal = publish(&user).unwrap_err();
     assert!(message(&refusal).contains("version 2 moved `Belt` to `Lines/Belt`, and the draft has another class called `Lines/Belt`"), "{refusal}");
     assert!(message(&refusal).ends_with("The request stays waiting"), "{refusal}");
-    assert!(place.folder.join(DRAFT).is_file());
+    assert!(place.folder.has(DRAFT));
     assert!(!place.home.join("libraries/conveyors/v3").exists());
 
     // Renamed, it publishes.
@@ -615,7 +615,7 @@ fn undoing_the_publishing_of_a_draft_brings_the_draft_back() {
     let (draft, moves) = (place.folder.read(DRAFT), place.folder.read(MOVES));
     publish(&user).unwrap();
     let after = place.folder.read("line.json");
-    assert!(!place.folder.join("libraries/conveyors/drafts").exists());
+    assert!(!place.folder.has("libraries/conveyors/drafts"));
 
     for _ in 0..2 {
         undo(&user);
@@ -626,14 +626,14 @@ fn undoing_the_publishing_of_a_draft_brings_the_draft_back() {
         ok(&user, "redo_model", json!({ "path": "line.json" }));
         assert!(valid(&user));
         assert_eq!(place.folder.read("line.json"), after);
-        assert!(!place.folder.join(DRAFT).exists());
+        assert!(!place.folder.has(DRAFT));
     }
 
     // A draft made again after it goes with its step, and the undo goes on past the publishing: the
     // answer, the request, the class, the code module, the rename and the new class.
     in_draft(&user, "add_classes", json!({ "classes": [{ "name": "Second", "parent": "Station" }] }));
     undo(&user);
-    assert!(!place.folder.join(DRAFT).exists());
+    assert!(!place.folder.has(DRAFT));
     for _ in 0..6 {
         undo(&user);
         assert!(valid(&user));
@@ -663,7 +663,7 @@ fn a_draft_made_by_its_code_or_a_grant_after_one_was_published_undoes_past_it() 
         }
         assert_eq!(place.draft()["version"], 2);
         for _ in 0..10 {
-            if place.folder.join(DRAFT).exists() && place.draft()["version"] == 1 {
+            if place.folder.has(DRAFT) && place.draft()["version"] == 1 {
                 break;
             }
             undo(&user);
@@ -679,12 +679,12 @@ fn an_undo_that_cant_finish_leaves_the_model_as_it_was() {
     let user = place.open(Source::Cli);
     in_draft(&user, "rename_class", json!({ "name": "Belt", "to": "Slow belt" }));
     discard(&user);
-    std::fs::remove_dir_all(place.folder.join(".crabsim/discarded-drafts")).unwrap();
+    place.folder.remove(".crabsim/discarded-drafts");
     let before = place.folder.read("line.json");
     let refusal = refused(&user, "undo_model", json!({ "path": "line.json" }));
     assert!(message(&refusal).contains("can't be brought back") && message(&refusal).ends_with("Nothing was undone"), "{refusal}");
     assert_eq!(place.folder.read("line.json"), before);
-    assert!(!place.folder.join("libraries/conveyors/drafts").exists());
+    assert!(!place.folder.has("libraries/conveyors/drafts"));
     // The history still ends at the file, so work goes on.
     ok(&user, "set_model_description", json!({ "path": "line.json", "description": "x" }));
     undo(&user);

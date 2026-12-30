@@ -42,6 +42,8 @@ mod error;
 mod expectations;
 mod experiments;
 mod findings;
+#[doc(hidden)]
+pub mod for_tests;
 mod export;
 mod file_lock;
 mod project;

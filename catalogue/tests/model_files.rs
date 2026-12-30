@@ -1,10 +1,9 @@
-//! The catalogue's model file operations and the models folder's limits, through
+//! The catalogue's model file operations and the project's limits, through
 //! `call(name, JSON)`, as an agent uses them.
 
 mod common;
 
-use common::{demo_text, Setup, TempFolder, BROKEN, SMALL};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{Setup, TempFolder, BROKEN, SMALL};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -79,7 +78,7 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
 
     // The overview and each topic are files in `.crabsim/format`, the JSON Schema beside it, the
     // example passing the schema (spec issue 258).
-    let crabsim = setup.folder.path.join(".crabsim");
+    let crabsim = setup.folder.work();
     assert_eq!(Path::new(format["index"].as_str().unwrap()), crabsim.join("format").join("index.md"));
     assert_eq!(std::fs::read_to_string(crabsim.join("format/index.md")).unwrap(), format!("{overview}\n"), "the index is the overview");
     assert!(!crabsim.join("model-file-format.md").exists(), "no one file to read whole");
@@ -107,8 +106,8 @@ fn model_file_format_gives_an_overview_with_a_valid_canonical_example_and_the_fi
 #[test]
 fn the_format_files_are_written_again_when_they_differ() {
     let setup = Setup::new("format-files");
-    let document = setup.folder.path.join(".crabsim").join("format").join("index.md");
-    let old = setup.folder.path.join(".crabsim").join("model-file-format.md");
+    let document = setup.folder.work().join("format").join("index.md");
+    let old = setup.folder.work().join("model-file-format.md");
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
     std::fs::write(&old, "the one file an older crabsim wrote").unwrap();
     setup.ok("model_file_format", json!({ "topic": "code" }));
@@ -117,7 +116,7 @@ fn the_format_files_are_written_again_when_they_differ() {
     std::fs::write(&document, "from another build").unwrap();
     setup.ok("model_file_format", json!({}));
     assert_eq!(std::fs::read_to_string(&document).unwrap(), written);
-    let files = crabsim_catalogue::write_format_files(setup.catalogue.folder()).unwrap();
+    let files = crabsim_catalogue::write_format_files(setup.catalogue.project()).unwrap();
     assert_eq!(files.0, document);
 }
 
@@ -256,7 +255,6 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("save_macro", json!({ "name": "line", "commands": ["add Station"] })),
         ("remove_macro", json!({ "name": "line" })),
         ("keep_macro", json!({ "name": "line" })),
-        ("adopt_model", json!({ "path": "line.json" })),
         ("get_history", json!({ "path": "line.json" })),
         ("undo_model", json!({ "path": "line.json" })),
         ("redo_model", json!({ "path": "line.json" })),
@@ -292,7 +290,6 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("write_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs", "text": ""})),
         ("edit_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs", "edits": []})),
         ("undo_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs"})),
-        ("adopt_code", json!({"path": "line.json", "module": "m", "file": "src/lib.rs"})),
         ("build_code", json!({"path": "line.json"})),
         ("allow_rust", json!({})),
         ("remove_library", json!({"library": "sorting", "version": 1})),
@@ -454,14 +451,12 @@ fn validate_model_reports_every_problem_by_path_or_by_text() {
     let by_path = setup.ok("validate_model", json!({ "path": "broken.json" }));
     let by_text = setup.ok("validate_model", json!({ "text": BROKEN }));
     assert_eq!(by_path["problems"], by_text["problems"]);
-    assert_eq!(by_path["changed_outside"], true, "only a file can be changed outside");
-    assert!(by_text.get("changed_outside").is_none());
     assert_eq!(by_path["valid"], false);
     assert_eq!(by_path["problems"], problems_of(BROKEN));
     assert_eq!(by_path["problems"].as_array().unwrap().len(), 3);
 
     let valid = setup.ok("validate_model", json!({ "path": "plant/small.json" }));
-    assert_eq!(valid, json!({ "valid": true, "problems": [], "warnings": [], "changed_outside": true }));
+    assert_eq!(valid, json!({ "valid": true, "problems": [], "warnings": [] }));
 
     let missing = setup.err("validate_model", json!({ "path": "nothing.json" }));
     assert_eq!(missing["kind"], "not_found");
@@ -541,14 +536,13 @@ fn list_models_lists_json_files_in_the_folder_and_below_but_never_crabsims_own()
     setup.folder.write(".crabsim/sneaky.json", SMALL);
     // The store exists once a store operation has run.
     setup.ok("query_results", json!({ "sql": "SELECT 1" }));
-    assert!(setup.folder.join(".crabsim/results.sqlite").is_file());
 
     let listed = setup.ok("list_models", json!({}));
     assert_eq!(listed["models"], json!(["a.json", "b.json", "plant/hall 2/line.json"]));
     let under = setup.ok("list_models", json!({ "folder": "plant" }));
     assert_eq!(under["models"], json!(["plant/hall 2/line.json"]));
 
-    assert_eq!(setup.err("list_models", json!({ "folder": ".crabsim" }))["kind"], "outside_models_folder");
+    assert_eq!(setup.err("list_models", json!({ "folder": ".crabsim" }))["kind"], "outside_project");
     assert_eq!(setup.err("list_models", json!({ "folder": "elsewhere" }))["kind"], "not_found");
 }
 
@@ -559,7 +553,6 @@ fn read_model_gives_the_files_text_exactly() {
     let read = setup.ok("read_model", json!({ "path": "small.json" }));
     assert_eq!(read["path"], "small.json");
     assert_eq!(read["text"], SMALL);
-    assert_eq!(read["changed_outside"], true, "crabsim never saved it");
     assert_eq!(read["file_hash"].as_str().unwrap().len(), 64);
     assert_eq!(setup.err("read_model", json!({ "path": "gone.json" }))["kind"], "not_found");
     assert_eq!(setup.err("read_model", json!({ "path": "notes.txt" }))["kind"], "invalid_input");
@@ -577,7 +570,7 @@ fn write_model_saves_a_valid_model_canonical_and_an_invalid_one_as_given_with_it
     // A value of the wrong type is never saved (ADR 0044), other problems are.
     let refused = setup.err("write_model", json!({ "path": "draft.json", "text": BROKEN }));
     assert_eq!((&refused["kind"], &refused["problems"][0]["pointer"]), (&json!("invalid_input"), &json!("/instances/0/attributes/interval")), "{refused}");
-    assert!(!setup.folder.path.join("draft.json").exists());
+    assert!(!setup.folder.has("draft.json"));
     let broken = BROKEN.replace(r#""interval":"soon""#, r#""mu_class":"Nobody""#);
     let written = setup.ok("write_model", json!({ "path": "draft.json", "text": broken }));
     assert_eq!(written["saved"], "as_given");
@@ -597,7 +590,7 @@ fn copy_model_copies_but_never_overwrites() {
     setup.folder.write("other.json", BROKEN);
 
     let copied = setup.ok("copy_model", json!({ "from": "small.json", "to": "variants/small 2.json" }));
-    assert_eq!(copied, json!({ "path": "variants/small 2.json", "changed_outside": true }), "a copy of a file written by hand");
+    assert_eq!(copied, json!({ "path": "variants/small 2.json" }));
     assert_eq!(setup.folder.read("variants/small 2.json"), SMALL);
 
     let refused = setup.err("copy_model", json!({ "from": "small.json", "to": "other.json" }));
@@ -611,14 +604,13 @@ fn delete_model_deletes_files_only() {
     let setup = Setup::new("delete");
     setup.folder.write("small.json", SMALL);
     setup.folder.write("plant.json/inside.json", SMALL);
-    setup.ok("adopt_model", json!({ "path": "small.json" }));
 
     assert_eq!(setup.ok("delete_model", json!({ "path": "small.json" })), json!({ "deleted": "small.json" }));
-    assert!(!setup.folder.join("small.json").exists());
+    assert!(!setup.folder.has("small.json"));
     assert_eq!(setup.err("delete_model", json!({ "path": "small.json" }))["kind"], "not_found");
     // A folder whose name ends in .json is still a folder.
     assert_eq!(setup.err("delete_model", json!({ "path": "plant.json" }))["kind"], "not_found");
-    assert!(setup.folder.join("plant.json/inside.json").is_file());
+    assert!(setup.folder.has("plant.json/inside.json"));
 }
 
 /// Every model operation, on `path`.
@@ -636,7 +628,7 @@ fn every_operation_on(path: &str) -> Vec<(&'static str, Value)> {
 }
 
 #[test]
-fn no_model_operation_reaches_outside_the_models_folder() {
+fn no_model_operation_reaches_outside_the_crabsim_file() {
     let outside = TempFolder::new("outside");
     outside.write("secret.json", SMALL);
     let setup = Setup::new("inside");
@@ -654,7 +646,7 @@ fn no_model_operation_reaches_outside_the_models_folder() {
     for path in &escapes {
         for (name, input) in every_operation_on(path) {
             let error = setup.err(name, input.clone());
-            assert_eq!(error["kind"], "outside_models_folder", "{name} {input}: {error}");
+            assert_eq!(error["kind"], "outside_project", "{name} {input}: {error}");
         }
     }
     assert_eq!(outside.read("secret.json"), SMALL, "nothing outside changed");
@@ -667,132 +659,22 @@ fn crabsims_own_folder_never_changes_through_model_operations() {
     setup.folder.write("small.json", SMALL);
     setup.ok("query_results", json!({ "sql": "SELECT 1" }));
     setup.folder.write(".crabsim/notes.json", SMALL);
-    let store_before = std::fs::read(setup.folder.join(".crabsim/results.sqlite")).unwrap();
 
     for path in [".crabsim/notes.json", ".crabsim/results.sqlite", ".CRABSIM/notes.json", "./.crabsim/x.json", "plant/../.crabsim/notes.json"] {
         for (name, input) in every_operation_on(path) {
             let error = setup.err(name, input.clone());
-            assert!(["outside_models_folder", "invalid_input"].contains(&error["kind"].as_str().unwrap()), "{name} {input}: {error}");
+            assert!(["outside_project", "invalid_input"].contains(&error["kind"].as_str().unwrap()), "{name} {input}: {error}");
         }
     }
     assert_eq!(setup.folder.read(".crabsim/notes.json"), SMALL);
-    assert_eq!(std::fs::read(setup.folder.join(".crabsim/results.sqlite")).unwrap(), store_before);
-}
-
-/// Makes `link` a link to the folder `target`: a junction on Windows, which needs no special
-/// rights, and a symbolic link elsewhere.
-fn link_folder(link: &Path, target: &Path) {
-    #[cfg(windows)]
-    {
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert!(status.success(), "a junction can be made");
-    }
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
-}
-
-#[test]
-fn a_link_leading_out_of_the_models_folder_is_refused_and_never_listed() {
-    let outside = TempFolder::new("linked-outside");
-    outside.write("secret.json", SMALL);
-    let setup = Setup::new("links");
-    setup.folder.write("small.json", SMALL);
-    link_folder(&setup.folder.join("linked"), &outside.path);
-    setup.ok("query_results", json!({ "sql": "SELECT 1" }));
-    link_folder(&setup.folder.join("into-own"), &setup.folder.join(".crabsim"));
-    assert!(setup.folder.join("linked/secret.json").is_file(), "the link works");
-
-    for path in ["linked/secret.json", "linked/new.json", "into-own/results.sqlite.json"] {
-        for (name, input) in every_operation_on(path) {
-            let error = setup.err(name, input.clone());
-            assert_eq!(error["kind"], "outside_models_folder", "{name} {input}: {error}");
-        }
-    }
-    assert_eq!(setup.ok("list_models", json!({}))["models"], json!(["small.json"]));
-    assert_eq!(setup.err("list_models", json!({ "folder": "linked" }))["kind"], "outside_models_folder");
-    assert_eq!(outside.read("secret.json"), SMALL);
-    assert!(!outside.join("new.json").exists());
-}
-
-#[test]
-fn a_link_that_stays_inside_the_models_folder_is_followed() {
-    let setup = Setup::new("inner-link");
-    setup.folder.write("real/small.json", SMALL);
-    link_folder(&setup.folder.join("alias"), &setup.folder.join("real"));
-    assert_eq!(setup.ok("read_model", json!({ "path": "alias/small.json" }))["text"], SMALL);
-}
-
-#[test]
-fn a_folder_holding_source_code_is_refused_as_a_models_folder() {
-    for (what, file) in [("Cargo.toml", "Cargo.toml"), (".git", ".git/HEAD"), ("a .rs file", "deep/down/main.rs")] {
-        let folder = TempFolder::new("source");
-        folder.write("model.json", SMALL);
-        folder.write(file, "");
-        let opened = Catalogue::open(Settings::new(&folder.path, Source::Mcp));
-        let error = opened.err().unwrap_or_else(|| panic!("a folder holding {what} must be refused"));
-        assert_eq!(serde_json::to_value(error.kind).unwrap(), "invalid_input");
-        assert!(error.message.contains("source code"), "{error}");
-        assert!(!folder.join(".crabsim").exists(), "nothing was written");
-    }
-    let missing = Catalogue::open(Settings::new(std::env::temp_dir().join("crabsim-no-such-folder"), Source::Cli));
-    assert_eq!(serde_json::to_value(missing.err().unwrap().kind).unwrap(), "not_found");
-}
-
-#[test]
-fn a_code_modules_sources_may_sit_in_the_code_folder() {
-    let folder = TempFolder::new("code-sources");
-    folder.write("model.json", SMALL);
-    folder.write("code/routing.wasm", "");
-    folder.write("code/routing/Cargo.toml", "");
-    folder.write("code/routing/src/lib.rs", "");
-    assert!(Catalogue::open(Settings::new(&folder.path, Source::Mcp)).is_ok());
-    // Only the models folder's own `code/`.
-    let folder = TempFolder::new("code-deeper");
-    folder.write("model.json", SMALL);
-    folder.write("lines/code/lib.rs", "");
-    assert!(Catalogue::open(Settings::new(&folder.path, Source::Mcp)).is_err());
-}
-
-#[test]
-fn the_repositorys_own_models_folder_opens_but_the_repository_doesnt() {
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    assert!(Catalogue::open(Settings::new(repository.join("models"), Source::Cli)).is_ok());
-    assert!(Catalogue::open(Settings::new(&repository, Source::Cli)).is_err());
-    let catalogue = Catalogue::open(Settings::new(repository.join("models"), Source::Cli)).unwrap();
-    let valid = catalogue.call("validate_model", json!({ "text": demo_text() })).unwrap();
-    assert_eq!(valid["valid"], true);
 }
 
 #[test]
 fn crabsims_own_folder_is_refused_even_before_it_exists() {
     let setup = Setup::new("no-own-folder-yet");
-    // Opening marks a new folder as read in (ADR 0040), so crabsim's folder is taken away again.
-    std::fs::remove_dir_all(setup.folder.join(".crabsim")).unwrap();
     let error = setup.err("write_model", json!({ "path": ".crabsim/results.json", "text": SMALL }));
-    assert_eq!(error["kind"], "outside_models_folder");
-    assert!(!setup.folder.join(".crabsim").exists());
-}
-
-#[test]
-fn a_link_round_in_a_circle_doesnt_stop_list_models() {
-    let setup = Setup::new("circle");
-    setup.folder.write("plant/small.json", SMALL);
-    link_folder(&setup.folder.join("plant").join("again"), &setup.folder.path);
-    assert_eq!(setup.ok("list_models", json!({}))["models"], json!(["plant/small.json"]));
-}
-
-#[test]
-fn a_link_round_in_a_circle_doesnt_stop_opening_the_folder() {
-    let folder = TempFolder::new("circle-open");
-    folder.write("plant/small.json", SMALL);
-    link_folder(&folder.join("plant").join("again"), &folder.path);
-    assert!(Catalogue::open(Settings::new(&folder.path, Source::Mcp)).is_ok());
+    assert_eq!(error["kind"], "outside_project");
+    assert!(setup.folder.all_in(".crabsim").is_empty());
 }
 
 /// Asked for no topic, `model_file_format` answers with the topic `overview`. In the owner's battery

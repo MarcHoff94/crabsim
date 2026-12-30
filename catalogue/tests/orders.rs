@@ -50,7 +50,7 @@ fn an_agent_sets_up_an_order_list_and_a_run_works_it_off() {
     assert_eq!(rows["columns"].as_array().unwrap().iter().map(|column| column["heading"].as_str().unwrap()).collect::<Vec<_>>(), ["Product", "Count", "Start"]);
     commands(&setup, "set Orders[Start, #2] 1h; set In.repeat_orders false");
     assert_eq!(saved(&setup)["instances"][3]["attributes"]["rows"], json!([["Frame", 3, null], ["Door", 2, "01:00:00"]]));
-    assert_eq!(setup.ok("validate_model", json!({ "path": "line.json" })), json!({ "valid": true, "problems": [], "warnings": [], "changed_outside": false }));
+    assert_eq!(setup.ok("validate_model", json!({ "path": "line.json" })), json!({ "valid": true, "problems": [], "warnings": [] }));
     let run = setup.start(json!({ "model": "line.json", "length": "8h", "observations": 1 }));
     setup.finished(&run);
     let made = setup.ok("query_results", json!({ "sql": format!("SELECT value FROM statistics WHERE run = '{run}' AND object = 'Out' AND statistic = 'mus_in'") }));

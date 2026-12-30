@@ -4,9 +4,9 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
+use common::{assert_fits_its_schema, TempFolder, TempProject};
 use crabsim_catalogue::rust::{self, Archive, Fetch, Pins};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -21,21 +21,20 @@ const LINE: &str = r#"{"format_version":3,"instances":[
 
 /// A models folder and crabsim's own folder beside it, with catalogues on them.
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         place
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 }
 
@@ -165,10 +164,8 @@ fn an_agent_is_refused_until_the_user_allows_rust_and_the_window_is_told() {
     assert_eq!((allowed["installed"].as_bool(), allowed["version"].as_str()), (Some(false), Some(rust::RUST_VERSION)));
     assert_eq!(user.rust_wanted(), None);
     // Allowed for this folder alone: another folder's agent is still refused.
-    let other_folder = TempFolder::new("other-folder");
-    let mut settings = Settings::new(&other_folder.path, Source::Cli);
-    settings.home = Some(place.home.path.clone());
-    let other = Catalogue::open(settings).unwrap();
+    let other_folder = TempProject::with_home("other-folder", &place.home);
+    let other = other_folder.open(Source::Cli);
     ok(&other, "write_model", json!({ "path": "line.json", "text": LINE }));
     ok(&other, "write_code", json!({ "path": "line.json", "module": "m", "file": "src/lib.rs", "text": "" }));
     assert_eq!(refused(&other, "build_code", json!({ "path": "line.json" }))["kind"], "not_allowed");
@@ -221,8 +218,9 @@ fn build_code_builds_a_models_module_offline_and_says_where_it_fails() {
     assert_eq!(module["built"], true, "{built}");
     assert_eq!(module["wasm"], "code/models/line/routing.wasm");
     assert_eq!(module["functions"], json!(["routing.pass(every: Int) -> Answer"]));
-    assert!(place.folder.join("code/models/line/routing.wasm").is_file());
-    let lock = std::fs::read_to_string(place.folder.join("code/models/line/routing/Cargo.lock")).unwrap();
+    assert!(place.folder.has("code/models/line/routing.wasm"));
+    assert!(!place.folder.has("code/models/line/routing/Cargo.lock"), "the file holds what was written, not what a build makes");
+    let lock = std::fs::read_to_string(place.folder.work().join("unpacked/code/models/line/routing/Cargo.lock")).unwrap();
     assert!(lock.contains("crabsim-guest") && !lock.contains("wasmtime"), "{lock}");
 
     // A hook naming it runs.
@@ -244,10 +242,10 @@ fn build_code_builds_a_models_module_offline_and_says_where_it_fails() {
 
     // Fixed, the run builds it first.
     ok(&agent, "edit_code", json!({ "path": "line.json", "module": "routing", "file": "src/lib.rs", "edits": [{ "old": "Answer::Nothing", "new": "Answer::Default" }] }));
-    let before = std::fs::metadata(place.folder.join("code/models/line/routing.wasm")).unwrap().modified().unwrap();
+    let built = || agent.project().tree().stamp("code/models/line/routing.wasm").unwrap().modified.unwrap();
+    let before = built();
     ok(&agent, "start_run", json!({ "model": "line.json", "length": "1h" }));
-    let after = std::fs::metadata(place.folder.join("code/models/line/routing.wasm")).unwrap().modified().unwrap();
-    assert!(after > before, "the run built the module again");
+    assert!(built() > before, "the run built the module again");
     agent.wait_for_runs();
 }
 
@@ -267,7 +265,7 @@ fn a_models_own_module_is_built_with_debug_information_to_stop_at_its_lines() {
     let with_hook = LINE.replace(r#""process_time":"5"}"#, r#""process_time":"5","distribution":{"code":{"function":"routing.pass","with":{"every":2}},"default":"round_robin"}}"#);
     ok(&agent, "write_model", json!({ "path": "line.json", "text": with_hook, "overwrite": true }));
     // The release build it runs with has no debug information; the build for debugging has.
-    assert!(!crabsim_code::Library::has_debug_information(&std::fs::read(place.folder.join("code/models/line/routing.wasm")).unwrap()));
+    assert!(!crabsim_code::Library::has_debug_information(&place.folder.read_bytes("code/models/line/routing.wasm").unwrap()));
     let stop = ok(&agent, "debug_start", json!({ "path": "line.json", "breakpoints": [{ "line": 7 }] }));
     assert_eq!(stop["line"]["at"], "src/lib.rs:7", "{stop}");
     assert!(stop["line"]["variables"].as_array().unwrap().contains(&json!("every: i64 = 2")), "{stop}");

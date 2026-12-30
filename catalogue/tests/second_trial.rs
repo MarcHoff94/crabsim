@@ -1,11 +1,11 @@
 //! What the second harness trial asked for, through `call(name, JSON)`: hashes named for what they
-//! hash, copies that say they need adopting, runs that record their build and agent, every problem
+//! hash, runs that record their build and agent, every problem
 //! of a batch at once, waiting for short runs, and agents keeping to their own runs.
 
 mod common;
 
 use common::{write_models, Setup, SMALL};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::Source;
 use serde_json::json;
 
 fn hash(text: &str) -> String {
@@ -27,8 +27,6 @@ fn a_file_hash_and_a_model_hash_are_named_apart() {
     let stored = setup.ok("query_results", json!({ "sql": format!("SELECT model_hash FROM runs WHERE id = '{run}'") }));
     assert_eq!(stored["rows"][0][0], read["model_hash"]);
 
-    let adopted = setup.ok("adopt_model", json!({ "path": "line.json" }));
-    assert_eq!(adopted["file_hash"], hash(SMALL));
     let edited = setup.ok("edit_model", json!({ "path": "line.json", "expected_hash": hash(SMALL), "changes": [{ "change": "set_model_description", "description": "x" }] }));
     let read = setup.ok("read_model", json!({ "path": "line.json" }));
     assert_eq!((&read["file_hash"], &read["model_hash"]), (&edited["file_hash"], &edited["file_hash"]), "a file crabsim saved is canonical");
@@ -38,25 +36,12 @@ fn a_file_hash_and_a_model_hash_are_named_apart() {
 }
 
 #[test]
-fn a_copy_says_whether_it_needs_adopting() {
-    let setup = Setup::new("copies");
-    setup.folder.write("by-hand.json", SMALL);
-    setup.ok("write_model", json!({ "path": "saved.json", "text": SMALL }));
-    let copied = setup.ok("copy_model", json!({ "from": "by-hand.json", "to": "a.json" }));
-    assert_eq!(copied["changed_outside"], true);
-    assert!(copied.to_string().contains("adopt_model") || setup.catalogue.operations().find(|o| o.name == "copy_model").unwrap().description.contains("adopt_model"));
-    assert_eq!(setup.ok("copy_model", json!({ "from": "saved.json", "to": "b.json" }))["changed_outside"], false);
-    let adopt = setup.catalogue.operations().find(|o| o.name == "adopt_model").unwrap().description;
-    assert!(adopt.contains("hash"), "comparing a hash you trust is enough: {adopt}");
-}
-
-#[test]
 fn a_run_records_the_build_and_the_agent_or_user_that_started_it() {
     let setup = Setup::agent("who");
     write_models(&setup.folder);
     setup.catalogue.set_client_name("test-harness");
     let agents = setup.start(json!({ "model": "small.json", "length": "1:00", "observations": 1 }));
-    let user = Catalogue::open(Settings::new(&setup.folder.path, Source::Cli)).unwrap();
+    let user = setup.folder.open(Source::Cli);
     let users = user.call("start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string();
     setup.finished(&agents);
 
@@ -71,22 +56,16 @@ fn a_run_records_the_build_and_the_agent_or_user_that_started_it() {
 
 #[test]
 fn a_store_of_the_second_version_gains_build_and_agent_and_keeps_its_runs() {
-    let folder = common::TempFolder::new("version-2");
-    write_models(&folder);
-    let run = {
-        let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
-        common::call(&catalogue, "start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string()
-    };
-    {
-        let store = rusqlite::Connection::open(folder.join(".crabsim/results.sqlite")).unwrap();
+    let setup = Setup::new("version-2");
+    write_models(&setup.folder);
+    let run = setup.start(json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 }));
+    let setup = common::from_an_older_store(setup, |store| {
         store.execute_batch("ALTER TABLE runs DROP COLUMN crabsim_build; ALTER TABLE runs DROP COLUMN agent; PRAGMA user_version = 2;").unwrap();
-    }
-    let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+    });
+    let catalogue = setup.catalogue;
     let results = catalogue.call("run_results", json!({ "run": run })).unwrap();
     assert_eq!(results["crabsim_build"], "unknown", "a run from before builds were recorded");
     assert_eq!(results["agent"], "unknown");
-    let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 18, "upgraded to the latest tables, with histograms, failure profiles, expectations, stages' checks, violations' classes and steps, findings, experiments, code's modules, performance and log lines, the libraries and library drafts runs used, quick runs, scenarios and the files of code");
     assert!(catalogue.call("query_results", json!({ "sql": "SELECT COUNT(*) FROM failure_profiles" })).is_ok());
 }
 
@@ -127,7 +106,7 @@ fn start_run_can_wait_for_a_short_run() {
 fn an_agent_forgets_only_the_runs_its_own_session_started() {
     let setup = Setup::agent("forget-own");
     write_models(&setup.folder);
-    let other = Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap();
+    let other = setup.folder.open(Source::Mcp);
     let theirs = common::call(&other, "start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 })).unwrap()["run"].as_str().unwrap().to_string();
     let mine = setup.ok("start_run", json!({ "model": "small.json", "length": "1:00", "observations": 1, "wait": 30 }))["run"].as_str().unwrap().to_string();
 
@@ -136,6 +115,6 @@ fn an_agent_forgets_only_the_runs_its_own_session_started() {
     assert!(refused["message"].as_str().unwrap().contains("another agent"), "{refused}");
     setup.ok("label_run", json!({ "run": theirs, "label": "labels help everyone" }));
     setup.ok("forget_run", json!({ "run": mine }));
-    let user = Catalogue::open(Settings::new(&setup.folder.path, Source::Cli)).unwrap();
+    let user = setup.folder.open(Source::Cli);
     user.call("forget_run", json!({ "run": theirs })).unwrap();
 }

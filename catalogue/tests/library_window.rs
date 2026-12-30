@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{assert_fits_its_schema, TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 const LINE: &str = r#"{"format_version":3,"libraries":{"conveyors":1},"classes":[
@@ -20,13 +20,14 @@ const LINE: &str = r#"{"format_version":3,"libraries":{"conveyors":1},"classes":
   {"from":"Belt","to":"Out","exit":1,"entrance":1}]}"#;
 
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         for version in [1, 2, 10] {
             let belt = if version == 1 { "Belt" } else { "Lines/Belt" };
             let mut file = json!({ "format_version": 1, "name": "conveyors", "version": version, "classes": [
@@ -41,9 +42,7 @@ impl Place {
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 
     fn saved(&self) -> Value {
@@ -119,7 +118,7 @@ fn the_user_upgrades_a_library_as_one_step_and_an_agent_cant() {
     let saved = place.saved();
     assert_eq!(saved["libraries"], json!({ "conveyors": 2 }));
     assert_eq!(saved["instances"][2]["class"], "conveyors/Lines/Belt");
-    assert!(place.folder.join("libraries/conveyors/v2/library.json").is_file());
+    assert!(place.folder.has("libraries/conveyors/v2/library.json"));
 
     // Only to a later version that is installed; refused, the file stays.
     for version in [1, 2, 7] {

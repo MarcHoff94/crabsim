@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 /// In -> Press 1 -> Press 2 -> Out, a Press naming the one that stands in for it, in a value, a
@@ -38,18 +38,17 @@ fn line() -> Value {
 }
 
 struct Both {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
 
 impl Both {
     fn new(name: &str, model: &Value) -> Both {
-        let folder = TempFolder::new(name);
+        let folder = TempProject::new(name);
         folder.write("line.json", &model.to_string());
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
-        user.call("adopt_model", json!({ "path": "line.json" })).unwrap();
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        let user = folder.open(Source::Cli);
+        let agent = folder.open(Source::Mcp);
         agent.call("claim_model", json!({ "path": "line.json", "goal": "clearer names", "doing": "renaming" })).unwrap();
         agent.call("read_model", json!({ "path": "line.json" })).unwrap();
         Both { folder, user, agent }
@@ -97,14 +96,13 @@ fn an_agent_cant_give_an_agreed_line_another_object() {
 
 #[test]
 fn a_renamed_instance_is_renamed_in_an_attribute_a_librarys_class_declares() {
-    let (folder, home) = (TempFolder::new("own-library"), TempFolder::new("own-library-home"));
+    let home = TempFolder::new("own-library-home");
+    let folder = TempProject::with_home("own-library", &home);
     let library = json!({ "format_version": 2, "name": "tools", "version": 1, "classes": [
         { "name": "Press", "parent": "Station", "attributes": { "own_attributes": { "spare": { "type": "Object<Press>" } } } }
     ] });
     home.write("libraries/tools/v1/library.json", &library.to_string());
-    let mut settings = Settings::new(&folder.path, Source::Cli);
-    settings.home = Some(home.path.clone());
-    let user = Catalogue::open(settings).unwrap();
+    let user = folder.open(Source::Cli);
     let mut model = line();
     model["libraries"] = json!({ "tools": 1 });
     model.as_object_mut().unwrap().remove("classes");

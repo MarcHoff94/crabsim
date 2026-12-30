@@ -23,10 +23,8 @@ fn with_rows(name: &str) -> Setup {
             instance["class"] = json!("Line");
         }
     }
-    std::fs::create_dir_all(setup.folder.join("code")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/routing.wasm")).unwrap();
+    setup.folder.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
     setup.folder.write("line.json", &model.to_string());
-    setup.ok("adopt_model", json!({ "path": "line.json" }));
     setup
 }
 

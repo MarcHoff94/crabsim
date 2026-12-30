@@ -6,28 +6,27 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     /// A models folder whose `line.json` uses conveyors 1, installed in crabsim's home.
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         place.home.write("libraries/conveyors/v1/library.json", &conveyors().to_string());
         place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         place
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 }
 
@@ -84,7 +83,7 @@ fn an_agent_edits_a_library_s_draft_once_the_user_grants_it_while_it_holds_the_c
     // Accepted, the agent holds the grant with its claim, and the model has its draft.
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     assert_eq!(answered["granted"], json!({ "library": "conveyors", "draft": "libraries/conveyors/drafts/line" }), "{answered}");
-    assert!(place.folder.join("libraries/conveyors/drafts/line/library.json").is_file());
+    assert!(place.folder.has("libraries/conveyors/drafts/line/library.json"));
     let editors = ok(&agent, "get_editors", json!({ "path": "line.json" }));
     assert_eq!(editors["files"][0]["claim"]["libraries"], json!(["conveyors"]), "{editors}");
     let library = ok(&agent, "get_library", json!({ "path": "line.json", "library": "conveyors" }));
@@ -137,7 +136,7 @@ fn a_grant_is_refused_once_the_agent_that_asked_no_longer_holds_the_model() {
     ok(&agent, "release_model", json!({ "path": "line.json" }));
     let refusal = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     assert!(message(&refusal).contains("holds `line.json`'s claim now"), "{refusal}");
-    assert!(!place.folder.join("libraries/conveyors/drafts").exists());
+    assert!(!place.folder.has("libraries/conveyors/drafts"));
     ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "decline", "comment": "later" }));
 }
 
@@ -224,15 +223,15 @@ fn accepting_a_request_to_publish_a_draft_makes_it_the_next_version_and_moves_th
     // uses it, its draft gone.
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));
     assert_eq!(answered["published"], json!({ "library": "conveyors", "version": 2, "built": false, "from_draft": true }), "{answered}");
-    for root in [&place.folder.path, &place.home.path] {
-        let version = root.join("libraries/conveyors/v2");
-        let library: Value = serde_json::from_str(&std::fs::read_to_string(version.join("library.json")).unwrap()).unwrap();
+    for root in [user.project().tree().clone(), crabsim_model::TreeFolder::from(place.home.path.clone())] {
+        let version = root.folder("libraries/conveyors/v2");
+        let library: Value = serde_json::from_str(&version.read_text("library.json").unwrap()).unwrap();
         assert_eq!((&library["version"], &library["code"]), (&json!(2), &json!(["conveyors"])), "{library}");
         assert_eq!(library["classes"][0]["name"], "Belt", "{library}");
         assert_eq!(library["classes"][1]["attributes"], json!({ "rows": [1] }), "{library}");
-        assert_eq!(std::fs::read_to_string(version.join("conveyors/src/lib.rs")).unwrap(), LIB);
+        assert_eq!(version.read_text("conveyors/src/lib.rs").unwrap(), LIB);
     }
-    assert!(!place.folder.join("libraries/conveyors/drafts/line").exists());
+    assert!(!place.folder.has("libraries/conveyors/drafts/line"));
     let model: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
     assert_eq!(model["libraries"], json!({ "conveyors": 2 }), "{model}");
     ok(&user, "validate_model", json!({ "path": "line.json" }));
@@ -266,8 +265,8 @@ fn a_draft_that_cant_be_read_isnt_published() {
 
     let refusal = refused(&user, "answer_request", json!({ "path": "line.json", "request": "r2", "answer": "accept" }));
     assert!(refusal.to_string().contains("`robots` version 7 isn't installed"), "{refusal}");
-    assert!(place.folder.join("libraries/conveyors/drafts/line/library.json").is_file());
-    assert!(!place.folder.join("libraries/conveyors/v2").exists());
+    assert!(place.folder.has("libraries/conveyors/drafts/line/library.json"));
+    assert!(!place.folder.has("libraries/conveyors/v2"));
     assert!(!place.home.join("libraries/conveyors/v2").exists());
     let model: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
     assert_eq!(model["libraries"], json!({ "conveyors": 1 }), "{model}");
@@ -287,7 +286,7 @@ fn a_copy_of_a_model_takes_its_library_drafts_along() {
     let stranger = place.open(Source::Mcp);
     let alone = ok(&stranger, "copy_model", json!({ "from": "line.json", "to": "stranger.json" }));
     assert!(alone.get("drafts_copied").is_none(), "{alone}");
-    assert!(!place.folder.join("libraries/conveyors/drafts/stranger").exists());
+    assert!(!place.folder.has("libraries/conveyors/drafts/stranger"));
 
     // The agent holding it copies its drafts too, so the copy runs on them.
     let copied = ok(&agent, "copy_model", json!({ "from": "line.json", "to": "variant.json" }));
@@ -312,7 +311,7 @@ fn a_model_in_a_folder_called_as_another_keeps_its_draft_whatever_happens_to_the
     // Refused, then made, undone, redone, thrown away and brought back.
     refused(&user, "set_class_values", json!({ "path": "line.json", "library": "conveyors", "values": [{ "name": "Lift", "attribute": "process_time", "value": "5" }] }));
     is_night();
-    assert!(!place.folder.join(drafts).join("line/library.json").exists());
+    assert!(!place.folder.has(&format!("{drafts}/line/library.json")));
     ok(&user, "set_class_values", set("line.json", "00:00:05"));
     is_night();
     ok(&user, "undo_model", json!({ "path": "line.json" }));
@@ -344,8 +343,7 @@ fn a_code_change_that_is_refused_leaves_no_draft_behind() {
         refused(&user, "edit_code", code(json!({ "edits": [{ "old": "a", "new": "b" }] })));
         refused(&user, "write_code", code(json!({ "text": LIB, "expected_hash": "0000" })));
         refused(&user, "undo_code", code(json!({})));
-        refused(&user, "adopt_code", code(json!({})));
-        assert!(!place.folder.join(draft).exists());
+        assert!(!place.folder.has(draft));
         assert_eq!(history(), *history_was);
     };
     none(&history());
@@ -359,5 +357,5 @@ fn a_code_change_that_is_refused_leaves_no_draft_behind() {
     let said: Vec<&str> = entries["entries"].as_array().unwrap().iter().take(3).map(|entry| entry["what"].as_str().unwrap()).collect();
     assert_eq!(said, ["add the code module of library conveyors", "draft library conveyors again", "throw away the draft of library conveyors"]);
     ok(&user, "undo_model", json!({ "path": "line.json", "steps": 3 }));
-    assert!(place.folder.join(draft).join("library.json").is_file());
+    assert!(place.folder.has(&format!("{draft}/library.json")));
 }

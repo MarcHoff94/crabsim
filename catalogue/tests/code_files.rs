@@ -1,12 +1,12 @@
 //! Each model's own code (spec issue 156, PR 3b): its modules' sources in
-//! `code/models/<model>/`, written, edited, undone and adopted under the model's claim, read only
+//! `code/models/<model>/`, written, edited and undone under the model's claim, read only
 //! by the user and the agent holding it, used by its hooks ahead of the shared modules, and copied
 //! with the model.
 
 mod common;
 
 use common::Setup;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 const LINE: &str = r#"{"format_version":3,"instances":[
@@ -21,7 +21,7 @@ fn with_line(name: &str) -> Setup {
 }
 
 fn agent(setup: &Setup) -> Catalogue {
-    Catalogue::open(Settings::new(&setup.folder.path, Source::Mcp)).unwrap()
+    setup.folder.open(Source::Mcp)
 }
 
 fn kind(result: Result<Value, crabsim_catalogue::OperationError>) -> String {
@@ -34,9 +34,9 @@ fn the_first_file_makes_the_module_with_crabsims_cargo_toml_and_get_code_lists_i
     let written = setup.ok("write_code", json!({ "path": "line.json", "module": "sorting", "file": "src/rules.rs", "text": "pub fn rule() {}\n" }));
     assert_eq!(written["file"], "code/models/line/sorting/src/rules.rs");
     assert_eq!(written["new_module"], true);
-    let manifest = std::fs::read_to_string(setup.folder.join("code/models/line/sorting/Cargo.toml")).unwrap();
+    let manifest = setup.folder.read("code/models/line/sorting/Cargo.toml");
     assert!(manifest.contains("name = \"sorting\"") && manifest.contains("crabsim-guest"), "{manifest}");
-    assert!(std::fs::read_to_string(setup.folder.join("code/models/line/sorting/src/lib.rs")).unwrap().contains("use crabsim_guest::*;"));
+    assert!(setup.folder.read("code/models/line/sorting/src/lib.rs").contains("use crabsim_guest::*;"));
     let got = setup.ok("get_code", json!({ "path": "line.json" }));
     let module = &got["modules"][0];
     assert_eq!((module["module"].as_str(), module["own"].as_bool()), (Some("sorting"), Some(true)));
@@ -62,32 +62,17 @@ fn edits_replace_text_found_once_and_undo_takes_them_back() {
     let setup = with_line("edit-undo");
     setup.ok("write_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "text": "fn a() {}\nfn b() {}\n" }));
     let edited = setup.ok("edit_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "fn b", "new": "fn c" }] }));
-    let file = setup.folder.join("code/models/line/sorting/src/lib.rs");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn a() {}\nfn c() {}\n");
+    let text = || setup.folder.read("code/models/line/sorting/src/lib.rs");
+    assert_eq!(text(), "fn a() {}\nfn c() {}\n");
     let twice = setup.err("edit_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "fn ", "new": "pub fn " }] }));
     assert!(twice["message"].as_str().unwrap().contains("2 times"), "{twice}");
     let stale = setup.err("edit_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "fn a", "new": "fn z" }], "expected_hash": "nope" }));
     assert_eq!(stale["kind"], "conflict");
     let undone = setup.ok("undo_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs" }));
     assert_ne!(undone["file_hash"], edited["file_hash"]);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn a() {}\nfn b() {}\n");
+    assert_eq!(text(), "fn a() {}\nfn b() {}\n");
     setup.ok("undo_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "redo": true }));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn a() {}\nfn c() {}\n");
-}
-
-#[test]
-fn a_change_outside_crabsim_is_refused_until_adopted_and_undo_takes_it_back() {
-    let setup = with_line("outside");
-    setup.ok("write_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "text": "fn a() {}\n" }));
-    setup.ok("edit_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "a", "new": "b" }] }));
-    let file = setup.folder.join("code/models/line/sorting/src/lib.rs");
-    std::fs::write(&file, "fn from_an_editor() {}\n").unwrap();
-    let refused = setup.err("edit_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "fn", "new": "pub fn" }] }));
-    assert_eq!(refused["kind"], "changed_outside");
-    setup.ok("adopt_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs" }));
-    setup.ok("edit_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "fn", "new": "pub fn" }] }));
-    setup.ok("undo_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "steps": 2 }));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fn b() {}\n", "the adoption is a step of its own");
+    assert_eq!(text(), "fn a() {}\nfn c() {}\n");
 }
 
 #[test]
@@ -118,8 +103,7 @@ fn a_models_hooks_use_its_own_module_ahead_of_the_shared_one() {
     let problems = setup.ok("validate_model", json!({ "path": "line.json" }));
     assert!(problems["problems"].to_string().contains("no file code/routing.wasm"), "{problems}");
     // Its own folder holds it.
-    std::fs::create_dir_all(setup.folder.join("code/models/line")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/models/line/routing.wasm")).unwrap();
+    setup.folder.write_bytes("code/models/line/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
     let problems = setup.ok("validate_model", json!({ "path": "line.json" }));
     assert_eq!(problems["problems"], json!([]), "{problems}");
     // Another model naming it doesn't see it.
@@ -133,7 +117,7 @@ fn a_copy_of_a_model_takes_its_code_along() {
     setup.ok("write_code", json!({ "path": "line.json", "module": "sorting", "file": "src/lib.rs", "text": "fn a() {}\n" }));
     let copied = setup.ok("copy_model", json!({ "from": "line.json", "to": "plant/variant.json" }));
     assert_eq!(copied["code_copied"], true);
-    assert_eq!(std::fs::read_to_string(setup.folder.join("code/models/plant/variant/sorting/src/lib.rs")).unwrap(), "fn a() {}\n");
+    assert_eq!(setup.folder.read("code/models/plant/variant/sorting/src/lib.rs"), "fn a() {}\n");
     // crabsim's own there, so it can be edited at once.
     setup.ok("edit_code", json!({ "path": "plant/variant.json", "module": "sorting", "file": "src/lib.rs", "edits": [{ "old": "a", "new": "b" }] }));
 }

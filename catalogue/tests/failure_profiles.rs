@@ -77,22 +77,13 @@ fn each_profiles_row_says_its_time_basis_and_the_availability_it_achieved() {
 
 #[test]
 fn a_store_of_the_fifth_version_gains_the_time_basis_and_availability_columns() {
-    use crabsim_catalogue::{Catalogue, Settings, Source};
-    let folder = common::TempFolder::new("failure-profiles-version-5");
-    {
-        let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
-        catalogue.call("query_results", json!({ "sql": "SELECT 1" })).unwrap();
-    }
-    {
-        let store = rusqlite::Connection::open(folder.join(".crabsim/results.sqlite")).unwrap();
+    let setup = common::from_an_older_store(Setup::new("failure-profiles-version-5"), |store| {
         store
             .execute_batch("ALTER TABLE failure_profiles DROP COLUMN time_basis; ALTER TABLE failure_profiles DROP COLUMN availability; PRAGMA user_version = 5;")
             .unwrap();
-    }
-    let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+    });
+    let catalogue = setup.catalogue;
     let columns = catalogue.call("query_results", json!({ "sql": "SELECT name FROM pragma_table_xinfo('failure_profiles') ORDER BY cid" })).unwrap();
     let names: Vec<&str> = columns["rows"].as_array().unwrap().iter().map(|row| row[0].as_str().unwrap()).collect();
     assert_eq!(names, ["run", "observation", "object", "profile", "failures", "failed_s", "time_basis", "availability"]);
-    let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 18);
 }

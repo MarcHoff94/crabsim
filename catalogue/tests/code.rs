@@ -11,16 +11,14 @@ fn repository() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// A models folder with the routing example's model, and its module and sources in `code/`.
+/// A crabsim file with the routing example's model, and its module and sources in `code/`.
 fn with_routing(name: &str) -> Setup {
     let setup = Setup::new(name);
     setup.folder.write("every-nth.json", &std::fs::read_to_string(repository().join("code-examples/routing/every-nth.json")).unwrap());
-    std::fs::create_dir_all(setup.folder.join("code/routing/src")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/routing.wasm")).unwrap();
-    std::fs::copy(repository().join("code-examples/routing/src/lib.rs"), setup.folder.join("code/routing/src/lib.rs")).unwrap();
-    std::fs::copy(repository().join("code-examples/routing/Cargo.toml"), setup.folder.join("code/routing/Cargo.toml")).unwrap();
+    setup.folder.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
+    setup.folder.write_bytes("code/routing/src/lib.rs", &std::fs::read(repository().join("code-examples/routing/src/lib.rs")).unwrap());
+    setup.folder.write_bytes("code/routing/Cargo.toml", &std::fs::read(repository().join("code-examples/routing/Cargo.toml")).unwrap());
     // A build's output beside the sources isn't one of them.
-    std::fs::create_dir_all(setup.folder.join("code/routing/target/release")).unwrap();
     setup.folder.write("code/routing/target/release/routing.wasm", "not listed");
     setup
 }
@@ -65,7 +63,7 @@ fn get_code_refuses_what_isnt_a_module_or_its_file() {
     assert_eq!(setup.err("get_code", json!({ "module": "routing", "file": "src/missing.rs" }))["kind"], "not_found");
     // Nothing outside the module's folder is reached.
     for file in ["../../every-nth.json", "../../../outside.txt"] {
-        assert_eq!(setup.err("get_code", json!({ "module": "routing", "file": file }))["kind"], "outside_models_folder", "{file}");
+        assert_eq!(setup.err("get_code", json!({ "module": "routing", "file": file }))["kind"], "outside_project", "{file}");
     }
 
     // A module that can't be loaded says why.
@@ -86,8 +84,7 @@ fn validate_model_finds_problems_in_the_code_as_a_run_would() {
     let listed = setup.ok("list_models", json!({ "with_problems": true }));
     assert_eq!(listed["problems"][0]["problems"], missing["problems"].as_array().unwrap().len(), "{listed}");
 
-    std::fs::create_dir_all(setup.folder.join("code")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/routing.wasm")).unwrap();
+    setup.folder.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
     assert_eq!(setup.ok("validate_model", json!({ "path": "every-nth.json" }))["valid"], true);
     assert_eq!(setup.ok("list_models", json!({ "with_problems": true }))["problems"][0]["problems"], 0);
 
@@ -247,14 +244,10 @@ fn a_store_of_the_tenth_version_gains_the_tables_for_code() {
     setup.folder.write("demo.json", &common::demo_text());
     let run = setup.start(json!({ "model": "demo.json", "length": "0:10:00", "observations": 1 }));
     setup.finished(&run);
-    drop(setup.catalogue);
-    {
-        let store = rusqlite::Connection::open(setup.folder.join(".crabsim/results.sqlite")).unwrap();
+    let setup = common::from_an_older_store(setup, |store| {
         store.execute_batch("DROP TABLE code_modules; DROP TABLE performance; DROP TABLE log_lines; DROP TABLE files_read; DROP TABLE file_contents; DROP TABLE files_written; PRAGMA user_version = 10;").unwrap();
-    }
-    let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&setup.folder.path, crabsim_catalogue::Source::Mcp)).unwrap();
-    let version = catalogue.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 18);
+    });
+    let catalogue = setup.catalogue;
     // A run from before has no figures of its own.
     let performance = catalogue.call("get_performance", json!({ "run": run })).unwrap();
     assert_eq!(performance["observations"], 0, "{performance}");
@@ -264,14 +257,13 @@ fn a_store_of_the_tenth_version_gains_the_tables_for_code() {
 #[test]
 fn renaming_an_object_reaches_the_values_code_is_given_and_says_where_it_couldnt() {
     let setup = with_routing("code-rename");
-    setup.ok("adopt_model", json!({ "path": "every-nth.json" }));
     let renamed = setup.ok("rename_instance", json!({ "path": "every-nth.json", "name": "Left", "to": "Line A" }));
     assert_eq!((&renamed["valid"], renamed.get("not_renamed")), (&json!(true), None), "{renamed}");
     let with = |setup: &Setup| serde_json::from_str::<Value>(&setup.folder.read("every-nth.json")).unwrap()["instances"][1]["attributes"]["distribution"]["code"]["with"].clone();
     assert_eq!(with(&setup), json!({ "n": 3, "left": "Line A", "right": "Right" }));
     assert_eq!(setup.ok("validate_model", json!({ "path": "every-nth.json" }))["valid"], true);
 
-    std::fs::remove_file(setup.folder.join("code/routing.wasm")).unwrap();
+    setup.folder.remove("code/routing.wasm");
     let renamed = setup.ok("rename_instance", json!({ "path": "every-nth.json", "name": "Right", "to": "Line B" }));
     assert_eq!(renamed["not_renamed"], json!([{ "pointer": "/instances/1/attributes/distribution/code/with/right", "text": "Right" }]), "{renamed}");
     assert_eq!(with(&setup), json!({ "n": 3, "left": "Line A", "right": "Right" }));
@@ -283,8 +275,7 @@ fn renaming_an_object_reaches_the_values_code_is_given_and_says_where_it_couldnt
 #[test]
 fn a_variant_that_renames_an_object_finds_the_models_own_code() {
     let setup = with_routing("code-rename-variant");
-    std::fs::create_dir_all(setup.folder.join("code/models/every-nth")).unwrap();
-    std::fs::rename(setup.folder.join("code/routing.wasm"), setup.folder.join("code/models/every-nth/routing.wasm")).unwrap();
-    setup.ok("adopt_model", json!({ "path": "every-nth.json" }));
+    setup.folder.write_bytes("code/models/every-nth/routing.wasm", &setup.folder.read_bytes("code/routing.wasm").unwrap());
+    setup.folder.remove("code/routing.wasm");
     setup.ok("start_run", json!({ "model": "every-nth.json", "length": "600", "label": "as it is", "variants": [{ "label": "renamed", "commands": "rename Left to Line A" }] }));
 }

@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -72,35 +72,30 @@ fn observing() -> String {
     line(json!({ "process_time": "30", "on_change": { "failed": { "function": "routing.watch" } } }))
 }
 
-/// A models folder, with crabsim's home beside it.
+/// A crabsim file, with crabsim's home beside it.
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     /// With `routing` version 1 installed, built before observers, with its sources or not.
     fn new(name: &str, sources: bool) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         install(&place.home, &built_before(), sources);
         place
     }
 
     fn open(&self) -> Catalogue {
-        open(&self.folder, &self.home, Source::Cli)
+        self.folder.open(Source::Cli)
     }
 
-    /// The addition its version's module was built with, in the home and in the models folder.
+    /// The addition its version's module was built with, in the home and in the crabsim file.
     fn additions(&self) -> (u32, u32) {
-        let of = |folder: &TempFolder| addition(&std::fs::read(folder.join(&format!("{HOME_COPY}/routing.wasm"))).unwrap());
-        (of(&self.home), of(&self.folder))
+        let module = format!("{HOME_COPY}/routing.wasm");
+        (addition(&std::fs::read(self.home.join(&module)).unwrap()), addition(&self.folder.read_bytes(&module).unwrap()))
     }
-}
-
-fn open(folder: &TempFolder, home: &TempFolder, source: Source) -> Catalogue {
-    let mut settings = Settings::new(&folder.path, source);
-    settings.home = Some(home.path.clone());
-    Catalogue::open(settings).unwrap()
 }
 
 fn install(home: &TempFolder, module: &[u8], sources: bool) {
@@ -197,10 +192,10 @@ fn a_run_builds_an_older_version_again_only_once_a_model_needs_it() {
     assert_eq!(day(&user, "passing.json"), (json!(false), json!([format!("{HOME_COPY}/routing.wasm")])));
 
     // Built once: the next run runs the same module.
-    let before = std::fs::read(place.folder.join(&format!("{HOME_COPY}/routing.wasm"))).unwrap();
+    let before = place.folder.read_bytes(&format!("{HOME_COPY}/routing.wasm")).unwrap();
     std::fs::remove_dir_all(crabsim_catalogue::rust::Toolchain::folder(&place.home.path)).unwrap();
     run(&user, "observing.json");
-    assert_eq!(std::fs::read(place.folder.join(&format!("{HOME_COPY}/routing.wasm"))).unwrap(), before);
+    assert_eq!(place.folder.read_bytes(&format!("{HOME_COPY}/routing.wasm")).unwrap(), before);
 }
 
 #[cfg(unix)]
@@ -219,7 +214,6 @@ fn build_code_and_a_variant_build_it_again_too() {
 
     // The model's own hooks do with the old module, a variant's process time doesn't.
     install(&place.home, &built_before(), true);
-    let _ = std::fs::remove_dir_all(place.folder.join("libraries"));
     write(&user, "line.json", &passing());
     let variant = json!({ "label": "by code", "commands": "set Mill.process_time {\"code\": {\"function\": \"routing.own_time\"}, \"default\": \"30\"}" });
     ok(&user, "start_run", json!({ "model": "line.json", "length": "1h", "observations": 1, "variants": [variant] }));

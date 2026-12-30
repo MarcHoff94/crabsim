@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 /// Source every 10 s, Press A 8 s, then a Drain: at most 360 MUs an hour.
@@ -25,9 +25,9 @@ fn line(expectations: Value) -> Value {
     })
 }
 
-fn open(name: &str, model: &Value) -> (TempFolder, Catalogue) {
-    let folder = TempFolder::new(name);
-    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+fn open(name: &str, model: &Value) -> (TempProject, Catalogue) {
+    let folder = TempProject::new(name);
+    let user = folder.open(Source::Cli);
     user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
     (folder, user)
 }
@@ -45,7 +45,7 @@ fn expectation<'s>(status: &'s Value, id: &str) -> &'s Value {
 #[test]
 fn an_agent_learns_before_anything_runs_that_a_line_cant_be_met_and_what_to_do() {
     let (folder, user) = open("bounds-agent", &line(json!([])));
-    let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+    let agent = folder.open(Source::Mcp);
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "agreeing" })).unwrap();
     common::edit(

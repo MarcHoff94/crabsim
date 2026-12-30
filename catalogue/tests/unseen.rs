@@ -220,15 +220,6 @@ fn a_changed_text_asks_again_and_a_renamed_file_doesnt() {
     assert_eq!(computer.sent("changed-sent").user().0.texts_waiting(), 3);
 }
 
-#[test]
-fn a_models_folder_asks_nothing() {
-    let folder = common::Setup::new("folder-unseen");
-    folder.folder.write("agent/agents.md", GUIDANCE);
-    assert_eq!(folder.ok("list_unseen", json!({})), json!({ "texts": [] }));
-    assert_eq!(folder.err("allow_unseen", json!({ "texts": ["x"] }))["kind"], "invalid_input");
-    assert_eq!(folder.catalogue.first_message().agents.unwrap().1, GUIDANCE);
-}
-
 // ---------- CSV files ----------
 
 #[test]

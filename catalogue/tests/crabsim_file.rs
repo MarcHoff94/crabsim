@@ -33,7 +33,7 @@ impl Who {
     }
 
     fn read(&self, path: &str) -> String {
-        self.0.folder().tree().read_text(path).unwrap()
+        self.0.project().tree().read_text(path).unwrap()
     }
 
     /// Runs the line for a day, 2 observations, giving the run's name.
@@ -128,7 +128,6 @@ fn a_file_holds_the_models_their_history_and_the_results() {
     assert_eq!(user.read("line.json"), first);
     user.ok("redo_model", json!({ "path": "line.json" }));
     assert_eq!(user.read("line.json"), second);
-    assert_eq!(user.ok("get_status", json!({ "path": "line.json" })).get("changed_outside"), None);
     user.ok("delete_model", json!({ "path": "line.json" }));
     assert_eq!(user.ok("list_models", json!({}))["models"].as_array().unwrap().len(), 1);
 }
@@ -156,9 +155,6 @@ fn an_agent_works_in_a_file_as_in_a_folder() {
     let entries = user.ok("get_history", json!({ "path": "line.json" }));
     assert_eq!(entries["entries"][1]["author"], "agent-1 (claude-code)", "{entries}");
     assert_eq!(entries["entries"][1]["doing"], "moving Out");
-    // Nothing is changed outside crabsim, so there is nothing to adopt, and adopting drops nothing.
-    user.ok("adopt_model", json!({ "path": "line.json" }));
-    assert_eq!(user.ok("get_history", json!({ "path": "line.json" }))["entries"].as_array().unwrap().len(), 2);
     // Its drafts lie on this computer, not in the file.
     let drafts = agent.0.drafts_folder().unwrap();
     assert!(drafts.starts_with(std::fs::canonicalize(project.home("home")).unwrap()) || drafts.starts_with(project.home("home")), "{}", drafts.display());
@@ -228,7 +224,7 @@ fn a_program_killed_while_it_saves_leaves_a_whole_step() {
             user.ok("redo_model", json!({ "path": "line.json" }));
             assert_eq!(user.read("line.json"), text, "round {round}");
         }
-        let whole = user.0.folder().tree().stamp("line.json").unwrap();
+        let whole = user.0.project().tree().stamp("line.json").unwrap();
         assert_eq!(whole.size, text.len() as u64);
         // What its runs were writing counts for nothing.
         let half = user.ok("query_results", json!({ "sql": "SELECT count(*) FROM statistics s WHERE NOT EXISTS (SELECT 1 FROM observations o WHERE o.run = s.run AND o.number = s.observation)" }));
@@ -420,7 +416,7 @@ fn a_window_on_a_file_is_found_while_it_is_open() {
     assert_eq!(window_on(&project.folder.join("none.crabsim"), &home), None);
     let window = project.try_as(Source::Ui, "home").unwrap();
     let work = window_on(&file, &home).expect("a window has it");
-    assert_eq!(work, window.0.folder().crabsim_folder());
+    assert_eq!(work, window.0.project().work_folder());
     let round_about = project.folder.path.join("home/../Seat line.crabsim");
     assert_eq!(window_on(&round_about, &home), Some(work), "the same file, named another way");
     assert_eq!(window_on(&file, &project.home("another home")), None, "somebody else's window");
@@ -516,7 +512,7 @@ fn a_library_drafts_steps_undo_and_redo_in_a_file() {
     let project = with_belts("draft-steps");
     let user = project.user();
     const DRAFT: &str = "libraries/conveyors/drafts/line/library.json";
-    let there = || user.0.folder().tree().has_file(DRAFT);
+    let there = || user.0.project().tree().has_file(DRAFT);
     let write = |text: &str| drop(user.ok("write_code", json!({ "path": "line.json", "library": "conveyors", "module": "conveyors", "file": "src/lib.rs", "text": text })));
     write("// one\n");
     write("// two\n");
@@ -578,8 +574,8 @@ fn an_agent_proposes_a_library_that_lies_beside_the_file() {
 fn a_files_tree_answers_as_a_folder_does() {
     let folder = TempFolder::new("tree-folder");
     let project = Project::empty("tree-file");
-    let (in_folder, in_file) = (Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap(), project.user());
-    let trees = [in_folder.folder().tree().clone(), in_file.0.folder().tree().clone()];
+    let user = project.user();
+    let trees = [crabsim_model::TreeFolder::from(folder.path.clone()), user.0.project().tree().clone()];
     let same = |when: &str| {
         for path in ["", "line.json", "plant", "plant/line.json", "plant/line.json/x", "plan", "plant/", "code", "nothing", "nothing/line.json", "Hallé/50% _.json", "Hallé"] {
             let of = trees.each_ref().map(|tree| {
@@ -592,20 +588,21 @@ fn a_files_tree_answers_as_a_folder_does() {
             assert_eq!(of[0], of[1], "`{path}` {when}");
         }
     };
-    let both = |name: &str, input: Value| {
-        in_folder.call(name, input.clone()).unwrap();
-        in_file.ok(name, input);
-    };
+    // Has the folder hold what the file does.
+    let and_folder = |path: &str| folder.write(path, &user.read(path));
     same("with nothing there");
     for path in ["line.json", "plant/line.json", "plant/night/line.json", "Hallé/50% _.json"] {
-        both("write_model", json!({ "path": path, "text": LINE }));
+        user.ok("write_model", json!({ "path": path, "text": LINE }));
+        and_folder(path);
     }
     same("with models");
-    both("move_instances", moved(4.0));
-    both("delete_model", json!({ "path": "plant/night/line.json" }));
-    std::fs::remove_dir(folder.join("plant/night")).unwrap();
+    user.move_out(4.0);
+    and_folder("line.json");
+    user.ok("delete_model", json!({ "path": "plant/night/line.json" }));
+    std::fs::remove_dir_all(folder.join("plant/night")).unwrap();
     same("after a change and a deletion");
-    both("undo_model", json!({ "path": "line.json" }));
+    user.ok("undo_model", json!({ "path": "line.json" }));
+    and_folder("line.json");
     same("after an undo");
 }
 
@@ -746,7 +743,7 @@ fn only_the_user_saves_and_an_agent_is_told_it_waits() {
         agent.err(name, json!({}));
     }
     let cli = project.user();
-    assert_eq!(cli.err("discard_unsaved", json!({})).kind, ErrorKind::FolderInUse);
+    assert_eq!(cli.err("discard_unsaved", json!({})).kind, ErrorKind::FileInUse);
     assert_eq!(cli.0.left_unsaved(), None, "the window asks");
 
     // The agent reads the model again before it changes it once more.

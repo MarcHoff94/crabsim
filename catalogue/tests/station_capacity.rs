@@ -79,6 +79,6 @@ fn a_run_of_a_station_with_capacity_keeps_up_where_one_place_would_not() {
     let oven = setup.stored(&three, "Oven");
     assert!(oven[&1]["working_full_share"] > 0.99, "{oven:?}");
     let exported = setup.ok("export_model", json!({ "path": "line.json", "format": "cypher" }));
-    let script = setup.folder.read(exported["files"][0]["path"].as_str().unwrap());
+    let script = setup.folder.read_beside(exported["files"][0]["path"].as_str().unwrap());
     assert!(script.contains("capacity: 3") && script.contains("start: 'individual'"), "{script}");
 }

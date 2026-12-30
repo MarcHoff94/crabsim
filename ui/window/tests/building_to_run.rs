@@ -2,7 +2,7 @@
 //! 339, question 3): what it builds first, away from the drawing thread, and what keeps it from
 //! it. No window.
 
-use crabsim_catalogue::{Settings, Source};
+use crabsim_catalogue::{for_tests, Settings, Source};
 use crabsim_window::code_window::BuildRefused;
 use crabsim_window::view::ViewState;
 use crabsim_window::workspace::{Came, Workspace};
@@ -62,7 +62,7 @@ fn observing() -> String {
     line(json!({ "process_time": "30", "on_change": { "failed": { "function": "routing.watch" } } }))
 }
 
-/// A folder with crabsim's home and a models folder, both with the version as it was built before.
+/// A folder with crabsim's home and a crabsim file, both with the version as it was built before.
 struct Place(PathBuf);
 
 impl Place {
@@ -72,27 +72,28 @@ impl Place {
         let _ = std::fs::remove_dir_all(&root);
         let place = Place(root);
         let lib = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../code-examples/routing/src/lib.rs")).unwrap();
-        for folder in ["home", "models"] {
-            let version = place.0.join(folder).join(VERSION);
-            std::fs::create_dir_all(version.join("routing/src")).unwrap();
-            std::fs::write(version.join("library.json"), json!({ "format_version": 1, "name": "routing", "version": 1, "code": ["routing"] }).to_string()).unwrap();
-            std::fs::write(version.join("routing/src/lib.rs"), &lib).unwrap();
-            std::fs::write(version.join("routing/Cargo.toml"), "# as the crabsim that published it wrote it\n").unwrap();
-            std::fs::write(version.join("routing.wasm"), before()).unwrap();
+        let library = json!({ "format_version": 1, "name": "routing", "version": 1, "code": ["routing"] }).to_string();
+        std::fs::create_dir_all(place.0.join("home").join(VERSION).join("routing/src")).unwrap();
+        for (file, bytes) in [
+            ("library.json", library.as_bytes()),
+            ("routing/src/lib.rs", lib.as_bytes()),
+            ("routing/Cargo.toml", b"# as the crabsim that published it wrote it\n"),
+            ("routing.wasm", &before()),
+        ] {
+            std::fs::write(place.0.join("home").join(VERSION).join(file), bytes).unwrap();
+            for_tests::put_in(&place.0, &format!("{VERSION}/{file}"), bytes);
         }
         place.write(text);
         place
     }
 
-    /// Writes the model file as an editor of files does.
+    /// Puts the model in as it is.
     fn write(&self, text: &str) {
-        std::fs::write(self.0.join("models/line.json"), text).unwrap();
+        for_tests::put_in(&self.0, "line.json", text);
     }
 
     fn settings(&self) -> Settings {
-        let mut settings = Settings::new(self.0.join("models"), Source::Ui);
-        settings.home = Some(self.0.join("home"));
-        settings
+        for_tests::settings(&self.0, Source::Ui)
     }
 
     fn open(&self) -> Workspace {
@@ -177,7 +178,7 @@ fn an_older_version_is_built_for_the_run_while_the_window_goes_on() {
 #[test]
 fn a_scenario_is_played_once_the_model_is_built_and_another_model_starts_nothing() {
     let place = Place::new(&observing());
-    std::fs::write(place.0.join("models/passing.json"), passing()).unwrap();
+    for_tests::put_in(&place.0, "passing.json", passing());
     let mut workspace = place.open();
     workspace.play(Some("Timed"));
     place.a_newer_build();
@@ -189,7 +190,7 @@ fn a_scenario_is_played_once_the_model_is_built_and_another_model_starts_nothing
 
     // What the old build serves needs no other, and what is built for a model left starts nothing.
     let place = Place::new(&observing());
-    std::fs::write(place.0.join("models/passing.json"), passing()).unwrap();
+    for_tests::put_in(&place.0, "passing.json", passing());
     let mut workspace = place.open();
     workspace.build_to_run();
     assert!(workspace.open_model("passing.json"));

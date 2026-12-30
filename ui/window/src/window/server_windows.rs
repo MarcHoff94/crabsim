@@ -80,12 +80,12 @@ fn standing(servers: &McpServers, server: &Server) -> (String, egui::Color32) {
 
 /// Settings' section: the servers, each with its switch, its name to open its window by and how it
 /// is doing, and adding one.
-pub fn section(panel: &mut egui::Ui, servers: &McpServers, has_folder: bool) -> Option<Ask> {
+pub fn section(panel: &mut egui::Ui, servers: &McpServers, has_project: bool) -> Option<Ask> {
     let mut asked = None;
     panel.add_space(10.0);
     panel.label(egui::RichText::new("MCP servers").strong());
     panel.label(egui::RichText::new("Programs that give the agents in the chat more tools, beside crabsim's own. The same for every project.").weak());
-    if !has_folder {
+    if !has_project {
         panel.weak("Open a project to see them.");
         return None;
     }

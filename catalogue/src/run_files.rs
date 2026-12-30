@@ -1,22 +1,23 @@
 //! The CSV files user code reads and writes (ADR 0047, spec issue 447's F4). The engine asks for a
-//! file and gives out what was written; this is where they are: files of the models folder, kept with
+//! file and gives out what was written; this is where they are: files beside the crabsim file, kept with
 //! a stored run.
 //!
-//! - **Reading.** `code_files` names and reads the folder's files, one for a whole experiment
+//! - **Reading.** `code_files` names and reads them, one for a whole experiment
 //!   (`SharedFiles`), so all its runs see the same. What a run read goes into the results store, the
 //!   content once for each different one, and `read_by` gives it back for running an observation again.
-//!   Beside a crabsim file (ADR 0049) the file keeps what was last read of each, which is read where
-//!   the CSV file is missing, or while code from someone else may not use the folder (`unseen.rs`):
+//!   The crabsim file (ADR 0049) keeps what was last read of each, which is read where the CSV file is
+//!   missing, or while code from someone else may not use the folder (`unseen.rs`):
 //!   such a content has no time of its own, which is how it is told apart (`is_kept`).
-//! - **Writing.** Each observation's files go into `.crabsim/files/<run>/<observation>/`, and with
+//! - **Writing.** Each observation's files go into `files/<run>/<observation>/` in the work folder, and with
 //!   `always` the experiment's first run's first observation writes the file itself.
 //! - **What has changed since.** `changed_since` compares the files a stored run read with those there
 //!   are now by size and time, and by hash only where one differs, which makes a scenario's check
 //!   outdated. `changed_modules` does the same for the code modules it ran (issue 464).
 
-use crate::crabsim_file::CSV_KEPT;
+use crate::beside::Beside;
+use crate::crabsim_file::{CrabsimFile, CSV_KEPT};
 use crate::error::OperationError;
-use crate::folder::ModelsFolder;
+use crate::project::Project;
 use crate::Catalogue;
 use crabsim::{CodeFiles, CsvWrites, FileContent, FileFound, ModelFiles, WrittenFile};
 use crabsim_model::Stamp;
@@ -30,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The folder inside `.crabsim` where the files of experiments and checks go.
+/// The folder inside the work folder where the files of experiments and checks go.
 pub const FILES_FOLDER: &str = "files";
 
 /// The most bytes of a file code may read, as many as a run may write.
@@ -41,18 +42,27 @@ const NAMED_MOST: usize = 20;
 /// The most failed writes it names of one file.
 const FAILED_MOST: usize = 5;
 
-// ---------- The folder's files ----------
+// ---------- The files code uses ----------
 
-/// The files of a models folder, as code may use them.
-struct InFolder(ModelsFolder);
-
-/// The files code of the models in `folder` may read, for a run of them outside the catalogue's own:
-/// each read once, until a Reset. A folder of models, or the one a single model file is in.
-pub fn code_files(folder: &Path) -> std::io::Result<Arc<CodeFiles>> {
-    Ok(ModelsFolder::beside(folder)?.code_files())
+/// The CSV files in a folder, as code may use them, and the crabsim file that keeps what code read of
+/// them, if the model is in one.
+struct ForCode {
+    beside: Beside,
+    file: Option<Arc<CrabsimFile>>,
 }
 
-impl ModelsFolder {
+/// The files code of a single model file in `folder` may read: each read once, until a Reset.
+pub fn code_files(folder: &Path) -> std::io::Result<Arc<CodeFiles>> {
+    Ok(CodeFiles::new(Arc::new(ForCode { beside: Beside::open(folder)?, file: None })))
+}
+
+/// Writes a file that code of a single model file in `folder` wrote where it named it. Whole or not at
+/// all, and why not as text to pass on.
+pub fn write_code_file(folder: &Path, written: &WrittenFile) -> Result<(), String> {
+    write_named(&Beside::open(folder).map_err(|error| error.to_string())?, &written.file, &written.text)
+}
+
+impl Project {
     /// The files code of the project's models may read, for a run of them outside the catalogue's
     /// own, such as the window's: each read once, until a Reset.
     pub fn code_files(&self) -> Arc<CodeFiles> {
@@ -62,29 +72,31 @@ impl ModelsFolder {
     /// Where those are found and read, for a window that looks at what its run is given
     /// (`is_kept`).
     pub fn files_for_code(&self) -> Arc<dyn ModelFiles> {
-        Arc::new(InFolder(self.clone()))
+        Arc::new(ForCode::of(self))
     }
 
     /// Writes a file that code wrote where it named it, as a run in the window does. Whole or not at
     /// all, and why not as text to pass on.
     pub fn write_code_file(&self, written: &WrittenFile) -> Result<(), String> {
-        write_named(self, &written.file, &written.text)
+        self.write_named(&written.file, &written.text)
+    }
+
+    fn write_named(&self, name: &str, text: &str) -> Result<(), String> {
+        if !crate::unseen::code_is_seen(self.file()) {
+            // What it can't be called at all is said first.
+            return self.beside().code_file(name).and(Err(NOT_ALLOWED.to_string()));
+        }
+        write_named(self.beside(), name, text)
     }
 }
 
-/// Writes a file that code wrote where it named it, in `folder`, as a run in the window and a single
-/// run do. Whole or not at all, and why not as text to pass on.
-pub fn write_code_file(folder: &Path, written: &WrittenFile) -> Result<(), String> {
-    ModelsFolder::beside(folder).map_err(|error| error.to_string())?.write_code_file(written)
-}
-
-impl ModelFiles for InFolder {
+impl ModelFiles for ForCode {
     fn place(&self, name: &str) -> Result<Arc<str>, String> {
-        self.0.code_file(name).map(Arc::from)
+        self.beside.code_file(name).map(Arc::from)
     }
 
     fn read(&self, file: &str) -> Result<Option<FileFound>, String> {
-        let Some(project) = self.0.file() else { return self.read_on_disk(file) };
+        let Some(project) = &self.file else { return self.read_on_disk(file) };
         let allowed = crate::unseen::code_is_seen(project);
         if allowed && let Some(found) = self.read_on_disk(file)? {
             if let Err(error) = project.keep_csv(file, &found.bytes) {
@@ -115,9 +127,13 @@ pub fn is_kept(content: &FileContent) -> bool {
     matches!(&content.found, Ok(Some(found)) if found.modified.is_none())
 }
 
-impl InFolder {
+impl ForCode {
+    fn of(project: &Project) -> ForCode {
+        ForCode { beside: project.beside().clone(), file: Some(project.file().clone()) }
+    }
+
     fn read_on_disk(&self, file: &str) -> Result<Option<FileFound>, String> {
-        let opened = match std::fs::File::open(self.0.root().join(file)) {
+        let opened = match std::fs::File::open(self.beside.folder().join(file)) {
             Ok(opened) => opened,
             Err(error) if is_missing(&error) => return Ok(None),
             Err(error) => return Err(error.to_string()),
@@ -144,12 +160,9 @@ fn is_missing(error: &std::io::Error) -> bool {
 }
 
 /// Writes `text` into the file code calls `name`, looked at once more: links may have changed since.
-fn write_named(folder: &ModelsFolder, name: &str, text: &str) -> Result<(), String> {
-    let place = folder.code_file(name)?;
-    if folder.file().is_some_and(|project| !crate::unseen::code_is_seen(project)) {
-        return Err(NOT_ALLOWED.to_string());
-    }
-    write_whole(&folder.root().join(place), text).map_err(|error| format!("it can't be written, which a program that has it open, such as Excel, may prevent: {error}"))
+fn write_named(beside: &Beside, name: &str, text: &str) -> Result<(), String> {
+    let place = beside.code_file(name)?;
+    write_whole(&beside.folder().join(place), text).map_err(|error| format!("it can't be written, which a program that has it open, such as Excel, may prevent: {error}"))
 }
 
 /// Writes a file beside its place first, so nobody reads half of one and two runs writing the same
@@ -183,7 +196,7 @@ fn nanoseconds(time: SystemTime) -> Option<i64> {
 /// The files of one experiment, its base's runs and its variants', or of one check.
 pub(crate) struct SharedFiles {
     pub files: Arc<CodeFiles>,
-    folder: ModelsFolder,
+    project: Project,
     /// The hashes of what was read, by file, each worked out once.
     hashes: Mutex<HashMap<Arc<str>, Arc<str>>>,
 }
@@ -191,7 +204,7 @@ pub(crate) struct SharedFiles {
 /// A file code wrote and where it went, or why it didn't.
 pub(crate) struct Put {
     file: Arc<str>,
-    /// Where it is, from the models folder.
+    /// Where it is: itself by its name, else whole.
     path: String,
     size: usize,
     time_s: f64,
@@ -199,8 +212,8 @@ pub(crate) struct Put {
 }
 
 impl SharedFiles {
-    pub(crate) fn new(folder: &ModelsFolder) -> Arc<SharedFiles> {
-        Arc::new(SharedFiles { files: folder.code_files(), folder: folder.clone(), hashes: Mutex::default() })
+    pub(crate) fn new(project: &Project) -> Arc<SharedFiles> {
+        Arc::new(SharedFiles { files: project.code_files(), project: project.clone(), hashes: Mutex::default() })
     }
 
     fn hash(&self, file: &Arc<str>, found: &FileFound) -> Arc<str> {
@@ -219,7 +232,7 @@ impl SharedFiles {
         if written.is_empty() {
             return Vec::new();
         }
-        let own = run_folder(&self.folder, run).join(k.to_string());
+        let own = run_folder(&self.project, run).join(k.to_string());
         // Left by a run of this number in a results store that is gone.
         let _ = std::fs::remove_dir_all(&own);
         written
@@ -227,10 +240,10 @@ impl SharedFiles {
             .map(|written| {
                 let itself = may_write_itself && written.writes == CsvWrites::Always;
                 let (path, done) = if itself {
-                    (written.file.to_string(), write_named(&self.folder, &written.file, &written.text))
+                    (written.file.to_string(), self.project.write_named(&written.file, &written.text))
                 } else {
                     let to = own.join(&*written.file);
-                    (self.folder.name_of(&to), write_whole(&to, &written.text).map_err(|error| format!("it can't be written: {error}")))
+                    (self.project.name_of(&to), write_whole(&to, &written.text).map_err(|error| format!("it can't be written: {error}")))
                 };
                 Put { file: written.file, path, size: written.text.len(), time_s: written.time.as_secs_f64(), error: done.err() }
             })
@@ -239,8 +252,8 @@ impl SharedFiles {
 }
 
 /// The folder of a run's files, which is there only once one was written.
-fn run_folder(folder: &ModelsFolder, run: &str) -> PathBuf {
-    folder.crabsim_folder().join(FILES_FOLDER).join(run)
+fn run_folder(project: &Project, run: &str) -> PathBuf {
+    project.work_folder().join(FILES_FOLDER).join(run)
 }
 
 // ---------- With the stored run ----------
@@ -301,8 +314,8 @@ pub(crate) fn forget(connection: &Connection, run: &str) -> rusqlite::Result<()>
 }
 
 /// Deletes the folder of the files a forgotten run wrote.
-pub(crate) fn remove_folder(folder: &ModelsFolder, run: &str) {
-    let folder = run_folder(folder, run);
+pub(crate) fn remove_folder(project: &Project, run: &str) {
+    let folder = run_folder(project, run);
     if let Err(error) = std::fs::remove_dir_all(&folder)
         && !is_missing(&error)
     {
@@ -346,7 +359,7 @@ pub(crate) fn read_by(catalogue: &Catalogue, run: &str) -> Result<(Arc<CodeFiles
         contents.push(Arc::new(FileContent { file: file.into(), found }));
     }
     let names = contents.iter().map(|content| content.file.to_string()).collect();
-    Ok((CodeFiles::with_contents(Arc::new(InFolder(catalogue.folder().clone())), contents), names))
+    Ok((CodeFiles::with_contents(Arc::new(ForCode::of(catalogue.project())), contents), names))
 }
 
 /// A note naming the files a run again read that the stored run kept nothing of, if there are any.
@@ -388,24 +401,21 @@ fn hash_of(path: &Path, Stamp { size, modified }: Stamp, read: impl FnOnce() -> 
 
 impl Stored {
     /// Whether the file is no longer as the run read it.
-    fn has_changed(&self, folder: &ModelsFolder) -> bool {
-        let path = folder.root().join(&self.file);
+    fn has_changed(&self, project: &Project) -> bool {
+        let path = project.root().join(&self.file);
         let about = std::fs::metadata(&path);
-        let missing = about.as_ref().is_err_and(is_missing);
-        if let Some(project) = folder.file() {
-            let allowed = crate::unseen::code_is_seen(project);
-            if missing || !allowed {
-                // A run now would read what the crabsim file kept.
-                return match (&self.hash, project.kept_csv_hash(&self.file).ok().flatten()) {
-                    (Some(was), Some(now)) => *was != now,
-                    (None, None) => self.error.is_some() && allowed,
-                    _ => true,
-                };
-            }
+        let allowed = crate::unseen::code_is_seen(project.file());
+        if about.as_ref().is_err_and(is_missing) || !allowed {
+            // A run now would read what the crabsim file kept.
+            return match (&self.hash, project.file().kept_csv_hash(&self.file).ok().flatten()) {
+                (Some(was), Some(now)) => *was != now,
+                (None, None) => self.error.is_some() && allowed,
+                _ => true,
+            };
         }
         let (Some(hash), Some(size)) = (&self.hash, self.size) else {
             // It wasn't there, or couldn't be read, which only trying again shows.
-            return if self.error.is_none() { !missing } else { missing || matches!(InFolder(folder.clone()).read(&self.file), Ok(Some(_))) };
+            return self.error.is_none() || matches!(project.files_for_code().read(&self.file), Ok(Some(_)));
         };
         let Ok(about) = about else { return true };
         if !about.is_file() || about.len() != size as u64 {
@@ -420,26 +430,26 @@ impl Stored {
 }
 
 /// The files `run` read that aren't as they were, by name.
-pub(crate) fn changed_since(connection: &Connection, folder: &ModelsFolder, run: &str) -> rusqlite::Result<Vec<String>> {
-    Ok(stored(connection, run)?.into_iter().filter(|file| file.has_changed(folder)).map(|file| file.file).collect())
+pub(crate) fn changed_since(connection: &Connection, project: &Project, run: &str) -> rusqlite::Result<Vec<String>> {
+    Ok(stored(connection, run)?.into_iter().filter(|file| file.has_changed(project)).map(|file| file.file).collect())
 }
 
 /// The code modules `run` ran, of the model file `path`, whose `model` it is, that a run now wouldn't
 /// find as they were: each by its `.wasm`, or by the folder of its sources where the model's own were
 /// edited and not built yet, which the next run does. A run from before runs kept them has none.
-pub(crate) fn changed_modules(connection: &Connection, folder: &ModelsFolder, run: &str, path: &str, model: &crabsim_model::Model) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn changed_modules(connection: &Connection, project: &Project, run: &str, path: &str, model: &crabsim_model::Model) -> rusqlite::Result<Vec<String>> {
     let mut statement = connection.prepare("SELECT module, hash FROM code_modules WHERE run = ?1 ORDER BY module")?;
     let ran = statement.query_map([run], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<(String, String)>>>()?;
     let changed = |(module, hash): (String, String)| {
-        let place = crate::code::module_place(folder.tree(), path, model, &module);
+        let place = crate::code::module_place(project.tree(), path, model, &module);
         if place.from != crate::code::ModuleFrom::Library
-            && let Some(sources) = crate::code::own_unbuilt(folder.tree(), path, &module)
+            && let Some(sources) = crate::code::own_unbuilt(project.tree(), path, &module)
         {
-            return Some(folder.name_of(&sources.place()));
+            return Some(project.name_of(&sources.place()));
         }
         let wasm = place.folder.place_of(&place.wasm);
         let now = place.folder.stamp(&place.wasm).and_then(|stamp| hash_of(&wasm, stamp, || place.folder.read(&place.wasm)).ok());
-        (now.as_ref() != Some(&hash)).then(|| folder.name_of(&wasm))
+        (now.as_ref() != Some(&hash)).then(|| project.name_of(&wasm))
     };
     Ok(ran.into_iter().filter_map(changed).collect())
 }
@@ -504,14 +514,14 @@ pub(crate) struct FilesOfRun {
     pub folder: Option<String>,
 }
 
-pub(crate) fn of_run(connection: &Connection, folder: &ModelsFolder, run: &str) -> rusqlite::Result<FilesOfRun> {
+pub(crate) fn of_run(connection: &Connection, project: &Project, run: &str) -> rusqlite::Result<FilesOfRun> {
     let mut stored = stored(connection, run)?;
     let mut more = stored.len().saturating_sub(NAMED_MOST);
     stored.truncate(NAMED_MOST);
     let read = stored
         .into_iter()
         .map(|file| FileReadResult {
-            changed_since: file.has_changed(folder),
+            changed_since: file.has_changed(project),
             kept: file.hash.is_some() && file.modified.is_none(),
             why_not: file.error.clone().or_else(|| file.hash.is_none().then(|| "it wasn't there".to_string())),
             file: file.file,
@@ -536,5 +546,5 @@ pub(crate) fn of_run(connection: &Connection, folder: &ModelsFolder, run: &str) 
         }
     }
     more += written.len().saturating_sub(NAMED_MOST);
-    Ok(FilesOfRun { read, written: written.into_values().take(NAMED_MOST).collect(), more, folder: in_folder.then(|| crate::model_files::plain(run_folder(folder, run)).display().to_string()) })
+    Ok(FilesOfRun { read, written: written.into_values().take(NAMED_MOST).collect(), more, folder: in_folder.then(|| crate::model_files::plain(run_folder(project, run)).display().to_string()) })
 }

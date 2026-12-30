@@ -3,7 +3,7 @@
 //! the names that tell classes apart, and the workspace opening a model that uses libraries,
 //! moving classes and folders, copying a library's class in and upgrading. No window.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Settings, Source};
 use crabsim_window::code_window::Listed;
 use crabsim_model::{ClashAnswer, MeetingChoice};
 use crabsim_window::libraries::{dropped_on, family, names_apart, rows, takes, typed_path, typed_path_in, Contents, Editing, Folds, Node, Row, RowKind, Whose};
@@ -58,7 +58,7 @@ fn robots() -> Value {
     })
 }
 
-/// A models folder and crabsim's own folder beside it, removed afterwards.
+/// A crabsim file and crabsim's own folder beside it, removed afterwards.
 struct Place(PathBuf);
 
 impl Place {
@@ -70,15 +70,12 @@ impl Place {
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(folder.join("library.json"), library.to_string()).unwrap();
         }
-        std::fs::create_dir_all(place.0.join("models")).unwrap();
         Catalogue::open(place.settings(Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         place
     }
 
     fn settings(&self, source: Source) -> Settings {
-        let mut settings = Settings::new(self.0.join("models"), source);
-        settings.home = Some(self.0.join("home"));
-        settings
+        for_tests::settings(&self.0, source)
     }
 
     /// The window's workspace with `line.json` open.
@@ -90,7 +87,7 @@ impl Place {
     }
 
     fn saved(&self) -> Value {
-        serde_json::from_str(&std::fs::read_to_string(self.0.join("models/line.json")).unwrap()).unwrap()
+        serde_json::from_str(&for_tests::read_in(&self.0, "line.json")).unwrap()
     }
 }
 
@@ -568,7 +565,7 @@ fn a_module_of_the_models_own_is_published_as_a_librarys_first_version_and_its_n
     assert!(workspace.status().unwrap().requests.iter().all(|request| !request.awaits_user()));
     let sorting = workspace.installed_libraries().unwrap().into_iter().find(|listed| listed.library == "sorting").unwrap();
     assert_eq!((sorting.versions.as_slice(), sorting.offer(1)), ([1].as_slice(), Offer::Add));
-    assert!(place.0.join("models/code/models/line/routing/src/lib.rs").is_file(), "the model keeps its own module");
+    assert_eq!(for_tests::read_in(&place.0, "code/models/line/routing/src/lib.rs"), code, "the model keeps its own module");
 
     // Published again it is the next version, after one an agent's request proposes.
     let mut asked = workspace.module_publishing("routing");

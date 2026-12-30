@@ -101,7 +101,7 @@ pub struct Palette {
 pub struct Notices {
     /// An agent holds the open model.
     pub claim: Rgb,
-    /// The models folder can't be opened, or another window has it.
+    /// The crabsim file can't be opened, or another window has it.
     pub folder: Rgb,
     /// An agent asks for Rust.
     pub rust: Rgb,

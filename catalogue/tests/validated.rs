@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
-use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Settings, Source};
+use common::{assert_fits_its_schema, TempProject};
+use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Source};
 use serde_json::{json, Value};
 
 const LINE: &str = r#"{"format_version":3,"instances":[
@@ -18,17 +18,17 @@ const LINE: &str = r#"{"format_version":3,"instances":[
   "expectations":[{"id":"e1","text":"Out.throughput_per_hour since start >= 100/h"}]}"#;
 
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        let agent = folder.open(Source::Mcp);
         agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "trying it" })).unwrap();
         Place { folder, user, agent }
     }
@@ -123,10 +123,10 @@ fn the_users_answer_carries_the_mark_over() {
 
 #[test]
 fn the_mark_lasts_from_one_cli_command_to_the_next() {
-    let folder = TempFolder::new("validated-cli");
-    Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
+    let folder = TempProject::new("validated-cli");
+    folder.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     let as_agent = || {
-        let mut settings = Settings::new(&folder.path, Source::CliAgent);
+        let mut settings = folder.settings(Source::CliAgent);
         settings.agent = Some("claude-code".to_string());
         Catalogue::open(settings).unwrap()
     };
@@ -219,7 +219,7 @@ fn a_variant_takes_commands_only() {
 #[test]
 fn the_windows_validate_marks_nothing() {
     let place = Place::new("validated-window");
-    let window = Catalogue::open(Settings::new(&place.folder.path, Source::Ui)).unwrap();
+    let window = place.folder.open(Source::Ui);
     let valid = window.call("validate_model", json!({ "path": "line.json" })).unwrap();
     assert_eq!(valid["valid"], true);
     place.refused("validated only in the window");

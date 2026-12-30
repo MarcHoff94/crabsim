@@ -355,7 +355,7 @@ impl Operation for DebugStart {
                 }
                 let prepared = crate::jobs::prepare(catalogue, path, &text)?;
                 let end = time("to", input.to.as_deref())?.unwrap_or(SimTime::from_secs(86_400));
-                (path.clone(), prepared.model, input.seed.unwrap_or(0), input.deterministic.unwrap_or(false), None, end, SharedFiles::new(catalogue.folder()).files.clone())
+                (path.clone(), prepared.model, input.seed.unwrap_or(0), input.deterministic.unwrap_or(false), None, end, SharedFiles::new(catalogue.project()).files.clone())
             }
             (None, Some(id)) => {
                 if input.seed.is_some() || input.deterministic.is_some() {
@@ -392,7 +392,7 @@ impl Operation for DebugStart {
             return Err(OperationError::invalid_input(format!("`{path}` calls no user code, so there is nothing to stop at")));
         }
         // The code, built with debug information where it can be, so it can stop at lines.
-        let (library, problems) = model.load_code(catalogue.folder().tree(), Some(&path));
+        let (library, problems) = model.load_code(catalogue.project().tree(), Some(&path));
         if !problems.is_empty() {
             return Err(OperationError::invalid_model(&format!("`{path}` with the code in `code/` now"), &problems));
         }
@@ -534,7 +534,7 @@ fn with_session<T>(catalogue: &Catalogue, act: impl FnOnce(&mut Session) -> Resu
 /// Refuses a model whose own code the caller may not read (spec issue 156: only the user and the
 /// agent holding the model's claim debug it; shared modules and libraries anyone).
 fn own_code(catalogue: &Catalogue, path: &str, model: &Model) -> Result<(), OperationError> {
-    let own = catalogue.folder().tree().folder(&crabsim_model::model_code_folder(path));
+    let own = catalogue.project().tree().folder(&crabsim_model::model_code_folder(path));
     let uses_own = model.code_modules().iter().any(|module| own.has_file(&format!("{module}.wasm")) || own.has_folder(module));
     if uses_own { crate::code_files::may_read(catalogue, path) } else { Ok(()) }
 }
@@ -548,7 +548,7 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
     let mut sources = Vec::new();
     for module in library.modules().iter().filter(|module| !module.is_native()) {
         let name = module.name();
-        let crate::code::ModulePlace { folder: built_in, wasm, sources: folder, from } = crate::code::module_place(catalogue.folder().tree(), path, model, name);
+        let crate::code::ModulePlace { folder: built_in, wasm, sources: folder, from } = crate::code::module_place(catalogue.project().tree(), path, model, name);
         let ours = from != crate::code::ModuleFrom::Shared;
         // A library's crate is named as the library, its module as the model names it.
         let linked = model.linked.iter().find(|linked| linked.name_in_model == name);
@@ -567,7 +567,7 @@ fn debug_library(catalogue: &Catalogue, path: &str, model: &Model, library: &Lib
             notes.push(format!("Rust isn't installed, so code module `{name}` can't be built with debug information and doesn't stop at lines: build_code asks the user to allow it."));
             continue;
         };
-        let on_disk = catalogue.folder().crate_on_disk(&folder).map_err(|error| error.to_string());
+        let on_disk = catalogue.project().crate_on_disk(&folder).map_err(|error| error.to_string());
         match on_disk.and_then(|folder| crate::rust::build_for_debugging(toolchain, &folder, crate_name)) {
             Ok(crate::rust::Built { wasm: Some(wasm), .. }) => builds.push((name.to_string(), wasm)),
             Ok(_) => notes.push(format!("Code module `{name}` doesn't build with debug information, so it doesn't stop at lines.")),

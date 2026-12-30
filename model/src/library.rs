@@ -65,7 +65,7 @@ pub fn is_library_id(text: &str) -> bool {
 /// lowercase hexadecimal digits: every file by its path and content but its built module and the
 /// `Cargo.toml` and `Cargo.lock` crabsim writes at a build, and what an operating system or a program
 /// leaves in a folder someone looks into (`is_left_behind`). A module without sources is all there is
-/// of its code, so it counts. Lines end as crabsim writes them, whatever Git made of a models folder on
+/// of its code, so it counts. Lines end as crabsim writes them, whatever Git made of a folder on
 /// Windows. Ids are worked out from it ([`library_id`]), so it never changes. `None` while a file can't
 /// be read: a hash without it would be another version's.
 pub fn version_hash(folder: &TreeFolder, name: &str) -> Option<String> {

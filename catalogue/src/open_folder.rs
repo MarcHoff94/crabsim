@@ -1,5 +1,5 @@
-//! Making a crabsim file of a folder (ADR 0049, spec issue 478 F5): a models folder of today, or one
-//! a crabsim file wrote as its readable folder and Git brought here. `models_in_folder` lists its
+//! Making a crabsim file of a folder (ADR 0049, spec issue 478 F5): a models folder, as crabsim worked
+//! on before it had crabsim files, or one a crabsim file wrote as its readable folder and Git brought here. `models_in_folder` lists its
 //! models for the user to pick from, `make_file_from_folder` makes the file.
 //!
 //! What the project holds goes into the file under the same path and byte for byte, with its results
@@ -11,11 +11,12 @@
 //! Nothing in the folder is changed, not even crabsim's own files in it: its two databases may be of
 //! an older crabsim, so they are copied first and brought up to date in the copy.
 
+use crate::beside::EXPORTS_FOLDER;
 use crate::contents::{contents_of, files_of};
 use crate::crabsim_file::{is_plain_path, keep_content, plain, work_folder};
 use crate::error::OperationError;
-use crate::folder::{ModelsFolder, CRABSIM_FOLDER, EXPORTS_FOLDER, GIT_FOLDER};
 use crate::history::HISTORY_FILE;
+use crate::project::{model_path, CRABSIM_FOLDER, GIT_FOLDER};
 use crate::run_files::FILES_FOLDER;
 use crate::sharing::{add_file, copy_runs, copy_sequence, copy_table, missing_libraries, with_what_they_build_on, NewFile};
 use crate::store::{Store, STORE_FILE};
@@ -26,6 +27,65 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
+
+/// A folder of models, which is only read.
+struct Folder {
+    /// Canonical.
+    root: PathBuf,
+    tree: TreeFolder,
+}
+
+impl Folder {
+    fn open(folder: &Path) -> Result<Folder, OperationError> {
+        let root = std::fs::canonicalize(folder).map_err(|error| OperationError::not_found(format!("the folder {} can't be opened: {error}", folder.display())))?;
+        if !root.is_dir() {
+            return Err(OperationError::invalid_input(format!("{} isn't a folder", folder.display())));
+        }
+        if let Some(found) = source_code_in(&root) {
+            return Err(OperationError::invalid_input(format!(
+                "{} looks like source code, not a folder of models: it holds {}. Choose a folder of models without code",
+                folder.display(),
+                found.display()
+            )));
+        }
+        Ok(Folder { tree: TreeFolder::from(&root), root })
+    }
+
+    /// The folder crabsim kept its own files in as it worked on this one.
+    fn own(&self) -> PathBuf {
+        self.root.join(CRABSIM_FOLDER)
+    }
+
+    /// Whether crabsim worked on it before there were libraries, and never since.
+    fn is_older_than_libraries(&self) -> bool {
+        self.own().is_dir() && !self.own().join(crate::libraries::READ_IN_MARK).exists()
+    }
+}
+
+/// The first sign of source code in `folder`: a `Cargo.toml`, a `.git` or a `.rs` file at any depth,
+/// but in its `code/`, where code modules' sources belong, and its `libraries/`, where library versions
+/// keep theirs (ADR 0040). Links aren't followed, so a link can't make the search loop. A `.git` of its
+/// own is none, since one may be a clone of a readable folder.
+fn source_code_in(root: &Path) -> Option<PathBuf> {
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if folder == root && [GIT_FOLDER, CODE_FOLDER, LIBRARIES_FOLDER].contains(&name.as_str()) {
+                continue;
+            }
+            if name == "cargo.toml" || name == GIT_FOLDER || name.ends_with(".rs") {
+                return Some(path);
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && name != CRABSIM_FOLDER {
+                folders.push(path);
+            }
+        }
+    }
+    None
+}
 
 /// What came of making a crabsim file of a folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,20 +106,20 @@ pub struct FromFolder {
 }
 
 /// The model files in `folder`, by their paths in it. Refused if it holds source code outside
-/// `code/` and `libraries/`, as a models folder is.
+/// `code/` and `libraries/`, so crabsim isn't pointed at a source tree by mistake.
 pub fn models_in_folder(folder: &Path) -> Result<Vec<String>, OperationError> {
-    let folder = ModelsFolder::to_read(folder)?;
+    let folder = Folder::open(folder)?;
     Ok(models(&folder)?.into_keys().collect())
 }
 
 /// The models in `folder`, by their paths, with their texts.
-fn models(folder: &ModelsFolder) -> Result<BTreeMap<String, String>, OperationError> {
+fn models(folder: &Folder) -> Result<BTreeMap<String, String>, OperationError> {
     let mut models = BTreeMap::new();
-    for path in folder.json_files("")? {
-        if is_gits(&path) {
+    for path in everything_in(&folder.root)? {
+        if model_path(&path).is_err() {
             continue;
         }
-        if let Ok(text) = folder.tree().read_text(&path)
+        if let Ok(text) = folder.tree.read_text(&path)
             && crate::model_files::is_model_text(&text)
         {
             models.insert(path, text);
@@ -68,26 +128,21 @@ fn models(folder: &ModelsFolder) -> Result<BTreeMap<String, String>, OperationEr
     Ok(models)
 }
 
-/// Whether it lies in one of Git's own folders.
-fn is_gits(path: &str) -> bool {
-    path.split('/').any(|part| part.eq_ignore_ascii_case(GIT_FOLDER))
-}
-
 /// Makes a crabsim file at `to`, refused if anything is there, of the models in `folder` called
 /// `chosen`, or of all of them, with what they need, their results and their history. `home` is
 /// crabsim's folder for the user, where installed libraries are and the file's work folder will be.
 pub fn make_file_from_folder(folder: &Path, chosen: Option<&[String]>, to: &Path, home: &Path) -> Result<FromFolder, OperationError> {
-    let folder = ModelsFolder::to_read(folder)?;
+    let folder = Folder::open(folder)?;
     let all = models(&folder)?;
     let chosen: BTreeSet<String> = match chosen {
         Some(chosen) => chosen.iter().map(|path| path.replace('\\', "/")).collect(),
         None => all.keys().cloned().collect(),
     };
     if let Some(unknown) = chosen.iter().find(|path| !all.contains_key(*path)) {
-        return Err(OperationError::not_found(format!("there is no model `{unknown}` in {}", plain(folder.root()))));
+        return Err(OperationError::not_found(format!("there is no model `{unknown}` in {}", plain(&folder.root))));
     }
     let new = NewFile::at(to)?;
-    let places = LibraryPlaces::new(folder.tree()).and_installed(crate::libraries::installed_root(home));
+    let places = LibraryPlaces::new(&folder.tree).and_installed(crate::libraries::installed_root(home));
     let own = OwnFiles::of(&folder, home)?;
     let leaving = Leaving::of(&folder, &places, &all, &chosen, own.results.as_ref())?;
     let taken = Taken::of(&folder, &all, &leaving)?;
@@ -97,8 +152,8 @@ pub fn make_file_from_folder(folder: &Path, chosen: Option<&[String]>, to: &Path
     new.fill(|into| {
         for path in &taken.files {
             let unread = |error: std::io::Error| OperationError::run_error(format!("`{path}` can't be read: {error}"));
-            let bytes = folder.tree().read(path).map_err(unread)?;
-            add_file(into, path, &bytes, folder.tree().stamp(path).and_then(changed))?;
+            let bytes = folder.tree.read(path).map_err(unread)?;
+            add_file(into, path, &bytes, folder.tree.stamp(path).and_then(changed))?;
         }
         if let Some(results) = &own.results {
             let from = results.connection();
@@ -112,16 +167,38 @@ pub fn make_file_from_folder(folder: &Path, chosen: Option<&[String]>, to: &Path
         Ok(())
     })?;
     let missing = missing_libraries(&places, all.into_iter().filter(|(path, _)| chosen.contains(path)))?;
-    let bytes = new.finish(&missing)?;
+    new.finish(&missing)?;
 
     // The files code wrote for each observation lie outside the file, in its work folder.
     let file = std::fs::canonicalize(to).unwrap_or_else(|_| to.to_path_buf());
     let mut notes = Vec::new();
     if let Err(error) = copy_written(&folder, &work_folder(home, &file), &runs) {
-        notes.push(format!("The CSV files its runs wrote, in {}, weren't all copied: {error}.", plain(&folder.crabsim_folder().join(FILES_FOLDER))));
+        notes.push(format!("The CSV files its runs wrote, in {}, weren't all copied: {error}.", plain(&folder.own().join(FILES_FOLDER))));
     }
-    let beside = file.parent() == Some(folder.root());
+    // Not for a readable folder, which holds libraries as they are now.
+    if folder.is_older_than_libraries() {
+        notes.extend(read_in(&file, home));
+    }
+    let beside = file.parent() == Some(folder.root.as_path());
+    let bytes = std::fs::metadata(&file).map_or(0, |about| about.len());
     Ok(FromFolder { bytes, models: chosen.into_iter().collect(), runs: runs.len(), csv_files: if beside { Vec::new() } else { taken.csv_files }, left: taken.left, notes, file })
+}
+
+/// Makes libraries of the code an older crabsim shared between models, in the new crabsim file at
+/// `file`. What the user should know of it.
+fn read_in(file: &Path, home: &Path) -> Option<String> {
+    let mut settings = crate::Settings::new(file, crate::Source::Cli);
+    settings.home = Some(home.to_path_buf());
+    let done = match crate::Catalogue::open(settings).and_then(|catalogue| crate::libraries::read_in(&catalogue)) {
+        Ok(done) => done,
+        Err(error) => return Some(format!("The code its models share couldn't all be made libraries: {}.", error.message)),
+    };
+    let named: Vec<String> = done.libraries.iter().map(|(name, version)| format!("`{name}` version {version}")).collect();
+    let left: Vec<String> = done.left.iter().map(|module| format!("`{module}`")).collect();
+    let made = (!named.is_empty()).then(|| format!("The code its models shared is in libraries now: {}.", named.join(", ")));
+    let kept = (!left.is_empty()).then(|| format!("Still shared in `code/`, since a model that calls it can't be changed: {}.", left.join(", ")));
+    let said: Vec<String> = made.into_iter().chain(kept).collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// When a file changed, as a crabsim file keeps it.
@@ -146,9 +223,9 @@ fn copy_history(from: &Connection, into: &Connection, kept: &dyn Fn(&str) -> boo
 }
 
 /// Copies the files the runs numbered `runs` wrote into a crabsim file's `work` folder.
-fn copy_written(folder: &ModelsFolder, work: &Path, runs: &[i64]) -> std::io::Result<()> {
+fn copy_written(folder: &Folder, work: &Path, runs: &[i64]) -> std::io::Result<()> {
     for run in runs {
-        let written = folder.crabsim_folder().join(FILES_FOLDER).join(format!("run-{run}"));
+        let written = folder.own().join(FILES_FOLDER).join(format!("run-{run}"));
         let to = work.join(FILES_FOLDER).join(format!("run-{run}"));
         // Left by a file that was here before.
         let _ = std::fs::remove_dir_all(&to);
@@ -175,7 +252,7 @@ fn stem(model: &str) -> &str {
 }
 
 impl Leaving {
-    fn of(folder: &ModelsFolder, places: &LibraryPlaces, all: &BTreeMap<String, String>, chosen: &BTreeSet<String>, results: Option<&Store>) -> Result<Leaving, OperationError> {
+    fn of(folder: &Folder, places: &LibraryPlaces, all: &BTreeMap<String, String>, chosen: &BTreeSet<String>, results: Option<&Store>) -> Result<Leaving, OperationError> {
         let mut models: Vec<(String, bool)> = all.keys().map(|path| (stem(path).to_string(), !chosen.contains(path))).collect();
         models.sort_by_key(|(stem, _)| std::cmp::Reverse(stem.len()));
         let mut leaving = Leaving { models, files: BTreeSet::new(), libraries: BTreeSet::new() };
@@ -187,11 +264,11 @@ impl Leaving {
         let layouts = |left: bool| -> BTreeSet<String> { of(left).filter_map(|(_, text)| layout_of(text)).collect() };
         let kept = layouts(false);
         let left: BTreeSet<String> = layouts(true).difference(&kept).cloned().collect();
-        let names = folder.tree().folder(LAYOUTS_FOLDER).files_ending("json").into_iter().map(|file| stem(&file).to_string());
+        let names = folder.tree.folder(LAYOUTS_FOLDER).files_ending("json").into_iter().map(|file| stem(&file).to_string());
         // Every layout that stays keeps its drawings, whether a model uses it or not.
-        let still_shown: BTreeSet<String> = names.filter(|name| !left.contains(name)).flat_map(|name| drawings_of(folder.tree(), &name)).collect();
+        let still_shown: BTreeSet<String> = names.filter(|name| !left.contains(name)).flat_map(|name| drawings_of(&folder.tree, &name)).collect();
         for name in &left {
-            leaving.files.extend(drawings_of(folder.tree(), name).into_iter().filter(|drawing| !still_shown.contains(drawing)));
+            leaving.files.extend(drawings_of(&folder.tree, name).into_iter().filter(|drawing| !still_shown.contains(drawing)));
             leaving.files.insert(format!("{LAYOUTS_FOLDER}/{name}.json"));
         }
 
@@ -254,9 +331,9 @@ struct Taken {
 }
 
 impl Taken {
-    fn of(folder: &ModelsFolder, models: &BTreeMap<String, String>, leaving: &Leaving) -> Result<Taken, OperationError> {
+    fn of(folder: &Folder, models: &BTreeMap<String, String>, leaving: &Leaving) -> Result<Taken, OperationError> {
         let mut taken = Taken { files: Vec::new(), csv_files: Vec::new(), left: Vec::new() };
-        for path in everything_in(folder.root())? {
+        for path in everything_in(&folder.root)? {
             if leaving.takes(&path) {
                 continue;
             }
@@ -342,12 +419,12 @@ impl Drop for Copies {
 }
 
 impl OwnFiles {
-    fn of(folder: &ModelsFolder, home: &Path) -> Result<OwnFiles, OperationError> {
+    fn of(folder: &Folder, home: &Path) -> Result<OwnFiles, OperationError> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let copies = Copies(home.join(format!("opening-folder-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))));
         let _ = std::fs::remove_dir_all(&copies.0);
         std::fs::create_dir_all(&copies.0).map_err(|error| OperationError::run_error(format!("{} can't be made: {error}", plain(&copies.0))))?;
-        let copied = |name: &str, what: &str| copy_database(&folder.crabsim_folder().join(name), &copies.0.join(name)).map_err(|error| OperationError::run_error(format!("{what} of {} can't be read: {error}", plain(folder.root()))));
+        let copied = |name: &str, what: &str| copy_database(&folder.own().join(name), &copies.0.join(name)).map_err(|error| OperationError::run_error(format!("{what} of {} can't be read: {error}", plain(&folder.root))));
         // Closed before the copies go, whatever goes wrong.
         let (mut results, mut history) = (None, None);
         if copied(STORE_FILE, "the results")? {
@@ -358,7 +435,7 @@ impl OwnFiles {
             results = Some(store);
         }
         if copied(HISTORY_FILE, "the change history")? {
-            history = Some(crate::history::open(&copies.0)?);
+            history = Some(crate::history::open_old(&copies.0)?);
         }
         Ok(OwnFiles { results, history, _copies: copies })
     }

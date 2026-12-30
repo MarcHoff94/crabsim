@@ -141,7 +141,7 @@ pub struct ObserverTable {
     /// What a row can observe on what the table is on, in the format table's order, given by the
     /// window from the model (`Workspace::observe`).
     pub observable: Vec<Observable>,
-    /// The functions the models folder's modules declare, each row offered those that observe
+    /// The functions the project's modules declare, each row offered those that observe
     /// its attribute's type.
     pub functions: Vec<CodeFunction>,
     /// The model's instances, which a parameter of type Object names.

@@ -14,7 +14,7 @@ use crate::words;
 use crabsim_catalogue::McpServer;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The protocol version crabsim speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -23,63 +23,41 @@ pub const PROTOCOL_VERSION: u64 = 1;
 const AUTH_REQUIRED: i64 = -32000;
 
 /// What crabsim tells the agent about the chat, with the user's first message, and shows folded
-/// at the top of the conversation, so nothing reaches the agent unseen. The process stays in
-/// `crabsim-mcp`'s instructions, the same for agents inside and outside crabsim.
-pub const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations. The user sees every tool call you make, and answers crabsim's permission prompts in this chat. Your requests show as cards in this chat, where the user answers them: when one waits for the user's answer, say so in a line and end your turn, rather than calling wait_for_answer. crabsim then sends you the answer in a message of its own starting with [crabsim]. The user can send messages while you work, which reach you inside your turn: answer each one in your next message to the user, even when it needs nothing done.";
+/// at the top of the conversation, so nothing reaches the agent unseen, `{file}` being the crabsim
+/// file (`Project::note`). The process stays in `crabsim-mcp`'s instructions, the same for agents
+/// inside and outside crabsim.
+const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the user's project, the crabsim file {file}: change models only through its operations. Your working directory is crabsim's folder for that file on this computer, which `.crabsim/` stands for. CSV files for code and tables lie beside the crabsim file. The `crabsim` CLI takes `--file \"{file}\"`. The user sees every tool call you make, and answers crabsim's permission prompts in this chat. Your requests show as cards in this chat, where the user answers them: when one waits for the user's answer, say so in a line and end your turn, rather than calling wait_for_answer. crabsim then sends you the answer in a message of its own starting with [crabsim]. The user can send messages while you work, which reach you inside your turn: answer each one in your next message to the user, even when it needs nothing done.";
 
-/// The part of `NOTE` that a crabsim file's project has otherwise (`Project::note`).
-const NOTE_ON_FOLDER: &str = "The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations.";
-
-/// What the agent works on (ADR 0049).
+/// The crabsim file the agent works on (ADR 0049). It works in crabsim's folder for the file on this
+/// computer, never where the file lies: that may be the user's downloads, whose files an agent would
+/// take for the project's own, with instructions and settings for it among them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Project {
-    /// A models folder, where the agent works.
-    Folder(PathBuf),
-    /// A crabsim file. The agent works in crabsim's folder for it on this computer, never where the
-    /// file lies: that may be the user's downloads, whose files an agent would take for the
-    /// project's own, with instructions and settings for it among them.
-    File { file: PathBuf, work: PathBuf },
+pub struct Project {
+    pub file: PathBuf,
+    /// crabsim's folder for the file, where the agent runs, and by which it lists its earlier
+    /// conversations.
+    pub work: PathBuf,
 }
 
 impl Project {
     /// The project a catalogue is open on.
-    pub fn of(folder: &crabsim_catalogue::ModelsFolder) -> Project {
-        match folder.crabsim_file() {
-            Some(file) => Project::File { file: plain(file), work: plain(&folder.crabsim_folder()) },
-            None => Project::Folder(plain(folder.root())),
-        }
-    }
-
-    /// Where the agent runs, and by which it lists its earlier conversations.
-    pub fn working_directory(&self) -> &Path {
-        match self {
-            Project::Folder(folder) => folder,
-            Project::File { work, .. } => work,
-        }
+    pub fn of(project: &crabsim_catalogue::Project) -> Project {
+        Project { file: plain(project.path()), work: plain(&project.work_folder()) }
     }
 
     /// Where the agent named `name` has its drafts.
     fn drafts(&self, name: &str) -> PathBuf {
-        let crabsim = match self {
-            Project::Folder(folder) => folder.join(crabsim_catalogue::CRABSIM_FOLDER),
-            Project::File { work, .. } => work.clone(),
-        };
-        crabsim_catalogue::drafts_folder_in(&crabsim, name)
+        crabsim_catalogue::drafts_folder_in(&self.work, name)
     }
 
     /// The arguments that open it, of `crabsim-mcp` and of the CLI's commands alike.
     fn arguments(&self) -> [String; 2] {
-        match self {
-            Project::Folder(folder) => ["--models".to_string(), folder.display().to_string()],
-            Project::File { file, .. } => ["--file".to_string(), file.display().to_string()],
-        }
+        ["--file".to_string(), self.file.display().to_string()]
     }
 
     /// `NOTE` for this project.
     pub fn note(&self) -> String {
-        let Project::File { file, .. } = self else { return NOTE.to_string() };
-        let file = file.display();
-        NOTE.replace(NOTE_ON_FOLDER, &format!("The crabsim MCP server is connected on the user's project, the crabsim file {file}: change models only through its operations. Your working directory is crabsim's folder for that file on this computer, which `.crabsim/` stands for. CSV files for code and tables lie beside the crabsim file. The `crabsim` CLI takes `--file \"{file}\"`."))
+        NOTE.replace("{file}", &self.file.display().to_string())
     }
 }
 
@@ -1091,7 +1069,7 @@ impl Conversation {
     }
 
     fn working_directory(&self) -> String {
-        self.setup.project.working_directory().display().to_string()
+        self.setup.project.work.display().to_string()
     }
 
     // Logins (spec issue 174, PR 3).
@@ -1634,7 +1612,7 @@ impl Conversation {
 }
 
 /// The model files a shell command names as an operation's `"path"`, such as `crabsim call
-/// edit_model --models m '{"path":"line.json","changes":[...]}'`.
+/// edit_model --file m.crabsim '{"path":"line.json","changes":[...]}'`.
 fn paths_in(command: &str) -> Vec<String> {
     let mut paths = Vec::new();
     let mut rest = command;

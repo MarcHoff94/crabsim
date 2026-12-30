@@ -35,6 +35,8 @@ pub struct Files {
     pub documents: Option<PathBuf>,
     /// The models folder an earlier crabsim made in Documents, if it is there.
     pub old_folder: Option<PathBuf>,
+    /// A models folder the window was started on: it begins by asking what to make of it.
+    pub begin_with: Option<PathBuf>,
     /// None where the operating system has no dialog: the window asks for a path then.
     pub picker: Option<Picker>,
     pub another: Option<Another>,
@@ -153,6 +155,7 @@ impl Files {
             home: crabsim_catalogue::default_home(),
             documents: None,
             old_folder: None,
+            begin_with: None,
             picker: None,
             another: None,
             example: None,
@@ -266,6 +269,9 @@ pub(super) fn came(ui: &mut Ui, session: &Session) {
     let came = std::mem::take(&mut *ui.files.came.lock().unwrap_or_else(PoisonError::into_inner));
     for then in came {
         then(ui, session);
+    }
+    if let Some(folder) = ui.files.begin_with.take() {
+        list_folder(ui, folder);
     }
 }
 
@@ -457,7 +463,7 @@ fn make(ui: &mut Ui, file: PathBuf, demo: bool) {
 /// Opens a crabsim file: here while no project is, and otherwise in another window, or in the one
 /// that has it already.
 fn open(ui: &mut Ui, file: PathBuf) {
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         return open_here(ui, file);
     }
     if ui.workspace.crabsim_file().is_some_and(|open| open == file || std::fs::canonicalize(&file).is_ok_and(|file| file == open)) {
@@ -542,6 +548,7 @@ pub(super) fn began(ui: &mut Ui) {
     }
 }
 
+/// Reads the models in `folder`, then asks which of them a crabsim file is made of.
 fn list_folder(ui: &mut Ui, folder: PathBuf) {
     let at = folder.clone();
     away(ui, format!("Reading {}", name_of(&folder)), move || crabsim_catalogue::models_in_folder(&at), move |ui, _, found| match found {
@@ -647,7 +654,7 @@ pub(super) fn does(ui: &mut Ui, asked: Ask) {
         return;
     }
     if matches!(asked, Ask::SaveCopy | Ask::WorkOnCopy | Ask::Share | Ask::Size | Ask::Readable) && ui.workspace.crabsim_file().is_none() {
-        ui.key_note = Some("Only a crabsim file has that: make one of this folder in the File menu".to_string());
+        ui.key_note = Some("No project is open".to_string());
         return;
     }
     match asked {
@@ -942,11 +949,6 @@ pub(super) fn menu(row: &mut egui::Ui, files: &Files, workspace: &Workspace, ask
         }
         entry(list, "Open a models folder\u{2026}", "", "Make a crabsim file of the models in a folder, which stays as it is", true, Ask::FromFolder(None));
         list.separator();
-        if file.is_none() {
-            let folder = workspace.models_folder().map(Path::to_path_buf);
-            entry(list, "Make a crabsim file of this folder\u{2026}", "", "The models, their results and their history in one file. The folder stays as it is", folder.is_some(), Ask::FromFolder(folder));
-            return;
-        }
         let waits = files.saving.unsaved.is_some();
         entry(list, "Save", "Ctrl S", "Everything that waits to be saved", waits && !looking, Ask::Save);
         let mut automatically = files.saving.automatic;

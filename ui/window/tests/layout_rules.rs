@@ -5,7 +5,7 @@
 #[path = "common/desk.rs"]
 mod desk;
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::expect::{Comparison, Verdict};
 use crabsim_model::{load, LayoutFigure, LayoutUse};
 use crabsim_window::hall::corners_of;
@@ -211,8 +211,7 @@ fn rules_about_the_hall_follow_it_and_none_is_judged_with_problems() {
 #[test]
 fn an_agents_rule_is_judged_before_it_is_accepted_and_the_users_takes_over() {
     let mut desk = Desk::of("rules-agent", MODEL);
-    let mut settings = Settings::new(desk.folder.join("models"), Source::Mcp);
-    settings.home = Some(desk.folder.join("home"));
+    let settings = for_tests::settings(&desk.folder, Source::Mcp);
     let agent = Catalogue::open(settings).unwrap();
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "straight", "doing": "proposing" })).unwrap();

@@ -405,7 +405,7 @@ pub struct DiscardLibraryDraftFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportLibraryFile {
-    /// The `.crablib`, or a folder, by its path in the models folder.
+    /// The `.crablib`, or a folder, beside the crabsim file, by its path from there.
     pub file: String,
     /// For each version the import brings that is installed already with other content, what to
     /// do, one choice for each.
@@ -499,7 +499,7 @@ pub struct LibraryName(pub String);
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LayoutUseFile {
-    /// The layout's name: its file is `layouts/<name>.json` in the models folder.
+    /// The layout's name: its file is `layouts/<name>.json` in the project.
     #[schemars(extend("pattern" = r#"^[^\s/\\:*?"<>|\x00-\x1f]([^/\\:*?"<>|\x00-\x1f]*[^\s./\\:*?"<>|\x00-\x1f])?$"#))]
     pub name: String,
     /// Where the layout's zero lies in the model, in metres. The model's zero if left out.
@@ -759,7 +759,7 @@ pub struct RequestFile {
     /// A library the agent asks the right to edit, in the model's draft of it, while it holds
     /// the model's claim, which accepting the request grants.
     pub grant: Option<GrantFile>,
-    /// Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which
+    /// Libraries to import into crabsim from a `.crablib` or a folder beside the crabsim file, which
     /// accepting the request does, with a choice for each version installed already with other
     /// content.
     pub import_library: Option<ImportLibraryFile>,
@@ -946,7 +946,7 @@ pub struct LifecycleHookFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CodeCallFile {
-    /// `<module>.<function>`, the module being `code/<module>.wasm` in the models folder.
+    /// `<module>.<function>`, the module being `code/<module>.wasm` in the project.
     #[schemars(regex(pattern = r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_]+$"))]
     pub function: String,
     /// Each parameter's value by name, as the function declares them: a number, true or false, a
@@ -1294,7 +1294,7 @@ pub struct AttributesFile {
     /// Table: its rows, each a list with a cell for each column, `null` for an empty one. List: its
     /// values. A derived class or an instance that gives its own replaces them all.
     pub rows: Option<Vec<CellFile>>,
-    /// Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one.
+    /// Table, List: the CSV file that belongs to its rows, a path beside the crabsim file or a full one.
     /// Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file
     /// means this one.
     #[schemars(extend("pattern" = r"\.[cC][sS][vV]$"))]

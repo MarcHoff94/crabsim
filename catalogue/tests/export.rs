@@ -76,7 +76,7 @@ fn a_cypher_script_creates_every_instance_class_and_connection() {
     let output = export(&setup, "cypher");
     assert_eq!(written(&setup, &output), ["exports/plant/line.cypher"]);
     assert_eq!((output["instances"].clone(), output["classes"].clone(), output["connections"].clone()), (json!(INSTANCES), json!(CLASSES), json!(CONNECTIONS)));
-    let script = setup.folder.read("exports/plant/line.cypher");
+    let script = setup.folder.read_beside("exports/plant/line.cypher");
     assert_eq!(statements(&script, "CREATE (:Instance:").len(), INSTANCES);
     assert_eq!(statements(&script, "CREATE (:Instance:Station ").len(), 5, "labelled with the built-in class");
     assert_eq!(statements(&script, "CREATE (:Class ").len(), CLASSES);
@@ -161,7 +161,7 @@ fn graphml_is_xml_with_typed_keys_and_every_node_and_edge() {
     let setup = setup("graphml");
     let output = export(&setup, "graphml");
     assert_eq!(written(&setup, &output), ["exports/plant/line.graphml"]);
-    let text = setup.folder.read("exports/plant/line.graphml");
+    let text = setup.folder.read_beside("exports/plant/line.graphml");
     let document = roxmltree::Document::parse(&text).expect("GraphML is well-formed XML");
     let root = document.root_element();
     assert_eq!(root.tag_name().name(), "graphml");
@@ -224,9 +224,9 @@ fn a_runs_model_is_exported_under_the_runs_name() {
 fn exporting_again_overwrites_and_the_operation_is_marked_destructive() {
     let setup = setup("overwrite");
     export(&setup, "cypher");
-    setup.folder.write("exports/plant/line.cypher", "// changed by hand");
+    setup.folder.write_beside("exports/plant/line.cypher", "// changed by hand");
     export(&setup, "cypher");
-    assert!(setup.folder.read("exports/plant/line.cypher").contains("CREATE (:Instance:"));
+    assert!(setup.folder.read_beside("exports/plant/line.cypher").contains("CREATE (:Instance:"));
     let effect = setup.catalogue.operations().find(|operation| operation.name == "export_model").unwrap().effect;
     assert_eq!(serde_json::to_value(effect).unwrap(), "destructive");
 }
@@ -249,7 +249,7 @@ fn a_model_with_problems_or_an_unknown_format_is_refused() {
 #[test]
 fn model_operations_cant_reach_into_exports() {
     let setup = setup("scope");
-    setup.folder.write("exports/hidden.json", common::SMALL);
+    setup.folder.write_beside("exports/hidden.json", common::SMALL);
     for (name, input) in [
         ("write_model", json!({ "path": "exports/new.json", "text": common::SMALL })),
         ("read_model", json!({ "path": "exports/hidden.json" })),
@@ -260,7 +260,7 @@ fn model_operations_cant_reach_into_exports() {
         ("list_models", json!({ "folder": "exports" })),
     ] {
         let refused = setup.err(name, input.clone());
-        assert_eq!(refused["kind"], "outside_models_folder", "{name} {input}: {refused}");
+        assert_eq!(refused["kind"], "outside_project", "{name} {input}: {refused}");
     }
     let listed = setup.ok("list_models", json!({}));
     assert_eq!(listed["models"], json!(["plant/line.json"]), "list_models never shows exports/");
@@ -279,8 +279,8 @@ fn a_model_called_exports_elsewhere_is_still_a_model() {
 fn a_path_into_exports_is_refused_before_any_export_exists() {
     let setup = setup("scope-fresh");
     let refused = setup.err("write_model", json!({ "path": "exports/new.json", "text": common::SMALL }));
-    assert_eq!(refused["kind"], "outside_models_folder");
-    assert!(!setup.folder.join("exports").exists());
+    assert_eq!(refused["kind"], "outside_project");
+    assert!(!setup.folder.has("exports") && !setup.folder.join("exports").exists());
 }
 
 /// Makes `link` a link to the folder `target`: a junction on Windows, which needs no special
@@ -302,30 +302,23 @@ fn link_folder(link: &std::path::Path, target: &std::path::Path) {
 }
 
 #[test]
-fn a_link_cant_carry_a_model_path_into_exports() {
-    let setup = setup("scope-link-in");
-    setup.folder.write("exports/hidden.json", common::SMALL);
-    link_folder(&setup.folder.join("alias"), &setup.folder.join("exports"));
-    let refused = setup.err("read_model", json!({ "path": "alias/hidden.json" }));
-    assert_eq!(refused["kind"], "outside_models_folder");
-}
-
-#[test]
 fn a_link_cant_carry_an_export_out_of_exports() {
-    // A link inside `exports` to another folder of models.
+    // A link inside `exports` to another folder beside the crabsim file.
     let setup = setup("scope-link-out");
-    std::fs::create_dir_all(setup.folder.join("exports")).unwrap();
+    for folder in ["exports", "plant"] {
+        std::fs::create_dir_all(setup.folder.join(folder)).unwrap();
+    }
     link_folder(&setup.folder.join("exports").join("plant"), &setup.folder.join("plant"));
     let refused = setup.err("export_model", json!({ "path": "plant/line.json", "format": "cypher" }));
-    assert_eq!(refused["kind"], "outside_models_folder");
+    assert_eq!(refused["kind"], "outside_project");
     assert!(!setup.folder.join("plant/line.cypher").exists());
 
-    // `exports` itself a link out of the models folder.
+    // `exports` itself a link elsewhere.
     let elsewhere = common::TempFolder::new("exports-elsewhere");
     let away = self::setup("scope-link-away");
     link_folder(&away.folder.join("exports"), &elsewhere.path);
     let refused = away.err("export_model", json!({ "path": "plant/line.json", "format": "graphml" }));
-    assert_eq!(refused["kind"], "outside_models_folder");
+    assert_eq!(refused["kind"], "outside_project");
     assert!(!elsewhere.join("plant").exists());
 }
 

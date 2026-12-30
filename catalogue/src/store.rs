@@ -1,4 +1,4 @@
-//! The results store: one SQLite database, `<models folder>/.crabsim/results.sqlite`, keeping
+//! The results store: tables in the crabsim file, keeping
 //! every run's settings, its model's canonical text, each observation and each figure, so results
 //! survive restarts and can be queried with SQL (ADR 0010). WAL mode lets a CLI and an MCP server
 //! use it at once.
@@ -207,17 +207,17 @@ CREATE INDEX IF NOT EXISTS files_written_by_run ON files_written (run);
 "
 );
 
-/// The file in the models folder's `.crabsim` describing the results store's tables, columns and
+/// The file in the work folder describing the results store's tables, columns and
 /// statistics for `query_results` (issue 58), which once took up most of its description.
 pub const RESULTS_TABLES_FILE: &str = "results-tables.md";
 
 const RESULTS_TABLES: &str = include_str!("results-tables.md");
 
-/// Writes the description of the results store's tables into the models folder's `.crabsim` if it
+/// Writes the description of the results store's tables into the work folder if it
 /// is missing or differs, and gives its path. Its line ends are `\n` whatever git checked out, as
 /// the model file format's are, so every build writes the same text.
-pub fn write_results_tables(folder: &crate::folder::ModelsFolder) -> std::io::Result<PathBuf> {
-    let directory = folder.crabsim_folder();
+pub fn write_results_tables(folder: &crate::project::Project) -> std::io::Result<PathBuf> {
+    let directory = folder.work_folder();
     std::fs::create_dir_all(&directory)?;
     crate::model_files::write_if_different(&directory, RESULTS_TABLES_FILE, &RESULTS_TABLES.replace("\r\n", "\n"))
 }
@@ -236,20 +236,20 @@ pub struct Store {
     when: Option<When>,
 }
 
-/// Where a results store is, for a thread that opens it itself.
+/// Where a project's results store is, for a thread that opens it itself.
 #[derive(Debug, Clone)]
-pub(crate) enum StoreAt {
-    /// In a models folder's `.crabsim`.
-    Folder(PathBuf),
-    File(Database, Option<When>),
+pub(crate) struct StoreAt {
+    database: Database,
+    when: Option<When>,
 }
 
 impl StoreAt {
+    pub(crate) fn new(database: Database, when: Option<When>) -> StoreAt {
+        StoreAt { database, when }
+    }
+
     pub(crate) fn open(&self) -> Result<Store, OperationError> {
-        match self {
-            StoreAt::Folder(crabsim_folder) => Store::open(crabsim_folder),
-            StoreAt::File(database, when) => Store::in_file(database, when.clone()),
-        }
+        Store::in_file(&self.database, self.when.clone())
     }
 }
 
@@ -292,12 +292,12 @@ impl Store {
         Ok(Store { connection: database.connect()?, path: database.path().to_path_buf(), in_file: true, when })
     }
 
-    /// Opens the store in `crabsim_folder`, creating the folder, the file and its tables if they
+    /// Opens the store in `work_folder`, creating the folder, the file and its tables if they
     /// don't exist yet.
-    pub fn open(crabsim_folder: &Path) -> Result<Store, OperationError> {
-        std::fs::create_dir_all(crabsim_folder)
+    pub fn open(work_folder: &Path) -> Result<Store, OperationError> {
+        std::fs::create_dir_all(work_folder)
             .map_err(|error| OperationError::run_error(format!("the results store's folder can't be made: {error}")))?;
-        let path = crabsim_folder.join(STORE_FILE);
+        let path = work_folder.join(STORE_FILE);
         let mut connection = Connection::open(&path)?;
         connection.busy_timeout(Duration::from_secs(10))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -396,7 +396,7 @@ impl Store {
     /// Marks interrupted every run still queued or running whose process has ended, keeping the
     /// observations it finished. A run of the first tables' version has no process recorded, so
     /// any process but its own counts it as ended. `own` is this process's lock id.
-    pub(crate) fn sweep(&self, crabsim_folder: &Path, own: &str) -> rusqlite::Result<()> {
+    pub(crate) fn sweep(&self, work_folder: &Path, own: &str) -> rusqlite::Result<()> {
                 let processes = self
             .connection
             .prepare("SELECT DISTINCT process FROM runs WHERE state IN ('queued', 'running')")?
@@ -405,7 +405,7 @@ impl Store {
         for process in processes {
             let ended = match &process {
                 None => true,
-                Some(id) => id != own && !crate::process::is_alive(crabsim_folder, id),
+                Some(id) => id != own && !crate::process::is_alive(work_folder, id),
             };
             if ended {
                 // An observation it was still writing has figures, but isn't among the finished.
@@ -427,7 +427,7 @@ impl Store {
         Ok(())
     }
 
-    /// Every library version a stored run used (ADR 0040), each once: the models folder keeps
+    /// Every library version a stored run used (ADR 0040), each once: the project keeps
     /// their copies.
     pub(crate) fn run_libraries(&self) -> rusqlite::Result<Vec<(String, u32)>> {
         let mut statement = self.connection.prepare("SELECT DISTINCT library, version FROM run_libraries ORDER BY library, version")?;
@@ -461,7 +461,7 @@ impl Store {
                 _ => Authorization::Allow,
             }))?;
         }
-        // No other databases, so a query can't read files outside the models folder.
+        // No other databases, so a query can't read other files.
         connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
         let deadline = Instant::now() + QUERY_TIME_LIMIT;
         connection.progress_handler(10_000, Some(move || Instant::now() > deadline))?;
@@ -558,7 +558,7 @@ pub struct QueryResultsOutput {
 
 impl Operation for QueryResults {
     const NAME: &'static str = "query_results";
-    const DESCRIPTION: &'static str = "Runs one read-only SQL query (SQLite) on the results store, every run's settings and results, for anything run_results and compare_runs don't answer. At most 1,000 rows and 5 seconds. Tables: runs (id such as 'run-3', model_path, model_text, seed, length_s, observations, scenario, agent and more), observations, statistics (one row per figure: run, observation, object, class, built_in_class, statistic such as working_share or throughput_per_hour, value), expectation_values, violations, findings, histograms and failure_profiles. Every table, column and statistic with its meaning and unit is in the models folder's .crabsim/results-tables.md; SELECT sql FROM sqlite_master gives the columns alone. Shares are 0 to 1 and times in seconds; sqrt, power, ln, exp and log10 are there besides SQLite's own functions. Example: SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object";
+    const DESCRIPTION: &'static str = "Runs one read-only SQL query (SQLite) on the results store, every run's settings and results, for anything run_results and compare_runs don't answer. At most 1,000 rows and 5 seconds. Tables: runs (id such as 'run-3', model_path, model_text, seed, length_s, observations, scenario, agent and more), observations, statistics (one row per figure: run, observation, object, class, built_in_class, statistic such as working_share or throughput_per_hour, value), expectation_values, violations, findings, histograms and failure_profiles. Every table, column and statistic with its meaning and unit is in the project's .crabsim/results-tables.md; SELECT sql FROM sqlite_master gives the columns alone. Shares are 0 to 1 and times in seconds; sqrt, power, ln, exp and log10 are there besides SQLite's own functions. Example: SELECT object, AVG(value) FROM statistics WHERE run = 'run-3' AND statistic = 'blocked_share' GROUP BY object";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = QueryResultsInput;
     type Output = QueryResultsOutput;
@@ -567,7 +567,7 @@ impl Operation for QueryResults {
         catalogue.store()?.query(&input.sql).map_err(|mut error| {
             // A query that can't run is most often a column guessed wrong.
             if error.kind == crate::error::ErrorKind::InvalidInput
-                && let Ok(tables) = write_results_tables(catalogue.folder())
+                && let Ok(tables) = write_results_tables(catalogue.project())
             {
                 error.message = format!("{} Every table and column, with its meaning, is in {}.", error.message, tables.display());
             }

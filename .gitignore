@@ -2,8 +2,10 @@
 # Build folders beside it, such as one for comparing with master.
 /target-*/
 *.log
-# crabsim's own state in a models folder: locks, the edit state and the results store.
+# crabsim's own state in a models folder of before crabsim files, and crabsim files made to try things.
 .crabsim/
+/*.crabsim*
+/~$*.crabsim
 # Code modules built in their own folders.
 code-examples/*/target/
 code-host/tests/modules/*/target/

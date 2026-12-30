@@ -3,6 +3,7 @@
 //! the open model, and what changes beside the window. The drawings are the reader's own
 //! test files.
 
+use crabsim_catalogue::for_tests;
 use crabsim_model::layout::{LengthUnit, Scale};
 use crabsim_model::LayoutUse;
 use crabsim_window::drawing_files::Standing;
@@ -26,7 +27,7 @@ fn a_first_drawing_makes_a_layout_the_open_model_then_stands_in() {
     let mut desk = Desk::new("first");
     desk.add(&dxf("hall_r2018.dxf"));
     assert_eq!(desk.file("line.json")["layout"]["name"], "hall_r2018");
-    assert!(desk.folder.join("models/layouts/drawings/hall_r2018.dxf").is_file(), "the DXF is copied into the folder");
+    assert!(desk.workspace.tree().unwrap().has_file("layouts/drawings/hall_r2018.dxf"), "the DXF is copied into the file");
     assert_eq!(desk.layouts.selected(), Some("hall_r2018"));
     assert_eq!(desk.layouts.alone(), None);
     // What the file has switched off is off, and can be switched on.
@@ -187,25 +188,24 @@ fn a_file_that_is_no_drawing_is_refused_in_words() {
 fn a_change_beside_the_window_shows_and_a_dxf_saved_again_in_cad_too() {
     let mut desk = Desk::new("beside");
     desk.add(&dxf("hall_r2018.dxf"));
-    let path = desk.folder.join("models/layouts/hall_r2018.json");
     let mut layout = desk.file("layouts/hall_r2018.json");
     layout["drawings"][0]["strength"] = json!("30%");
-    std::fs::write(&path, layout.to_string()).unwrap();
+    for_tests::put_in(&desk.folder, "layouts/hall_r2018.json", layout.to_string());
     desk.until("the change by hand", |layouts| layouts.on_canvas().first().is_some_and(|drawing| drawing.strength == 0.3));
     // The canvas goes on showing the file as it was until the new one is read.
     let number = desk.layouts.on_canvas()[0].ready.number;
     assert!(desk.layouts.take_read_anew() && !desk.layouts.take_read_anew(), "the Validate window looks again, once");
-    std::fs::copy(dxf("hall_r2000.dxf"), desk.folder.join("models/layouts/drawings/hall_r2018.dxf")).unwrap();
+    for_tests::put_in(&desk.folder, "layouts/drawings/hall_r2018.dxf", std::fs::read(dxf("hall_r2000.dxf")).unwrap());
     desk.until("the new file", |layouts| layouts.on_canvas()[0].ready.number != number);
     assert!(desk.layouts.take_read_anew());
     // Broken by hand, it says so, and is mended by itself.
-    std::fs::write(desk.folder.join("models/layouts/drawings/hall_r2018.dxf"), "oops").unwrap();
+    for_tests::put_in(&desk.folder, "layouts/drawings/hall_r2018.dxf", "oops");
     desk.until("broken", |layouts| matches!(layouts.standing("hall_r2018.dxf"), Some(Standing::Failed(_))));
     assert!(desk.layouts.on_canvas().is_empty());
-    std::fs::copy(dxf("hall_r2000.dxf"), desk.folder.join("models/layouts/drawings/hall_r2018.dxf")).unwrap();
+    for_tests::put_in(&desk.folder, "layouts/drawings/hall_r2018.dxf", std::fs::read(dxf("hall_r2000.dxf")).unwrap());
     desk.until("mended", |layouts| !layouts.on_canvas().is_empty());
     // A layout that is no layout any more is said, not drawn.
-    std::fs::write(&path, "{").unwrap();
+    for_tests::put_in(&desk.folder, "layouts/hall_r2018.json", "{");
     desk.until("the layout is broken", |layouts| layouts.shown().is_some_and(|shown| shown.is_err()));
     assert!(desk.layouts.on_canvas().is_empty());
 }

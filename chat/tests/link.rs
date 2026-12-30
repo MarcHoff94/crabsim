@@ -1,4 +1,4 @@
-//! The chat on a real link: the agent given as a command, its process started in the models
+//! The chat on a real link: the agent given as a command, its process started in crabsim's
 //! folder and ended with the chat, the session recorded as the fake agent replays it, and the fake
 //! agent's own checks.
 
@@ -13,7 +13,7 @@ fn recording(name: &str) -> PathBuf {
 }
 
 fn setup(models: &Path) -> Setup {
-    Setup { project: Project::Folder(models.to_path_buf()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
+    Setup { project: Project { file: PathBuf::from("/lines/Seat line.crabsim"), work: models.to_path_buf() }, mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 /// Polls until `done` holds, or fails after a few seconds.
@@ -45,7 +45,7 @@ fn a_command_line_is_read_as_people_write_it() {
 }
 
 #[test]
-fn the_agent_given_as_a_command_runs_in_the_models_folder_and_its_session_is_recorded() {
+fn the_agent_given_as_a_command_runs_in_crabsims_folder_and_its_session_is_recorded() {
     let models = folder("process");
     let command = AgentCommand { program: env!("CARGO_BIN_EXE_crabsim-fake-agent").to_string(), args: vec![recording("first-turn.acp").display().to_string()], env: Vec::new() };
     let woken = Arc::new(AtomicUsize::new(0));
@@ -155,7 +155,7 @@ fn the_agent_and_its_crabsim_mcp_go_by_one_name() {
     conversation.set_agent_name(&claude.agent_name());
     let args = conversation.mcp_server()["args"].clone();
     let note = conversation.note();
-    let drafts = std::env::temp_dir().join(".crabsim").join("drafts").join("claude-code");
-    assert!(note.starts_with(crabsim_chat::NOTE) && note.contains(&drafts.display().to_string()) && note.contains("scratch copy") && note.contains(".crabsim/format"), "{note}");
+    let drafts = std::env::temp_dir().join("drafts").join("claude-code");
+    assert!(note.starts_with(conversation.project().note().as_str()) && note.contains(&drafts.display().to_string()) && note.contains("scratch copy") && note.contains(".crabsim/format"), "{note}");
     assert_eq!(args.as_array().unwrap()[2..], [serde_json::json!("--agent"), serde_json::json!("claude-code")], "{args}");
 }

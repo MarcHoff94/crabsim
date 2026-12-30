@@ -1,6 +1,6 @@
 //! One step of a file with an undo history (ADR 0048, spec issue 475): the file is opened for a
 //! change, what it becomes is checked (`checks.rs`), and all files of the step are saved, or none
-//! (`saving.rs`), recorded as crabsim's own and kept as one step of the history.
+//! (`saving.rs`), kept as one step of the history.
 //!
 //! Every operation that changes a model, a layout, a library draft or a model's own code goes
 //! through an [`Opened`]. What changes, how a refusal names it and what the operation answers stay
@@ -10,7 +10,7 @@ use crate::checks::{Checker, Purpose};
 use crate::code_files::CodeFile;
 use crate::editing::Editing;
 use crate::error::{ErrorKind, OperationError};
-use crate::history::{Before, Change, Kind, Stepped, Way};
+use crate::history::{Change, Kind, Stepped, Way};
 use crate::libraries::DRAFT_MOVES;
 use crate::saving::Files;
 use crate::Catalogue;
@@ -30,7 +30,7 @@ pub(crate) struct Opening<'a> {
 /// folder until this is dropped.
 pub(crate) struct Opened<'c> {
     catalogue: &'c Catalogue,
-    /// Where it is in the models folder, as the caller named it.
+    /// Where it is in the project, as the caller named it.
     path: String,
     /// The same as the edit state and the history know it.
     key: String,
@@ -61,17 +61,13 @@ pub(crate) struct LibraryFile {
 }
 
 /// Opens the file at `path`, a model or a layout, there or not. Refused while someone else has it,
-/// and, unless it is to be adopted, when it was changed outside crabsim or isn't the version
-/// `opening` names.
+/// and when it isn't the version `opening` names.
 pub(crate) fn open<'c>(catalogue: &'c Catalogue, path: &str, purpose: Purpose, opening: Opening<'_>) -> Result<Opened<'c>, OperationError> {
     // One that isn't there is said to be so whoever has its path.
-    if matches!(purpose, Purpose::Step | Purpose::Delete) && !catalogue.folder().tree().has_file(&catalogue.folder().model_key(path)?) {
+    if matches!(purpose, Purpose::Step | Purpose::Delete) && !catalogue.project().tree().has_file(&catalogue.project().model_key(path)?) {
         return Err(missing(path));
     }
-    let (editing, before) = match purpose {
-        Purpose::Adopt => crate::editing::before_adopt(catalogue, path)?,
-        _ => crate::editing::before_change(catalogue, path, opening.expected_hash, opening.past_claims)?,
-    };
+    let (editing, before) = crate::editing::before_change(catalogue, path, opening.expected_hash, opening.past_claims)?;
     opened(catalogue, path, purpose, editing, before).map(|opened| Opened { carries_claim: opening.past_claims, ..opened })
 }
 
@@ -82,22 +78,13 @@ pub(crate) fn make<'c>(catalogue: &'c Catalogue, path: &str) -> Result<Opened<'c
 }
 
 /// Opens a file of a model's own code, or of its draft of a library, which is made if there is
-/// none. Refused as `open` does by the model's claim, unless it is to be adopted when it was
-/// changed outside crabsim or isn't the version with `expected_hash`.
-pub(crate) fn open_code<'c>(catalogue: &'c Catalogue, code: &CodeFile, adopting: bool, expected_hash: Option<&str>) -> Result<Opened<'c>, OperationError> {
+/// none. Refused as `open` does by the model's claim, and when it isn't the version with
+/// `expected_hash`.
+pub(crate) fn open_code<'c>(catalogue: &'c Catalogue, code: &CodeFile, expected_hash: Option<&str>) -> Result<Opened<'c>, OperationError> {
     let mut editing = catalogue.editing()?;
     let mut files = Files::open(catalogue);
     let library_files = code.may_change(catalogue, &mut editing, &mut files)?.into_iter().collect();
-    let before = crate::saving::read(catalogue.folder(), &code.key)?;
-    if let Some(text) = &before
-        && !adopting
-        && !editing.recorded(&code.key, text)
-    {
-        return Err(OperationError::new(
-            ErrorKind::ChangedOutside,
-            format!("`{}` was changed outside crabsim since crabsim last saved it, or crabsim never saved it, so crabsim won't change it: read it with get_code, then accept it as it is with adopt_code", code.key),
-        ));
-    }
+    let before = crate::saving::read(catalogue.project(), &code.key)?;
     if let Some(expected) = expected_hash {
         let now = before.as_deref().map(crate::edit::hash);
         if now.as_deref() != Some(expected) {
@@ -114,7 +101,7 @@ fn opened<'c>(catalogue: &'c Catalogue, path: &str, purpose: Purpose, editing: E
 }
 
 fn missing(path: &str) -> OperationError {
-    OperationError::not_found(format!("there is no model file `{path}` in the models folder"))
+    OperationError::not_found(format!("there is no model file `{path}` in the project"))
 }
 
 impl<'c> Opened<'c> {
@@ -129,7 +116,7 @@ impl<'c> Opened<'c> {
             Some(text) => Ok(text),
             None => match crate::model_files::read_file(self.catalogue, &self.path) {
                 Err(why) => Err(why),
-                Ok(_) => Err(OperationError::not_found(format!("there was no model file `{}` in the models folder when this began", self.path))),
+                Ok(_) => Err(OperationError::not_found(format!("there was no model file `{}` in the project when this began", self.path))),
             },
         }
     }
@@ -160,39 +147,9 @@ impl<'c> Opened<'c> {
             self.editing.carry_claim(&crate::edit::hash(before), &crate::edit::hash(after));
         }
         let first = self.keep_library_files();
-        let why = first.or(self.keep(Change { before: Before::Text(self.before.as_deref().unwrap_or_default()), after, kind, wording }, others));
+        let why = first.or(self.keep(Change { before: self.before.as_deref().unwrap_or_default(), after, kind, wording }, others));
         self.files.finish()?;
         Ok(why)
-    }
-
-    /// Takes the file as it is for crabsim's own, one step of the history worded as `wording` if
-    /// crabsim had saved it otherwise. Why it can't be undone, if the history couldn't be written.
-    pub(crate) fn adopt(&mut self, wording: &str) -> Result<Option<String>, OperationError> {
-        let Some(text) = self.before.clone() else { return Err(missing(&self.path)) };
-        if self.editing.in_file() {
-            self.files.keep();
-            self.files.finish()?;
-            return Ok(None);
-        }
-        let saved = self.saved_hash();
-        self.files.keep();
-        let first = self.keep_library_files();
-        self.record(&text);
-        let why = first.or(match &saved {
-            Some(saved) if self.code && *saved == crate::edit::hash(&text) => None,
-            Some(saved) => self.keep(Change { before: Before::Head(saved), after: &text, kind: Kind::Adopted, wording: wording.to_string() }, &[]),
-            None => {
-                self.forget_history();
-                None
-            }
-        });
-        self.files.finish()?;
-        Ok(why)
-    }
-
-    /// The hash of the file as crabsim last saved it.
-    pub(crate) fn saved_hash(&self) -> Option<String> {
-        self.editing.recorded_hash(&self.key)
     }
 
     /// Undoes or redoes up to `steps` steps of the file, with what they changed beside it, all of
@@ -202,16 +159,12 @@ impl<'c> Opened<'c> {
         let (_, agent) = self.editing.author();
         let current = self.before.as_deref().ok_or_else(|| missing(&self.path))?;
         let checks = Checker { catalogue: self.catalogue, path: &self.path, purpose: self.purpose, for_user: false };
-        let files = InStep { catalogue: self.catalogue, files: RefCell::new(&mut self.files), brought_back: RefCell::default() };
-        let stepped = self.catalogue.change_history(|history| history.step(way, &self.key, steps, agent.as_deref(), current, |text| checks.step(current, text), &files), |error| files.files.borrow_mut().put_back(error))?;
-        let brought_back = files.brought_back.into_inner();
+        let files = InStep { catalogue: self.catalogue, files: RefCell::new(&mut self.files) };
+        let stepped = self.catalogue.change_history(|history| history.step(way, &self.key, steps, agent.as_deref(), current, |text| checks.step(current, text), &files))?;
         self.files.keep();
         self.files.finish()?;
         let stepped = stepped?;
         self.record(&stepped.text);
-        for draft in brought_back {
-            crate::libraries::record_sources(&mut self.editing, &self.catalogue.folder().tree().folder(&draft), &draft);
-        }
         Ok(stepped)
     }
 
@@ -234,21 +187,17 @@ impl<'c> Opened<'c> {
     }
 
     /// The new file holding `text`, created among the step's files, is made with all that goes
-    /// with it: crabsim's own, unless it is `changed_outside`.
-    pub(crate) fn made(&mut self, text: &str, changed_outside: bool) -> Result<(), OperationError> {
+    /// with it.
+    pub(crate) fn made(&mut self, text: &str) -> Result<(), OperationError> {
         self.files.keep();
-        // So an outside change can't slip in through a copy.
-        if !changed_outside {
-            self.record(text);
-        }
+        self.record(text);
         self.forget_history();
         self.files.finish()
     }
 
     fn record(&mut self, text: &str) {
-        match self.code {
-            true => self.editing.record_at(self.key.clone(), text),
-            false => self.editing.record(text),
+        if !self.code {
+            self.editing.record(text);
         }
     }
 
@@ -282,19 +231,17 @@ impl<'c> Opened<'c> {
     }
 }
 
-/// The files of a step of undo or redo, by their paths in the models folder.
+/// The files of a step of undo or redo, by their paths in the project.
 struct InStep<'a, 'c> {
     catalogue: &'c Catalogue,
     files: RefCell<&'a mut Files<'c>>,
-    /// The folders of the library drafts the step brought back.
-    brought_back: RefCell<Vec<String>>,
 }
 
 /// Another file that isn't there reads as empty, and an empty text removes it, as a step that made
 /// the file kept it. A library draft's `library.json` goes and comes back with its whole folder.
 impl crate::history::Files for InStep<'_, '_> {
     fn read(&self, key: &str) -> Option<String> {
-        match self.catalogue.folder().tree().read_text(&self.catalogue.folder().key(key).ok()?) {
+        match self.catalogue.project().tree().read_text(&self.catalogue.project().key(key).ok()?) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
             Err(_) => None,
@@ -308,12 +255,9 @@ impl crate::history::Files for InStep<'_, '_> {
     fn save_other(&self, key: &str, text: &str) -> Result<(), OperationError> {
         let mut files = self.files.borrow_mut();
         if let Some(draft) = crate::library_drafts::draft_of_key(key) {
-            match (text.is_empty(), self.catalogue.folder().tree().has_file(&self.catalogue.folder().key(key)?)) {
+            match (text.is_empty(), self.catalogue.project().tree().has_file(&self.catalogue.project().key(key)?)) {
                 (true, true) => return crate::library_drafts::set_aside(self.catalogue, &mut files, draft),
-                (false, false) => {
-                    crate::library_drafts::bring_back(self.catalogue, &mut files, draft, text)?;
-                    self.brought_back.borrow_mut().push(draft.to_string());
-                }
+                (false, false) => crate::library_drafts::bring_back(self.catalogue, &mut files, draft, text)?,
                 _ => {}
             }
         }

@@ -158,7 +158,7 @@ pub fn bring_forward(file: &Path, home: &Path) -> bool {
 /// Where the window on `workspace` is asked to come to the front.
 pub fn asked_forward_at(workspace: &Workspace) -> Option<PathBuf> {
     workspace.crabsim_file()?;
-    Some(workspace.catalogue()?.folder().crabsim_folder().join(COME_FORWARD))
+    Some(workspace.catalogue()?.project().work_folder().join(COME_FORWARD))
 }
 
 /// Opens the crabsim file `file`, for crabsim's `home`, and in it `model`, or its only one. It lists
@@ -192,7 +192,7 @@ pub fn open(file: &Path, model: Option<&str>, home: &Path) -> Opened {
     };
     let copies = || crabsim_catalogue::safety_copies(file, home);
     match error.kind {
-        ErrorKind::FolderInUse => {
+        ErrorKind::FileInUse => {
             bring_forward(file, home);
             Opened::InAnotherWindow
         }

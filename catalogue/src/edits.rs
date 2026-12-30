@@ -1269,7 +1269,7 @@ pub struct AddRequestInput {
     pub use_library: Option<UseLibraryInput>,
     /// A library to edit, in its draft, while you hold the claim.
     pub grant: Option<String>,
-    /// A `.crablib` or folder in the models folder to install.
+    /// A `.crablib` or folder beside the crabsim file to install.
     pub import_library: Option<ImportLibraryInput>,
     /// A library whose draft to throw away.
     pub discard_library_draft: Option<String>,

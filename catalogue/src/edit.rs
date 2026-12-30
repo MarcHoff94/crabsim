@@ -368,7 +368,7 @@ pub enum Change {
     /// `publish`: an own module, or your draft of `library`, as its next version.
     /// `use_library`: a library for the model to use, or a later version of one it uses; accepting
     /// it rewrites the model (get_library). `grant`: a library to edit, in its draft, while
-    /// you hold the claim. `import_library`: a `.crablib` or folder in the models folder to
+    /// you hold the claim. `import_library`: a `.crablib` or folder beside the crabsim file to
     /// install into crabsim. `discard_library_draft`: a library whose draft of the model's to throw
     /// away.
     AddRequest {
@@ -705,7 +705,7 @@ pub struct UseLibraryInput {
     pub versions: Option<std::collections::BTreeMap<String, crabsim_model::MeetingChoice>>,
 }
 
-// Libraries to import into crabsim from a `.crablib` or a folder in the models folder (ADR 0040),
+// Libraries to import into crabsim from a `.crablib` or a folder beside the crabsim file (ADR 0040),
 // with a choice for each version installed already with other files. Plain comments, its schema
 // being in add_request's budgeted tool.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -760,7 +760,7 @@ struct Draft {
     /// The agent making the changes, by the name its harness gave, which a request it adds
     /// names: none for the user.
     agent: Option<String>,
-    /// The models folder and the model file's path in it, where a request to publish finds its
+    /// The project and the model file's path in it, where a request to publish finds its
     /// module and the library's versions.
     folder: crabsim_model::TreeFolder,
     path: String,
@@ -904,11 +904,11 @@ impl Draft {
         Ok(serde_json::to_value(&using).expect("a use_library entry is JSON"))
     }
 
-    /// A request's import_library entry: a `.crablib` or folder in the models folder that can be
+    /// A request's import_library entry: a `.crablib` or folder beside the crabsim file that can be
     /// imported, with every clash answered.
     fn import_library(&self, import: ImportLibraryInput) -> Result<Value, Refusal> {
         let (beside, scratch) = crate::crablib::around(&self.folder);
-        let source = crate::crablib::in_models_folder(&beside, &import.file)?;
+        let source = crate::crablib::beside_the_file(&beside, &import.file)?;
         let installed = self.places.installed.first().map(crabsim_model::TreeFolder::place).unwrap_or_default();
         let clashes = import.clashes.unwrap_or_default();
         let bundle = crate::crablib::open(&source, &scratch, &self.places).map_err(|error| error.message)?;
@@ -2492,7 +2492,7 @@ pub(crate) struct Changed {
 /// model file `target.path`, all or nothing, as one step in its history worded as `wording` or
 /// else its changes in the command language, under `rule`. `for_user` makes the changes the
 /// user's in the agreed-lines guard, for an agent given the agreed-lines operations by its
-/// profile; its history names the agent still. The claim, a file changed outside crabsim and
+/// profile; its history names the agent still. The claim and
 /// `expected_hash` are checked as for any change.
 pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, labelled: Vec<(String, Change)>, wording: Option<String>, rule: Rule, for_user: bool) -> Result<Changed, OperationError> {
     let path = target.path;
@@ -2619,10 +2619,10 @@ impl Catalogue {
             return Err(OperationError::invalid_input("call_together needs at least one call"));
         }
         // As `call` refuses a change operation from the CLI while a window holds the folder.
-        if self.source() == crate::Source::Cli && crate::window_holds(&self.folder.crabsim_folder()) {
+        if self.source() == crate::Source::Cli && crate::window_holds(&self.project().work_folder()) {
             return Err(OperationError::new(
-                ErrorKind::FolderInUse,
-                "a crabsim window has this models folder open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",
+                ErrorKind::FileInUse,
+                "a crabsim window has this crabsim file open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",
             ));
         }
         let (_, text) = read_file(self, path)?;
@@ -3135,9 +3135,6 @@ pub struct GetAttributesOutput {
     /// SHA-256 of the model in canonical form, as runs record it: left out when it equals `file_hash`, unless `all` asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_hash: Option<String>,
-    /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
-    /// changing it.
-    pub changed_outside: bool,
     pub built_in_class: String,
     /// Its classes, nearest first, ending with the built-in class.
     pub chain: Vec<String>,
@@ -3424,13 +3421,11 @@ impl Operation for GetAttributes {
                 }
             })
             .collect();
-        let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         let (file_hash, model_hash) = (hash(&text), read.saved_hash().to_string());
         Ok(GetAttributesOutput {
             path: input.path,
             model_hash: (input.all || model_hash != file_hash).then_some(model_hash),
             file_hash,
-            changed_outside,
             built_in_class: built_in.to_string(),
             chain,
             attributes,

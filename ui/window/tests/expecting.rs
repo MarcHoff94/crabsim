@@ -2,7 +2,7 @@
 //! agents have written, read into fields and written back, and a large model's lists.
 
 use crabsim::figures::Figure;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::expect::{Check, Comparison};
 use crabsim_window::expecting::{self, Fields, Said};
 use crabsim_window::pick::Picking;
@@ -32,7 +32,7 @@ fn round_trip(line: &str) -> bool {
 fn every_example_crabsim_gives_an_agent_is_written_by_fields_or_said_to_have_none() {
     let folder = std::env::temp_dir().join(format!("crabsim-ui-expecting-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let catalogue = Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap();
+    let catalogue = Catalogue::open(for_tests::settings(&folder, Source::Cli)).unwrap();
     let examples = |kind: &str| -> Vec<String> {
         let syntax = catalogue.call("syntax", json!({ "kind": kind })).unwrap();
         syntax["examples"].as_array().unwrap().iter().map(|example| example["text"].as_str().unwrap().to_string()).collect()

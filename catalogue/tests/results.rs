@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{write_models, Setup, TempFolder};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{write_models, Setup, TempProject};
+use crabsim_catalogue::Source;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -307,9 +307,9 @@ fn results_carry_what_reproduces_them() {
 
 #[test]
 fn the_store_survives_a_restart() {
-    let folder = TempFolder::new("restart");
+    let folder = TempProject::new("restart");
     write_models(&folder);
-    let open = || Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    let open = || folder.open(Source::Cli);
     let catalogue = open();
     let first = catalogue.call("start_run", json!({ "model": "small.json", "seed": 1, "length": "1:00:00", "observations": 2 })).unwrap();
     let run = first["run"].as_str().unwrap().to_string();
@@ -319,7 +319,7 @@ fn the_store_survives_a_restart() {
     let Setup { folder, catalogue } = setup;
     drop(catalogue);
 
-    let setup = common::Setup { catalogue: Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap(), folder };
+    let setup = common::Setup { catalogue: folder.open(Source::Cli), folder };
     assert_eq!(setup.ok("run_results", json!({ "run": run, "figures": "all" })), before);
     let status = setup.ok("run_status", json!({ "run": run }));
     assert_eq!(status, json!({ "run": run, "state": "done", "observations": 2, "ended": 2, "failed": 0, "running": [], "here": false }));
@@ -380,7 +380,7 @@ fn a_running_run_cant_be_forgotten() {
 fn a_cli_and_another_catalogue_share_one_store() {
     let setup = Setup::agent("shared");
     write_models(&setup.folder);
-    let other = Catalogue::open(Settings::new(&setup.folder.path, Source::Cli)).unwrap();
+    let other = setup.folder.open(Source::Cli);
     let mine = setup.start(json!({ "model": "small.json", "seed": 1, "length": "1:00:00", "observations": 2 }));
     let theirs = other.call("start_run", json!({ "model": "small.json", "seed": 1, "length": "1:00:00", "observations": 2 })).unwrap();
     let theirs = theirs["run"].as_str().unwrap();

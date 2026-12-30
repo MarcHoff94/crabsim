@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 crabsim = { path = "../.." }
-# The models folder, reached only through the operation catalogue, as the user (spec issue 63).
+# The project, reached only through the operation catalogue, as the user (spec issue 63).
 crabsim-catalogue = { path = "../../catalogue" }
 crabsim-model = { path = "../../model" }
 # The DXF drawings a layout shows, read into lines and fills (ADR 0046, spec issue 416, L3).

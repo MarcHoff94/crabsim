@@ -1,6 +1,6 @@
 # A run started by the agent, for its progress bar under the call (spec issue 174, PR 6): Claude Code
 # gives crabsim's output as the call's content. Written by hand; run-1 is the first run of a new
-# models folder, run-9 one the store doesn't know.
+# project, run-9 one the store doesn't know.
 -> {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
 <- {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[],"agentInfo":{"name":"@agentclientprotocol/claude-agent-acp","title":"Claude Agent","version":"0.115.0"}}}
 -> {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"*","mcpServers":"*"}}

@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, ErrorKind, Source};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -19,7 +19,7 @@ const LINE: &str = r#"{"format_version":3,"instances":[
   {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
 
 struct Folder {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
@@ -28,16 +28,16 @@ impl Folder {
     /// A models folder with `line.json` written by the user, and an agent called `test-harness`
     /// holding it.
     fn new(name: &str) -> Folder {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         let agent = Folder::agent(&folder, "test-harness");
         agent.call("claim_model", json!({ "path": "line.json", "goal": "regenerate the line", "doing": "loading drafts" })).unwrap();
         Folder { folder, user, agent }
     }
 
-    fn agent(folder: &TempFolder, name: &str) -> Catalogue {
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+    fn agent(folder: &TempProject, name: &str) -> Catalogue {
+        let agent = folder.open(Source::Mcp);
         agent.set_client_name(name);
         agent
     }
@@ -69,15 +69,15 @@ fn process_time(model: &crabsim_model::Model) -> Option<Value> {
 }
 
 #[test]
-fn an_agents_drafts_folder_is_made_in_crabsims_folder_under_its_name() {
+fn an_agents_drafts_folder_is_made_in_the_work_folder_under_its_name() {
     let folder = Folder::new("drafts-folder");
     let drafts = folder.agent.drafts_folder().unwrap();
     assert!(drafts.is_dir(), "made as the agent's name became known: {}", drafts.display());
-    assert!(drafts.ends_with(".crabsim/drafts/test-harness"), "{}", drafts.display());
+    assert!(drafts.ends_with("drafts/test-harness") && drafts.starts_with(folder.folder.work()), "{}", drafts.display());
     assert_eq!(folder.user.drafts_folder(), None, "the user has none");
     let odd = Folder::agent(&folder.folder, "../Claude Code");
     let odd = odd.drafts_folder().unwrap();
-    assert!(odd.ends_with(".crabsim/drafts/-Claude-Code"), "a name made safe as a folder's: {}", odd.display());
+    assert!(odd.ends_with("drafts/-Claude-Code"), "a name made safe as a folder's: {}", odd.display());
 }
 
 #[test]
@@ -166,16 +166,16 @@ fn an_agent_loads_only_from_its_own_drafts_folder() {
     let folder = Folder::new("drafts-own");
     let other = Folder::agent(&folder.folder, "other-harness");
     std::fs::write(other.drafts_folder().unwrap().join("line.json"), LINE).unwrap();
-    folder.folder.write("elsewhere.json", LINE);
+    folder.folder.write_beside("elsewhere.json", LINE);
     for file in ["../other-harness/line.json", "../../elsewhere.json", "/etc/passwd", "missing.json"] {
         let refused = folder.agent.call("write_model", json!({ "path": "line.json", "file": file, "overwrite": true })).unwrap_err();
-        assert!(matches!(refused.kind, ErrorKind::OutsideModelsFolder | ErrorKind::NotFound), "{file}: {refused}");
+        assert!(matches!(refused.kind, ErrorKind::OutsideProject | ErrorKind::NotFound), "{file}: {refused}");
     }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(folder.folder.join("elsewhere.json"), folder.agent.drafts_folder().unwrap().join("link.json")).unwrap();
         let refused = folder.agent.call("write_model", json!({ "path": "line.json", "file": "link.json", "overwrite": true })).unwrap_err();
-        assert_eq!(refused.kind, ErrorKind::OutsideModelsFolder, "a link out of the folder: {refused}");
+        assert_eq!(refused.kind, ErrorKind::OutsideProject, "a link out of the folder: {refused}");
     }
     folder.user.set_take_over(true);
     let refused = folder.user.call("write_model", json!({ "path": "line.json", "file": "line.json", "overwrite": true })).unwrap_err();

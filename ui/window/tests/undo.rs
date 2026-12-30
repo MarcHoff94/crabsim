@@ -3,7 +3,7 @@
 //! where a click on the history goes, and one step for everything one command did. No window, as
 //! in the other UI tests.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::history::{summary, touched, Entry, History, HistoryRow, Jump, Kind};
 use crabsim_window::workspace::{Refusal, Workspace};
 use serde_json::json;
@@ -18,7 +18,7 @@ const LINE: &str = r#"{"format_version":2,"instances":[
   {"from":"In","to":"Mill","exit":1,"entrance":1},
   {"from":"Mill","to":"Out","exit":1,"entrance":1}]}"#;
 
-/// A models folder holding `line.json`, saved by crabsim, removed afterwards.
+/// A crabsim file holding `line.json`, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -27,18 +27,18 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-undo-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         Folder(path)
     }
 
     fn text(&self) -> String {
-        std::fs::read_to_string(self.0.join("line.json")).unwrap()
+        for_tests::read_in(&self.0, "line.json")
     }
 
     /// An agent holding `line.json`.
     fn agent(&self) -> Catalogue {
-        let agent = Catalogue::open(Settings::new(&self.0, Source::Mcp)).unwrap();
+        let agent = Catalogue::open(for_tests::settings(&self.0, Source::Mcp)).unwrap();
         agent.set_client_name("test-harness");
         agent.call("claim_model", json!({ "path": "line.json", "goal": "a faster line", "doing": "tuning the mill" })).unwrap();
         agent
@@ -52,7 +52,7 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace
 }
@@ -205,26 +205,6 @@ fn undoing_past_an_agents_claim_is_refused_until_it_is_a_take_over() {
 }
 
 #[test]
-fn a_file_changed_outside_is_refused_until_adopted_and_then_asked_about() {
-    let folder = Folder::new("outside");
-    let mut workspace = open(&folder);
-    workspace.set_attribute("Drill", "process_time", json!("0:31"), false).unwrap();
-    pick_up(&mut workspace);
-    let saved = folder.text();
-    assert!(saved.contains("00:00:45"));
-    std::fs::write(folder.0.join("line.json"), saved.replace("00:00:45", "00:00:50")).unwrap();
-    pick_up(&mut workspace);
-    assert!(matches!(workspace.undo(1, false), Err(Refusal::ChangedOutside(_))));
-
-    workspace.adopt().unwrap();
-    let history = workspace.history().unwrap();
-    assert_eq!(history.entries[0].kind, Kind::Adopted);
-    assert!(history.entries[0].asks(), "a change crabsim can't describe is asked about, though the user adopted it");
-    workspace.undo(1, false).unwrap();
-    assert_eq!(folder.text(), saved);
-}
-
-#[test]
 fn everything_one_command_did_is_one_step() {
     let folder = Folder::new("group");
     let mut workspace = open(&folder);
@@ -249,22 +229,15 @@ fn everything_one_command_did_is_one_step() {
 #[test]
 fn a_change_the_history_cant_keep_is_saved_and_the_window_hears_it_once() {
     let folder = Folder::new("unkept");
-    // A folder in the history's place can't be opened as one, whoever runs the test.
-    let crabsim = folder.0.join(".crabsim");
-    for entry in std::fs::read_dir(&crabsim).unwrap().map(Result::unwrap) {
-        if entry.file_name().to_string_lossy().starts_with("history.sqlite") {
-            std::fs::remove_file(entry.path()).unwrap();
-        }
-    }
-    std::fs::create_dir(crabsim.join("history.sqlite")).unwrap();
-
-    // Made on a desk of its own, as the window makes every change to the open model.
     let mut workspace = open(&folder);
-    let before = folder.text();
+    for_tests::break_the_history(&folder.0);
+    // Made on a desk of its own, as the window makes every change to the open model.
+    let text = |workspace: &Workspace| workspace.tree().unwrap().read_text("line.json").unwrap();
+    let before = text(&workspace);
     workspace.save_behind("Adding a Station", |desk| Box::new(desk.run_commands("add Station as New at 20 0", None, (0.0, 0.0), false).is_ok()));
     workspace.finish_saving();
     assert!(*workspace.saved().unwrap().unwrap().downcast::<bool>().unwrap());
-    assert_ne!(folder.text(), before);
+    assert_ne!(text(&workspace), before);
     assert!(workspace.take_cant_be_undone());
     assert!(!workspace.take_cant_be_undone(), "said once");
 }

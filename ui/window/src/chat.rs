@@ -384,7 +384,7 @@ impl ChatPanel {
 
 /// The file in crabsim's own folder for the user (`crabsim_chat::install::Home`, beside
 /// `agents.json`) where the window keeps what it remembers between windows: whether the chat was
-/// out and where its own window was. Per user, not per models folder, as the agent chosen is.
+/// out and where its own window was. Per user, not per project, as the agent chosen is.
 pub const REMEMBERED_FILE: &str = "window.json";
 
 /// What crabsim remembers of the chat between windows.

@@ -11,7 +11,7 @@
 //! it was built with later additions to the code interface; one with other files is a clash, answered per
 //! version: keep both (the imported one becomes the library's next free version, and what the
 //! import brings that builds on it names that version), replace, or use the existing one. The
-//! models folder's own copies are never changed: a model keeps the version it was copied.
+//! project's own copies are never changed: a model keeps the version it was copied.
 //! `export_library` and `import_library` are the user's; an agent proposes an import with a
 //! request's `import_library`, its clashes answered, and the user's accepting it imports.
 
@@ -74,7 +74,7 @@ fn code_interface() -> String {
 // --- exporting ---
 
 /// Writes `library` at `version`, and every version it builds on, as a `.crablib` at `file`,
-/// found where models find them: the models folder's copies, then crabsim's home. Returns the
+/// found where models find them: the project's copies, then crabsim's home. Returns the
 /// versions written, the one exported first.
 pub(crate) fn export(places: &LibraryPlaces, library: &str, version: u32, file: &Path) -> Result<Vec<Versioned>, OperationError> {
     let partial = file.with_extension(format!("{CRABLIB_EXTENSION}.partial"));
@@ -286,7 +286,14 @@ fn unpack(file: &Path, folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses a `.crablib` of a newer format or code interface, and warns of another crabsim.
+/// Whether crabsim `theirs` came after `ours`. One whose version can't be read counts as newer.
+fn is_newer(theirs: &str, ours: &str) -> bool {
+    let numbers = |version: &str| version.split('.').map(|part| part.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    numbers(theirs).is_none_or(|theirs| Some(theirs) > numbers(ours))
+}
+
+/// Refuses a `.crablib` of a newer format or code interface, and warns of a newer crabsim, which may
+/// do what this one doesn't yet. What an older one made is read as any older library is.
 fn checked(manifest: &Manifest, shown: &str) -> Result<Vec<String>, OperationError> {
     let newer = |what: &str, theirs: String, ours: String| OperationError::invalid_input(format!("{shown} was exported by crabsim {} with {what} {theirs}, and this crabsim reads {ours}: update crabsim to import it", manifest.crabsim));
     if manifest.crablib > CRABLIB_FORMAT {
@@ -304,7 +311,7 @@ fn checked(manifest: &Manifest, shown: &str) -> Result<Vec<String>, OperationErr
         return Err(newer("code interface version", manifest.code_interface.clone(), ours));
     }
     let mut warnings = Vec::new();
-    if manifest.crabsim != env!("CARGO_PKG_VERSION") {
+    if is_newer(&manifest.crabsim, env!("CARGO_PKG_VERSION")) {
         warnings.push(format!("{shown} was exported by crabsim {}, and this is crabsim {}: its classes and code may work differently here", manifest.crabsim, env!("CARGO_PKG_VERSION")));
     }
     Ok(warnings)
@@ -492,7 +499,7 @@ fn take_newer_builds(bundle: &Bundle, planned: &[Imported], installed: &Path) ->
 pub(crate) fn import_from(catalogue: &Catalogue, source: &Path, clashes: &[ClashChoice]) -> Result<ImportOutput, OperationError> {
     let places = places(catalogue);
     let installed = installed_root(catalogue.home());
-    let bundle = open(source, &catalogue.folder().crabsim_folder(), &places)?;
+    let bundle = open(source, &catalogue.project().work_folder(), &places)?;
     let _lock = lock(catalogue.home()).map_err(|error| OperationError::run_error(format!("nothing can be installed in crabsim's home: {error}")))?;
     let planned = plan(&bundle, &installed, &places, clashes)?;
     let imported = !planned.iter().any(|imported| imported.outcome == Outcome::Clash);
@@ -539,7 +546,7 @@ pub(crate) fn bring(places: &LibraryPlaces, home: &Path, file: &Path, library: &
 /// it can't be: the file is gone, or a clash came about since that it doesn't answer.
 pub(crate) fn accept_import(catalogue: &Catalogue, import: &crabsim_model::ImportLibrary) -> Result<ImportOutput, OperationError> {
     let waiting = crate::libraries::STAYS_WAITING;
-    let source = in_models_folder(catalogue.folder().root(), &import.file).map_err(|why| OperationError::invalid_input(format!("{why}{waiting}")))?;
+    let source = beside_the_file(catalogue.project().root(), &import.file).map_err(|why| OperationError::invalid_input(format!("{why}{waiting}")))?;
     let output = import_from(catalogue, &source, &import.clashes).map_err(|mut error| {
         error.message += waiting;
         error
@@ -550,29 +557,29 @@ pub(crate) fn accept_import(catalogue: &Catalogue, import: &crabsim_model::Impor
     Ok(output)
 }
 
-/// The file or folder `file` names: absolute, or in the models folder.
+/// The file or folder `file` names: absolute, or beside the crabsim file.
 fn located(catalogue: &Catalogue, file: &str) -> PathBuf {
     let path = Path::new(file);
-    if path.is_absolute() { path.to_path_buf() } else { catalogue.folder().root().join(path) }
+    if path.is_absolute() { path.to_path_buf() } else { catalogue.project().root().join(path) }
 }
 
-/// Where a request finds the `.crablib` it names, in the models folder or beside the crabsim file
-/// that is `project`, and a folder on the disk to unpack it in.
+/// Where a request finds the `.crablib` it names, beside the crabsim file
+/// `project` is in, and a folder on the disk to unpack it in.
 pub(crate) fn around(project: &TreeFolder) -> (PathBuf, PathBuf) {
     let place = project.place();
     match place.parent().filter(|_| place.is_file()) {
         Some(folder) => (folder.to_path_buf(), std::env::temp_dir()),
-        None => (place, project.place_of(crate::folder::CRABSIM_FOLDER)),
+        None => (place, project.place_of(crate::project::CRABSIM_FOLDER)),
     }
 }
 
-/// The `.crablib` or folder an agent's request names, which lies in the models folder.
-pub(crate) fn in_models_folder(models_folder: &Path, file: &str) -> Result<PathBuf, String> {
+/// The `.crablib` or folder an agent's request names, which lies beside the crabsim file.
+pub(crate) fn beside_the_file(folder: &Path, file: &str) -> Result<PathBuf, String> {
     let path = Path::new(file);
     let inside = !path.is_absolute() && path.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir));
-    let located = models_folder.join(path);
+    let located = folder.join(path);
     if !inside || !located.exists() {
-        return Err(format!("`{file}` isn't a .{CRABLIB_EXTENSION} or folder in the models folder: name one by its path there, such as `robots-v2.{CRABLIB_EXTENSION}`"));
+        return Err(format!("`{file}` isn't a .{CRABLIB_EXTENSION} or folder beside the crabsim file: name one by its path there, such as `robots-v2.{CRABLIB_EXTENSION}`"));
     }
     Ok(located)
 }
@@ -586,8 +593,8 @@ pub struct ExportLibraryInput {
     pub library: String,
     /// The version, the latest installed if left out.
     pub version: Option<u32>,
-    /// Where to write the `.crablib`: absolute, or in the models folder; `<library>-v<version>.crablib`
-    /// in the models folder if left out.
+    /// Where to write the `.crablib`: absolute, or beside the crabsim file; `<library>-v<version>.crablib`
+    /// beside the crabsim file if left out.
     pub file: Option<String>,
 }
 
@@ -629,8 +636,8 @@ impl Operation for ExportLibrary {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportLibraryInput {
-    /// A `.crablib`, an unpacked one, or a library version's folder: absolute, or in the models
-    /// folder.
+    /// A `.crablib`, an unpacked one, or a library version's folder: absolute, or beside
+    /// the crabsim file.
     pub file: String,
     /// For each version installed already with other files: `keep_both`, `replace` or
     /// `use_existing`.

@@ -4,13 +4,16 @@
 mod common;
 
 use common::Setup;
-use serde_json::json;
+use serde_json::{json, Value};
 
 #[test]
 fn a_new_store_has_the_documented_tables() {
     let setup = Setup::new("tables");
     let tables = setup.ok("query_results", json!({ "sql": "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name" }));
-    assert_eq!(tables["rows"], json!([["code_modules"], ["expectation_values"], ["failure_profiles"], ["file_contents"], ["files_read"], ["files_written"], ["findings"], ["histograms"], ["log_lines"], ["observations"], ["performance"], ["run_libraries"], ["runs"], ["statistics"], ["violations"]]));
+    // The crabsim file's other tables, of its files and its history, are kept from a query.
+    let readable = |table: &Value| common::call(&setup.catalogue, "query_results", json!({ "sql": format!("SELECT count(*) FROM {}", table.as_str().unwrap()) })).is_ok();
+    let tables: Vec<Value> = tables["rows"].as_array().unwrap().iter().filter(|row| readable(&row[0])).cloned().collect();
+    assert_eq!(json!(tables), json!([["code_modules"], ["expectation_values"], ["failure_profiles"], ["file_contents"], ["files_read"], ["files_written"], ["findings"], ["histograms"], ["log_lines"], ["observations"], ["performance"], ["run_libraries"], ["runs"], ["statistics"], ["violations"]]));
     let columns = |table: &str| {
         let info = setup.ok("query_results", json!({ "sql": format!("SELECT name FROM pragma_table_xinfo('{table}') ORDER BY cid") }));
         info["rows"].as_array().unwrap().iter().map(|row| row[0].as_str().unwrap().to_string()).collect::<Vec<_>>()
@@ -34,7 +37,7 @@ fn a_new_store_has_the_documented_tables() {
     // column, and every statistic.
     let query = setup.catalogue.operations().find(|o| o.name == "query_results").unwrap();
     assert!(query.description.contains(crabsim_catalogue::RESULTS_TABLES_FILE), "{}", query.description);
-    let path = crabsim_catalogue::write_results_tables(setup.catalogue.folder()).unwrap();
+    let path = crabsim_catalogue::write_results_tables(setup.catalogue.project()).unwrap();
     let tables = std::fs::read_to_string(&path).unwrap();
     assert_eq!(columns("code_modules"), ["run", "module", "hash"]);
     assert_eq!(columns("run_libraries"), ["run", "library", "version", "needed_by", "draft_file", "draft_hash"]);
@@ -78,7 +81,6 @@ fn a_query_gives_columns_and_rows() {
 fn a_query_that_would_change_the_store_is_refused_and_changes_nothing() {
     let setup = Setup::new("read-only");
     setup.ok("query_results", json!({ "sql": "SELECT 1" }));
-    let store = setup.folder.join(".crabsim/results.sqlite");
     let outside = setup.folder.join("attached.sqlite");
     for sql in [
         "INSERT INTO runs (model_path) VALUES ('x')".to_string(),
@@ -100,7 +102,6 @@ fn a_query_that_would_change_the_store_is_refused_and_changes_nothing() {
     let tables = setup.ok("query_results", json!({ "sql": "SELECT count(*) FROM sqlite_master WHERE name IN ('runs', 'observations', 'statistics')" }));
     assert_eq!(tables["rows"], json!([[3]]));
     assert!(!outside.exists(), "no other database was made");
-    assert!(store.is_file());
 }
 
 #[test]
@@ -136,7 +137,7 @@ fn a_query_that_isnt_sql_says_why() {
     assert_eq!(error["kind"], "invalid_input");
     assert!(error["message"].as_str().unwrap().contains("nowhere"), "{error}");
     // It names the file describing every table, which it wrote.
-    let tables = setup.folder.path.join(".crabsim").join(crabsim_catalogue::RESULTS_TABLES_FILE);
+    let tables = setup.folder.work().join(crabsim_catalogue::RESULTS_TABLES_FILE);
     assert!(error["message"].as_str().unwrap().contains(crabsim_catalogue::RESULTS_TABLES_FILE), "{error}");
     assert!(tables.is_file());
 }

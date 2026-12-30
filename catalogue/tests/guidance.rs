@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, ErrorKind, Source};
 use serde_json::json;
 
 const LINE: &str = r#"{"format_version":3,"instances":[
@@ -16,8 +16,8 @@ const LINE: &str = r#"{"format_version":3,"instances":[
   {"from":"In","to":"Press A","exit":1,"entrance":1},
   {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
 
-fn agent(folder: &TempFolder) -> Catalogue {
-    let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+fn agent(folder: &TempProject) -> Catalogue {
+    let agent = folder.open(Source::Mcp);
     agent.set_client_name("test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "build the line", "doing": "building" })).unwrap();
     agent
@@ -29,7 +29,7 @@ fn next_of(output: &serde_json::Value) -> Option<&str> {
 
 #[test]
 fn while_nothing_is_agreed_an_agents_changes_and_runs_say_to_propose_a_request() {
-    let folder = TempFolder::new("guidance-next");
+    let folder = TempProject::new("guidance-next");
     let agent = agent(&folder);
     let written = agent.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     assert!(next_of(&written).is_some_and(|next| next.contains("get_status") && next.contains("add_request")), "{written}");
@@ -51,15 +51,15 @@ fn while_nothing_is_agreed_an_agents_changes_and_runs_say_to_propose_a_request()
 
 #[test]
 fn the_user_is_never_told_what_to_do_next() {
-    let folder = TempFolder::new("guidance-user");
-    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    let folder = TempProject::new("guidance-user");
+    let user = folder.open(Source::Cli);
     let written = user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     assert_eq!(next_of(&written), None, "{written}");
 }
 
 #[test]
 fn an_agent_writing_expectations_into_the_file_is_shown_the_request_that_proposes_them() {
-    let folder = TempFolder::new("guidance-proposal");
+    let folder = TempProject::new("guidance-proposal");
     let agent = agent(&folder);
     agent.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     // add_expectations isn't offered an agent whose profile doesn't name it (spec issue 353, PR
@@ -74,7 +74,7 @@ fn an_agent_writing_expectations_into_the_file_is_shown_the_request_that_propose
 
 #[test]
 fn a_whole_model_adding_expectations_is_refused_showing_the_request() {
-    let folder = TempFolder::new("guidance-proposal-written");
+    let folder = TempProject::new("guidance-proposal-written");
     let agent = agent(&folder);
     agent.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
     let mut written: serde_json::Value = serde_json::from_str(LINE).unwrap();

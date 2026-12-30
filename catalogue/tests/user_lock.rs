@@ -1,15 +1,15 @@
 //! The UI as the user: a catalogue opened as `Source::Ui` counts as the user, only one UI may have
-//! a models folder open, and while one does, the CLI may read and run but not change models or the
-//! who edits them (spec issue 63, ADR 0011, ADR 0013). Agents keep working through the UI's folder.
+//! a crabsim file open, and while one does, the CLI may read and run but not change models or who
+//! edits them (spec issue 63, ADR 0011, ADR 0013). Agents keep working beside the UI.
 
 mod common;
 
-use common::{TempFolder, SMALL};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempProject, SMALL};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
-fn open(folder: &TempFolder, source: Source) -> Catalogue {
-    Catalogue::open(Settings::new(&folder.path, source)).unwrap_or_else(|error| panic!("{source:?} can't open the folder: {error}"))
+fn open(folder: &TempProject, source: Source) -> Catalogue {
+    Catalogue::open(folder.settings(source)).unwrap_or_else(|error| panic!("{source:?} can't open the file: {error}"))
 }
 
 fn ok(catalogue: &Catalogue, name: &str, input: Value) -> Value {
@@ -23,9 +23,9 @@ fn err(catalogue: &Catalogue, name: &str, input: Value) -> Value {
     }
 }
 
-/// A models folder with a model crabsim saved, and another file to copy and delete.
-fn folder(name: &str) -> TempFolder {
-    let folder = TempFolder::new(name);
+/// A crabsim file with a model, and another to copy and delete.
+fn folder(name: &str) -> TempProject {
+    let folder = TempProject::new(name);
     let user = open(&folder, Source::Cli);
     ok(&user, "write_model", json!({ "path": "line.json", "text": SMALL }));
     ok(&user, "write_model", json!({ "path": "spare.json", "text": SMALL }));
@@ -51,19 +51,19 @@ fn the_ui_counts_as_the_user() {
 }
 
 #[test]
-fn a_second_ui_on_the_folder_is_refused_until_the_first_closes() {
+fn a_second_ui_on_the_file_is_refused_until_the_first_closes() {
     let folder = folder("second-ui");
     let first = open(&folder, Source::Ui);
-    let second = Catalogue::open(Settings::new(&folder.path, Source::Ui)).err().expect("a second UI is refused").to_json();
-    assert_eq!(second["kind"], "folder_in_use");
-    assert!(second["message"].as_str().unwrap().contains("copy of the folder"), "{second}");
+    let second = Catalogue::open(folder.settings(Source::Ui)).err().expect("a second UI is refused").to_json();
+    assert_eq!(second["kind"], "file_in_use");
+    assert!(second["message"].as_str().unwrap().contains("Open a copy of the file"), "{second}");
 
     drop(first);
     open(&folder, Source::Ui);
 }
 
 #[test]
-fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
+fn while_a_ui_has_the_file_the_cli_reads_and_runs_but_changes_nothing() {
     let folder = folder("cli-refused");
     let ui = open(&folder, Source::Ui);
     let cli = open(&folder, Source::Cli);
@@ -73,7 +73,6 @@ fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
         ("write_model", json!({ "path": "new.json", "text": SMALL })),
         ("copy_model", json!({ "from": "line.json", "to": "copy.json" })),
         ("delete_model", json!({ "path": "spare.json" })),
-        ("adopt_model", json!({ "path": "line.json" })),
         ("take_model", json!({ "path": "line.json" })),
         ("release_model", json!({ "path": "line.json" })),
         ("block_agent", json!({ "agent": "agent-1" })),
@@ -83,12 +82,12 @@ fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
         ("redo_model", json!({ "path": "line.json" })),
     ] {
         let refused = err(&cli, name, input);
-        assert_eq!(refused["kind"], "folder_in_use", "{name}: {refused}");
+        assert_eq!(refused["kind"], "file_in_use", "{name}: {refused}");
         assert!(refused["message"].as_str().unwrap().contains("window"), "{name}: {refused}");
     }
-    assert!(folder.join("spare.json").is_file() && !folder.join("new.json").exists() && !folder.join("copy.json").exists());
+    assert!(folder.has("spare.json") && !folder.has("new.json") && !folder.has("copy.json"));
     let together = cli.call_together("line.json", vec![("move_instances".to_string(), json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 1, "y": 1 } }] }))]);
-    assert_eq!(together.unwrap_err().kind, crabsim_catalogue::ErrorKind::FolderInUse, "a gesture of several changes too");
+    assert_eq!(together.unwrap_err().kind, crabsim_catalogue::ErrorKind::FileInUse, "a gesture of several changes too");
 
     for (name, input) in [
         ("read_model", json!({ "path": "line.json" })),
@@ -109,7 +108,7 @@ fn while_a_ui_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
 }
 
 #[test]
-fn agents_keep_changing_models_while_a_ui_has_the_folder() {
+fn agents_keep_changing_models_while_a_ui_has_the_file() {
     let folder = folder("agents-with-ui");
     let _ui = open(&folder, Source::Ui);
     let agent = open(&folder, Source::Mcp);

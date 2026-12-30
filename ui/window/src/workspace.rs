@@ -1,7 +1,7 @@
-//! The workspace: what the window works on. A models folder, reached only through the operation
-//! catalogue as the user (`Source::Ui`), its model files, the model open and the seed runs use.
-//! Until a model is chosen, or when the folder can't be opened or another window has it, no model
-//! is open. Plain Rust with no Bevy types, so it is tested without a window. See spec issue 63.
+//! The workspace: what the window works on. A project, one crabsim file (ADR 0049), reached only
+//! through the operation catalogue as the user (`Source::Ui`), its model files, the model open and
+//! the seed runs use. Until a model is chosen, or when the project can't be opened or another window
+//! has it, no model is open. Plain Rust with no Bevy types, so it is tested without a window. See spec issue 63.
 //!
 //! `check` is the one seam for noticing that the open model file changed, such as by an agent: it
 //! compares the file's size and modified time, and only when they differ reads it again through
@@ -33,7 +33,7 @@ use crate::table_lookup::Readable;
 use crate::tables::{Opened, TableChange};
 pub use crabsim_top_view::{exit_lists_of, lay_out, shapes_of};
 use crabsim::{Clock, Dimensions, LiveSession, ModelDescription, ObjectKind, Position, Side, SimTime};
-use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
+use crabsim_catalogue::{Catalogue, ErrorKind, Settings};
 use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
@@ -54,10 +54,10 @@ const READ_AGAIN: std::time::Duration = std::time::Duration::from_millis(20);
 /// How often the window looks whether the code of a model with problems changed.
 const CODE_LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Where the window saves a model's code log, in the models folder.
+/// Where the window saves a model's code log, beside the crabsim file.
 pub const LOGS_FOLDER: &str = "logs";
 
-/// The demo model, saved in a models folder made on a first start. Built in, so a downloaded
+/// The demo model, saved in a crabsim file made on a first start. Built in, so a downloaded
 /// program has it without the repository.
 pub(crate) const DEMO: &str = include_str!("../../../models/demo.json");
 
@@ -148,10 +148,10 @@ impl Dependents {
     }
 }
 
-/// One model file in the folder, as the list shows it.
+/// One model file in the project, as the list shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelEntry {
-    /// Relative to the models folder, such as `plant/line.json`.
+    /// By its path in the project, such as `plant/line.json`.
     pub path: String,
     /// How many problems it has: one that has any can't run.
     pub problems: usize,
@@ -238,8 +238,6 @@ pub enum Refusal {
     /// An agent holds the file: the message names it, its goal and what it's doing. A take-over for the
     /// one change goes through, and the agent keeps its right.
     NotEditor(String),
-    /// The file was written outside crabsim, so it must be adopted first.
-    ChangedOutside(String),
     /// The value doesn't fit the model file's rules, with their message.
     Invalid(String),
     /// No model file is open.
@@ -264,7 +262,7 @@ pub enum DraftRefusal {
 /// is made: each one's `library.json` and built module, by their paths in the project.
 fn draft_files(catalogue: &Catalogue, path: &str, model: &Model) -> Vec<String> {
     let files = |(library, _): &(String, u32)| {
-        let folder = catalogue.folder().name_of(&catalogue.draft_folder(path, library));
+        let folder = catalogue.project().name_of(&catalogue.draft_folder(path, library));
         [format!("{folder}/{}", crabsim_model::LIBRARY_FILE), format!("{folder}/{library}.wasm")]
     };
     model.libraries.iter().flat_map(files).collect()
@@ -302,7 +300,6 @@ fn would_be_problems(problems: &[crabsim_catalogue::ModelProblem]) -> String {
 fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
     match error.kind {
         ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
-        ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
         ErrorKind::Locked => Refusal::Locked(error.message.clone()),
         ErrorKind::OnlyLooking => Refusal::Invalid("this file is only open to look at, so nothing in it can be changed. Work on a copy of it instead".into()),
         ErrorKind::InvalidModel if !error.problems.is_empty() => Refusal::Invalid(would_be_problems(&error.problems)),
@@ -314,7 +311,7 @@ fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::NotEditor(message) | Refusal::ChangedOutside(message) | Refusal::Invalid(message) | Refusal::Nothing(message) | Refusal::Locked(message) | Refusal::PublishedMeanwhile(message) => write!(f, "{message}"),
+            Refusal::NotEditor(message) | Refusal::Invalid(message) | Refusal::Nothing(message) | Refusal::Locked(message) | Refusal::PublishedMeanwhile(message) => write!(f, "{message}"),
             Refusal::NoModel => write!(f, "no model file is open"),
         }
     }
@@ -345,8 +342,8 @@ pub struct Stepped {
 
 /// The stamp of the model file at `path` in the project, if it is there.
 fn model_stamp(catalogue: &Catalogue, path: &str) -> Option<Stamp> {
-    let folder = catalogue.folder();
-    folder.tree().stamp(&folder.name_of(&folder.model_file(path).ok()?))
+    let project = catalogue.project();
+    project.tree().stamp(&project.name_of(&project.model_file(path).ok()?))
 }
 
 /// How long a crabsim file must have kept its stamp before what is in it counts as unchanged with
@@ -422,16 +419,15 @@ struct Read {
     hash: String,
     /// The canonical model's hash, as runs of it record it.
     model_hash: Option<String>,
-    changed_outside: bool,
     /// The size and time of the files its drafts of libraries have, or would have: a model
     /// changes with its drafts, though its own file may not (ADR 0040).
     drafts: Vec<Option<Stamp>>,
 }
 
 pub struct Workspace {
-    /// Absent without a folder, or when it couldn't be opened.
+    /// Absent without a project, or when it couldn't be opened.
     catalogue: Option<std::sync::Arc<Catalogue>>,
-    /// Why there is no folder when one was asked for.
+    /// Why there is no project when one was asked for.
     banner: Option<String>,
     models: Vec<ModelEntry>,
     /// The model the window draws and, without problems, runs, laid out. Empty until one is
@@ -625,22 +621,18 @@ impl crabsim::ModelFiles for Noting {
 }
 
 impl Workspace {
-    /// The workspace on `models`, a models folder, with no model open yet. A folder another window
-    /// has, or that can't be opened, leaves the workspace empty, with a banner saying why.
-    pub fn open(models: &Path) -> Workspace {
-        Workspace::open_with(Settings::new(models, Source::Ui))
-    }
-
-    /// As `open`, with the catalogue's settings given, such as another crabsim home for tests.
+    /// For tests: the workspace on the project `settings` names, with no model open yet. A crabsim
+    /// file another window has, or that can't be opened, leaves the workspace empty, with a banner
+    /// saying why. The window itself opens one through `project_file::open`.
     pub fn open_with(settings: Settings) -> Workspace {
-        let models = settings.models.clone();
+        let file = settings.file.clone();
         let mut workspace = Workspace::empty();
         match Workspace::try_open(settings) {
             Ok(open) => workspace = open,
-            Err(error) if error.kind == ErrorKind::FolderInUse => {
-                workspace.banner = Some("Another crabsim window has this models folder open. Open a copy of the folder to work on a variant.".into());
+            Err(error) if error.kind == ErrorKind::FileInUse => {
+                workspace.banner = Some("Another crabsim window has this crabsim file open. Open a copy of it to work on a variant.".into());
             }
-            Err(error) => workspace.banner = Some(format!("The models folder {} can't be opened: {error}", models.display())),
+            Err(error) => workspace.banner = Some(format!("The crabsim file {} can't be opened: {error}", file.display())),
         }
         workspace
     }
@@ -690,7 +682,7 @@ impl Workspace {
         }
     }
 
-    /// A workspace of its own for one change to the open model, on the same folder and with the
+    /// A workspace of its own for one change to the open model, on the same project and with the
     /// model as the file has it now, to be made away from the drawing thread (`save_behind`).
     pub(crate) fn desk(&self) -> Workspace {
         let (description, model, flaws) = match &self.pending {
@@ -725,12 +717,12 @@ impl Workspace {
         self.behind.waker.clone()
     }
 
-    /// Why the window has no models folder, when one was asked for.
+    /// Why the window has no project, when one was asked for.
     pub fn banner(&self) -> Option<&str> {
         self.banner.as_deref()
     }
 
-    pub fn has_folder(&self) -> bool {
+    pub fn has_project(&self) -> bool {
         self.catalogue.is_some()
     }
 
@@ -757,12 +749,12 @@ impl Workspace {
         self.catalogue.clone()
     }
 
-    /// The folder's model files, sorted, each with how many problems it has.
+    /// The project's model files, sorted, each with how many problems it has.
     pub fn models(&self) -> &[ModelEntry] {
         &self.models
     }
 
-    /// Lists the folder's model files again.
+    /// Lists the project's model files again.
     pub fn refresh(&mut self) {
         let Some(catalogue) = &self.catalogue else { return };
         let listed = list_models(catalogue);
@@ -840,7 +832,7 @@ impl Workspace {
             Ok(inside) => inside,
             Err(problems) => return Some(Err(first(problems))),
         };
-        let project = self.catalogue.as_ref()?.folder().tree();
+        let project = self.catalogue.as_ref()?.project().tree();
         Some(match inside.model.to_description_in(project, self.opened.as_deref(), crabsim_model::crabsim_code::Options::default()) {
             Ok(mut description) => {
                 lay_out(&mut description);
@@ -1024,7 +1016,7 @@ impl Workspace {
     /// Judges the open model's layout rules as its file has them now, for a workspace of
     /// `read_behind`: overlaps on a very large model take some tenths of a second.
     pub fn judge_rules(&self, question: crate::layout_rules::Question) -> crate::layout_rules::Answer {
-        question.judge(self.latest(), self.catalogue.as_ref().map(|catalogue| catalogue.folder().tree()))
+        question.judge(self.latest(), self.catalogue.as_ref().map(|catalogue| catalogue.project().tree()))
     }
 
     /// Runs these scenarios of the open model, by name, in the background (`run_scenarios`): one
@@ -1358,11 +1350,10 @@ impl Workspace {
             stamp: stamped,
             hash: read["file_hash"].as_str().unwrap_or_default().to_string(),
             model_hash: read["model_hash"].as_str().map(str::to_owned),
-            changed_outside: read["changed_outside"] == true,
         };
-        // A model runs with its code, from the folder's `code/` (ADR 0029): a module that can't be
+        // A model runs with its code, from the project's `code/` (ADR 0029): a module that can't be
         // loaded, or a hook that doesn't fit its function, is a problem like any other.
-        let tree = catalogue.folder().tree();
+        let tree = catalogue.project().tree();
         let what_was_read = catalogue.read_text(path, text);
         let (model, mut problems) = (what_was_read.model.clone(), what_was_read.problems.clone());
         known.drafts = draft_files(catalogue, path, &model).iter().map(|file| tree.stamp(file)).collect();
@@ -1427,7 +1418,7 @@ impl Workspace {
         let catalogue = self.catalogue.clone()?;
         let stamp = model_stamp(&catalogue, &path);
         let code_changed = self.its_code_changed();
-        let drafts: Vec<Option<Stamp>> = self.draft_files().iter().map(|file| catalogue.folder().tree().stamp(file)).collect();
+        let drafts: Vec<Option<Stamp>> = self.draft_files().iter().map(|file| catalogue.project().tree().stamp(file)).collect();
         let drafts_changed = self.read.as_ref().is_some_and(|read| read.drafts != drafts);
         let read = self.read.as_mut()?;
         // A file gone, said once, waits to come back.
@@ -1460,10 +1451,10 @@ impl Workspace {
         }
     }
 
-    /// Whether the project is a crabsim file that is on the disk as it was when it was last looked
-    /// into, so nothing in it changed.
+    /// Whether the crabsim file is on the disk as it was when it was last looked into, so nothing in
+    /// it changed.
     fn file_unchanged(&mut self) -> bool {
-        let Some(file) = self.catalogue.as_ref().and_then(|catalogue| catalogue.folder().crabsim_file()) else { return false };
+        let Some(file) = self.catalogue.as_ref().map(|catalogue| catalogue.project().path()) else { return false };
         let stamps = stamps_of(file);
         match &mut self.file_seen {
             Some(seen) if seen.stamps == stamps => {
@@ -1500,25 +1491,6 @@ impl Workspace {
     fn draft_files(&self) -> Vec<String> {
         let (Some(catalogue), Some(opened)) = (self.catalogue.as_ref(), self.opened.as_deref()) else { return Vec::new() };
         draft_files(catalogue, opened, self.latest())
-    }
-
-    /// What the window watches beside the model file: the files of its drafts of libraries and,
-    /// while it has problems, the folders of its code, where a module built can mend one. Of a
-    /// crabsim file, all of which changes with everything in it, its log.
-    pub fn watched_beside(&self) -> Vec<PathBuf> {
-        let Some(catalogue) = &self.catalogue else { return Vec::new() };
-        if let Some(file) = catalogue.folder().crabsim_file() {
-            return vec![log_of(file)];
-        }
-        let mut watched: Vec<PathBuf> = self.draft_files().iter().map(|file| catalogue.folder().tree().place_of(file)).collect();
-        watched.extend(self.watched_code());
-        watched
-    }
-
-    fn watched_code(&self) -> Vec<PathBuf> {
-        let (Some(catalogue), Some(opened), Some(_)) = (self.catalogue.as_ref(), self.opened.as_deref(), self.latest_flaws()) else { return Vec::new() };
-        let root = catalogue.folder().root();
-        vec![root.join(crabsim_model::CODE_FOLDER), root.join(crabsim_model::model_code_folder(opened))]
     }
 
     /// The open model file's hash as last read, which changes with every change to it.
@@ -1913,7 +1885,7 @@ impl Workspace {
         found
     }
 
-    /// The macros in the models folder, through `list_macros`.
+    /// The macros in the project, through `list_macros`.
     pub fn macros(&self) -> Result<Vec<crabsim_catalogue::macros::Macro>, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let listed = catalogue.call("list_macros", json!({})).map_err(|error| error.to_string())?;
@@ -1928,7 +1900,7 @@ impl Workspace {
 
     /// The stamp of the project's macros file, to notice when it changes.
     pub fn macros_stamp(&self) -> Option<Stamp> {
-        self.catalogue.as_ref()?.folder().tree().stamp(crabsim_catalogue::macros::MACROS_FILE)
+        self.catalogue.as_ref()?.project().tree().stamp(crabsim_catalogue::macros::MACROS_FILE)
     }
 
     /// The open model as its file gives it.
@@ -1949,7 +1921,7 @@ impl Workspace {
         catalogue.call("query_model", json!({ "path": path, "query": query })).map_err(|error| error.to_string().replace(" → ", " to "))
     }
 
-    /// The folder's runs for the Runs tab, newest first, each experiment's variants under it
+    /// The project's runs for the Runs tab, newest first, each experiment's variants under it
     /// (spec issue 255, PR 3).
     pub fn runs(&self) -> Result<Vec<crate::runs::RunRow>, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
@@ -2179,9 +2151,9 @@ impl Workspace {
         self.attribute_table.get_or_init(|| self.model.attribute_table())
     }
 
-    /// Writes the code's log lines to `logs/<model>.log` in the models folder, one a line as the
+    /// Writes the code's log lines to `logs/<model>.log` beside the crabsim file, one a line as the
     /// CLI's `--code-log` writes them, with each line's object by `name` (spec issue 156, PR 4b).
-    /// Returns the file's path relative to the folder.
+    /// Returns the file's path relative to the folder the crabsim file lies in.
     /// The agent that asked for the Rust that builds code, while the user hasn't allowed it or
     /// said not now, read again every few seconds.
     pub fn rust_wanted(&mut self) -> Option<String> {
@@ -2196,7 +2168,7 @@ impl Workspace {
         self.rust_wish.wanted.clone()
     }
 
-    /// Allows the Rust that builds code, for this folder or for good: the agent's next build_code
+    /// Allows the Rust that builds code, for this project or for good: the agent's next build_code
     /// installs it.
     pub fn allow_rust(&mut self, for_good: bool) -> Result<(), String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
@@ -2216,7 +2188,7 @@ impl Workspace {
         let opened = self.opened.as_deref().ok_or("no model file is open")?;
         let stem = Path::new(opened).with_extension("log");
         let relative = Path::new(LOGS_FOLDER).join(stem);
-        let path = catalogue.folder().root().join(&relative);
+        let path = catalogue.project().root().join(&relative);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| format!("{} can't be made: {error}", parent.display()))?;
         }
@@ -2230,7 +2202,7 @@ impl Workspace {
         Ok(relative.to_string_lossy().replace('\\', "/"))
     }
 
-    /// The hook functions the code modules in the models folder's `code/` declare, through
+    /// The hook functions the code modules in the project's `code/` declare, through
     /// `get_code`, for the hook fields to choose from (spec issue 156, PR 4b). None while no
     /// folder is open or it has no code.
     pub fn code_functions(&self) -> Vec<crate::attributes::CodeFunction> {
@@ -2267,7 +2239,7 @@ impl Workspace {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let Some(catalogue) = self.catalogue.as_ref() else { return 0 };
-        let tree = catalogue.folder().tree();
+        let tree = catalogue.project().tree();
         let code = tree.folder(crabsim_model::CODE_FOLDER);
         let libraries = code.folder(crabsim_model::LIBRARIES);
         let mut folders = vec![code, libraries.clone()];
@@ -2319,17 +2291,28 @@ impl Workspace {
         if let Some(linked) = linked.filter(|linked| linked.files.has_file(crabsim_model::LIBRARY_FILE)) {
             return Some((linked.files.clone(), format!("{}/{}", key.module, key.file)));
         }
-        let tree = catalogue.folder().tree();
+        let tree = catalogue.project().tree();
         Some((tree.clone(), crate::code_window::path_in(tree, key, self.opened.as_deref())?))
     }
 
-    /// Where a source file is on disk, to open it in the user's editor and to notice it changing.
-    /// None for one in a crabsim file.
+    /// Where a source file lies on disk, to notice it changing. None for one in the crabsim file.
     pub fn code_path(&self, key: &crate::code_window::CodeKey) -> Option<PathBuf> {
         let (folder, file) = self.code_at(key)?;
         let place = folder.place_of(&file);
         let inside = self.crabsim_file().is_some_and(|project| place.starts_with(project));
         (!inside).then_some(place)
+    }
+
+    /// The file the user's editor opens for a source file, such as an installed library's. None for
+    /// one in the crabsim file: its copy in the readable folder isn't read back, so what someone
+    /// wrote there would be lost.
+    pub fn code_for_editor(&self, key: &crate::code_window::CodeKey) -> Result<PathBuf, String> {
+        // The system's own program for any other file might run it.
+        if key.language() == crate::code_window::Language::Plain {
+            return Err("only Rust and TOML files are opened in an editor".to_string());
+        }
+        self.code_path(key)
+            .ok_or_else(|| "the code is inside the crabsim file, where no editor reaches it. Readable folder in the File menu writes it to a folder to read there".to_string())
     }
 
     /// The stamp of a source file, to notice it changing.
@@ -2497,7 +2480,6 @@ impl Workspace {
             }
             Err(error) => Err(match error.kind {
                 ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
-                ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
                 // The window's font has no arrow, so a connection's name reads "In to Mill" there.
                 _ => Refusal::Invalid(error.to_string().replace(" \u{2192} ", " to ")),
             }),
@@ -2745,7 +2727,7 @@ impl Workspace {
 
     // ---------- Library dialogs and drafts (ADR 0040, spec issue 339, F4) ----------
 
-    /// The libraries installed in crabsim or copied into the models folder, by name.
+    /// The libraries installed in crabsim or copied into the project, by name.
     pub fn installed_libraries(&self) -> Result<Vec<Installed>, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let listed = catalogue.call("list_libraries", json!({})).map_err(|error| error.message)?;
@@ -2779,7 +2761,7 @@ impl Workspace {
         self.change("use_library", json!({ "library": library, "version": version, "versions": versions }), take_over)
     }
 
-    /// Deletes an installed version, saying what became of it: the models folder's copy stays
+    /// Deletes an installed version, saying what became of it: the project's copy stays
     /// while a model or a stored run uses it.
     pub fn delete_library(&self, library: &str, version: u32) -> Result<String, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
@@ -2791,15 +2773,15 @@ impl Workspace {
         })
     }
 
-    /// Where an export of this version goes unless the user says otherwise, in the models folder.
+    /// Where an export of this version goes unless the user says otherwise, beside the crabsim file.
     pub fn export_file(&self, library: &str, version: u32) -> String {
-        let root = self.catalogue.as_ref().map(|catalogue| catalogue.folder().root().to_path_buf()).unwrap_or_default();
+        let root = self.catalogue.as_ref().map(|catalogue| catalogue.project().root().to_path_buf()).unwrap_or_default();
         root.join(format!("{library}-v{version}.crablib")).display().to_string()
     }
 
-    /// The file `file` names, as exporting and importing read it: absolute, or in the models folder.
+    /// The file `file` names, as exporting and importing read it: absolute, or beside the crabsim file.
     pub fn library_file(&self, file: &str) -> Option<PathBuf> {
-        Some(self.catalogue.as_ref()?.folder().root().join(file.trim()))
+        Some(self.catalogue.as_ref()?.project().root().join(file.trim()))
     }
 
     /// Writes an installed version, with every version it builds on, as one `.crablib`.
@@ -2815,15 +2797,15 @@ impl Workspace {
         crate::shared_libraries::import(catalogue, file, clashes)
     }
 
-    /// The `.crablib` files at the top of the models folder, which the import dialog offers.
+    /// The `.crablib` files beside the crabsim file, which the import dialog offers.
     pub fn crablib_files(&self) -> Vec<String> {
         self.files_ending(".crablib")
     }
 
-    /// The files at the top of the models folder whose names end in `ending`, by name.
+    /// The files beside the crabsim file whose names end in `ending`, by name.
     pub(crate) fn files_ending(&self, ending: &str) -> Vec<String> {
         let Some(catalogue) = self.catalogue.as_ref() else { return Vec::new() };
-        let Ok(entries) = std::fs::read_dir(catalogue.folder().root()) else { return Vec::new() };
+        let Ok(entries) = std::fs::read_dir(catalogue.project().root()) else { return Vec::new() };
         let mut files: Vec<String> = entries.flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| name.to_lowercase().ends_with(ending)).collect();
         files.sort();
         files
@@ -3287,14 +3269,6 @@ impl Workspace {
         self.changing(take_over, |catalogue| catalogue.call(change.operation, change.input.clone()))
     }
 
-    /// Accepts a layout's file as it is, as `adopt` does the open model's.
-    pub fn adopt_layout(&mut self, name: &str) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
-        let adopted = catalogue.call("adopt_model", json!({ "path": crate::layouts::path_of(name) })).map_err(|error| error.to_string())?;
-        self.note_undo(&adopted);
-        Ok(())
-    }
-
     /// Has the open model stand in a layout there, or in none.
     pub fn use_layout(&mut self, layout: Option<&crabsim_model::LayoutUse>, take_over: bool) -> Result<(), Refusal> {
         let input = match layout {
@@ -3308,14 +3282,14 @@ impl Workspace {
         self.change("use_layout", input, take_over)
     }
 
-    /// The project's files: those of its crabsim file, or of the models folder.
+    /// The files in the project's crabsim file.
     pub fn tree(&self) -> Option<&TreeFolder> {
-        self.catalogue.as_ref().map(|catalogue| catalogue.folder().tree())
+        self.catalogue.as_ref().map(|catalogue| catalogue.project().tree())
     }
 
-    /// The crabsim file the project is, or none for a models folder.
+    /// The crabsim file the project is.
     pub fn crabsim_file(&self) -> Option<&Path> {
-        self.catalogue.as_ref()?.folder().crabsim_file()
+        Some(self.catalogue.as_ref()?.project().path())
     }
 
     // ---------- Undo and redo ----------
@@ -3350,7 +3324,6 @@ impl Workspace {
         catalogue.set_take_over(false);
         let stepped = stepped.map_err(|error| match error.kind {
             ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
-            ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
             ErrorKind::NothingToUndo => Refusal::Nothing(error.message.clone()),
             _ => Refusal::Invalid(error.to_string()),
         })?;
@@ -3376,7 +3349,7 @@ impl Workspace {
         }
     }
 
-    /// Who holds each model file in the folder, and the blocked agents.
+    /// Who holds each model file in the project, and the blocked agents.
     pub fn editors(&self) -> Result<Editors, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let read = catalogue.call("get_editors", json!({})).map_err(|error| error.to_string())?;
@@ -3411,40 +3384,20 @@ impl Workspace {
         self.editors().map_err(ActRefusal::Refused)
     }
 
-    /// The folder's edit state on disk, which the window may watch for changes to who holds what.
+    /// The project's edit state on disk, which the window may watch for changes to who holds what.
     pub fn editing_file(&self) -> Option<PathBuf> {
-        Some(self.catalogue.as_ref()?.folder().crabsim_folder().join(crabsim_catalogue::EDITING_FILE))
+        Some(self.catalogue.as_ref()?.project().work_folder().join(crabsim_catalogue::EDITING_FILE))
     }
 
-    /// The open model file on disk, which the window may watch for changes, or the crabsim file it
-    /// is in.
-    pub fn watched_file(&self) -> Option<PathBuf> {
-        let folder = self.catalogue.as_ref()?.folder();
-        folder.crabsim_file().map(Path::to_path_buf).or_else(|| folder.model_file(self.opened.as_deref()?).ok())
+    /// What the window watches to see that the project changed: its crabsim file, and SQLite's log
+    /// beside it.
+    pub fn watched_files(&self) -> Vec<PathBuf> {
+        self.crabsim_file().map(|file| vec![file.to_path_buf(), log_of(file)]).unwrap_or_default()
     }
 
     /// The open model's whole name on this computer, which no other project's model has.
     pub fn whole_name(&self) -> Option<PathBuf> {
-        self.catalogue.as_ref()?.folder().model_file(self.opened.as_deref()?).ok()
-    }
-
-    /// Whether the open model file was written outside crabsim, or crabsim never saved it, so
-    /// crabsim refuses to change it until it's adopted.
-    pub fn changed_outside(&self) -> bool {
-        self.read.as_ref().is_some_and(|read| read.changed_outside)
-    }
-
-    /// Accepts the open model file as it is, so crabsim and agents may change it again.
-    pub fn adopt(&mut self) -> Result<(), String> {
-        self.finish_saving();
-        let path = self.opened.clone().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
-        let adopted = catalogue.call("adopt_model", json!({ "path": path })).map_err(|error| error.to_string())?;
-        self.note_undo(&adopted);
-        if let Some(read) = self.read.as_mut() {
-            read.changed_outside = false;
-        }
-        Ok(())
+        self.catalogue.as_ref()?.project().model_file(self.opened.as_deref()?).ok()
     }
 
     /// The path of the model open, or none until one is opened.
@@ -3497,7 +3450,7 @@ impl Workspace {
             && self.model.has_code()
             && let Some(catalogue) = &self.catalogue
         {
-            let files = catalogue.folder().files_for_code();
+            let files = catalogue.project().files_for_code();
             model.set_files(crabsim::CodeFiles::new(Arc::new(Noting { files, kept: self.kept_read.clone() })));
         }
         let warm_up = self.playing.as_ref().and_then(|playing| playing.run.as_ref().ok()).map(|run| run.warm_up());
@@ -3513,13 +3466,12 @@ impl Workspace {
         )
     }
 
-    /// The folder of the model files, or the one their crabsim file lies in, where the files that
-    /// code names are.
-    pub fn models_folder(&self) -> Option<&Path> {
-        Some(self.catalogue.as_ref()?.folder().root())
+    /// The folder the crabsim file lies in, where the CSV files code names, exports and logs are.
+    pub fn folder_beside(&self) -> Option<&Path> {
+        Some(self.catalogue.as_ref()?.project().root())
     }
 
-    /// The catalogue on the folder, for what the window asks of it.
+    /// The catalogue on the project, for what the window asks of it.
     pub fn catalogue(&self) -> Option<&Catalogue> {
         self.catalogue.as_deref()
     }
@@ -3576,7 +3528,7 @@ fn strings(list: &Value) -> Vec<String> {
 }
 
 /// The chat (ADR 0031, spec issue 174): the agent starts when the chat is first opened, works in
-/// the models folder with `crabsim-mcp` on it under its own identity, and ends with the window, so
+/// the project's work folder with `crabsim-mcp` on it under its own identity, and ends with the window, so
 /// a window without a chat runs nothing more.
 impl Workspace {
     /// The agent the chat starts, given as a command, and a file each session is recorded to if
@@ -3627,7 +3579,7 @@ impl Workspace {
     }
 
     /// Opens the chat: the first time, the agent starts, or the picker shows when none is chosen.
-    /// Whether an agent started now. With no models folder, nothing starts, nor with a profile
+    /// Whether an agent started now. With no project, nothing starts, nor with a profile
     /// that can't be used, which `profile_refused` says why.
     pub fn open_chat(&mut self, waker: Waker) -> bool {
         if self.chat.is_some() || self.agent.choosing().is_some() {
@@ -3636,7 +3588,7 @@ impl Workspace {
         let Some(catalogue) = self.catalogue.as_ref() else { return false };
         // crabsim's defaults to read and copy (ADR 0035). The chat works without them, as
         // `crabsim-mcp` writes them too.
-        let _ = crabsim_catalogue::write_defaults(catalogue.folder());
+        let _ = crabsim_catalogue::write_defaults(catalogue.project());
         let profile = match usable_profile(catalogue, &self.profile) {
             Ok(profile) => profile,
             Err(why) => {
@@ -3645,12 +3597,12 @@ impl Workspace {
             }
         };
         self.profile_refused = None;
-        let project = Project::of(catalogue.folder());
+        let project = Project::of(catalogue.project());
         // The profile's skills, copied where harnesses look for them in the agent's working
         // directory, as crabsim's copies, so the user's own folders there stay.
         let skills = profile.chosen_skills(&catalogue.skills());
         for folder in crabsim_catalogue::HARNESS_SKILL_FOLDERS {
-            let _ = crabsim_catalogue::install_skills(&skills, &project.working_directory().join(folder));
+            let _ = crabsim_catalogue::install_skills(&skills, &project.work.join(folder));
         }
         let first_message = catalogue.first_message_of(&profile).in_full();
         let setup = Setup { project, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message, profile: Some(profile) };
@@ -3680,7 +3632,7 @@ impl Workspace {
         Ok(chat)
     }
 
-    /// The agent profiles on the models folder, crabsim's first (ADR 0035).
+    /// The agent profiles of the project, crabsim's first (ADR 0035).
     pub fn profiles(&self) -> Vec<crabsim_catalogue::Profile> {
         self.catalogue.as_deref().map(Catalogue::profiles).unwrap_or_default()
     }
@@ -3781,12 +3733,12 @@ impl Workspace {
         changed | self.chat.as_mut().is_some_and(Chat::poll)
     }
 
-    /// Keeps the chat's request cards and the agent's answers in step with the models folder
+    /// Keeps the chat's request cards and the agent's answers in step with the project
     /// (spec issue 174, PR 2): the agent's name, from who holds a file it claimed; its requests
     /// in the files it works on, as cards, read when a turn ends, a wait for an answer begins or
     /// the user answers, on a card or in the Status tab; and the user's answers it wasn't given,
     /// taken for it and sent as a turn of crabsim's own while it waits for the user. Only this
-    /// window answers while it holds the folder, so nothing is read on a timer and an idle window
+    /// window answers while it holds the project, so nothing is read on a timer and an idle window
     /// stays idle. Whether anything was read or sent.
     pub fn sync_requests(&mut self) -> bool {
         // A change being saved holds the lock these reads would wait for. Its end wakes the window.

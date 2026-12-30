@@ -24,9 +24,7 @@ fn module_again() -> Vec<u8> {
 }
 
 fn put(setup: &Setup, file: &str, bytes: &[u8]) {
-    let file = setup.folder.join(file);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(file, bytes).unwrap();
+    setup.folder.write_bytes(file, bytes);
 }
 
 /// In -> Mill -> Out, whose Source works off Orders, read from orders.csv before Init, and whose Drain
@@ -50,8 +48,7 @@ fn milling(name: &str) -> Setup {
         "expectations": [{ "id": "e1", "text": "Out.mus_in since start >= 3", "scenarios": ["Day"] }]
     });
     setup.folder.write("line.json", &text.to_string());
-    setup.ok("adopt_model", json!({ "path": "line.json" }));
-    setup.folder.write("orders.csv", THREE_FRAMES);
+    setup.folder.write_beside("orders.csv", THREE_FRAMES);
     setup
 }
 
@@ -68,14 +65,14 @@ fn set(setup: &Setup, name: &str, attribute: &str, value: Value) {
 }
 
 fn left(setup: &Setup) -> bool {
-    setup.folder.join("left.csv").exists()
+    setup.folder.join("left.csv").is_file()
 }
 
 fn stored(setup: &Setup, sql: &str) -> Value {
     setup.ok("query_results", json!({ "sql": sql }))["rows"].clone()
 }
 
-/// Gives the file another time, as saving it again does.
+/// Gives the CSV file another time, as saving it again does.
 fn touch(setup: &Setup, file: &str, seconds: u64) {
     std::fs::File::options().write(true).open(setup.folder.join(file)).unwrap().set_modified(SystemTime::now() + Duration::from_secs(seconds)).unwrap();
 }
@@ -86,7 +83,7 @@ fn an_experiments_observations_share_what_is_read_and_write_files_of_their_own()
     let id = run(&setup, json!({ "observations": 20 }));
     assert_eq!(stored(&setup, &format!("SELECT value FROM statistics WHERE run = '{id}' AND object = 'Out' AND statistic = 'mus_in'")), json!(vec![[3.0]; 20]), "the file's orders");
     assert!(!left(&setup), "the real file is an experiment's only with `always`");
-    let written: Vec<String> = (1..=20).map(|k| setup.folder.read(&format!(".crabsim/files/{id}/{k}/left.csv"))).collect();
+    let written: Vec<String> = (1..=20).map(|k| std::fs::read_to_string(setup.folder.work().join(format!("files/{id}/{k}/left.csv"))).unwrap()).collect();
     assert!(written.iter().all(|text| text.starts_with("\u{feff}Number,Chance\r\n1,") && text.lines().count() == 4), "{written:?}");
     assert!((1..20).all(|k| written[k] != written[0]), "each its own: {written:?}");
 
@@ -104,13 +101,13 @@ fn an_experiments_observations_share_what_is_read_and_write_files_of_their_own()
     assert_eq!(stored(&setup, "SELECT count(*), max(length(content)) FROM file_contents"), json!([[1, THREE_FRAMES.len()]]));
     let content = "SELECT content, CAST(content AS TEXT) FROM file_contents";
     assert_eq!(stored(&setup, content), json!([[format!("{} bytes, read with CAST(… AS TEXT)", THREE_FRAMES.len()), THREE_FRAMES]]));
-    assert_eq!(stored(&setup, &format!("SELECT observation, path FROM files_written WHERE run = '{variant}' ORDER BY observation")), json!([[1, format!(".crabsim/files/{variant}/1/left.csv")], [2, format!(".crabsim/files/{variant}/2/left.csv")]]));
+    assert_eq!(stored(&setup, &format!("SELECT observation, path FROM files_written WHERE run = '{variant}' ORDER BY observation")), json!([[1, own(&setup, &variant, 1)], [2, own(&setup, &variant, 2)]]));
 
     // It goes with the last run that read it, and so do the files.
     for (forgotten, contents) in [(&id, 1), (&base, 1), (&variant, 0)] {
         setup.ok("forget_run", json!({ "run": forgotten }));
         assert_eq!(stored(&setup, "SELECT count(*) FROM file_contents"), json!([[contents]]), "{forgotten}");
-        assert!(!setup.folder.join(&format!(".crabsim/files/{forgotten}")).exists());
+        assert!(!setup.folder.work().join(format!("files/{forgotten}")).exists());
     }
     assert_eq!(stored(&setup, "SELECT (SELECT count(*) FROM files_read), (SELECT count(*) FROM files_written)"), json!([[0, 0]]));
 }
@@ -122,11 +119,11 @@ fn csv_writes_says_where_an_experiments_files_go() {
     let base = run(&setup, json!({ "observations": 3, "variants": [{ "label": "slow", "commands": "set Mill.process_time 50s" }] }));
     setup.catalogue.wait_for_runs();
     let paths = |run: &str| stored(&setup, &format!("SELECT observation, path FROM files_written WHERE run = '{run}' ORDER BY observation"));
-    assert_eq!(paths(&base), json!([[1, "left.csv"], [2, format!(".crabsim/files/{base}/2/left.csv")], [3, format!(".crabsim/files/{base}/3/left.csv")]]));
+    assert_eq!(paths(&base), json!([[1, "left.csv"], [2, own(&setup, &base, 2)], [3, own(&setup, &base, 3)]]));
     assert_eq!(setup.ok("run_results", json!({ "run": base }))["files_written"], json!([{ "file": "left.csv", "observations": 2, "itself": true }]));
     let variant = stored(&setup, &format!("SELECT id FROM runs WHERE experiment = '{base}' AND id != '{base}'"))[0][0].as_str().unwrap().to_string();
     assert_eq!(paths(&variant).as_array().unwrap().len(), 3);
-    assert!(paths(&variant).as_array().unwrap().iter().all(|row| row[1].as_str().unwrap().starts_with(".crabsim/")));
+    assert_eq!(paths(&variant), json!([[1, own(&setup, &variant, 1)], [2, own(&setup, &variant, 2)], [3, own(&setup, &variant, 3)]]));
     assert!(left(&setup));
 
     std::fs::remove_file(setup.folder.join("left.csv")).unwrap();
@@ -157,7 +154,7 @@ fn an_observation_ended_by_an_error_keeps_its_files() {
     let error = results["failed_observations"][0]["error"].as_str().unwrap();
     assert!(error.contains("`../outside.csv` isn't a file code may use"), "{error}");
     assert_eq!((&results["files_written"][0]["file"], &results["files_read"][0]["file"]), (&json!("until-then.csv"), &json!("orders.csv")));
-    assert!(setup.folder.join(&format!(".crabsim/files/{id}/1/until-then.csv")).is_file());
+    assert!(setup.folder.work().join(format!("files/{id}/1/until-then.csv")).is_file());
 }
 
 /// How the scenario Day stands: current, the summary, and the files changed since.
@@ -165,6 +162,13 @@ fn day(setup: &Setup) -> (bool, String, Value) {
     let status = setup.ok("get_status", json!({ "path": "line.json" }));
     let day = &status["scenarios"][0];
     (day["current"].as_bool().unwrap(), day["summary"].as_str().unwrap().to_string(), day["changed_files"].clone())
+}
+
+/// Where observation `k` of `run` writes `left.csv` for itself, as the store names it: from the crabsim
+/// file's folder, which the test's crabsim home lies in.
+fn own(setup: &Setup, run: &str, k: u64) -> String {
+    let file = setup.folder.work().join(format!("files/{run}/{k}/left.csv"));
+    file.strip_prefix(std::fs::canonicalize(&setup.folder.path).unwrap()).unwrap_or(&file).display().to_string().replace('\\', "/")
 }
 
 fn check(setup: &Setup) -> String {
@@ -187,25 +191,29 @@ fn a_check_is_outdated_while_a_file_its_code_read_is_another() {
 
     let outdated = (false, format!("met by {first}, `orders.csv` has changed since"), json!(["orders.csv"]));
     // Of the same length, another one, none, and back.
-    setup.folder.write("orders.csv", &THREE_FRAMES.replace('3', "2"));
+    setup.folder.write_beside("orders.csv", &THREE_FRAMES.replace('3', "2"));
     touch(&setup, "orders.csv", 200);
     assert_eq!(day(&setup), outdated);
     assert_eq!(setup.ok("run_results", json!({ "run": first }))["files_read"], json!([{ "file": "orders.csv", "changed_since": true }]));
     let status = setup.ok("get_status", json!({ "path": "line.json" }));
     assert_eq!((&status["next_step"]["kind"], &status["next_step"]["scenarios"]), (&json!("check"), &json!(["Day"])), "{status}");
     assert_eq!(setup.ok("query_results", json!({ "sql": "SELECT count(*) FROM runs" }))["rows"][0][0], 1, "a changed file starts no check");
+    // Without it code reads what the crabsim file kept, which is what the check read.
     std::fs::remove_file(setup.folder.join("orders.csv")).unwrap();
-    assert_eq!(day(&setup), outdated);
-    setup.folder.write("orders.csv", THREE_FRAMES);
     assert!(day(&setup).0);
+    setup.folder.write_beside("orders.csv", THREE_FRAMES);
+    assert!(day(&setup).0);
+}
 
-    // Checked again, it is of the file as it is; and one that wasn't there is outdated once it is.
+/// Of a file no code read yet, so the crabsim file keeps nothing of it.
+#[test]
+fn a_check_whose_file_wasnt_there_is_outdated_once_it_is() {
+    let setup = milling("files-check-missing");
     std::fs::remove_file(setup.folder.join("orders.csv")).unwrap();
     let second = check(&setup);
-    assert_ne!(second, first);
     assert_eq!(day(&setup), (true, format!("not met by {second}"), Value::Null));
     assert_eq!(setup.ok("run_results", json!({ "run": second }))["files_read"], json!([{ "file": "orders.csv", "why_not": "it wasn't there", "changed_since": false }]));
-    setup.folder.write("orders.csv", THREE_FRAMES);
+    setup.folder.write_beside("orders.csv", THREE_FRAMES);
     assert_eq!(day(&setup), (false, format!("not met by {second}, `orders.csv` has changed since"), json!(["orders.csv"])));
     let third = check(&setup);
     assert_eq!(day(&setup), (true, format!("met by {third}"), Value::Null));
@@ -226,11 +234,11 @@ fn a_check_minds_the_remembered_file_only_where_code_reads_and_never_where_files
     let first = check(&setup);
     set(&setup, "Done", "csv_writes", json!("never"));
     assert_eq!(day(&setup).1, format!("met by {first}"), "where a file goes changes no result");
-    setup.folder.write("others.csv", "Product,Count,Start\nFrame,5,\n");
+    setup.folder.write_beside("others.csv", "Product,Count,Start\nFrame,5,\n");
     set(&setup, "Orders", "csv_file", json!("others.csv"));
     let (current, summary, files) = day(&setup);
     assert!(!current && summary.contains("not checked since change") && files.is_null(), "code names no file: {summary}");
-    setup.folder.write("orders.csv", "");
+    setup.folder.write_beside("orders.csv", "");
     assert!(day(&setup).1.ends_with(", `orders.csv` has changed since"), "{}", day(&setup).1);
 
     // Without code the file is only a note.
@@ -248,7 +256,7 @@ fn a_check_minds_the_remembered_file_only_where_code_reads_and_never_where_files
 fn a_stored_run_is_run_again_with_what_it_read() {
     let setup = milling("files-again");
     let id = run(&setup, json!({}));
-    setup.folder.write("orders.csv", "Product,Count,Start\nDoor,9,\n");
+    setup.folder.write_beside("orders.csv", "Product,Count,Start\nDoor,9,\n");
     let decisions = |run: &str| setup.ok("get_decisions", json!({ "run": run, "object": "Mill" }));
     let of = |output: &Value| output["decisions"].as_array().unwrap().iter().filter(|made| made["by"] == "process_time").map(|made| made["class"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let again = decisions(&id);
@@ -256,8 +264,8 @@ fn a_stored_run_is_run_again_with_what_it_read() {
     assert!(!again["notes"].to_string().contains("orders.csv"), "{again}");
     assert_eq!(of(&decisions(&run(&setup, json!({})))).len(), 9);
     // A run from before files were kept reads them as they are, and says so.
-    let store = crabsim_catalogue::Store::open(&setup.folder.join(".crabsim")).unwrap();
-    store.connection().execute("DELETE FROM files_read WHERE run = ?1", [&id]).unwrap();
+    let store = rusqlite::Connection::open(setup.folder.file()).unwrap();
+    store.execute("DELETE FROM files_read WHERE run = ?1", [&id]).unwrap();
     let unknown = decisions(&id);
     assert!(of(&unknown).len() == 9 && unknown["notes"].to_string().contains("Its code read `orders.csv` as the folder has it now"), "{unknown}");
 }
@@ -269,7 +277,7 @@ fn debugging_reads_files_and_writes_none() {
     assert_eq!(stopped["call"]["function"], "orders.write", "{stopped}");
     setup.ok("debug_continue", json!({ "breakpoints": [] }));
     setup.ok("debug_stop", json!({}));
-    assert!(!left(&setup) && !setup.folder.join(".crabsim/files").exists());
+    assert!(!left(&setup) && !setup.folder.work().join("files").exists());
     // A stored run's, with what it read: the third MU is there whatever the file has become.
     let id = run(&setup, json!({}));
     std::fs::remove_file(setup.folder.join("orders.csv")).unwrap();
@@ -278,7 +286,7 @@ fn debugging_reads_files_and_writes_none() {
 }
 
 #[test]
-fn code_uses_only_csv_files_inside_the_models_folder() {
+fn code_uses_only_csv_files_beside_the_crabsim_file() {
     let setup = milling("files-outside");
     let outside = common::TempFolder::new("files-elsewhere");
     outside.write("secret.csv", THREE_FRAMES);
@@ -286,7 +294,7 @@ fn code_uses_only_csv_files_inside_the_models_folder() {
     {
         std::os::unix::fs::symlink(&outside.path, setup.folder.join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(outside.path.join("new.csv"), setup.folder.join("nothing.csv")).unwrap();
-        std::os::unix::fs::symlink(setup.folder.join("line.json"), setup.folder.join("line.csv")).unwrap();
+        std::os::unix::fs::symlink(setup.folder.file(), setup.folder.join("line.csv")).unwrap();
         std::os::unix::fs::symlink(setup.folder.join("orders.csv"), setup.folder.join("same.csv")).unwrap();
     }
     let read = |file: &str| {
@@ -347,10 +355,10 @@ fn a_check_is_outdated_while_a_code_module_it_ran_is_another() {
     assert_eq!(day(&setup), (false, format!("met by {shared}, `{own}` has changed since"), json!([own])));
     put(&setup, own, module());
     assert!(day(&setup).0, "the same code from another place");
-    std::fs::remove_file(setup.folder.join("code/orders.wasm")).unwrap();
+    setup.folder.remove("code/orders.wasm");
     follows(&setup, own);
     // None at all, which can't run.
-    std::fs::remove_file(setup.folder.join(own)).unwrap();
+    setup.folder.remove(own);
     assert!(!day(&setup).0);
 }
 
@@ -360,12 +368,10 @@ fn a_check_is_outdated_by_an_own_module_edited_and_not_built_yet() {
     put(&setup, "code/models/line/orders.wasm", module());
     let first = check(&setup);
     setup.ok("write_code", json!({ "path": "line.json", "module": "orders", "file": "src/lib.rs", "text": "fn a() {}\n" }));
-    // Later than the module, whatever the disk's clock.
-    touch(&setup, "code/models/line/orders/src/lib.rs", 100);
     let folder = "code/models/line/orders";
     assert_eq!(day(&setup), (false, format!("met by {first}, `{folder}` has changed since"), json!([folder])));
     // Built to the same as before, it is what the check ran.
-    touch(&setup, "code/models/line/orders.wasm", 200);
+    put(&setup, "code/models/line/orders.wasm", module());
     assert_eq!(day(&setup), (true, format!("met by {first}"), Value::Null));
 }
 
@@ -374,7 +380,7 @@ fn a_check_is_outdated_by_a_librarys_module_and_by_a_drafts() {
     // In a version's folder, and as libraries were before they had one (ADR 0040).
     for (name, folder, wasm) in [("module-library", Some("libraries/orders/v1"), "libraries/orders/v1/orders.wasm"), ("module-older-library", None, "code/lib/orders/v1.wasm")] {
         let setup = milling(name);
-        std::fs::remove_file(setup.folder.join("code/orders.wasm")).unwrap();
+        setup.folder.remove("code/orders.wasm");
         let library = json!({ "format_version": 1, "name": "orders", "version": 1, "code": ["orders"] });
         if let Some(folder) = folder {
             setup.folder.write(&format!("{folder}/library.json"), &library.to_string());
@@ -383,7 +389,6 @@ fn a_check_is_outdated_by_a_librarys_module_and_by_a_drafts() {
         let mut model: Value = serde_json::from_str(&setup.folder.read("line.json")).unwrap();
         model["libraries"] = json!({ "orders": 1 });
         setup.folder.write("line.json", &model.to_string());
-        setup.ok("adopt_model", json!({ "path": "line.json" }));
         follows(&setup, wasm);
         if folder.is_none() {
             continue;

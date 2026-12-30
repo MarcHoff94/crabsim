@@ -1,6 +1,6 @@
 //! Operations the user switches on for agents (`Audience::Switched`, ADR 0040, spec issue 339,
 //! PR A3): off by default, so an agent's tool list leaves them out and its calls are refused,
-//! until the user switches one on, for every models folder, in crabsim's home. The window's
+//! until the user switches one on, for every project, in crabsim's home. The window's
 //! Settings and the CLI switch them with `switch_operation`.
 
 use crate::error::OperationError;
@@ -42,7 +42,7 @@ pub struct SwitchOperation;
 
 impl Operation for SwitchOperation {
     const NAME: &'static str = "switch_operation";
-    const DESCRIPTION: &'static str = "For the user: switches an operation agents have only while the user lets them, such as `list_libraries`, on or off for every agent and models folder. An agent started after has it in its tool list; one running is refused its calls while it is off.";
+    const DESCRIPTION: &'static str = "For the user: switches an operation agents have only while the user lets them, such as `list_libraries`, on or off for every agent and project. An agent started after has it in its tool list; one running is refused its calls while it is off.";
     const EFFECT: Effect = Effect::Destructive;
     const AUDIENCE: Audience = Audience::User;
     type Input = SwitchOperationInput;

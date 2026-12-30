@@ -1,6 +1,6 @@
 //! Where a project's files are read from (ADR 0049, spec issue 478, F2): the caller gives a
 //! [`TreeFolder`], and the model crate reads library versions, code modules and layouts from it by
-//! their paths inside, never knowing whether they lie in a models folder on the disk or in a
+//! their paths inside, never knowing whether they lie in a folder on the disk or in a
 //! crabsim file. A path on the disk is a `TreeFolder` too, so a caller with a folder gives its path.
 //!
 //! Paths inside a tree are written with `/` between their parts, `libraries/robots/v2/library.json`,
@@ -28,7 +28,7 @@ pub struct Stamp {
     pub modified: Option<SystemTime>,
 }
 
-/// A tree of files, read by their paths inside it. What the model crate needs of a models folder or
+/// A tree of files, read by their paths inside it. What the model crate needs of a folder or
 /// a crabsim file, and nothing for writing: files with a history are saved in one place (ADR 0048).
 ///
 /// A loaded [`Model`](crate::Model) keeps the trees its libraries came from, to read their code

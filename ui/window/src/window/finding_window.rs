@@ -261,7 +261,7 @@ fn listed(parts: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabsim_catalogue::{Catalogue, Settings, Source};
+    use crabsim_catalogue::{for_tests, Catalogue, Source};
     use std::time::{Duration, Instant};
 
     /// The window as it is drawn, with the hall looked for in the reader's test plant, of which
@@ -270,14 +270,13 @@ mod tests {
     fn a_click_ticks_a_layer_and_everything_stays_within_the_window() {
         let folder = std::env::temp_dir().join(format!("crabsim-ui-finding-window-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("layouts/drawings")).unwrap();
-        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dxf/tests/files/plant.dxf"), folder.join("layouts/drawings/plant.dxf")).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        for_tests::put_in(&folder, "layouts/drawings/plant.dxf", std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dxf/tests/files/plant.dxf")).unwrap());
         let layout = r#"{ "layout_version": 1, "drawings": [{ "file": "plant.dxf" }], "hall": {
             "outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "pillars": [{ "size": [0.4, 0.4], "every": [12, 12], "from": [6, 6], "to": [30, 18] }],
             "keep_clear": [{ "name": "Charging", "area": [[50, 2], [58, 2], [58, 5], [50, 5]] }] } }"#;
-        std::fs::write(folder.join("layouts/plant.json"), layout).unwrap();
-        let mut settings = Settings::new(folder.clone(), Source::Cli);
-        settings.home = Some(folder.join("home"));
+        for_tests::put_in(&folder, "layouts/plant.json", layout);
+        let settings = for_tests::settings(&folder, Source::Cli);
         let catalogue = Catalogue::open(settings).unwrap();
         let mut layouts = Layouts::default();
         let stands = crabsim_model::LayoutUse::new("plant".to_string());
@@ -285,7 +284,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(20);
             while !done(layouts) {
                 assert!(Instant::now() < deadline, "{what}");
-                layouts.stand(Some(&(&folder).into()), Some(&stands));
+                layouts.stand(Some(catalogue.project().tree()), Some(&stands));
                 while let Some(next) = layouts.next(false) {
                     layouts.came(crate::layouts::read(&catalogue, &next));
                 }

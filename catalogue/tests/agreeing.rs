@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Source};
 use serde_json::{json, Value};
 
 /// Source every 10 s, Press A 8 s, so it works 80% of the time, then a Drain.
@@ -18,23 +18,23 @@ const LINE: &str = r#"{"format_version":3,"classes":[{"name":"Press","parent":"S
   {"from":"Press A","to":"Out","exit":1,"entrance":1}]}"#;
 
 struct Both {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
 
 impl Both {
     fn new(name: &str) -> Both {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         let agent = Both::agent_named(&folder, "test-harness");
         agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "proposing" })).unwrap();
         Both { folder, user, agent }
     }
 
-    fn agent_named(folder: &TempFolder, name: &str) -> Catalogue {
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+    fn agent_named(folder: &TempProject, name: &str) -> Catalogue {
+        let agent = folder.open(Source::Mcp);
         agent.set_client_name(name);
         agent
     }
@@ -355,7 +355,7 @@ fn reading_the_model_after_someone_elses_change_lets_the_agent_change_it() {
 }
 
 #[test]
-fn an_agent_cant_slip_an_answer_in_by_writing_or_adopting_the_file() {
+fn an_agent_cant_slip_an_answer_in_by_writing_the_file() {
     let both = Both::new("agreeing-sideways");
     both.propose();
     let mut agreed: Value = serde_json::from_str(&both.folder.read("line.json")).unwrap();
@@ -366,24 +366,20 @@ fn an_agent_cant_slip_an_answer_in_by_writing_or_adopting_the_file() {
     own["expectations"] = json!([{ "id": "busy", "text": "Press A.working_share since start >= 1%" }]);
     let added = both.agent.call("write_model", json!({ "path": "line.json", "text": own.to_string(), "overwrite": true })).unwrap_err();
     assert!(added.message.contains("adds `busy` to the agreed expectations"), "{added}");
-    // Written outside crabsim, it still can't be adopted by the agent, only by the user.
-    both.folder.write("line.json", &agreed.to_string());
-    assert_eq!(both.agent.call("adopt_model", json!({ "path": "line.json" })).unwrap_err().kind, ErrorKind::Agreed);
-    both.user.set_take_over(true);
-    both.user.call("adopt_model", json!({ "path": "line.json" })).unwrap();
+    both.answer("r1", "accept", None).unwrap();
     // The same instance under the same name is the same subject, but another one isn't.
-    both.user_edits(json!([{ "change": "add_expectation", "id": "e1", "text": "Press A.working_share since start >= 70%" }]));
+    both.user_edits(json!([{ "change": "add_expectation", "id": "own", "text": "Press A.working_share since start >= 70%" }]));
     both.agent.call("get_status", json!({ "path": "line.json" })).unwrap();
     let mut swapped: Value = serde_json::from_str(&both.folder.read("line.json")).unwrap();
     swapped["instances"][1]["stream"] = json!(99);
     let refused = both.agent.call("write_model", json!({ "path": "line.json", "text": swapped.to_string(), "overwrite": true })).unwrap_err();
-    assert!(refused.message.contains("changes the agreed expectation `e1`"), "{refused}");
+    assert!(refused.message.contains("changes the agreed expectation `own`"), "{refused}");
 }
 
 #[test]
 fn a_file_of_the_older_version_is_answered_as_requests_and_saved_in_the_new_form() {
-    let folder = TempFolder::new("agreeing-older");
-    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    let folder = TempProject::new("agreeing-older");
+    let user = folder.open(Source::Cli);
     let mut older: Value = serde_json::from_str(&LINE.replace("\"format_version\":3", "\"format_version\":2")).unwrap();
     older["expectations"] = json!([
         { "id": "busy", "text": "Press A.working_share since start >= 70%" },
@@ -464,8 +460,8 @@ const SUBJECT_LINES: [(&str, &str); 7] = [
 /// The user and an agent on `EVERY_SUBJECT`, the user having accepted the agent's request of
 /// `SUBJECT_LINES`.
 fn agree_on_every_subject(name: &str) -> Both {
-    let folder = TempFolder::new(name);
-    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    let folder = TempProject::new(name);
+    let user = folder.open(Source::Cli);
     user.call("write_model", json!({ "path": "line.json", "text": EVERY_SUBJECT })).unwrap();
     let agent = Both::agent_named(&folder, "test-harness");
     agent.call("claim_model", json!({ "path": "line.json", "goal": "agree what the line must do", "doing": "proposing" })).unwrap();

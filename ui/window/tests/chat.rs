@@ -1,8 +1,9 @@
 //! The chat docked in the window (ADR 0031, spec issue 174), driven through the workspace without
-//! Bevy: the agent starts only when the chat is first opened, in the models folder with
+//! Bevy: the agent starts only when the chat is first opened, in the project's work folder with
 //! `crabsim-mcp` on it, and its conversation goes through the workspace, here with a fake agent
 //! replaying `crabsim-chat`'s recorded sessions. The panel's own state and keys, with no window.
 
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_chat::{Answer, Chat, Entry, FakeAgent, Phase, Recording, Sent, Setup};
 use crabsim_window::chat::{self, ChatPanel, Escape, Placement, Remembered, Screen, WindowPlace};
 use crabsim_window::workspace::Workspace;
@@ -40,9 +41,9 @@ struct Started {
     fakes: Vec<FakeAgent>,
 }
 
-/// A workspace on a new models folder whose chat starts a fake agent replaying `name`.
+/// A workspace on a new crabsim file whose chat starts a fake agent replaying `name`.
 fn workspace(folder: &Folder, name: &'static str) -> (Workspace, Arc<Mutex<Started>>) {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     let started = Arc::new(Mutex::new(Started::default()));
     let kept = started.clone();
     workspace.set_agent_starter(
@@ -69,6 +70,11 @@ fn until(workspace: &mut Workspace, done: impl Fn(&Chat) -> bool) {
     }
 }
 
+/// crabsim's own folder for the crabsim file, where the chat's agent works.
+fn work(folder: &Folder) -> PathBuf {
+    for_tests::work(&folder.0.join("Line.crabsim"), &folder.0.join("home"))
+}
+
 fn no_waker() -> crabsim_chat::Waker {
     Arc::new(|| {})
 }
@@ -88,7 +94,8 @@ fn the_agent_starts_when_the_chat_is_first_opened_and_only_then() {
         let started = started.lock().unwrap();
         assert_eq!(started.setups.len(), 1);
         let setup = &started.setups[0];
-        assert_eq!(setup.project.working_directory().canonicalize().unwrap(), folder.0.canonicalize().unwrap(), "it works in the models folder");
+        assert_eq!(setup.project.file.canonicalize().unwrap(), folder.0.join("Line.crabsim").canonicalize().unwrap());
+        assert_eq!(setup.project.work, work(&folder), "it works in the project's work folder");
         assert_eq!(setup.mcp, PathBuf::from("/opt/crabsim/crabsim-mcp"));
     }
     until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);
@@ -123,8 +130,8 @@ fn a_permission_card_is_answered_through_the_workspace() {
 }
 
 #[test]
-fn a_workspace_without_a_models_folder_starts_no_agent() {
-    let mut workspace = Workspace::open(Path::new("/no/such/crabsim/folder"));
+fn a_workspace_without_a_project_starts_no_agent() {
+    let mut workspace = Workspace::empty();
     let calls = Arc::new(Mutex::new(0));
     let counted = calls.clone();
     workspace.set_agent_starter(
@@ -270,8 +277,8 @@ const LINE: &str = r#"{"format_version":3,"instances":[
 
 /// The agent's own `crabsim-mcp`, which a fake agent doesn't start: a catalogue opened as an agent
 /// over MCP, named as Claude Code names itself.
-fn agents_crabsim(folder: &Folder) -> crabsim_catalogue::Catalogue {
-    let agent = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Mcp)).unwrap();
+fn agents_crabsim(folder: &Folder) -> Catalogue {
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.set_client_name("claude-code");
     agent
 }
@@ -303,7 +310,7 @@ fn allow(workspace: &mut Workspace, choice: usize) {
 #[test]
 fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
     let folder = Folder::new("requests");
-    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
     drop(user);
     let (mut workspace, started) = workspace(&folder, "answer-turn.acp");
@@ -357,7 +364,7 @@ fn a_request_is_a_card_whose_answer_goes_to_the_agent_as_a_turn() {
 #[test]
 fn an_answer_in_the_status_tab_goes_to_the_agent_and_onto_its_card() {
     let folder = Folder::new("requests-status");
-    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
     drop(user);
     let (mut workspace, started) = workspace(&folder, "answer-turn.acp");
@@ -392,7 +399,7 @@ fn an_answer_in_the_status_tab_goes_to_the_agent_and_onto_its_card() {
 #[test]
 fn an_answer_reaches_an_agent_that_released_its_claim_and_ended_its_turn() {
     let folder = Folder::new("requests-released");
-    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
     drop(user);
     let (mut workspace, started) = workspace(&folder, "release-turn.acp");
@@ -505,10 +512,10 @@ fn a_slash_offers_the_agents_commands_and_writes_the_one_chosen() {
 #[test]
 fn a_change_an_agent_makes_to_the_open_model_says_what_it_touched() {
     let folder = Folder::new("touched");
-    let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", serde_json::json!({ "path": "line.json", "text": LINE })).unwrap();
     drop(user);
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     let agent = agents_crabsim(&folder);
     agent.call("claim_model", serde_json::json!({ "path": "line.json", "goal": "a faster press", "doing": "changing it" })).unwrap();
@@ -588,7 +595,7 @@ fn crabsim_remembers_the_conversations_sidebar_and_whether_it_was_folded() {
 fn a_run_the_agent_started_shows_how_far_it_has_got() {
     let folder = Folder::new("runs");
     {
-        let user = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&folder.0, crabsim_catalogue::Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
         let demo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models/demo.json")).unwrap();
         user.call("write_model", serde_json::json!({ "path": "line.json", "text": demo })).unwrap();
         let started = user.call("start_run", serde_json::json!({ "model": "line.json", "length": "1h", "observations": 2 })).unwrap();
@@ -625,17 +632,16 @@ fn a_run_the_agent_started_shows_how_far_it_has_got() {
 #[test]
 fn the_chat_starts_its_agent_with_the_profile_chosen() {
     let folder = Folder::new("profile");
-    let profiles = folder.0.join("agent").join("profiles");
-    std::fs::create_dir_all(&profiles).unwrap();
     let reader = "---\nname: reader\nskills: [scripted-models]\ntools:\n  - Read\n  - crabsim: [get_status, describe_model]\n---\nYou only read models.\n";
-    std::fs::write(profiles.join("reader.md"), reader).unwrap();
-    std::fs::write(profiles.join("broken.md"), "---\ntools: Read\n---\n").unwrap();
+    for_tests::put_in(&folder.0, "agent/profiles/reader.md", reader);
+    for_tests::put_in(&folder.0, "agent/profiles/broken.md", "---\ntools: Read\n---\n");
+    for_tests::allow_in(&folder.0);
     let (mut workspace, started) = workspace(&folder, "first-turn.acp");
     let names: Vec<String> = workspace.profiles().into_iter().map(|profile| profile.name).collect();
     assert_eq!(names, ["crabsim", "broken", "reader"]);
     assert!(workspace.open_chat(no_waker()));
     assert_eq!(started.lock().unwrap().setups[0].profile.as_ref().map(|profile| profile.name.as_str()), Some("crabsim"));
-    let skills = folder.0.join(".claude").join("skills");
+    let skills = work(&folder).join(".claude").join("skills");
     assert!(skills.join("agree-and-check").is_dir() && skills.join("scripted-models").is_dir(), "crabsim's profile gives every skill");
 
     let refused = workspace.set_profile("broken", no_waker()).unwrap_err();
@@ -652,7 +658,8 @@ fn the_chat_starts_its_agent_with_the_profile_chosen() {
     }
     assert!(skills.join("scripted-models").is_dir() && !skills.join("agree-and-check").exists(), "only its skills are copied for the harness");
 
-    std::fs::write(profiles.join("reader.md"), "---\ntools:\n  - crabsim: [fly]\n---\n").unwrap();
+    for_tests::put_in(&folder.0, "agent/profiles/reader.md", "---\ntools:\n  - crabsim: [fly]\n---\n");
+    for_tests::allow_in(&folder.0);
     assert!(!workspace.restart_chat(no_waker()));
     assert!(workspace.profile_refused().is_some_and(|why| why.contains("fly")), "{:?}", workspace.profile_refused());
 }
@@ -662,15 +669,12 @@ fn the_chat_starts_its_agent_with_the_profile_chosen() {
 #[test]
 fn a_new_conversation_starts_with_the_mcp_servers_switched_on_by_then() {
     let folder = Folder::new("mcp-servers");
-    let models = folder.0.join("models");
-    let profiles = models.join("agent").join("profiles");
-    std::fs::create_dir_all(&profiles).unwrap();
-    std::fs::write(profiles.join("planner.md"), "---\ntools:\n  - Read\n  - crabsim: all\n  - mcp: cad\n---\nPlan.\n").unwrap();
-    let mut settings = crabsim_catalogue::Settings::new(&models, crabsim_catalogue::Source::Ui);
-    settings.home = Some(folder.0.join("home"));
+    for_tests::put_in(&folder.0, "agent/profiles/planner.md", "---\ntools:\n  - Read\n  - crabsim: all\n  - mcp: cad\n---\nPlan.\n");
+    for_tests::allow_in(&folder.0);
+    let settings = for_tests::settings(&folder.0, Source::Ui);
     let mut user = settings.clone();
-    user.source = crabsim_catalogue::Source::Cli;
-    let user = crabsim_catalogue::Catalogue::open(user).unwrap();
+    user.source = Source::Cli;
+    let user = Catalogue::open(user).unwrap();
     let mut workspace = Workspace::open_with(settings);
     workspace.set_agent_starter(
         "fake agent",

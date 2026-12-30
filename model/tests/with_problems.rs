@@ -190,7 +190,7 @@ fn shared_names() -> Value {
     })
 }
 
-/// Its places: a models folder holding the library.
+/// Its places: a project's folder holding the library.
 fn with_robots(name: &str) -> LibraryPlaces {
     let folder = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("renames-{name}"));
     std::fs::create_dir_all(folder.join("libraries/robots/v1")).unwrap();

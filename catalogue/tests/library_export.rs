@@ -6,27 +6,26 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 /// A models folder and crabsim's own folder beside it.
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         place
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 
     /// Installs a library version in crabsim's home, with `files` beside its `library.json`.
@@ -97,7 +96,7 @@ fn exported(name: &str) -> (Place, std::path::PathBuf) {
     from.install(&robots(), &ROBOT_FILES);
     let written = ok(&from.open(Source::Cli), "export_library", json!({ "library": "robots" }));
     let file = from.folder.join("robots-v1.crablib");
-    assert_eq!(written["file"], file.display().to_string(), "the latest version, in the models folder: {written}");
+    assert_eq!(written["file"], file.display().to_string(), "the latest version, beside the crabsim file: {written}");
     assert_eq!(written["libraries"], json!([{ "library": "robots", "version": 1 }, { "library": "conveyors", "version": 1 }]));
     (from, file)
 }
@@ -116,7 +115,7 @@ fn a_library_goes_to_another_crabsim_with_what_it_builds_on() {
     assert_eq!(to.home.read("libraries/robots/v1/robots.wasm"), "not really a module");
     assert!(!to.home.join("libraries/robots/v1/robots/target").exists());
     assert!(to.home.join("libraries/conveyors/v1/library.json").is_file());
-    assert!(!to.folder.join(".crabsim").read_dir().unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("importing")), "nothing unpacked is left");
+    assert!(!to.folder.work().read_dir().unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("importing")), "nothing unpacked is left");
 
     // The same again is passed over, and a model there can use it.
     let again = ok(&user, "import_library", json!({ "file": file.display().to_string() }));
@@ -185,7 +184,8 @@ fn a_folder_imports_too_and_a_newer_format_is_refused() {
     let imported = ok(&user, "import_library", json!({ "file": alone }));
     assert_eq!(outcomes(&imported), ["robots 1: added"]);
 
-    // An unpacked .crablib from another crabsim warns, and one of a newer format is refused.
+    // An unpacked .crablib from an older crabsim is as good as one's own, one from a newer crabsim
+    // warns, and one of a newer format is refused.
     let unpacked = TempFolder::new("folder-unpacked");
     unpacked.write("conveyors/v1/library.json", &conveyors(1, "Belts").to_string());
     let manifest = |crabsim: &str, library_format: u64| {
@@ -194,7 +194,12 @@ fn a_folder_imports_too_and_a_newer_format_is_refused() {
     };
     unpacked.write("crablib.json", &manifest("0.0.1", 1).to_string());
     let older = ok(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
-    assert!(older["warnings"][0].as_str().unwrap().contains("was exported by crabsim 0.0.1"), "{older}");
+    assert!(older["warnings"].as_array().is_none_or(Vec::is_empty), "{older}");
+    for (crabsim, format) in [("0.10.0", 1), ("nightly", 1)] {
+        unpacked.write("crablib.json", &manifest(crabsim, format).to_string());
+        let newer = ok(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
+        assert!(newer["warnings"][0].as_str().unwrap().contains(&format!("was exported by crabsim {crabsim}")), "{newer}");
+    }
     unpacked.write("crablib.json", &manifest("9.0.0", 3).to_string());
     let newer = refused(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
     assert!(message(&newer).contains("library file format version 3, and this crabsim reads 2: update crabsim"), "{newer}");
@@ -224,9 +229,9 @@ fn an_agent_proposes_an_import_and_the_users_accepting_imports_it() {
     ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "robots", "doing": "importing them" }));
     let propose = |import: Value| common::call(&agent, "add_request", json!({ "path": "line.json", "reason": "the line welds", "import_library": import }));
 
-    // Only a file in the models folder, its clashes answered.
+    // Only a file beside the crabsim file, its clashes answered.
     let outside = propose(json!({ "file": file.display().to_string() })).unwrap_err();
-    assert!(outside.message.contains("isn't a .crablib or folder in the models folder"), "{outside}");
+    assert!(outside.message.contains("isn't a .crablib or folder beside the crabsim file"), "{outside}");
     let unanswered = propose(json!({ "file": "robots-v1.crablib" })).unwrap_err();
     assert!(unanswered.message.contains("`conveyors` version 1 is installed already with other files: answer each in the entry's `clashes`"), "{unanswered}");
     propose(json!({ "file": "robots-v1.crablib", "clashes": [{ "library": "conveyors", "version": 1, "choice": "keep_both" }] })).unwrap();

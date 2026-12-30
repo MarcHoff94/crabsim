@@ -2,7 +2,7 @@
 //! 403): its lines and columns, what a cell says, what is typed in one, and which rows of the file
 //! come of it. No window.
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::{ChangedValue, Model};
 use crabsim_window::scenario_table::{Change, Go, LineOf, Named, Nesting, Shows, Table, To};
 use crabsim_window::scenarios::{row_json, typed_time, Facts, ScenarioEdit, What};
@@ -491,8 +491,8 @@ fn a_change_is_saved_through_the_catalogue_and_undone() {
     let folder = std::env::temp_dir().join(format!("crabsim-ui-scenario-rows-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    Catalogue::open(Settings::new(&folder, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-    let mut workspace = Workspace::open(&folder);
+    Catalogue::open(for_tests::settings(&folder, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace.change_scenario_table("A bad month", &set(&[class("Production station")], "availability", "90%"), false).unwrap();
     workspace.check();

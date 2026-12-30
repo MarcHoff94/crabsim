@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 /// also tells a layout from a model.
 pub const LAYOUT_VERSION: u64 = 1;
 
-/// The folder in a models folder that holds its layouts, each a file `<name>.json`.
+/// The folder in a project that holds its layouts, each a file `<name>.json`.
 pub const LAYOUTS_FOLDER: &str = "layouts";
 
 /// The folder in [`LAYOUTS_FOLDER`] that holds the layouts' drawings.
@@ -214,12 +214,12 @@ impl LayoutUse {
     }
 }
 
-/// Where the layout `name` is in a models folder.
+/// Where the layout `name` is in a project.
 pub fn layout_path(models: &Path, name: &str) -> PathBuf {
     models.join(LAYOUTS_FOLDER).join(format!("{name}.json"))
 }
 
-/// Where a layout's drawing `file` is in a models folder.
+/// Where a layout's drawing `file` is in a project.
 pub fn drawing_path(models: &Path, file: &str) -> PathBuf {
     models.join(LAYOUTS_FOLDER).join(DRAWINGS_FOLDER).join(file)
 }
@@ -364,7 +364,7 @@ impl Model {
         let layout = if !project.has_file(&file) {
             let names = project.folder(LAYOUTS_FOLDER).files_ending("json");
             let guess = crate::suggest::did_you_mean(name, names.iter().filter_map(|file| Path::new(file).file_stem()?.to_str()));
-            Err(format!("there is no layout `{name}`, a file `{file}` in the models folder, so the model stands in none{guess}"))
+            Err(format!("there is no layout `{name}`, a file `{file}` in the project, so the model stands in none{guess}"))
         } else {
             match project.read_text(&file) {
                 Err(error) => Err(format!("`{file}` can't be read, so the model stands in no layout: {error}")),

@@ -62,7 +62,7 @@ pub(super) enum Publishes {
 /// Reads the list of folders, and looks in them for newer versions of the libraries the project
 /// uses.
 pub(super) fn check(ui: &mut Ui) {
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         return;
     }
     let Some(cancelled) = ui.library_folders.begin() else { return };
@@ -126,7 +126,7 @@ fn look_inside(ui: &mut Ui) {
 /// Follows the project: looks for newer versions as it opens and when the model names another
 /// library, and asks again about a draft that couldn't be published as someone was faster.
 pub(super) fn follow(ctx: &egui::Context, ui: &mut Ui) {
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         return;
     }
     let named = ui.workspace.opened().is_some().then(|| ui.workspace.model().libraries.iter().map(|(library, _)| library.as_str()));
@@ -378,7 +378,7 @@ pub(super) fn section(panel: &mut egui::Ui, ui: &Ui) -> Option<Ask> {
     panel.add_space(10.0);
     panel.label(egui::RichText::new("Library folders").strong());
     panel.label(egui::RichText::new("Folders you share libraries in, such as on a network drive or synchronised to a team site. crabsim looks there for newer versions as a project opens. The same for every project.").weak());
-    if !ui.workspace.has_folder() {
+    if !ui.workspace.has_project() {
         panel.weak("Open a project to see them.");
         return None;
     }

@@ -16,7 +16,7 @@ fn every_nth() -> Value {
     serde_json::from_str(&std::fs::read_to_string(testing::repository().join("code-examples/routing/every-nth.json")).unwrap()).unwrap()
 }
 
-/// A models folder of its own holding the example module in `code/`.
+/// A project's folder of its own holding the example module in `code/`.
 fn folder(name: &str) -> PathBuf {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("code-{name}"));
     let _ = std::fs::remove_dir_all(&folder);

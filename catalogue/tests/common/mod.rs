@@ -1,9 +1,9 @@
-//! What the catalogue's tests share: a models folder of their own, removed afterwards, and calls
-//! through the catalogue as JSON, the way an agent makes them.
+//! What the catalogue's tests share: a crabsim file of their own in a folder, removed afterwards, and
+//! calls through the catalogue as JSON, the way an agent makes them.
 
 #![allow(dead_code)]
 
-use crabsim_catalogue::{Catalogue, OperationError, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, OperationError, Settings, Source};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,24 +72,147 @@ impl Drop for TempFolder {
     }
 }
 
-/// A models folder and a catalogue on it, opened as the user, who changes models without a claim.
+/// An empty crabsim file in a folder of its own, with a crabsim home beside it, so nothing of a test
+/// reaches the computer's own. `write` and `read` are of the files in the crabsim file, `write_beside`,
+/// `read_beside` and `join` of those beside it, where CSV files and exports lie.
+pub struct TempProject {
+    folder: TempFolder,
+    home: PathBuf,
+}
+
+impl std::ops::Deref for TempProject {
+    type Target = TempFolder;
+
+    fn deref(&self) -> &TempFolder {
+        &self.folder
+    }
+}
+
+impl TempProject {
+    pub fn new(name: &str) -> TempProject {
+        let folder = TempFolder::new(name);
+        let home = folder.join("home");
+        TempProject::made(folder, home)
+    }
+
+    /// With crabsim's `home` elsewhere, such as one with libraries installed.
+    pub fn with_home(name: &str, home: &TempFolder) -> TempProject {
+        TempProject::made(TempFolder::new(name), home.path.clone())
+    }
+
+    fn made(folder: TempFolder, home: PathBuf) -> TempProject {
+        let project = TempProject { folder, home };
+        crabsim_catalogue::make_file(&project.file()).unwrap();
+        project
+    }
+
+    /// The crabsim file.
+    pub fn file(&self) -> PathBuf {
+        self.join("project.crabsim")
+    }
+
+    /// The crabsim home whoever opens it with `settings` has.
+    pub fn home(&self) -> PathBuf {
+        self.home.clone()
+    }
+
+    /// crabsim's own folder for the file in that home, which operations call `.crabsim`.
+    pub fn work(&self) -> PathBuf {
+        for_tests::work(&self.file(), &self.home())
+    }
+
+    pub fn settings(&self, source: Source) -> Settings {
+        let mut settings = Settings::new(self.file(), source);
+        settings.home = Some(self.home());
+        settings
+    }
+
+    pub fn open(&self, source: Source) -> Catalogue {
+        Catalogue::open(self.settings(source)).expect("a crabsim file opens")
+    }
+
+    /// Puts a file into the crabsim file as it is, as no operation would.
+    pub fn write(&self, path: &str, text: &str) {
+        self.write_bytes(path, text.as_bytes());
+    }
+
+    pub fn write_bytes(&self, path: &str, bytes: &[u8]) {
+        for_tests::put(&self.file(), &self.home(), path, bytes);
+    }
+
+    pub fn remove(&self, path: &str) {
+        for_tests::remove(&self.file(), &self.home(), path);
+    }
+
+    pub fn read(&self, path: &str) -> String {
+        String::from_utf8(self.read_bytes(path).unwrap_or_else(|| panic!("there is no {path}"))).unwrap()
+    }
+
+    pub fn read_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        for_tests::read(&self.file(), &self.home(), path)
+    }
+
+    /// Whether the crabsim file holds a file or folder called `path`.
+    pub fn has(&self, path: &str) -> bool {
+        self.read_bytes(path).is_some() || !self.all_in(path).is_empty()
+    }
+
+    /// The paths of every file in the folder called `folder` in the crabsim file.
+    pub fn all_in(&self, folder: &str) -> Vec<String> {
+        for_tests::all_in(&self.file(), &self.home(), folder)
+    }
+
+    /// Puts a file into the drafts folder of the agent called `agent`.
+    pub fn write_draft(&self, agent: &str, file: &str, text: &str) {
+        let file = crabsim_catalogue::drafts_folder_in(&self.work(), agent).join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    pub fn write_beside(&self, relative: &str, text: &str) {
+        self.folder.write(relative, text);
+    }
+
+    pub fn read_beside(&self, relative: &str) -> String {
+        self.folder.read(relative)
+    }
+}
+
+/// `setup`'s models and results as a crabsim of before the crabsim file left them, in a folder, its
+/// results store taken back to an earlier version's tables by `older`, and a crabsim file made of
+/// that folder, which upgrades them.
+pub fn from_an_older_store(setup: Setup, older: impl FnOnce(&rusqlite::Connection)) -> Setup {
+    let folder = TempFolder::new("older-store");
+    let Setup { folder: project, catalogue } = setup;
+    drop(catalogue);
+    for_tests::leave_as_a_folder(&project.file(), &project.home(), &folder.path);
+    folder.write(".crabsim/libraries-read-in", "");
+    let store = rusqlite::Connection::open(folder.join(".crabsim").join(crabsim_catalogue::STORE_FILE)).unwrap();
+    older(&store);
+    drop(store);
+    std::fs::remove_file(project.file()).unwrap();
+    crabsim_catalogue::make_file_from_folder(&folder.path, None, &project.file(), &project.home()).unwrap();
+    Setup { catalogue: project.open(Source::Cli), folder: project }
+}
+
+/// A crabsim file and a catalogue on it, opened as the user, who changes models without a claim.
 /// `Setup::agent` opens it as an agent instead, which must claim a model before changing it.
 pub struct Setup {
-    pub folder: TempFolder,
+    pub folder: TempProject,
     pub catalogue: Catalogue,
 }
 
 impl Setup {
     /// The catalogue as an agent, as `crabsim-mcp` opens it.
     pub fn agent(name: &str) -> Setup {
-        let folder = TempFolder::new(name);
-        let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).expect("an empty folder opens");
+        let folder = TempProject::new(name);
+        let catalogue = folder.open(Source::Mcp);
         Setup { folder, catalogue }
     }
 
     pub fn new(name: &str) -> Setup {
-        let folder = TempFolder::new(name);
-        let catalogue = Catalogue::open(Settings::new(&folder.path, Source::Cli)).expect("an empty folder opens");
+        let folder = TempProject::new(name);
+        let catalogue = folder.open(Source::Cli);
         Setup { folder, catalogue }
     }
 
@@ -193,10 +316,10 @@ pub const BROKEN: &str = r#"{"format_version":2,"instances":[
 impl Setup {
     /// A catalogue whose pool has `threads` threads.
     pub fn with_threads(name: &str, threads: usize) -> Setup {
-        let folder = TempFolder::new(name);
-        let mut settings = Settings::new(&folder.path, Source::Cli);
+        let folder = TempProject::new(name);
+        let mut settings = folder.settings(Source::Cli);
         settings.threads = Some(threads);
-        let catalogue = Catalogue::open(settings).expect("an empty folder opens");
+        let catalogue = Catalogue::open(settings).expect("a crabsim file opens");
         Setup { folder, catalogue }
     }
 
@@ -259,8 +382,8 @@ pub fn splitmix64(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The models the job tests run, written into a models folder.
-pub fn write_models(folder: &TempFolder) {
+/// The models the job tests run, put into a crabsim file.
+pub fn write_models(folder: &TempProject) {
     folder.write("demo.json", &demo_text());
     folder.write("small.json", SMALL);
     folder.write("loop.json", LOOP);

@@ -24,7 +24,7 @@ pub struct CsvForm {
     pub table: String,
     pub writes: bool,
     pub file: String,
-    /// The CSV files at the top of the models folder.
+    /// The CSV files beside the crabsim file.
     pub offered: Vec<String>,
     pub separator: char,
     /// Whether there is a file of this name.
@@ -109,7 +109,7 @@ fn trouble(error: &std::io::Error, file: &str) -> String {
 }
 
 impl Workspace {
-    /// The CSV files at the top of the models folder, which the window offers.
+    /// The CSV files beside the crabsim file, which the window offers.
     pub fn csv_files(&self) -> Vec<String> {
         self.files_ending(".csv")
     }

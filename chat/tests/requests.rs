@@ -5,13 +5,13 @@
 //! `get_editors`, `take_answers`) is given to it as JSON, as the window gives it. No Node, login
 //! or tokens.
 
-use crabsim_chat::{Answer, Attached, Conversation, Entry, NOTE, Operations, Recording, Replay, RequestCard, Project, Setup, Standing};
+use crabsim_chat::{Answer, Attached, Conversation, Entry, Operations, Recording, Replay, RequestCard, Project, Setup, Standing};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn replay(name: &str) -> (Conversation, Replay) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings").join(name);
-    let setup = Setup { project: Project::Folder(std::env::temp_dir()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
+    let setup = Setup { project: Project { file: PathBuf::from("/lines/Seat line.crabsim"), work: std::env::temp_dir() }, mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
     (Conversation::new(setup), Replay::new(Recording::read(&path).unwrap()))
 }
 
@@ -60,18 +60,24 @@ fn nothing_taken() -> Value {
     json!({ "path": "line.json", "agent": "claude-code", "answers": [], "waiting": [], "next": "none of your requests waits for the user's answer: get_status says what to do next" })
 }
 
+fn note() -> String {
+    Project { file: PathBuf::from("/lines/Seat line.crabsim"), work: std::env::temp_dir() }.note()
+}
+
 #[test]
 fn the_note_tells_the_agent_that_the_user_answers_on_cards_and_crabsim_sends_the_answer() {
-    assert!(NOTE.contains("card"), "{NOTE}");
-    assert!(NOTE.contains("end your turn"), "{NOTE}");
-    assert!(NOTE.contains("[crabsim]"), "{NOTE}");
+    let note = note();
+    assert!(note.contains("card"), "{note}");
+    assert!(note.contains("end your turn"), "{note}");
+    assert!(note.contains("[crabsim]"), "{note}");
 }
 
 #[test]
 fn the_note_asks_the_agent_to_answer_each_message_sent_while_it_worked() {
+    let note = note();
     // Issue 233: an agent read a steered message, never answered it, and the user asked again.
-    assert!(NOTE.contains("while you work"), "{NOTE}");
-    assert!(NOTE.contains("answer each one"), "{NOTE}");
+    assert!(note.contains("while you work"), "{note}");
+    assert!(note.contains("answer each one"), "{note}");
 }
 
 #[test]

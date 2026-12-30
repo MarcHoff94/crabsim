@@ -7,8 +7,8 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
-use crabsim_catalogue::{Audience, Catalogue, ErrorKind, Settings, Source};
+use common::{assert_fits_its_schema, TempFolder, TempProject};
+use crabsim_catalogue::{Audience, Catalogue, ErrorKind, Source};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -21,15 +21,15 @@ const LINE: &str = r#"{"format_version":3,"instances":[
 
 /// A models folder with `line.json`, the user's catalogue on it and an agent's that claimed it.
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     agent: Catalogue,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let folder = TempFolder::new(name);
-        Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        let folder = TempProject::new(name);
+        folder.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
+        let agent = folder.open(Source::Mcp);
         agent.call("claim_model", json!({ "path": "line.json", "goal": "a buffered line", "doing": "adding a buffer" })).unwrap();
         Place { folder, agent }
     }
@@ -258,9 +258,9 @@ fn a_folder_alone_leaves_the_rest_of_the_file_as_it_was() {
     };
     // The same file as writing the model whole gives, in its one form.
     let as_written_whole = || {
-        let other = TempFolder::new("edits-folders-whole");
+        let other = TempProject::new("edits-folders-whole");
         let text = place.folder.read("line.json");
-        Catalogue::open(Settings::new(&other.path, Source::Cli)).unwrap().call("write_model", json!({ "path": "line.json", "text": text })).unwrap();
+        other.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": text })).unwrap();
         assert_eq!(other.read("line.json"), text);
     };
     for (folder, kept) in [("Spare", json!(["Spare"])), ("Cells/\"Late\"", json!(["Cells/\"Late\"", "Spare"])), ("Spare/Deep", json!(["Cells/\"Late\"", "Spare/Deep"]))] {
@@ -291,7 +291,7 @@ fn a_folder_alone_leaves_the_rest_of_the_file_as_it_was() {
 #[test]
 fn what_a_save_leaves_out_or_sorts_is_never_taken_for_the_users_change() {
     let place = Place::new("edits-kept");
-    let user = Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap();
+    let user = place.folder.open(Source::Cli);
     // A save leaves out `runs_by_itself` at its default, which is false where something breaks
     // down, and sorts `turns`.
     let user_changes = |operation: &str, mut input: Value| {
@@ -316,8 +316,8 @@ fn what_a_save_leaves_out_or_sorts_is_never_taken_for_the_users_change() {
 
 #[test]
 fn copying_a_librarys_class_names_the_classes_it_also_copied() {
-    let folder = TempFolder::new("edits-library");
     let home = TempFolder::new("edits-library-home");
+    let folder = TempProject::with_home("edits-library", &home);
     home.write(
         "libraries/conveyors/v1/library.json",
         &json!({ "format_version": 1, "name": "conveyors", "version": 1, "classes": [
@@ -325,11 +325,7 @@ fn copying_a_librarys_class_names_the_classes_it_also_copied() {
             { "name": "Lines/Fast belt", "parent": "Lines/Belt", "attributes": { "process_time": "2" } }] })
         .to_string(),
     );
-    let open = |source: Source| {
-        let mut settings = Settings::new(&folder.path, source);
-        settings.home = Some(home.path.clone());
-        Catalogue::open(settings).unwrap()
-    };
+    let open = |source: Source| folder.open(source);
     let text = LINE.replacen("{\"format_version\":3,", "{\"format_version\":3,\"libraries\":{\"conveyors\":1},", 1);
     open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": text })).unwrap();
     let agent = open(Source::Mcp);
@@ -372,7 +368,7 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
     };
     let place = Place::new("edits-large");
     let large = common::copies_of_the_demo(429);
-    let user = Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap();
+    let user = place.folder.open(Source::Cli);
     user.call("write_model", json!({ "path": "large.json", "text": large })).unwrap();
     place.ok("claim_model", json!({ "path": "large.json", "goal": "timing", "doing": "timing" }));
     let times = (0..7)
@@ -428,9 +424,6 @@ fn the_change_operations_on_6006_objects_and_a_line_built_in_five_calls() {
         timed(&place.agent, "an agent's undo_model", "undo_model", path());
         place.ok("add_request", json!({ "path": "large.json", "reason": "timing", "drafts": [{ "text": "Copy 1: Drain.throughput_per_hour since start >= 1/h", "scenarios": ["With breakdowns"] }] }));
         timed(&user, "answer_request", "answer_request", json!({ "path": "large.json", "request": format!("r{}", n + 1), "answer": "decline", "comment": "timing" }));
-        let text = place.folder.read("large.json").replacen("429 copies", &format!("{n}: 429 copies"), 1);
-        place.folder.write("large.json", &text);
-        timed(&place.agent, "an agent's adopt_model", "adopt_model", path());
         place.ok("release_model", path());
         timed(&user, "copy_model", "copy_model", json!({ "from": "large.json", "to": "copy.json" }));
         timed(&user, "delete_model", "delete_model", json!({ "path": "copy.json" }));
@@ -490,13 +483,13 @@ fn the_window_keeps_no_new_problems_where_the_cli_user_saves_any() {
     let place = Place::new("edits-window");
     place.agent.call("release_model", json!({ "path": "line.json" })).unwrap();
     let mistake = json!({ "path": "line.json", "commands": "set Work.capacity 0" });
-    let window = Catalogue::open(Settings::new(&place.folder.path, Source::Ui)).unwrap();
+    let window = place.folder.open(Source::Ui);
     let refused = window.call("run_commands", mistake.clone()).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidModel, "{refused}");
     let refused = window.call("set_instance_values", json!({ "path": "line.json", "values": [{ "name": "Work", "attribute": "capacity", "value": 0 }] })).unwrap_err();
     assert_eq!(refused.kind, ErrorKind::InvalidModel, "{refused}");
     drop(window);
-    let cli = Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap();
+    let cli = place.folder.open(Source::Cli);
     let saved = cli.call("run_commands", mistake).unwrap();
     assert_eq!((&saved["valid"], &saved["problems"]), (&json!(false), &json!(1)), "{saved}");
 }
@@ -528,8 +521,8 @@ fn a_connection_that_can_never_be_right_is_refused_for_everyone() {
     };
     refuse(&place.agent);
 
-    // Nor does a class changed to a Drain's, an instance added with successors, a whole text or
-    // an adopted file make one: a model may have problems between calls, but never this.
+    // Nor does a class changed to a Drain's, an instance added with successors or a whole text
+    // make one: a model may have problems between calls, but never this.
     for (name, input) in [
         ("change_class", json!({ "path": "line.json", "instances": [{ "name": "Work", "class": "Drain" }] })),
         ("set_parent", json!({ "path": "line.json", "classes": [{ "name": "Cell", "parent": "Drain" }] })),
@@ -543,13 +536,8 @@ fn a_connection_that_can_never_be_right_is_refused_for_everyone() {
     text["connections"].as_array_mut().unwrap().push(json!({ "from": "Out", "to": "Bin" }));
     let written = place.agent.call("write_model", json!({ "path": "line.json", "text": text.to_string(), "overwrite": true })).unwrap_err();
     assert!(written.message.contains("`Out` is a Drain, which takes MUs out of the model, so no connection can leave it, as `Out` > `Bin` does"), "{written}");
-    std::fs::write(place.folder.join("line.json"), text.to_string()).unwrap();
-    let adopted = place.agent.call("adopt_model", json!({ "path": "line.json" })).unwrap_err();
-    assert!(adopted.message.contains("can never be right"), "{adopted}");
-    std::fs::write(place.folder.join("line.json"), serde_json::to_string_pretty(&before).unwrap()).unwrap();
-    place.ok("adopt_model", json!({ "path": "line.json" }));
 
     // The user too.
     place.ok("release_model", json!({ "path": "line.json" }));
-    refuse(&Catalogue::open(Settings::new(&place.folder.path, Source::Cli)).unwrap());
+    refuse(&place.folder.open(Source::Cli));
 }

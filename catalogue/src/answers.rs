@@ -175,7 +175,7 @@ pub struct WaitForAnswerOutput {
 
 /// The size and modified time of the file at `path`, which change when it is written.
 fn stamp(catalogue: &Catalogue, path: &str) -> Option<crabsim_model::Stamp> {
-    catalogue.folder().tree().stamp(&catalogue.folder().model_key(path).ok()?)
+    catalogue.project().tree().stamp(&catalogue.project().model_key(path).ok()?)
 }
 
 impl Operation for WaitForAnswer {

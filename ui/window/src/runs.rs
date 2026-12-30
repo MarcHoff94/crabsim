@@ -1,5 +1,5 @@
 //! The Runs tab (spec issue 255, PR 3, a browser of the results store since spec issue 297's
-//! Runs and verdicts): the folder's runs, newest first, an experiment's variants grouped under it,
+//! Runs and verdicts): the project's runs, newest first, an experiment's variants grouped under it,
 //! filtered to the open model and by a search, and on the right a run's results or an
 //! experiment's table as `experiment_table` gives it, with no egui types.
 

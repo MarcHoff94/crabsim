@@ -18,8 +18,6 @@ pub(crate) enum Purpose {
     Change,
     /// A model is written whole.
     Write,
-    /// A file changed outside crabsim is adopted as it is.
-    Adopt,
     /// A change is undone or redone.
     Step,
     /// A layout is made or changed.
@@ -29,7 +27,7 @@ pub(crate) enum Purpose {
     /// The user answers a request, has the model use a library version or throws its draft of one
     /// away. Using a library and publishing a draft need the model they give valid besides.
     Answer,
-    /// A file of a model's own code or of a draft's is written, stepped or adopted.
+    /// A file of a model's own code or of a draft's is written or stepped.
     Code,
     /// A model or layout file is copied to where there is none.
     Copy,
@@ -65,9 +63,6 @@ impl Purpose {
         use Who::{Agents, Everyone, Nobody};
         let (agreed, layout_rules, never_right, wrong_types, in_scenarios) = match self {
             Purpose::Change | Purpose::Write => (Agents, Agents, Everyone, Everyone, Everyone),
-            // A value of the wrong type comes in on purpose, and is among the problems listed: an
-            // agent refused here couldn't mend it either.
-            Purpose::Adopt => (Agents, Agents, Agents, Nobody, Nobody),
             Purpose::Step => (Agents, Agents, Nobody, Nobody, Nobody),
             Purpose::Layout | Purpose::Delete => (Agents, Nobody, Nobody, Nobody, Nobody),
             // Only the user answers, and a copy has nothing agreed to lose.
@@ -81,7 +76,6 @@ impl Purpose {
         match self {
             Purpose::Change => "these changes",
             Purpose::Write => "this text",
-            Purpose::Adopt => "the file as it is now",
             Purpose::Step => "this step",
             Purpose::Layout => "this layout",
             Purpose::Delete => "deleting it",

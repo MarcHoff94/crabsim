@@ -1,10 +1,10 @@
-//! The Paths tab and Validate, against a real catalogue on a temporary models folder, with no
+//! The Paths tab and Validate, against a real catalogue on a temporary crabsim file, with no
 //! window: routes found through `query_model`, weights and strategies worked out as the canvas
 //! draws them, and what Validate lists. See spec issue 96.
 
 mod common;
 
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::paths::{strategies, weights, Paths, Strategy, Weigh};
 use crabsim_window::view::ViewState;
 use crabsim_window::workspace::Workspace;
@@ -66,7 +66,7 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-paths-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "plan.json", "text": PLAN })).unwrap();
         user.call("write_model", json!({ "path": "rules.json", "text": RULES })).unwrap();
         Folder(path)
@@ -84,7 +84,7 @@ fn open(folder: &Folder) -> (Workspace, ViewState) {
 }
 
 fn open_file(folder: &Folder, file: &str) -> (Workspace, ViewState) {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model(file));
     let view = ViewState::new(workspace.description());
     (workspace, view)

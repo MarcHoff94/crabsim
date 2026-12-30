@@ -1,5 +1,5 @@
 # Earlier conversations (spec issue 174, PR 5), written by hand from what Claude's adapter 0.115.0
-# offers and sends, read from its source in npm: the sessions of the models folder listed newest
+# offers and sends, read from its source in npm: the sessions of the project's folder listed newest
 # first in pages, one loaded with its history replayed as `user_message_chunk`s, one a text block
 # each with the message's id, before the answer; a message after it without crabsim's note; then a
 # new conversation.

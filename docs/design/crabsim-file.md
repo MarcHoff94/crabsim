@@ -1,6 +1,6 @@
 # The crabsim file
 
-How a project lies in one crabsim file, `Seat line.crabsim` ([ADR 0049](../adr/0049-a-project-is-one-crabsim-file.md), spec issue 478). The code is `catalogue/src/crabsim_file.rs`, with `file_lock.rs`, `safety_copies.rs`, `unsaved.rs`, `unseen.rs`, `sharing.rs`, `open_folder.rs`, `library_folders.rs` and `readable_folder.rs` beside it. What each choice costs is in [performance-trade-offs.md](performance-trade-offs.md).
+How a project lies in one crabsim file, `Seat line.crabsim` ([ADR 0049](../adr/0049-a-project-is-one-crabsim-file.md), spec issue 478). It is the only form a project has since F11: a models folder, as crabsim worked on before, is made into one (below). The code is `catalogue/src/crabsim_file.rs`, with `file_lock.rs`, `safety_copies.rs`, `unsaved.rs`, `unseen.rs`, `sharing.rs`, `open_folder.rs`, `library_folders.rs` and `readable_folder.rs` beside it. What each choice costs is in [performance-trade-offs.md](performance-trade-offs.md).
 
 ## In the file
 
@@ -10,23 +10,23 @@ One SQLite database with `application_id` `crab` (0x63726162) and the format's v
 |---|---|
 | `about` | `needs`: the first crabsim that reads this version, which an older one names as it refuses the file |
 | `contents` | Every content once, by its SHA-256: its size and its bytes, compressed (zlib) |
-| `files` | The tree a models folder has, under the same paths: a path, its content, and when it changed in ns |
+| `files` | The project's tree, under the paths a models folder had: a path, its content, and when it changed in ns |
 | `versions`, `entries` | The undo history, whose versions name contents |
 | `unsaved`, `saved_files`, `saved_histories`, `saved_versions`, `saved_entries`, `saved_runs` | What the user last saved, while something since waits (below). Empty otherwise |
-| `runs`, `observations`, `statistics` … | The results, table by table as in a models folder's `results.sqlite` (`catalogue/src/results-tables.md`) |
+| `runs`, `observations`, `statistics` … | The results, table by table as `catalogue/src/results-tables.md` describes them |
 
-- **A model's text is byte for byte what the models folder has.** It is kept once with its history, so a save writes one new content and changes one row. A content goes when no file and no version names it, now or as last saved. A stranger's content whose bytes aren't what its hash says is refused as damaged where crabsim would reuse it. The history's limit of 50 MB (ADR 0017) counts compressed bytes here, so it reaches back further than in a models folder.
+- **A model's text is kept byte for byte.** It is kept once with its history, so a save writes one new content and changes one row. A content goes when no file and no version names it, now or as last saved. A stranger's content whose bytes aren't what its hash says is refused as damaged where crabsim would reuse it. The history's limit of 50 MB (ADR 0017) counts compressed bytes here, so it reaches back further than it did in a models folder.
 - **A path is one file whatever its capitals,** as on Windows, on every computer. No file is called as a folder is. There are no empty folders. A name that would lead out of the folder a file is written to, or into its `.git`, is refused as it is kept (`is_plain_path`).
 - **Drafts of libraries thrown away** lie under `.crabsim/discarded-drafts/`, for undo. They belong to the history: a copy without the history leaves them out.
 - **The CSV files code read** lie under `.crabsim/csv/`, each as it was last read (below).
 - **What `query_results` may read** is the results. The project's files and their history are refused there by name (`NOT_RESULTS`).
 
-Whoever changes a table, the results' among them, raises `FILE_VERSION`. Files with this version lie on people's computers, so a change without one breaks them.
+Whoever changes a table, the results' among them, raises `FILE_VERSION` and names in `NEEDS` the first crabsim that reads it. Files with this version lie on people's computers, so a change without one breaks them.
 
 ## Outside it
 
-- **Beside it:** `~$Seat line.crabsim` while it is open, a lock naming the computer and the user, and SQLite's `-wal` and `-shm`, which go as the last program closes it. CSV files, exports and `.crablib` files lie beside it too: `ModelsFolder::root` is the folder it lies in.
-- **In its work folder,** `files/<name>-<hash of its path>/` in crabsim's home, which `ModelsFolder::crabsim_folder` gives: claims and the edit state, process locks, code unpacked to be built, agents' drafts and pictures, the format's files, files a run's code wrote, safety copies, and `come-forward`, which a second start on the file writes so that the window it is open in comes to the front. What an operation or an agent's text calls `.crabsim/` is this folder.
+- **Beside it:** `~$Seat line.crabsim` while it is open, a lock naming the computer and the user, and SQLite's `-wal` and `-shm`, which go as the last program closes it. CSV files, exports and `.crablib` files lie beside it too: `Project::root` is the folder it lies in, and `beside.rs` checks every path there: inside it after following links, and never the crabsim file itself.
+- **In its work folder,** `files/<name>-<hash of its path>/` in crabsim's home, which `Project::work_folder` gives: claims and the edit state, process locks, code unpacked to be built, agents' drafts and pictures, the format's files, files a run's code wrote, safety copies, and `come-forward`, which a second start on the file writes so that the window it is open in comes to the front. What an operation or an agent's text calls `.crabsim/` is this folder.
 - **The chat's agent works in the work folder,** never where the file lies: that may be the user's downloads, whose files an agent would take for the project's own, with instructions and settings for it among them. It lists its earlier conversations by that folder, so a file that is moved or renamed starts without them.
 
 ## Saving
@@ -49,7 +49,7 @@ The code is `catalogue/src/unsaved.rs`. "Save automatically" is one setting for 
 
 ## CSV files beside it
 
-Code reads and writes CSV files in the folder the crabsim file lies in, as it does beside the models of a models folder (ADR 0047). The code is `catalogue/src/run_files.rs`.
+Code reads and writes CSV files in the folder the crabsim file lies in (ADR 0047). The code is `catalogue/src/run_files.rs`.
 
 - **What code read last is kept** in the file, each time code reads a CSV file whose content isn't the one kept. Where the CSV file is missing, as on the computer of someone who was sent the project, code reads what is kept. Then the run says so (`files_read[].kept` in `run_results`, `is_kept` for the window), and a check counts as current while what is kept is what it read.
 - **It is no change of the user's:** it isn't counted as unsaved, and isn't in the history. "Don't save" takes it back with the rest, and the next run keeps it again. Safety copies leave it out.
@@ -65,12 +65,12 @@ A crabsim file brings texts that agents follow and code that runs. The code is `
 - **One's own work never asks:** code written on this computer counts as seen if the file didn't hold it before and all of its code was seen. Changing someone else's code doesn't make it one's own, and neither does an undo that brings an earlier version of it back.
 - **Only the user** calls `list_unseen` and `allow_unseen`. A yes names the hashes shown, and is refused as a `conflict` if something else waits by then.
 - **Texts allowed are unpacked** into `agent-texts/` in the work folder, since agents and harnesses read files.
-- **A models folder asks nothing,** as before: its files came there by the user's own doing.
+- **A crabsim file made of a folder** asks as any other for what this computer hasn't seen: the folder may be someone else's.
 
 ## Opening
 
 - **A file may come from a stranger.** Its tables must be exactly crabsim's own, so it brings no trigger, view or table of its own, and a damaged one is refused with why and where the newest safety copy is. SQLite's own check of a whole file (`quick_check`) isn't made, since it takes seconds.
-- **Someone else has it open,** on another computer or as another user, or it can't be written: crabsim looks at a copy in the work folder (`Looking`). SQLite's log is copied with the file, since a program that still reads keeps the latest saves out of the file itself. Everything reads and runs, runs aren't kept, and what would change it is refused as `only_looking`. Several programs of one user on one computer share it as they share a models folder. A lock left by a crash counts for nothing, as the operating system holds it.
+- **Someone else has it open,** on another computer or as another user, or it can't be written: crabsim looks at a copy in the work folder (`Looking`). SQLite's log is copied with the file, since a program that still reads keeps the latest saves out of the file itself. Everything reads and runs, runs aren't kept, and what would change it is refused as `only_looking`. Several programs of one user on one computer share it. A lock left by a crash counts for nothing, as the operating system holds it.
 - **Safety copies** are made behind the opening: the tree without results and history, at most one in ten minutes and none if nothing changed, the last 5 kept (`safety_copies`).
 - **A tree handed out doesn't keep the file open** (`InFile` holds it weakly): a model still in memory after the file closed finds nothing there.
 
@@ -97,7 +97,9 @@ The code is `catalogue/src/open_folder.rs`. `models_in_folder` lists the models 
 - **The folder stays as it is,** crabsim's own files in it too: its two databases may be an older crabsim's, so copies in crabsim's home are brought up to date. A window on the folder may stay open.
 - **Everything under the project's own paths goes in** byte for byte, with results and history. What only models left out need stays out: their code and drafts, layouts, drawings, library versions, runs and changes. A layout nobody uses goes along.
 - **CSV files stay beside,** and the answer names them, with whatever else is left and why. A model with problems goes along as it is.
-- **A folder with a `.git`** is fine here, though not as a models folder, since a readable folder that came through Git is opened this way.
+- **A folder from before libraries** (one with `.crabsim` but without its mark `libraries-read-in`) has its shared code modules read in as libraries in the new file (`libraries::read_in`), which needs the file open once.
+- **A folder with a `.git`** is fine, since a readable folder that came through Git is opened this way.
+- **Where a models folder is named** in place of a crabsim file, by `--file` or the `--models` of before, the CLI and the MCP server say so and give the command that makes a crabsim file of it (`project_file`), and the window begins by asking which of its models one is made of.
 - **Strange folders** are refused with why: a database cut short, a name that leads out, a folder of source code.
 
 ## Library folders

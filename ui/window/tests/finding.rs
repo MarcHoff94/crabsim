@@ -46,7 +46,7 @@ fn on_canvas(layouts: &Layouts) -> Hall {
 
 fn saved(desk: &Desk) -> Hall {
     let name = desk.layouts.selected().unwrap();
-    crabsim_model::load_layout(&std::fs::read_to_string(desk.folder.join(format!("models/layouts/{name}.json"))).unwrap()).unwrap().hall
+    crabsim_model::load_layout(&crabsim_catalogue::for_tests::read_in(&desk.folder, &format!("layouts/{name}.json"))).unwrap().hall
 }
 
 fn said(hall: &Hall) -> Vec<String> {
@@ -152,7 +152,7 @@ fn what_was_found_follows_the_drawing() {
     assert!(matches!(on_canvas(&desk.layouts).pillars[0].place, PillarPlace::Grid { from: PlanPoint { x: 17.0, y: 12.0 }, .. }));
 
     // A newer version of the file, without the layers ticked.
-    std::fs::copy(dxf("plant.dxf"), desk.folder.join("models/layouts/drawings").join(FILE)).unwrap();
+    crabsim_catalogue::for_tests::put_in(&desk.folder, &format!("layouts/drawings/{FILE}"), std::fs::read(dxf("plant.dxf")).unwrap());
     desk.until("read again", |layouts| layouts.layers_to_find_in().is_some_and(|ready| ready.is_ok_and(|ready| ready.contents.layers.iter().any(|layer| layer.name == "A-WALL"))));
     desk.until("nothing is ticked", |layouts| layouts.finding().unwrap().nothing_ticked());
     assert!(on_canvas(&desk.layouts).is_empty());

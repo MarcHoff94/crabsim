@@ -502,7 +502,7 @@ impl Operation for RunResults {
             .prepare("SELECT library FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL ORDER BY library")?
             .query_map([&id], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        let files = crate::run_files::of_run(connection, catalogue.folder(), &id)?;
+        let files = crate::run_files::of_run(connection, catalogue.project(), &id)?;
         Ok(RunResultsOutput {
             files_read: files.read,
             files_written: files.written,
@@ -690,9 +690,7 @@ impl Operation for LabelRun {
         let number = run_number(&input.run)?;
         refuse_users_run(catalogue, number, &input.run, "relabel")?;
         let changed = catalogue.store()?.change(|connection| {
-            if catalogue.folder().is_file() {
-                crate::unsaved::before_label(connection, number)?;
-            }
+            crate::unsaved::before_label(connection, number)?;
             Ok(connection.execute("UPDATE runs SET label = ?2 WHERE number = ?1", params![number, input.label])?)
         })?;
         if changed == 0 {
@@ -758,18 +756,11 @@ impl Operation for ForgetRun {
             if !connection.prepare("SELECT 1 FROM runs WHERE number = ?1")?.exists([number])? {
                 return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
             }
-            Ok(match catalogue.folder().is_file() {
-                true => crate::unsaved::forget_run(connection, number)?,
-                false => {
-                    forget_figures(connection, &input.run)?;
-                    connection.execute("DELETE FROM runs WHERE number = ?1", [number])?;
-                    true
-                }
-            })
+            Ok(crate::unsaved::forget_run(connection, number)?)
         })?;
         drop(store);
         if gone {
-            crate::run_files::remove_folder(catalogue.folder(), &input.run);
+            crate::run_files::remove_folder(catalogue.project(), &input.run);
         }
         Ok(ForgetRunOutput { forgotten: input.run })
     }

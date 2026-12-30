@@ -1,7 +1,7 @@
 //! The MCP servers in Settings, through the workspace as the window asks (spec issue 417, PR M2):
 //! added, tried, ticked and removed away from the drawing thread, and the chat told.
 
-use crabsim_catalogue::{Settings, Source};
+use crabsim_catalogue::{for_tests, Source};
 use crabsim_chat::{Chat, Entry, FakeAgent, Phase, Recording, SERVERS_CHANGED};
 use crabsim_window::mcp_servers::{McpServers, Said, Server, Variable};
 use crabsim_window::workspace::{Came, Workspace};
@@ -15,14 +15,12 @@ impl Folder {
     fn new(name: &str) -> Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-mcp-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(path.join("models")).unwrap();
+        std::fs::create_dir_all(&path).unwrap();
         Folder(path)
     }
 
     fn workspace(&self) -> Workspace {
-        let mut settings = Settings::new(self.0.join("models"), Source::Ui);
-        settings.home = Some(self.0.join("home"));
-        Workspace::open_with(settings)
+        Workspace::open_with(for_tests::settings(&self.0, Source::Ui))
     }
 }
 
@@ -91,9 +89,8 @@ fn a_server_that_doesnt_start_says_why_and_the_list_goes_on() {
 #[test]
 fn a_profile_of_the_users_says_which_servers_it_gets() {
     let folder = Folder::new("profile");
-    let profiles = folder.0.join("models/agent/profiles");
-    std::fs::create_dir_all(&profiles).unwrap();
-    std::fs::write(profiles.join("planner.md"), "---\ntools:\n  - crabsim: all\n  - mcp: cad\n---\nPlan.\n").unwrap();
+    for_tests::put_in(&folder.0, "agent/profiles/planner.md", "---\ntools:\n  - crabsim: all\n  - mcp: cad\n---\nPlan.\n");
+    for_tests::allow_in(&folder.0);
     let (mut workspace, mut servers) = (folder.workspace(), McpServers::default());
     workspace.set_agent_starter("fake agent", Box::new(|setup, waker| Chat::on(FakeAgent::start(Recording::parse(STARTING).unwrap(), waker).1, setup)));
     for (at, name) in ["cad", "other"].into_iter().enumerate() {

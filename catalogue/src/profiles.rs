@@ -1,7 +1,7 @@
 //! Agent profiles (ADR 0035, spec issue 254, PR 3): a Markdown file whose header says which agent,
 //! which skills and exactly which tools, and whose body is the first message. crabsim ships one,
 //! `crabsim`; the user's own are in `agent/profiles/<name>.md` in the user's crabsim folder or the
-//! models folder, the models folder's replacing the user's of the same name, and both crabsim's.
+//! project, the project's replacing the user's of the same name, and both crabsim's.
 //!
 //! ```text
 //! ---
@@ -344,8 +344,8 @@ impl McpServer {
     }
 }
 
-/// The profiles an agent on the models folder `models` can have, by name: crabsim's, the user's in
-/// their crabsim folder `home`, and the models folder's, each replacing one of the same name, with
+/// The profiles an agent on the project `models` can have, by name: crabsim's, the user's in
+/// their crabsim folder `home`, and the project's, each replacing one of the same name, with
 /// the MCP servers of Settings each gets.
 pub fn profiles(models: impl Into<TreeFolder>, home: &Path) -> Vec<Profile> {
     let models = models.into();
@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn the_models_folders_profiles_replace_the_users_and_crabsims() {
+    fn the_projects_profiles_replace_the_users_and_crabsims() {
         let root = std::env::temp_dir().join(format!("crabsim-profiles-{}", std::process::id()));
         let (models, home) = (root.join("models"), root.join("home"));
         let write = |folder: &Path, name: &str, text: &str| {

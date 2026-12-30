@@ -220,10 +220,9 @@ fn failed(what: &str) -> impl Fn(rusqlite::Error) -> OperationError + '_ {
     move |error| OperationError::run_error(format!("the crabsim file can't be {what}: {error}"))
 }
 
-/// The crabsim file whose changes can wait: none for a models folder, which saves at once, or for a
-/// file only looked at, in which nothing is kept.
+/// The crabsim file, if its changes can wait: in one only looked at nothing is kept.
 fn file(catalogue: &Catalogue) -> Option<&CrabsimFile> {
-    catalogue.folder().file().map(|file| &**file).filter(|file| file.looking().is_none())
+    Some(&**catalogue.project().file()).filter(|file| file.looking().is_none())
 }
 
 fn now_unsaved(catalogue: &Catalogue) -> Result<Option<Unsaved>, OperationError> {
@@ -246,7 +245,7 @@ fn save(catalogue: &Catalogue) -> Result<Option<Unsaved>, OperationError> {
     let Some(file) = file(catalogue) else { return Ok(None) };
     let (saved, gone) = file.change(|connection| Ok::<_, OperationError>((unsaved(connection)?, settle(connection)?)))?;
     for number in gone {
-        run_files::remove_folder(catalogue.folder(), &format!("run-{number}"));
+        run_files::remove_folder(catalogue.project(), &format!("run-{number}"));
     }
     Ok(saved)
 }
@@ -304,9 +303,9 @@ fn discard(catalogue: &Catalogue) -> Result<Option<Unsaved>, OperationError> {
         Ok((Some(discarded), runs))
     })?;
     for number in runs {
-        run_files::remove_folder(catalogue.folder(), &format!("run-{number}"));
+        run_files::remove_folder(catalogue.project(), &format!("run-{number}"));
     }
-    editing.forget_missing(catalogue.folder().tree());
+    editing.forget_missing(catalogue.project().tree());
     Ok(discarded)
 }
 
@@ -320,7 +319,7 @@ impl Catalogue {
     /// open, as after a crash or in a copy made meanwhile.
     pub fn left_unsaved(&self) -> Option<Unsaved> {
         let left = now_unsaved(self).ok().flatten()?;
-        (self.source == crate::Source::Ui || !crate::window_holds(&self.folder().crabsim_folder())).then_some(left)
+        (self.source == crate::Source::Ui || !crate::window_holds(&self.project().work_folder())).then_some(left)
     }
 }
 
@@ -342,7 +341,7 @@ pub struct GetSaving;
 
 impl Operation for GetSaving {
     const NAME: &'static str = "get_saving";
-    const DESCRIPTION: &'static str = "For the user: whether crabsim saves automatically, and what waits in this crabsim file to be saved: how many changes and runs came since the last save. Something may wait while it saves automatically, after a crash or in a copy made of a file with unsaved changes: ask whether to keep it. A models folder saves at once.";
+    const DESCRIPTION: &'static str = "For the user: whether crabsim saves automatically, and what waits in this crabsim file to be saved: how many changes and runs came since the last save. Something may wait while it saves automatically, after a crash or in a copy made of a file with unsaved changes: ask whether to keep it.";
     const EFFECT: Effect = Effect::ReadOnly;
     const AUDIENCE: Audience = Audience::User;
     type Input = NoInput;

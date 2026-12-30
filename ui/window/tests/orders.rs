@@ -6,7 +6,7 @@
 mod common;
 
 use common::{FakeClock, Watched};
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::{Origin, OwnValue, Type};
 use crabsim_window::attributes::Form;
 use crabsim_window::scenario_table::Named;
@@ -64,9 +64,9 @@ fn open_with(name: &str, model: &Value) -> (Folder, Workspace) {
     let folder = Folder(std::env::temp_dir().join(format!("crabsim-ui-orders-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed))));
     let _ = std::fs::remove_dir_all(&folder.0);
     std::fs::create_dir_all(&folder.0).unwrap();
-    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "line.json", "text": model.to_string() })).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     assert!(workspace.flaws().is_none(), "{:?}", workspace.flaws().map(|flaws| flaws.issues.iter().map(|issue| issue.words()).collect::<Vec<_>>()));
     (folder, workspace)

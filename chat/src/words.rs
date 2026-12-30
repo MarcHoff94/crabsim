@@ -27,7 +27,6 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
         "write_model" => (format!("Write {path}"), format!("Wrote {path}")),
         "copy_model" => (format!("Copy {} to {}", text(input, "from"), text(input, "to")), format!("Copied {} to {}", text(input, "from"), text(input, "to"))),
         "delete_model" => (format!("Delete {path}"), format!("Deleted {path}")),
-        "adopt_model" => (format!("Adopt {path} as it is"), format!("Adopted {path} as it is")),
         "claim_model" => (format!("Claim {path}: {}", text(input, "goal")), format!("Claimed {path}: {}", text(input, "goal"))),
         "release_model" => (format!("Release {path}"), format!("Released {path}")),
         "undo_model" => (format!("Undo the latest change to {path}"), format!("Undid the latest change to {path}")),
@@ -131,7 +130,6 @@ fn phrases(operation: &str, input: &Value) -> (String, String) {
             let way = if input["redo"].as_bool() == Some(true) { "Redid" } else { "Undid" };
             same(format!("{way} a change to {}'s {}", text(input, "module"), text(input, "file")))
         }
-        "adopt_code" => same(format!("Adopted {}'s {} as changed outside crabsim", text(input, "module"), text(input, "file"))),
         "build_code" => match input["module"].as_str() {
             Some(module) => same(format!("Built {module} for {}", text(input, "path"))),
             None => same(format!("Built {}'s code", text(input, "path"))),

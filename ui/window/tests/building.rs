@@ -4,7 +4,7 @@
 //! No window, as in the other UI tests.
 
 use crabsim::Position;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_window::workspace::{ClassEntry, ConnectionView, Dependents, End, Refusal, Workspace};
 use serde_json::json;
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ const LINE: &str = r#"{"format_version":2,"classes":[
   {"from":"Station 1","to":"Out","exit":1,"entrance":1},
   {"from":"Station 4","to":"Out","exit":1,"entrance":2}]}"#;
 
-/// A models folder holding `line.json`, saved by crabsim, removed afterwards.
+/// A crabsim file holding `line.json`, saved by crabsim, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -34,13 +34,13 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crabsim-ui-building-{name}-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        let user = Catalogue::open(Settings::new(&path, Source::Cli)).unwrap();
+        let user = Catalogue::open(for_tests::settings(&path, Source::Cli)).unwrap();
         user.call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
         Folder(path)
     }
 
     fn read(&self, relative: &str) -> String {
-        std::fs::read_to_string(self.0.join(relative)).unwrap()
+        for_tests::read_in(&self.0, relative)
     }
 
     /// The model file as it is now.
@@ -56,7 +56,7 @@ impl Drop for Folder {
 }
 
 fn open(folder: &Folder) -> Workspace {
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("line.json"));
     workspace
 }
@@ -81,7 +81,6 @@ fn a_new_model_is_a_file_saved_by_crabsim_with_its_own_station_and_opened() {
     assert_eq!(workspace.opened(), Some("plant/press line.json"));
     assert_eq!(workspace.description().object_count(), 0);
     assert!(workspace.models().iter().any(|entry| entry.path == "plant/press line.json" && entry.problems == 0));
-    assert!(!workspace.changed_outside(), "crabsim saved it, so it can be built on at once");
     workspace.add_instance("Source", Position { x: 0.0, y: 0.0, z: 0.0 }, false).unwrap();
     assert!(matches!(workspace.new_model("plant/press line.json"), Err(Refusal::Invalid(_))), "an existing file is refused");
     // Its own Station works 10 s on each MU, which a Station placed inherits, setting nothing.

@@ -308,7 +308,7 @@ fn an_agent_keeps_its_own_macros_for_its_work_and_cant_touch_the_users() {
     let user = setup("macros-agents");
     user.ok("save_macro", json!({ "name": "mine", "commands": ["add Mill"] }));
     {
-        let agent = Agent(crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&user.folder.path, crabsim_catalogue::Source::Mcp)).unwrap());
+        let agent = Agent(user.folder.open(crabsim_catalogue::Source::Mcp));
         agent.ok("claim_model", json!({ "path": "line.json", "goal": "a longer line", "doing": "adding mills" }));
         let saved = agent.ok("save_macro", json!({ "name": "theirs", "commands": ["add Station"] }));
         assert_eq!(saved["author"]["kind"], "agent");
@@ -330,7 +330,7 @@ fn an_agent_keeps_its_own_macros_for_its_work_and_cant_touch_the_users() {
     let archived = listed["archived"].as_array().unwrap();
     assert_eq!(archived.len(), 1);
     assert_eq!(archived[0]["name"], "theirs");
-    assert!(user.folder.read(".crabsim/agent-macros.jsonl").contains("\"theirs\""));
+    assert!(std::fs::read_to_string(user.folder.work().join("agent-macros.jsonl")).unwrap().contains("\"theirs\""));
     // The user keeps it.
     let kept = user.ok("keep_macro", json!({ "archived": archived[0]["id"] }));
     assert_eq!(kept["author"], json!({ "kind": "user" }));

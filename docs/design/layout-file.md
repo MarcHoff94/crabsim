@@ -4,7 +4,7 @@ A **layout** (ADR 0046, spec issue 416) says where a line has to fit. It is a fi
 
 ## Where layouts are
 
-- A layout is `layouts/<name>.json` in the models folder. Its name is its file's, so a file isn't renamed without the models that name it.
+- A layout is `layouts/<name>.json` in the project. Its name is its file's, so a file isn't renamed without the models that name it.
 - Its drawings are DXF files in `layouts/drawings/`, which layouts can share. crabsim never changes them. How the window reads and draws them is in [drawings.md](drawings.md).
 - A layout is told from a model by its content: it has a `layout_version`, and a model a `format_version`. So an older model file in a folder that happens to be called `layouts` stays a model (`is_layout`). Reading one as the other gives one problem, saying which it is.
 
@@ -122,7 +122,7 @@ The Layout panel's Hall section (`ui/window/src/window/hall_section.rs`, spec is
 
 What depends on the folder is a warning, never a problem, since neither stops a run:
 
-- **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the project the layout is in (a `TreeFolder`, such as a models folder), which `Model::warnings` doesn't know. `Model::layout_in` gives the layout itself, or this warning.
+- **A layout that isn't there,** can't be read or has problems: `Model::layout_warnings`, at `/layout/name`. It takes the project the layout is in (a `TreeFolder`, such as a crabsim file's), which `Model::warnings` doesn't know. `Model::layout_in` gives the layout itself, or this warning.
 - **An object that doesn't fit in the hall:** `Model::layout_warnings` too, at the object.
 - **Pillars outside the hall's outline:** `Layout::warnings`, at the entry in `pillars`.
 - **A drawing whose DXF isn't there:** `Layout::warnings`, at the drawing's `file`.

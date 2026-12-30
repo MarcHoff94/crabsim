@@ -101,7 +101,7 @@ pub(crate) fn prepare_scenario(catalogue: &Catalogue, path: &str, what: &str, pr
             return Err(OperationError::not_found(format!("{what} has no scenario `{name}`: {there}")));
         }
     };
-    let ready = prepare_model(catalogue, path, &format!("the scenario `{name}` of {what}"), run.model.clone(), prepared.changed_outside)?;
+    let ready = prepare_model(catalogue, path, &format!("the scenario `{name}` of {what}"), run.model.clone())?;
     // The scenario as the file writes it, whole, which the run keeps beside the model it made.
     let file: serde_json::Value = serde_json::from_str(&prepared.canonical).expect("a saved model is JSON");
     let text = file["scenarios"].as_array().into_iter().flatten().find(|scenario| scenario["name"] == name).map(ToString::to_string).unwrap_or_default();
@@ -315,9 +315,9 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 // the check ran.
                 let as_ran = !on_draft || crate::libraries::same_drafts(catalogue, connection, &run, key).is_ok();
                 let model = crate::libraries::load(catalogue, Some(key), &text).ok();
-                let mut changed_files = crate::run_files::changed_since(connection, catalogue.folder(), &run)?;
+                let mut changed_files = crate::run_files::changed_since(connection, catalogue.project(), &run)?;
                 if let Some(model) = &model {
-                    changed_files.extend(crate::run_files::changed_modules(connection, catalogue.folder(), &run, key, model)?);
+                    changed_files.extend(crate::run_files::changed_modules(connection, catalogue.project(), &run, key, model)?);
                 }
                 let checked = model.filter(|_| as_ran).map(|model| Checked::of(&model, settings));
                 checks.finished = Some(Finished { changed_files, run, checked, change, at, verdicts, on_draft });
@@ -387,7 +387,7 @@ fn start_check(catalogue: &Catalogue, path: &str, prepared: &Prepared, name: &st
         experiment: None,
         variant: None,
         quick: false,
-        files: crate::run_files::SharedFiles::new(catalogue.folder()),
+        files: crate::run_files::SharedFiles::new(catalogue.project()),
     };
     launch_run(catalogue, &key, &ready, launch)
 }

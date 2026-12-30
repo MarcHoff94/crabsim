@@ -3,7 +3,7 @@
 #
 #   round.sh prepare          installs what's needed, builds the window, copies what the round uses to /opt/user-test
 #   /opt/user-test/round.sh lock             deletes the checkout, hides the project's shared folder, checks that no source is left
-#   /opt/user-test/round.sh start <task>     opens the window fresh on a task's models, and prints the simulated user's prompt
+#   /opt/user-test/round.sh start <task>     opens the window fresh on a crabsim file of a task's models, and prints the simulated user's prompt
 #   /opt/user-test/round.sh stop             closes the window and keeps the record in /opt/user-test/records/<task>
 #   /opt/user-test/round.sh unlock           brings the shared folder and the checkout back
 #
@@ -22,7 +22,7 @@ fail() { say "$*" >&2; exit 1; }
 # Files that hold crabsim's source or its design. A task's models may hold user code, which its user may see.
 leftovers() {
     grep -rlIE 'use crabsim(_[a-z]+)?::|crabsim-(catalogue|guest|code)|docs/adr/00' \
-        --exclude-dir=proc --exclude-dir=sys --exclude-dir=.crabsim \
+        --exclude-dir=proc --exclude-dir=sys \
         /home /root /tmp /opt /mnt /srv /var/tmp /usr/local 2>/dev/null \
         | grep -v -e "^$kit/round.sh$" -e "^$kit/tasks/.*/models/" || true
 }
@@ -36,7 +36,7 @@ prepare() {
         xvfb xdotool imagemagick xterm >/dev/null
     python3 -c 'import PIL' 2>/dev/null || pip install -q pillow
     say "building the window (about 11 minutes on a fresh machine)"
-    (cd "$here" && CARGO_INCREMENTAL=0 cargo build -q -p crabsim-ui --profile ui)
+    (cd "$here" && CARGO_INCREMENTAL=0 cargo build -q -p crabsim-ui -p crabsim-cli --profile ui)
     local module name
     # Modules shared in code/, which crabsim reads in as libraries, and a model's own in code/models/<model>/.
     for module in "$here"/user-tests/tasks/*/models/code/{*,models/*/*}/Cargo.toml; do
@@ -48,7 +48,7 @@ prepare() {
     done
     rm -rf "$kit"
     mkdir -p "$kit/tasks" "$kit/records"
-    cp "$here/target/ui/crabsim-ui" "$here/user-tests/window.py" "$here/user-tests/round.sh" "$kit/"
+    cp "$here/target/ui/crabsim-ui" "$here/target/ui/crabsim" "$here/user-tests/window.py" "$here/user-tests/round.sh" "$kit/"
     [ -d "$here/user-tests/characters" ] && cp -r "$here/user-tests/characters" "$kit/"
     # The right answers stay behind in the checkout, which lock deletes.
     for task in "$here"/user-tests/tasks/*/; do
@@ -95,20 +95,17 @@ lock() {
     say "locked: no crabsim source is left on this machine"
 }
 
-# Notes the models as saved by crabsim itself, as a colleague's would be: a copied file otherwise opens
-# with a warning that it was changed outside crabsim. It writes crabsim's own edit state, so when that
-# format changes the warning is back, and this has to follow.
-saved_by_crabsim() {
-    python3 - "$1" <<'PY'
-import hashlib, json, sys
-from pathlib import Path
-folder = Path(sys.argv[1])
-records = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in folder.glob("*.json")}
-if records:
-    (folder / ".crabsim").mkdir(exist_ok=True)
-    state = {"version": 2, "next_agent": 0, "agents": {}, "files": {}, "records": records}
-    (folder / ".crabsim" / "editing.json").write_text(json.dumps(state, indent=2))
-PY
+# Makes the crabsim file a task's window opens on, and prints its path: of the task's models, called as
+# its model is, or an empty one for a task that starts from nothing.
+make_file() {
+    local models="$kit/tasks/$1/models" name="New line" model
+    if [ -d "$models" ]; then
+        for model in "$models"/*.json; do name=$(basename "$model" .json); done
+        HOME="$desk.home" "$kit/crabsim" new "$desk.files/$name.crabsim" --from "$models" >&2
+    else
+        HOME="$desk.home" "$kit/crabsim" new "$desk.files/$name.crabsim" >&2
+    fi
+    echo "$desk.files/$name.crabsim"
 }
 
 start() {
@@ -117,18 +114,17 @@ start() {
     [ -d "$kit/tasks/$task" ] || fail "no task $task, only: $(ls "$kit/tasks")"
     [ ! -e "$kit/records/$task" ] || fail "$kit/records/$task is there already: move it away first"
     stop
-    # A home and models of its own, so the window opens as it does for someone new. What an earlier
+    # A home and a crabsim file of its own, so the window opens as it does for someone new. What an earlier
     # task left goes, also when it was cut off before stop.
-    rm -rf "$desk" "$desk.home" "$desk.models"
+    rm -rf "$desk" "$desk.home" "$desk.files"
     mkdir -p "$desk/do" "$desk/seen" "$kit/records/$task"
-    mkdir -p "$desk.home" "$desk.models"
-    [ -d "$kit/tasks/$task/models" ] && cp -a "$kit/tasks/$task/models/." "$desk.models/"
-    saved_by_crabsim "$desk.models"
+    mkdir -p "$desk.home" "$desk.files"
+    local file; file=$(make_file "$task")
     [ -d "$kit/tasks/$task/papers" ] && cp -r "$kit/tasks/$task/papers" "$desk/papers"
     Xvfb "$screen" -screen 0 1600x1000x24 >/dev/null 2>&1 &
     echo $! > "$kit/pids"
     sleep 2
-    HOME="$desk.home" DISPLAY="$screen" nohup "$kit/crabsim-ui" --models "$desk.models" \
+    HOME="$desk.home" DISPLAY="$screen" nohup "$kit/crabsim-ui" "$file" \
         > "$kit/records/$task/window.log" 2>&1 &
     echo $! >> "$kit/pids"
     export DISPLAY="$screen"
@@ -155,7 +151,7 @@ stop() {
     tac "$kit/pids" | while read -r pid; do kill "$pid" 2>/dev/null || true; done
     rm -f "$kit/pids"
     sleep 1
-    rm -rf "$desk.home" "$desk.models"
+    rm -rf "$desk.home" "$desk.files"
 }
 
 unlock() {

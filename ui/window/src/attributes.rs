@@ -457,7 +457,7 @@ pub struct Names {
     pub mu_classes: Entries,
     /// Every name a destination can be (ADR 0025): its object classes, then its instances.
     pub destinations: Entries,
-    /// The hook functions the models folder's code modules declare (spec issue 156, PR 4b).
+    /// The hook functions the project's code modules declare (spec issue 156, PR 4b).
     pub functions: Vec<CodeFunction>,
     /// Its instances, which a code parameter of type Object names.
     pub instances: Entries,
@@ -1897,7 +1897,7 @@ fn own_value(part: Part, value: Option<&Value>) -> Part {
     if value == Some(&from_sequence()) { Part { text: FROM_SEQUENCE.to_string(), ..part } } else { part }
 }
 
-/// A function a code module in the models folder declares (spec issue 156, PR 4b), as `get_code`
+/// A function a code module in the project declares (spec issue 156, PR 4b), as `get_code`
 /// gives it: `<module>.<function>`, its parameters, each a name and a type (`Int`, `Float`,
 /// `Bool`, `Time`, `Object` or `String`), and what it gives back (ADR 0044).
 #[derive(Debug, Clone, PartialEq)]
@@ -2005,7 +2005,7 @@ pub struct HookForm {
     pub asked_on_entry: Option<String>,
     /// Where it is named, which says what its function has to give back.
     pub used: CodeUse,
-    /// The functions the models folder's modules declare that fit, which the function is chosen
+    /// The functions the project's modules declare that fit, which the function is chosen
     /// from.
     pub functions: Vec<CodeFunction>,
     /// The others, for saying why one doesn't fit.

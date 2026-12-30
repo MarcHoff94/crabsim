@@ -149,7 +149,7 @@ The lines the model's code logged, for a run started with `code_log`: the first 
 
 The CSV files a run's code read with `read_csv` (ADR 0047), one row each: every observation of a run reads the same.
 
-- `run`, `file`: in the models folder
+- `run`, `file`: its path from the crabsim file's folder
 - `hash`: SHA-256 of what it held, NULL where there was no such file, it couldn't be read, or crabsim kept no content of it
 - `size`: in bytes
 - `modified_ns`: when it had last been changed, in nanoseconds since 1970. NULL beside a `hash` where the run read what the crabsim file had kept of it, not the file beside it
@@ -167,7 +167,7 @@ What files that code read held, once for each content, for as long as a run that
 The CSV files each observation's code wrote with `write_csv`, one row each, with the last writing's.
 
 - `run`, `observation`, `file`: as the code names it
-- `path`: where it is in the models folder, the file itself or one of the observation's own in `.crabsim/files/`
+- `path`: where it was written, the file itself or one of the observation's own in crabsim's folder for the project, from the crabsim file's folder or absolute
 - `size`: in bytes
 - `time_s`: simulated seconds since Init when it was last written
 - `error`: why it couldn't be written, else NULL

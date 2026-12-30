@@ -13,7 +13,6 @@
 
 use crate::crabsim_file::{broken, plain, read_content, Database};
 use crate::error::{ErrorKind, OperationError};
-use crate::folder::ModelsFolder;
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation};
 use rusqlite::Connection;
 use schemars::JsonSchema;
@@ -238,7 +237,7 @@ impl Catalogue {
     /// Why the readable folder of the crabsim file couldn't be written, once for each problem: a
     /// front-end asks now and then and tells the user. Reads one small file.
     pub fn take_readable_folder_problem(&self) -> Option<String> {
-        let work = self.folder().file()?.work().to_path_buf();
+        let work = self.project().file().work().to_path_buf();
         let untold = |chosen: &Chosen| !chosen.told && chosen.problem.is_some();
         read_json::<Chosen>(&work.join(CHOSEN_FILE)).filter(untold)?;
         let _held = hold(&work).ok()?;
@@ -282,12 +281,6 @@ pub struct ReadableFolderOutput {
     pub problem: Option<String>,
 }
 
-/// The work folder of the crabsim file the project is in.
-fn work_of(folder: &ModelsFolder) -> Result<&Path, OperationError> {
-    let file = folder.file().ok_or_else(|| OperationError::invalid_input("only a crabsim file has a readable folder: a models folder is one itself"))?;
-    Ok(file.work())
-}
-
 fn now(work: &Path) -> ReadableFolderOutput {
     let Some(chosen) = read_json::<Chosen>(&work.join(CHOSEN_FILE)) else { return ReadableFolderOutput { folder: None, files: 0, problem: None } };
     let written: AllWritten = read_json(&work.join(WRITTEN_FILE)).unwrap_or_default();
@@ -303,7 +296,7 @@ impl Operation for GetReadableFolder {
     type Output = ReadableFolderOutput;
 
     fn run(catalogue: &Catalogue, _: GetReadableFolderInput) -> Result<ReadableFolderOutput, OperationError> {
-        work_of(catalogue.folder()).map(now)
+        Ok(now(catalogue.project().file().work()))
     }
 }
 
@@ -317,8 +310,8 @@ impl Operation for SetReadableFolder {
     type Output = ReadableFolderOutput;
 
     fn run(catalogue: &Catalogue, input: SetReadableFolderInput) -> Result<ReadableFolderOutput, OperationError> {
-        let work = work_of(catalogue.folder())?;
-        let file = catalogue.folder().file().expect("it has a work folder");
+        let file = catalogue.project().file();
+        let work = file.work();
         let kept = |error: io::Error| OperationError::run_error(format!("which folder it is can't be kept: {error}"));
         let _held = hold(work).map_err(kept)?;
         let Some(folder) = input.folder else {
@@ -330,7 +323,7 @@ impl Operation for SetReadableFolder {
             }
             return Ok(now(work));
         };
-        let folder = catalogue.folder().root().join(folder);
+        let folder = catalogue.project().root().join(folder);
         let unusable = |error: io::Error| OperationError::invalid_input(format!("{} can't be the readable folder: {error}", plain(&folder)));
         std::fs::create_dir_all(&folder).map_err(unusable)?;
         let folder = std::fs::canonicalize(&folder).map_err(unusable)?;

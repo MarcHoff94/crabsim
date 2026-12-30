@@ -1,5 +1,5 @@
 //! Macros (spec issue 102): named lists of commands in the command language, kept in
-//! `macros.json` at the root of the models folder, beside the models, so they're readable and
+//! `macros.json` at the root of the project, beside the models, so they're readable and
 //! versioned with them. Each records its author. An agent's macros last for its work: when its
 //! process has ended they leave the list for `.crabsim/agent-macros.jsonl`, where they're kept to
 //! be looked at later. An agent can't change or remove the user's macros, and keeping one of an
@@ -18,7 +18,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<ListMacros>(), entry::<SaveMacro>(), entry::<RemoveMacro>(), entry::<KeepMacro>()]
 }
 
-/// The macros file, at the root of the models folder.
+/// The macros file, at the root of the project.
 pub const MACROS_FILE: &str = "macros.json";
 /// Agents' macros once their work ended, inside `.crabsim`.
 pub const ARCHIVE_FILE: &str = "agent-macros.jsonl";
@@ -82,7 +82,7 @@ struct MacrosFile {
 /// dropped.
 pub(crate) struct Held {
     _lock: File,
-    folder: crate::ModelsFolder,
+    folder: crate::Project,
     archive: PathBuf,
     pub macros: Vec<Macro>,
     changed: bool,
@@ -111,23 +111,23 @@ fn now() -> String {
 
 impl Held {
     pub(crate) fn open(catalogue: &Catalogue) -> Result<Held, OperationError> {
-        let crabsim_folder = catalogue.folder().crabsim_folder();
-        std::fs::create_dir_all(&crabsim_folder).map_err(|error| fail("locked", error))?;
-        let lock = File::options().create(true).truncate(false).read(true).write(true).open(crabsim_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
+        let work_folder = catalogue.project().work_folder();
+        std::fs::create_dir_all(&work_folder).map_err(|error| fail("locked", error))?;
+        let lock = File::options().create(true).truncate(false).read(true).write(true).open(work_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
         lock.lock().map_err(|error| fail("locked", error))?;
-        let folder = catalogue.folder().clone();
+        let folder = catalogue.project().clone();
         let file: MacrosFile = match folder.tree().read_text(MACROS_FILE) {
             Ok(text) => serde_json::from_str(&text).map_err(|error| OperationError::run_error(format!("{MACROS_FILE} can't be read: {error}")))?,
             Err(_) => MacrosFile::default(),
         };
-        let mut held = Held { _lock: lock, folder, archive: crabsim_folder.join(ARCHIVE_FILE), macros: file.macros, changed: false };
-        held.sweep(&crabsim_folder, catalogue.process_lock().ok())?;
+        let mut held = Held { _lock: lock, folder, archive: work_folder.join(ARCHIVE_FILE), macros: file.macros, changed: false };
+        held.sweep(&work_folder, catalogue.process_lock().ok())?;
         Ok(held)
     }
 
     /// Moves agents' macros whose process ended to the archive.
-    fn sweep(&mut self, crabsim_folder: &Path, own: Option<&str>) -> Result<(), OperationError> {
-        let ended = |process: &str| Some(process) != own && !crate::process::is_alive(crabsim_folder, process);
+    fn sweep(&mut self, work_folder: &Path, own: Option<&str>) -> Result<(), OperationError> {
+        let ended = |process: &str| Some(process) != own && !crate::process::is_alive(work_folder, process);
         let (gone, kept): (Vec<Macro>, Vec<Macro>) = std::mem::take(&mut self.macros)
             .into_iter()
             .partition(|r#macro| matches!(&r#macro.author, Author::Agent { process, .. } if ended(process)));
@@ -302,7 +302,7 @@ pub struct ListMacrosOutput {
 
 impl Operation for ListMacros {
     const NAME: &'static str = "list_macros";
-    const DESCRIPTION: &'static str = "Lists the macros in the models folder: named lists of commands in the command language (run_commands), each with its author, the user or an agent, and how often it ran. Run one with run_commands as @name, with arguments for its $1, $2 and so on. An agent's macros last for its work and are archived when its process ends. With `archived`, also the archive.";
+    const DESCRIPTION: &'static str = "Lists the macros in the project: named lists of commands in the command language (run_commands), each with its author, the user or an agent, and how often it ran. Run one with run_commands as @name, with arguments for its $1, $2 and so on. An agent's macros last for its work and are archived when its process ends. With `archived`, also the archive.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = ListMacrosInput;
     type Output = ListMacrosOutput;

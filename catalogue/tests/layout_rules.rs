@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::{assert_fits_its_schema, TempFolder};
-use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Settings, Source};
+use common::{assert_fits_its_schema, TempProject};
+use crabsim_catalogue::{Catalogue, ErrorKind, OperationError, Source};
 use serde_json::{json, Value};
 
 const HALL: &str = "layouts/hall 3.json";
@@ -14,7 +14,7 @@ const DXF: &str = "  0\nSECTION\n  2\nHEADER\n  0\nENDSEC\n  0\nEOF\n";
 /// A user and an agent on `line.json`: In, a straight conveyor Belt, the Station Press and Out, in
 /// `hall 3`, whose pillar stands at (20, 0), clear of them all, with these rules agreed.
 struct Both {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
@@ -43,10 +43,10 @@ fn line(rules: &[&str]) -> Value {
 
 impl Both {
     fn new(name: &str, rules: &[&str]) -> Both {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.set_take_over(true);
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        let agent = folder.open(Source::Mcp);
         agent.set_client_name("test-harness");
         let both = Both { folder, user, agent };
         both.folder.write("layouts/drawings/hall.dxf", DXF);
@@ -166,7 +166,6 @@ fn the_status_gives_every_rules_verdict_and_never_calls_a_model_done_that_breaks
     assert!(folded.contains("layout rule"), "{folded}");
 
     // The layout's file changes without the model's: the verdict follows it.
-    both.user("adopt_model", json!({ "path": "line.json" }));
     both.user("set_layout", json!({ "path": HALL, "hall": { "pillars": [] } }));
     assert_eq!(both.rule("e2")["verdict"], "met");
     // Without a hall it can't be told, which isn't met either.
@@ -242,12 +241,10 @@ fn an_agent_is_held_to_its_rules_on_a_model_with_problems_too() {
     both.refused("set_instance_values", bend());
     both.refused("set_class_values", pallet(1.8));
     both.agent("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Out", "position": { "x": 15, "y": 0 } }] }));
-    // Written by hand with a curve in it and a problem: adopting it would be the agent's change.
+    // Whatever the file came to hold, the rule is judged by it.
     let mut by_hand = line(&["model.curves = 0", "Pallet.length = 1.2 m"]);
     by_hand["instances"][1]["attributes"]["path"] = json!([{ "arc": { "radius": 1.5, "angle": 90 } }]);
     both.folder.write("line.json", &by_hand.to_string());
-    both.refused("adopt_model", json!({ "path": "line.json" }));
-    both.user("adopt_model", json!({ "path": "line.json" }));
     assert_eq!(both.rule("e1")["verdict"], "not_met");
 }
 
@@ -281,7 +278,7 @@ fn once_a_rule_is_agreed_an_agent_leaves_the_hall_and_the_models_place_in_it_alo
     both.agents("claim_model", json!({ "path": "layouts/hall 3 wider.json", "goal": "propose a hall", "doing": "the pillars" })).unwrap();
     both.agent("set_layout", json!({ "path": "layouts/hall 3 wider.json", "hall": { "pillars": [{ "size": [0.6, 0.6], "at": [30, 0] }] } }));
     // The DXF both show is no way around it either.
-    both.folder.write(".crabsim/drafts/test-harness/new/hall.dxf", &DXF.replace("HEADER", "TABLES"));
+    both.folder.write_draft("test-harness", "new/hall.dxf", &DXF.replace("HEADER", "TABLES"));
     for path in ["layouts/hall 3 wider.json", HALL] {
         let said = both.refused("set_layout", json!({ "path": path, "drawings": [{ "file": "hall.dxf", "from": "new/hall.dxf", "replace": true }] }));
         assert!(said.contains("replace `hall.dxf`, which the layout `layouts/hall 3.json` shows"), "{said}");
@@ -297,17 +294,14 @@ fn once_a_rule_is_agreed_an_agent_leaves_the_hall_and_the_models_place_in_it_alo
 }
 
 #[test]
-fn a_hall_kept_from_agents_isnt_changed_through_its_history_or_by_hand() {
+fn a_hall_kept_from_agents_isnt_changed_through_its_history() {
     let both = Both::new("rules-hall-history", &[]);
     both.agent("set_layout", json!({ "path": HALL, "hall": { "wall_height": 6 } }));
     both.user("add_expectations", json!({ "path": "line.json", "expectations": [{ "text": "model.out_of_place = 0" }] }));
     both.refused("undo_model", json!({ "path": HALL }));
-    let text = both.folder.read(HALL).replace("20.0", "30.0");
-    both.folder.write(HALL, &text);
-    both.refused("adopt_model", json!({ "path": HALL }));
     // Without a rule agreed the agent may.
     both.user("remove_expectations", json!({ "path": "line.json", "ids": ["e1"] }));
-    both.agent("adopt_model", json!({ "path": HALL }));
+    both.agent("undo_model", json!({ "path": HALL }));
 }
 
 #[test]

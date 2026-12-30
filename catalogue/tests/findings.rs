@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 /// A Source every second into Press A, which passes to Press B, which passes back to Press A:
@@ -31,9 +31,9 @@ fn model(outlet: bool) -> String {
     .to_string()
 }
 
-fn folder(name: &str, outlet: bool) -> (TempFolder, Catalogue) {
-    let folder = TempFolder::new(name);
-    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+fn folder(name: &str, outlet: bool) -> (TempProject, Catalogue) {
+    let folder = TempProject::new(name);
+    let user = folder.open(Source::Cli);
     user.call("write_model", json!({ "path": "line.json", "text": model(outlet) })).unwrap();
     (folder, user)
 }

@@ -1,6 +1,6 @@
 //! The headless CLI, run as its binary: a model file with a seed and a simulated length, then
-//! each object's final statistics and how long the run took, and with a models folder, experiments
-//! kept in the results store.
+//! each object's final statistics and how long the run took, and with a crabsim file, experiments
+//! kept in it.
 
 use crabsim::time::parse_time;
 use crabsim::{demo, SimTime};
@@ -10,8 +10,19 @@ use std::process::{Command, Output};
 /// (ADR 0033), which the shell running these tests may set.
 fn binary() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_crabsim"));
-    command.env_remove("CRABSIM_AGENT").env_remove("CLAUDECODE");
+    command.env_remove("CRABSIM_AGENT").env_remove("CLAUDECODE").env("CRABSIM_HOME", home());
     command
+}
+
+/// The tests' crabsim home, but for those with one of their own.
+fn home() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cli-home")
+}
+
+fn open(file: &std::path::Path, source: crabsim_catalogue::Source) -> crabsim_catalogue::Catalogue {
+    let mut settings = crabsim_catalogue::Settings::new(file, source);
+    settings.home = Some(home());
+    crabsim_catalogue::Catalogue::open(settings).unwrap()
 }
 
 fn crabsim(args: &[&str]) -> Output {
@@ -137,33 +148,54 @@ fn a_model_file_that_cant_be_read_is_refused() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("can't be read"));
 }
 
-/// A models folder of its own holding the demo model, removed afterwards.
-struct Models(std::path::PathBuf);
+/// A folder of its own holding a crabsim file with the demo model, removed afterwards.
+struct Models {
+    folder: std::path::PathBuf,
+    file: String,
+}
 
 impl Models {
     fn new(name: &str) -> Models {
-        let path = std::env::temp_dir().join(format!("crabsim-cli-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::copy(demo_file(), path.join("demo.json")).unwrap();
-        Models(path)
+        let folder = std::env::temp_dir().join(format!("crabsim-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("models.crabsim");
+        crabsim_catalogue::make_file(&file).unwrap();
+        let models = Models { folder, file: file.to_str().unwrap().to_string() };
+        models.put("demo.json", &std::fs::read_to_string(demo_file()).unwrap());
+        models
     }
 
+    /// The crabsim file, for `--file`.
     fn arg(&self) -> &str {
-        self.0.to_str().unwrap()
+        &self.file
+    }
+
+    /// Puts a model into the file as it is, as no operation would.
+    fn put(&self, path: &str, text: &str) {
+        crabsim_catalogue::for_tests::put(self.file.as_ref(), &home(), path, text.as_bytes());
+    }
+
+    fn read(&self, path: &str) -> String {
+        String::from_utf8(crabsim_catalogue::for_tests::read(self.file.as_ref(), &home(), path).unwrap()).unwrap()
+    }
+
+    fn open(&self, source: crabsim_catalogue::Source) -> crabsim_catalogue::Catalogue {
+        open(self.file.as_ref(), source)
     }
 }
 
 impl Drop for Models {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(crabsim_catalogue::for_tests::work(self.file.as_ref(), &home()));
+        let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
 #[test]
 fn run_runs_an_experiment_prints_its_results_and_keeps_them() {
     let models = Models::new("run");
-    let output = crabsim(&["run", "--models", models.arg(), "--model", "demo.json", "--seed", "4", "--length", "2:00:00", "--observations", "3", "--label", "baseline"]);
+    let output = crabsim(&["run", "--file", models.arg(), "--model", "demo.json", "--seed", "4", "--length", "2:00:00", "--observations", "3", "--label", "baseline"]);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.starts_with("run-1 \"baseline\": demo.json, seed 4, 3 observations of 02:00:00"), "{printed}");
@@ -173,14 +205,13 @@ fn run_runs_an_experiment_prints_its_results_and_keeps_them() {
     assert!(printed.contains("throughput_per_hour"), "{printed}");
     assert!(printed.contains("3 observations ended, none failed:"), "{printed}");
     assert!(!printed.contains("Observation"), "no table of observations by default: {printed}");
-    assert!(models.0.join(".crabsim/results.sqlite").is_file());
 
-    let detailed = stdout(&crabsim(&["results", "--models", models.arg(), "run-1", "--values"]));
+    let detailed = stdout(&crabsim(&["results", "--file", models.arg(), "run-1", "--values"]));
     let table: Vec<&str> = detailed.lines().skip_while(|line| !line.starts_with("Observation")).take(4).collect();
     assert_eq!(table.len(), 4, "a header and 3 observations: {detailed}");
 
     // Each observation's reported seed reproduces it as a single run, also from the CLI.
-    let query = crabsim(&["query", "--models", models.arg(), "SELECT o.seed, s.value FROM observations o JOIN statistics s ON s.run = o.run AND s.observation = o.number WHERE s.object = 'Drain' AND s.statistic = 'mus_in' ORDER BY o.number"]);
+    let query = crabsim(&["query", "--file", models.arg(), "SELECT o.seed, s.value FROM observations o JOIN statistics s ON s.run = o.run AND s.observation = o.number WHERE s.object = 'Drain' AND s.statistic = 'mus_in' ORDER BY o.number"]);
     assert!(query.status.success(), "{query:?}");
     let rows: Vec<Vec<String>> = stdout(&query).lines().skip(1).filter(|line| !line.ends_with("rows")).map(|line| line.split_whitespace().map(String::from).collect()).collect();
     assert_eq!(rows.len(), 3, "{}", stdout(&query));
@@ -195,10 +226,10 @@ fn run_runs_an_experiment_prints_its_results_and_keeps_them() {
 #[test]
 fn commands_work_on_a_crabsim_file() {
     let models = Models::new("file");
-    let file = models.0.join("Seat line.crabsim").display().to_string();
+    let file = models.folder.join("Seat line.crabsim").display().to_string();
     let on = |args: &[&str]| {
         let (command, rest) = args.split_first().unwrap();
-        binary().env("CRABSIM_HOME", models.0.join("home")).arg(command).args(["--file", &file]).args(rest).output().unwrap()
+        binary().env("CRABSIM_HOME", models.folder.join("home")).arg(command).args(["--file", &file]).args(rest).output().unwrap()
     };
     let none = on(&["runs"]);
     assert!(!none.status.success() && stderr(&none).contains("`crabsim new` makes one"), "{none:?}");
@@ -226,9 +257,8 @@ fn commands_work_on_a_crabsim_file() {
     assert!(stdout(&on(&["saving", "on"])).contains("saved automatically"));
 
     for (args, why) in [
-        (vec!["runs"], "--models <MODELS>|--file <FILE>"),
-        (vec!["runs", "--models", models.arg(), "--file", &file], "cannot be used with"),
-        (vec!["runs", "--file", models.arg()], "is a folder"),
+        (vec!["runs"], "--file <FILE>"),
+        (vec!["runs", "--file", models.folder.to_str().unwrap()], "rather than a models folder"),
         (vec!["runs", "--file", &demo_file()], "it is no crabsim file"),
     ] {
         let refused = crabsim(&args);
@@ -252,9 +282,9 @@ fn put(file: &std::path::Path, path: &str, text: &str) {
 #[test]
 fn unseen_shows_what_waits_in_a_crabsim_file_and_allows_it() {
     let models = Models::new("unseen");
-    let file = models.0.join("Seat line.crabsim");
+    let file = models.folder.join("Seat line.crabsim");
     assert!(crabsim(&["new", file.to_str().unwrap()]).status.success());
-    let on = |args: &[&str]| binary().env("CRABSIM_HOME", models.0.join("home")).args(args).arg("--file").arg(&file).output().unwrap();
+    let on = |args: &[&str]| binary().env("CRABSIM_HOME", models.folder.join("home")).args(args).arg("--file").arg(&file).output().unwrap();
     assert_eq!(stdout(&on(&["unseen"])), "Nothing in it waits for your yes.\n");
     put(&file, "agent/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\nTidy \u{1b}[8mup.\n");
     put(&file, "code/orders.wasm", "it calls read_csv");
@@ -279,16 +309,16 @@ fn unseen_shows_what_waits_in_a_crabsim_file_and_allows_it() {
 #[test]
 fn a_crabsim_file_is_made_of_a_folder_shared_and_made_smaller() {
     let models = Models::new("share");
-    let folder = models.0.join("outside");
+    let folder = models.folder.join("outside");
     std::fs::create_dir_all(&folder).unwrap();
     // Paths are from the folder the shell is in, not from where the crabsim file lies.
-    let at = |args: &[&str]| binary().env("CRABSIM_HOME", models.0.join("home")).current_dir(&folder).args(args).output().unwrap();
+    let at = |args: &[&str]| binary().env("CRABSIM_HOME", models.folder.join("home")).current_dir(&folder).args(args).output().unwrap();
     let ok = |args: &[&str]| {
         let output = at(args);
         assert!(output.status.success(), "{args:?}: {output:?}");
         stdout(&output)
     };
-    let demo = std::fs::read(models.0.join("demo.json")).unwrap();
+    let demo = std::fs::read(demo_file()).unwrap();
     std::fs::create_dir_all(folder.join("models")).unwrap();
     std::fs::write(folder.join("models/demo.json"), &demo).unwrap();
     std::fs::write(folder.join("models/other.json"), &demo).unwrap();
@@ -332,24 +362,24 @@ fn a_crabsim_file_is_made_of_a_folder_shared_and_made_smaller() {
 fn runs_lists_the_runs_newest_first_and_results_prints_one() {
     let models = Models::new("runs");
     for label in ["first", "second"] {
-        let output = crabsim(&["run", "--models", models.arg(), "--model", "demo.json", "--length", "1:00:00", "--label", label]);
+        let output = crabsim(&["run", "--file", models.arg(), "--model", "demo.json", "--length", "1:00:00", "--label", label]);
         assert!(output.status.success(), "{output:?}");
     }
-    let listed = stdout(&crabsim(&["runs", "--models", models.arg()]));
+    let listed = stdout(&crabsim(&["runs", "--file", models.arg()]));
     let lines: Vec<&str> = listed.lines().collect();
     assert!(lines[0].starts_with("Run"), "{listed}");
     assert!(lines[1].starts_with("run-2  second"), "{listed}");
     assert!(lines[2].starts_with("run-1  first"), "{listed}");
     assert!(lines[1].contains("cli") && lines[1].contains("done"), "{listed}");
 
-    let results = crabsim(&["results", "--models", models.arg(), "run-1", "--object", "Station 1"]);
+    let results = crabsim(&["results", "--file", models.arg(), "run-1", "--object", "Station 1"]);
     assert!(results.status.success(), "{results:?}");
     let printed = stdout(&results);
     assert!(printed.starts_with("run-1 \"first\": demo.json, seed 0, 10 observations"), "the defaults: {printed}");
     assert!(printed.contains("Station 1 (Demo station, Station): chosen"), "{printed}");
     assert!(!printed.contains("Drain (Drain"), "only what was asked for: {printed}");
 
-    let missing = crabsim(&["results", "--models", models.arg(), "run-9"]);
+    let missing = crabsim(&["results", "--file", models.arg(), "run-9"]);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("run-9"));
 }
@@ -357,29 +387,30 @@ fn runs_lists_the_runs_newest_first_and_results_prints_one() {
 #[test]
 fn query_refuses_to_change_the_store() {
     let models = Models::new("query");
-    let output = crabsim(&["query", "--models", models.arg(), "DELETE FROM runs"]);
+    let output = crabsim(&["query", "--file", models.arg(), "DELETE FROM runs"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("SELECT"));
-    let output = crabsim(&["query", "--models", models.arg(), "SELECT 1 AS one"]);
+    let output = crabsim(&["query", "--file", models.arg(), "SELECT 1 AS one"]);
     assert_eq!(stdout(&output), "one\n  1\n1 row\n");
 }
 
 #[test]
-fn a_folder_holding_source_code_is_refused_as_a_models_folder() {
-    let repository = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
-    let output = crabsim(&["runs", "--models", repository]);
+fn a_models_folder_is_refused_with_the_command_that_makes_a_crabsim_file_of_it() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../models");
+    let output = crabsim(&["runs", "--models", folder]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("source code"));
-    assert!(!std::path::Path::new(repository).join(".crabsim").exists(), "nothing was written");
+    let way = format!("`crabsim new \"My project.crabsim\" --from \"{folder}\"`");
+    assert!(stderr(&output).contains(&way), "{}", stderr(&output));
+    assert!(!stdout(&crabsim(&["runs", "--help"])).contains("--models"));
 }
 
 #[test]
 fn an_invalid_model_is_refused_by_run_with_every_problem() {
     let models = Models::new("invalid");
-    std::fs::write(models.0.join("broken.json"), r#"{"format_version":2,"instances":[
+    models.put("broken.json", r#"{"format_version":2,"instances":[
   {"name":"In","class":"Source","attributes":{"interval":"soon"}}],"connections":[
-  {"from":"In","to":"Nowhere","exit":1,"entrance":1}]}"#).unwrap();
-    let output = crabsim(&["run", "--models", models.arg(), "--model", "broken.json"]);
+  {"from":"In","to":"Nowhere","exit":1,"entrance":1}]}"#);
+    let output = crabsim(&["run", "--file", models.arg(), "--model", "broken.json"]);
     assert!(!output.status.success());
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(errors.contains("/instances/0/attributes/interval \"In\": \"soon\" is not a time"), "{errors}");
@@ -399,13 +430,13 @@ fn a_run_whose_process_was_killed_is_interrupted() {
     }
     let mut child = Killed(
         binary()
-        .args(["run", "--models", models.arg(), "--model", "demo.json", "--length", "36500d", "--observations", "2"])
+        .args(["run", "--file", models.arg(), "--model", "demo.json", "--length", "36500d", "--observations", "2"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap(),
     );
-    let catalogue = || crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let catalogue = || models.open(crabsim_catalogue::Source::Cli);
     let status = || catalogue().call("run_status", serde_json::json!({ "run": "run-1" }));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !status().is_ok_and(|status| status["state"] == "running") {
@@ -418,7 +449,7 @@ fn a_run_whose_process_was_killed_is_interrupted() {
     child.0.wait().unwrap();
     let status = status().unwrap();
     assert_eq!(status["state"], "interrupted", "{status}");
-    let runs = stdout(&crabsim(&["runs", "--models", models.arg()]));
+    let runs = stdout(&crabsim(&["runs", "--file", models.arg()]));
     assert!(runs.lines().nth(1).unwrap().contains("interrupted"), "{runs}");
 }
 
@@ -441,9 +472,9 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// An agent on the folder: a catalogue opened as the MCP server is, alive while it's kept.
+/// An agent on the file: a catalogue opened as the MCP server is, alive while it's kept.
 fn agent(models: &Models) -> crabsim_catalogue::Catalogue {
-    let agent = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Mcp)).unwrap();
+    let agent = models.open(crabsim_catalogue::Source::Mcp);
     agent.set_client_name("test-agent");
     agent
 }
@@ -455,39 +486,31 @@ const SLOWER: &str = "set Station 1.process_time 0:11";
 const SLOWER_VALUES: &str = r#""values": [{ "name": "Station 1", "attribute": "process_time", "value": "0:11" }]"#;
 
 #[test]
-fn edit_needs_a_file_adopted_then_applies_commands_given_or_from_stdin() {
+fn edit_applies_commands_given_or_from_stdin() {
     let models = Models::new("edit");
-    let refused = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], SLOWER);
-    assert!(!refused.status.success());
-    assert!(stderr(&refused).contains("adopt"), "the copied demo was never saved by crabsim: {}", stderr(&refused));
-
-    let adopted = crabsim(&["adopt", "--models", models.arg(), "demo.json"]);
-    assert!(adopted.status.success(), "{adopted:?}");
-    assert!(stdout(&adopted).contains("demo.json adopted"), "{}", stdout(&adopted));
-
-    let edited = crabsim(&["edit", "--models", models.arg(), "demo.json", SLOWER]);
+    let edited = crabsim(&["edit", "--file", models.arg(), "demo.json", SLOWER]);
     assert!(edited.status.success(), "{edited:?}");
     assert!(stdout(&edited).contains("1 command applied"), "{}", stdout(&edited));
-    assert!(std::fs::read_to_string(models.0.join("demo.json")).unwrap().contains("00:00:11"));
+    assert!(models.read("demo.json").contains("00:00:11"));
 
-    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], "move Drain to 40 0\nmove Drain by 1 0\n");
+    let from_stdin = crabsim_with_stdin(&["edit", "--file", models.arg(), "demo.json", "-"], "move Drain to 40 0\nmove Drain by 1 0\n");
     assert!(from_stdin.status.success(), "{from_stdin:?}");
     assert!(stdout(&from_stdin).contains("2 commands applied"), "{}", stdout(&from_stdin));
 
     // A line leaving a problem is saved, and says how many it has.
-    let broken = crabsim(&["edit", "--models", models.arg(), "demo.json", "set Station 1.capacity 0"]);
+    let broken = crabsim(&["edit", "--file", models.arg(), "demo.json", "set Station 1.capacity 0"]);
     assert!(broken.status.success(), "{broken:?}");
     assert!(stdout(&broken).contains("It has 1 problem: crabsim validate lists them"), "{}", stdout(&broken));
-    ok(&["edit", "--models", models.arg(), "demo.json", "set Station 1.capacity 1"]);
+    ok(&["edit", "--file", models.arg(), "demo.json", "set Station 1.capacity 1"]);
     // One of the wrong type isn't (ADR 0044): it is refused, saying how such a value is written.
-    let refused = crabsim(&["edit", "--models", models.arg(), "demo.json", "set Station 1.process_time soon"]);
+    let refused = crabsim(&["edit", "--file", models.arg(), "demo.json", "set Station 1.process_time soon"]);
     assert!(!refused.status.success() && stderr(&refused).contains("\"soon\" is not a Time: write it as text"), "{refused:?}");
 
-    let stale = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-", "--expected-hash", "0000"], SLOWER);
+    let stale = crabsim_with_stdin(&["edit", "--file", models.arg(), "demo.json", "-", "--expected-hash", "0000"], SLOWER);
     assert!(!stale.status.success());
     assert!(stderr(&stale).contains("0000"), "{}", stderr(&stale));
 
-    let bad = crabsim(&["edit", "--models", models.arg(), "demo.json", "remove Nobody"]);
+    let bad = crabsim(&["edit", "--file", models.arg(), "demo.json", "remove Nobody"]);
     assert!(!bad.status.success());
     assert!(stderr(&bad).contains("Nobody"), "{}", stderr(&bad));
 }
@@ -497,12 +520,11 @@ fn edit_needs_a_file_adopted_then_applies_commands_given_or_from_stdin() {
 #[test]
 fn edit_and_call_read_json_that_begins_with_a_byte_order_mark() {
     let models = Models::new("byte-order-mark");
-    ok(&["adopt", "--models", models.arg(), "demo.json"]);
-    let from_stdin = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], &format!("\u{feff}{SLOWER}\r\nmove Drain to 40 0\r\n"));
+    let from_stdin = crabsim_with_stdin(&["edit", "--file", models.arg(), "demo.json", "-"], &format!("\u{feff}{SLOWER}\r\nmove Drain to 40 0\r\n"));
     assert!(from_stdin.status.success(), "{}", stderr(&from_stdin));
     assert!(stdout(&from_stdin).contains("2 commands applied"), "{}", stdout(&from_stdin));
 
-    let called = crabsim_with_stdin(&["call", "--models", models.arg(), "get_status", "-"], "\u{feff}{\"path\": \"demo.json\"}\r\n");
+    let called = crabsim_with_stdin(&["call", "--file", models.arg(), "get_status", "-"], "\u{feff}{\"path\": \"demo.json\"}\r\n");
     assert!(called.status.success(), "{}", stdout(&called));
     assert!(stdout(&called).contains("\"scenarios\""), "{}", stdout(&called));
 }
@@ -510,27 +532,25 @@ fn edit_and_call_read_json_that_begins_with_a_byte_order_mark() {
 #[test]
 fn attributes_prints_each_value_and_where_it_comes_from() {
     let models = Models::new("attributes");
-    let printed = stdout(&crabsim(&["attributes", "--models", models.arg(), "demo.json", "Station 1"]));
+    let printed = stdout(&crabsim(&["attributes", "--file", models.arg(), "demo.json", "Station 1"]));
     assert!(printed.contains("Station 1 (Demo station, Station)"), "{printed}");
     let line = |name: &str| printed.lines().find(|line| line.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {printed}")).to_string();
     assert!(line("process_time").contains("instance"), "{printed}");
     assert!(line("failures").contains("class Demo station"), "{printed}");
     assert!(line("starting_mus").contains("built in"), "{printed}");
     assert!(line("description").contains("class Demo station"), "{printed}");
-    let source = stdout(&crabsim(&["attributes", "--models", models.arg(), "demo.json", "Source", "--class"]));
+    let source = stdout(&crabsim(&["attributes", "--file", models.arg(), "demo.json", "Source", "--class"]));
     assert!(source.lines().any(|line| line.starts_with("interval") && line.contains("00:00:00") && line.contains("built in")), "a built-in Source's interval is 0: {source}");
-    assert!(printed.contains("changed outside crabsim"), "the copied demo isn't adopted: {printed}");
 
-    let class = stdout(&crabsim(&["attributes", "--models", models.arg(), "demo.json", "Demo station", "--class"]));
+    let class = stdout(&crabsim(&["attributes", "--file", models.arg(), "demo.json", "Demo station", "--class"]));
     assert!(class.lines().any(|line| line.starts_with("failures") && line.contains("class Demo station")), "{class}");
-    let missing = crabsim(&["attributes", "--models", models.arg(), "demo.json", "Nobody"]);
+    let missing = crabsim(&["attributes", "--file", models.arg(), "demo.json", "Nobody"]);
     assert!(!missing.status.success());
 }
 
 #[test]
 fn the_user_sees_and_manages_the_agents_claims() {
     let models = Models::new("editors");
-    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
     let first = agent(&models);
     let second = agent(&models);
     first.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a faster line", "doing": "making Station 4 faster" })).unwrap();
@@ -540,58 +560,58 @@ fn the_user_sees_and_manages_the_agents_claims() {
     let (first_id, second_id) = (id(&first), id(&second));
     let editor = || first.call("get_editors", serde_json::json!({ "path": "demo.json" })).unwrap()["files"][0]["editor"].clone();
 
-    let shown = stdout(&crabsim(&["editors", "show", "--models", models.arg(), "demo.json"]));
+    let shown = stdout(&crabsim(&["editors", "show", "--file", models.arg(), "demo.json"]));
     for part in [first_id.as_str(), "test-agent", "a faster line", "making Station 4 faster"] {
         assert!(shown.contains(part), "{part} in {shown}");
     }
 
-    let refused = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], SLOWER);
+    let refused = crabsim_with_stdin(&["edit", "--file", models.arg(), "demo.json", "-"], SLOWER);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("--take-over"), "{}", stderr(&refused));
-    let lent = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-", "--take-over"], SLOWER);
+    let lent = crabsim_with_stdin(&["edit", "--file", models.arg(), "demo.json", "-", "--take-over"], SLOWER);
     assert!(lent.status.success(), "{lent:?}");
     assert_eq!(editor(), first_id.as_str(), "a take-over is for one command: the agent keeps its claim");
     let change = serde_json::json!({ "path": "demo.json", "description": "agent" });
     assert_eq!(first.call("set_model_description", change.clone()).unwrap_err().to_json()["kind"], "model_changed", "the agent reads the model again first");
     first.call("set_model_description", change).unwrap();
 
-    assert!(crabsim(&["editors", "revoke", "--models", models.arg(), "demo.json"]).status.success());
+    assert!(crabsim(&["editors", "revoke", "--file", models.arg(), "demo.json"]).status.success());
     assert_eq!(first.call("get_editors", serde_json::json!({ "path": "demo.json" })).unwrap()["files"], serde_json::json!([]));
-    assert!(!crabsim(&["editors", "revoke", "--models", models.arg(), "demo.json"]).status.success(), "nobody holds it now");
+    assert!(!crabsim(&["editors", "revoke", "--file", models.arg(), "demo.json"]).status.success(), "nobody holds it now");
     second.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a checked drain", "doing": "checking the drain" })).unwrap();
 
-    assert!(crabsim(&["editors", "block", "--models", models.arg(), &second_id]).status.success());
+    assert!(crabsim(&["editors", "block", "--file", models.arg(), &second_id]).status.success());
     let blocked = second.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "x", "doing": "y" })).unwrap_err().to_json();
     assert_eq!(blocked["kind"], "blocked");
-    let everything = stdout(&crabsim(&["editors", "show", "--models", models.arg()]));
+    let everything = stdout(&crabsim(&["editors", "show", "--file", models.arg()]));
     assert!(everything.contains("Blocked") && everything.contains(&second_id), "every file, and the blocked agents: {everything}");
-    assert!(crabsim(&["editors", "unblock", "--models", models.arg(), &second_id]).status.success());
-    assert!(!crabsim(&["queue", "show", "--models", models.arg()]).status.success(), "`queue` went with the edit queue");
+    assert!(crabsim(&["editors", "unblock", "--file", models.arg(), &second_id]).status.success());
+    assert!(!crabsim(&["queue", "show", "--file", models.arg()]).status.success(), "`queue` went with the edit queue");
 }
 
 #[test]
 fn compare_prints_each_figures_difference_and_whether_it_is_clear() {
     let models = Models::new("compare");
     for (label, seed) in [("one", "1"), ("two", "2"), ("again", "1")] {
-        let output = crabsim(&["run", "--models", models.arg(), "--model", "demo.json", "--length", "2:00:00", "--observations", "3", "--seed", seed, "--label", label]);
+        let output = crabsim(&["run", "--file", models.arg(), "--model", "demo.json", "--length", "2:00:00", "--observations", "3", "--seed", seed, "--label", label]);
         assert!(output.status.success(), "{output:?}");
     }
-    let output = crabsim(&["compare", "--models", models.arg(), "run-1", "run-2", "--object", "Drain"]);
+    let output = crabsim(&["compare", "--file", models.arg(), "run-1", "run-2", "--object", "Drain"]);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.starts_with("run-2 \"two\" minus run-1 \"one\": not paired, because the runs used different seeds"), "{printed}");
     let mus_in = printed.lines().find(|line| line.trim_start().starts_with("mus_in")).unwrap_or_else(|| panic!("{printed}"));
     assert!(mus_in.contains("welch") && (mus_in.contains("yes") || mus_in.contains("no")), "{mus_in}");
 
-    let same = stdout(&crabsim(&["compare", "--models", models.arg(), "run-1", "run-3", "--object", "Drain"]));
+    let same = stdout(&crabsim(&["compare", "--file", models.arg(), "run-1", "run-3", "--object", "Drain"]));
     assert!(same.contains(": paired") && same.contains("Unchanged in every observation: Drain"), "the same seed twice: {same}");
-    let missing = crabsim(&["compare", "--models", models.arg(), "run-1", "run-9"]);
+    let missing = crabsim(&["compare", "--file", models.arg(), "run-1", "run-9"]);
     assert!(!missing.status.success());
 }
 
 // ---------- describe, graph and export ----------
 
-/// Runs the CLI on a models folder, which must succeed, giving what it printed.
+/// Runs the CLI on a crabsim file, which must succeed, giving what it printed.
 fn ok(args: &[&str]) -> String {
     let output = crabsim(args);
     assert!(output.status.success(), "{args:?} failed: {}", stderr(&output));
@@ -601,7 +621,7 @@ fn ok(args: &[&str]) -> String {
 #[test]
 fn describe_prints_a_models_summary_from_a_file_or_a_run() {
     let models = Models::new("describe");
-    let printed = ok(&["describe", "--models", models.arg(), "--model", "demo.json"]);
+    let printed = ok(&["describe", "--file", models.arg(), "--model", "demo.json"]);
     assert!(printed.contains("14 instances"), "{printed}");
     assert!(printed.contains("The demo model: a Source"), "the model's description: {printed}");
     assert!(printed.lines().any(|line| line.contains("Demo station") && line.contains("12")), "instances per class: {printed}");
@@ -612,11 +632,11 @@ fn describe_prints_a_models_summary_from_a_file_or_a_run() {
     assert!(printed.contains("No loops"), "{printed}");
     assert!(printed.contains("No problems"), "{printed}");
 
-    ok(&["run", "--models", models.arg(), "--model", "demo.json", "--length", "1:00", "--observations", "1"]);
-    let from_run = ok(&["describe", "--models", models.arg(), "--run", "run-1"]);
+    ok(&["run", "--file", models.arg(), "--model", "demo.json", "--length", "1:00", "--observations", "1"]);
+    let from_run = ok(&["describe", "--file", models.arg(), "--run", "run-1"]);
     assert!(from_run.contains("14 instances"), "{from_run}");
 
-    let neither = crabsim(&["describe", "--models", models.arg()]);
+    let neither = crabsim(&["describe", "--file", models.arg()]);
     assert!(!neither.status.success());
     assert!(stderr(&neither).contains("either"), "{}", stderr(&neither));
 }
@@ -624,10 +644,10 @@ fn describe_prints_a_models_summary_from_a_file_or_a_run() {
 #[test]
 fn describe_prints_the_problems_of_a_model_with_problems() {
     let models = Models::new("describe-broken");
-    std::fs::write(models.0.join("broken.json"), r#"{"format_version":2,"instances":[
+    models.put("broken.json", r#"{"format_version":2,"instances":[
   {"name":"In","class":"Source","attributes":{"interval":"soon"}}],"connections":[
-  {"from":"In","to":"Nowhere","exit":1,"entrance":1}]}"#).unwrap();
-    let printed = ok(&["describe", "--models", models.arg(), "--model", "broken.json"]);
+  {"from":"In","to":"Nowhere","exit":1,"entrance":1}]}"#);
+    let printed = ok(&["describe", "--file", models.arg(), "--model", "broken.json"]);
     assert!(printed.contains("2 problems"), "{printed}");
     assert!(printed.contains("Nowhere"), "{printed}");
 }
@@ -638,7 +658,7 @@ fn graph_answers_each_kind_of_question() {
     let graph = |args: &[&str]| {
         let mut all = vec!["graph"];
         all.extend_from_slice(&args[..1]);
-        all.extend(["--models", models.arg(), "--model", "demo.json"]);
+        all.extend(["--file", models.arg(), "--model", "demo.json"]);
         all.extend_from_slice(&args[1..]);
         ok(&all)
     };
@@ -678,53 +698,50 @@ fn graph_answers_each_kind_of_question() {
     assert!(demo > station && tree.lines().nth(demo).unwrap().starts_with("  "), "Demo station indented below Station: {tree}");
     assert!(tree.contains("Station 4c"), "instance names with --instances: {tree}");
 
-    let unknown = crabsim(&["graph", "neighbours", "--models", models.arg(), "--model", "demo.json", "Nobody"]);
+    let unknown = crabsim(&["graph", "neighbours", "--file", models.arg(), "--model", "demo.json", "Nobody"]);
     assert!(!unknown.status.success() && stderr(&unknown).contains("Nobody"));
-    let bad_condition = crabsim(&["graph", "find-instances", "--models", models.arg(), "--model", "demo.json", "--where", "process_time soon"]);
+    let bad_condition = crabsim(&["graph", "find-instances", "--file", models.arg(), "--model", "demo.json", "--where", "process_time soon"]);
     assert!(!bad_condition.status.success());
 }
 
 #[test]
 fn export_writes_a_model_into_exports_and_says_where() {
     let models = Models::new("export");
-    let printed = ok(&["export", "--models", models.arg(), "--model", "demo.json", "--format", "graphml"]);
+    let printed = ok(&["export", "--file", models.arg(), "--model", "demo.json", "--format", "graphml"]);
     assert!(printed.contains("exports/demo.graphml"), "{printed}");
-    assert!(models.0.join("exports").join("demo.graphml").is_file());
-    let csv = ok(&["export", "--models", models.arg(), "--model", "demo.json", "--format", "neo4j-csv"]);
+    assert!(models.folder.join("exports").join("demo.graphml").is_file());
+    let csv = ok(&["export", "--file", models.arg(), "--model", "demo.json", "--format", "neo4j-csv"]);
     assert_eq!(csv.lines().filter(|line| line.contains("exports/demo/")).count(), 5, "{csv}");
-    let refused = crabsim(&["export", "--models", models.arg(), "--model", "demo.json", "--format", "dot"]);
+    let refused = crabsim(&["export", "--file", models.arg(), "--model", "demo.json", "--format", "dot"]);
     assert!(!refused.status.success());
 }
 
 #[test]
-fn while_a_window_has_the_folder_the_cli_reads_and_runs_but_changes_nothing() {
+fn while_a_window_has_the_file_the_cli_reads_and_runs_but_changes_nothing() {
     let models = Models::new("ui-holds");
-    ok(&["adopt", "--models", models.arg(), "demo.json"]);
-    let window = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Ui)).unwrap();
+    let window = models.open(crabsim_catalogue::Source::Ui);
 
-    let edit = crabsim(&["edit", "--models", models.arg(), "demo.json", "move Drain to 30 0"]);
+    let edit = crabsim(&["edit", "--file", models.arg(), "demo.json", "move Drain to 30 0"]);
     assert!(!edit.status.success());
     assert!(stderr(&edit).contains("window"), "{}", stderr(&edit));
-    let revoke = crabsim(&["editors", "revoke", "--models", models.arg(), "demo.json"]);
+    let revoke = crabsim(&["editors", "revoke", "--file", models.arg(), "demo.json"]);
     assert!(!revoke.status.success() && stderr(&revoke).contains("window"), "{}", stderr(&revoke));
-    let undo = crabsim(&["undo", "--models", models.arg(), "demo.json"]);
+    let undo = crabsim(&["undo", "--file", models.arg(), "demo.json"]);
     assert!(!undo.status.success() && stderr(&undo).contains("window"), "{}", stderr(&undo));
-    ok(&["history", "--models", models.arg(), "demo.json"]);
-    ok(&["editors", "show", "--models", models.arg()]);
-    ok(&["attributes", "--models", models.arg(), "demo.json", "Station 1"]);
-    ok(&["describe", "--models", models.arg(), "--model", "demo.json"]);
+    ok(&["history", "--file", models.arg(), "demo.json"]);
+    ok(&["editors", "show", "--file", models.arg()]);
+    ok(&["attributes", "--file", models.arg(), "demo.json", "Station 1"]);
+    ok(&["describe", "--file", models.arg(), "--model", "demo.json"]);
 
     drop(window);
-    ok(&["edit", "--models", models.arg(), "demo.json", "move Drain to 30 0"]);
+    ok(&["edit", "--file", models.arg(), "demo.json", "move Drain to 30 0"]);
 }
 
 #[test]
 fn validate_lists_problems_and_warnings_and_graph_distribution_gives_a_ranking() {
     let models = Models::new("distribution");
     // Split sends to Quick (5 s) or Slow (40 s), both into Out, and Lost into nothing.
-    std::fs::write(
-        models.0.join("weighted.json"),
-        r#"{"format_version":2,"instances":[
+    models.put("weighted.json", r#"{"format_version":2,"instances":[
   {"name":"In","class":"Source","attributes":{"interval":"10"}},
   {"name":"Split","class":"Station","attributes":{"distribution":{"weighted":{"by":"process_time"}}}},
   {"name":"Quick","class":"Station","attributes":{"process_time":"5"}},
@@ -735,23 +752,21 @@ fn validate_lists_problems_and_warnings_and_graph_distribution_gives_a_ranking()
   {"from":"Split","to":"Slow","exit":1,"entrance":1},
   {"from":"Split","to":"Quick","exit":2,"entrance":1},
   {"from":"Quick","to":"Out","exit":1,"entrance":1},
-  {"from":"Slow","to":"Out","exit":1,"entrance":2}]}"#,
-    )
-    .unwrap();
-    let validated = ok(&["validate", "--models", models.arg(), "weighted.json"]);
+  {"from":"Slow","to":"Out","exit":1,"entrance":2}]}"#);
+    let validated = ok(&["validate", "--file", models.arg(), "weighted.json"]);
     assert!(validated.contains("No problems"), "{validated}");
     assert!(validated.contains("2 warnings:") && validated.contains("/instances/4 \"Lost\": no Source reaches it"), "{validated}");
 
-    let ranked = ok(&["graph", "distribution", "--models", models.arg(), "--model", "weighted.json", "Split"]);
+    let ranked = ok(&["graph", "distribution", "--file", models.arg(), "--model", "weighted.json", "Split"]);
     assert!(ranked.contains("Split ranks its successors by its best route onward to a Drain, process_time smallest first:"), "{ranked}");
     let quick = ranked.lines().position(|line| line.contains("Quick")).expect("Quick listed");
     let slow = ranked.lines().position(|line| line.contains("Slow")).expect("Slow listed");
     assert!(quick < slow, "Quick's route is the lighter: {ranked}");
-    let round_robin = ok(&["graph", "distribution", "--models", models.arg(), "--model", "weighted.json", "In"]);
+    let round_robin = ok(&["graph", "distribution", "--file", models.arg(), "--model", "weighted.json", "In"]);
     assert_eq!(round_robin, "In takes its successors round robin, in turn: Split\n");
 
-    std::fs::write(models.0.join("broken.json"), r#"{"format_version":2,"instances":[{"name":"x","class":"Nothing"}]}"#).unwrap();
-    let broken = crabsim(&["validate", "--models", models.arg(), "broken.json"]);
+    models.put("broken.json", r#"{"format_version":2,"instances":[{"name":"x","class":"Nothing"}]}"#);
+    let broken = crabsim(&["validate", "--file", models.arg(), "broken.json"]);
     assert!(!broken.status.success(), "a model with problems fails");
     assert!(stdout(&broken).contains("1 problem:"), "{}", stdout(&broken));
 }
@@ -761,27 +776,25 @@ fn validate_lists_problems_and_warnings_and_graph_distribution_gives_a_ranking()
 #[test]
 fn history_lists_the_changes_and_undo_and_redo_step_through_them() {
     let models = Models::new("undo");
-    let file = models.0.join("demo.json");
-    ok(&["adopt", "--models", models.arg(), "demo.json"]);
-    assert!(ok(&["history", "--models", models.arg(), "demo.json"]).contains("no change history yet"));
-    let before = std::fs::read_to_string(&file).unwrap();
-    let edited = crabsim_with_stdin(&["edit", "--models", models.arg(), "demo.json", "-"], SLOWER);
+    assert!(ok(&["history", "--file", models.arg(), "demo.json"]).contains("no change history yet"));
+    let before = models.read("demo.json");
+    let edited = crabsim_with_stdin(&["edit", "--file", models.arg(), "demo.json", "-"], SLOWER);
     assert!(edited.status.success(), "{edited:?}");
 
-    let history = ok(&["history", "--models", models.arg(), "demo.json"]);
+    let history = ok(&["history", "--file", models.arg(), "demo.json"]);
     assert!(history.contains("set Station 1.process_time 0:11"), "{history}");
     assert!(history.contains("the user"), "{history}");
 
-    let undone = ok(&["undo", "--models", models.arg(), "demo.json"]);
+    let undone = ok(&["undo", "--file", models.arg(), "demo.json"]);
     assert!(undone.contains("Undone: set Station 1.process_time 0:11"), "{undone}");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert!(ok(&["history", "--models", models.arg(), "demo.json"]).contains("undone"));
+    assert_eq!(models.read("demo.json"), before);
+    assert!(ok(&["history", "--file", models.arg(), "demo.json"]).contains("undone"));
 
-    let redone = ok(&["redo", "--models", models.arg(), "demo.json"]);
+    let redone = ok(&["redo", "--file", models.arg(), "demo.json"]);
     assert!(redone.contains("Redone: set Station 1.process_time 0:11"), "{redone}");
-    assert!(std::fs::read_to_string(&file).unwrap().contains("00:00:11"));
+    assert!(models.read("demo.json").contains("00:00:11"));
 
-    let nothing = crabsim(&["redo", "--models", models.arg(), "demo.json"]);
+    let nothing = crabsim(&["redo", "--file", models.arg(), "demo.json"]);
     assert!(!nothing.status.success());
     assert!(stderr(&nothing).contains("nothing to redo"), "{}", stderr(&nothing));
 }
@@ -789,24 +802,22 @@ fn history_lists_the_changes_and_undo_and_redo_step_through_them() {
 #[test]
 fn undo_names_an_agents_change_before_undoing_it_and_needs_a_take_over_past_its_claim() {
     let models = Models::new("undo-agent");
-    let file = models.0.join("demo.json");
-    ok(&["adopt", "--models", models.arg(), "demo.json"]);
-    let before = std::fs::read_to_string(&file).unwrap();
+    let before = models.read("demo.json");
     let agent = agent(&models);
     agent.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a slower line", "doing": "slowing Station 1" })).unwrap();
     agent.call("set_instance_values", serde_json::from_str(&format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)).unwrap()).unwrap();
 
-    let asked = crabsim(&["undo", "--models", models.arg(), "demo.json"]);
+    let asked = crabsim(&["undo", "--file", models.arg(), "demo.json"]);
     assert!(!asked.status.success());
     assert!(stderr(&asked).contains("set Station 1.process_time 0:11") && stderr(&asked).contains("agent-1 (test-agent)") && stderr(&asked).contains("--yes"), "{}", stderr(&asked));
-    assert_ne!(std::fs::read_to_string(&file).unwrap(), before, "nothing was undone");
+    assert_ne!(models.read("demo.json"), before, "nothing was undone");
 
-    let held = crabsim(&["undo", "--models", models.arg(), "demo.json", "--yes"]);
+    let held = crabsim(&["undo", "--file", models.arg(), "demo.json", "--yes"]);
     assert!(!held.status.success());
     assert!(stderr(&held).contains("--take-over"), "{}", stderr(&held));
 
-    ok(&["undo", "--models", models.arg(), "demo.json", "--yes", "--take-over"]);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    ok(&["undo", "--file", models.arg(), "demo.json", "--yes", "--take-over"]);
+    assert_eq!(models.read("demo.json"), before);
 }
 
 /// A folder holding the example model with code and its module in `code/`.
@@ -818,6 +829,13 @@ fn folder_with_code(name: &str) -> std::path::PathBuf {
     std::fs::copy(repository.join("code-examples/routing/every-nth.json"), folder.join("every-nth.json")).unwrap();
     std::fs::copy(crabsim_code::testing::routing(), folder.join("code/routing.wasm")).unwrap();
     folder
+}
+
+/// A crabsim file made of `folder`, in it, with its CSV files beside.
+fn made_of(folder: &std::path::Path) -> String {
+    let file = folder.join("line.crabsim").to_str().unwrap().to_string();
+    ok(&["new", &file, "--from", folder.to_str().unwrap()]);
+    file
 }
 
 #[test]
@@ -864,8 +882,9 @@ fn a_run_by_itself_writes_the_files_its_code_names_and_an_experiment_ones_of_its
     std::fs::write(folder.join("line.json"), model.to_string()).unwrap();
     std::fs::write(folder.join("orders.csv"), "Product,Count,Start\nFrame,3,\n").unwrap();
 
-    let models = folder.to_str().unwrap();
-    let printed = ok(&["run", "--models", models, "--model", "line.json", "--length", "1h", "--observations", "2"]);
+    let file = made_of(&folder);
+    ok(&["unseen", "--file", &file, "--allow", "code"]);
+    let printed = ok(&["run", "--file", &file, "--model", "line.json", "--length", "1h", "--observations", "2"]);
     assert!(printed.contains("Its code read orders.csv\n2 observations wrote left.csv, each its own in "), "{printed}");
     assert!(!folder.join("left.csv").exists());
 
@@ -895,7 +914,7 @@ fn short() -> serde_json::Value {
     serde_json::json!([{ "name": "Short", "length": "4:00:00", "changes": [{ "all": true, "attribute": "breakdowns", "value": "off" }] }])
 }
 
-/// The demo model with expectations, in a models folder.
+/// The demo model with expectations, in the crabsim file and as a file beside it.
 fn demo_with_expectations(models: &Models) -> std::path::PathBuf {
     let mut model: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(demo_file()).unwrap()).unwrap();
     model["expectations"] = serde_json::json!([
@@ -904,7 +923,8 @@ fn demo_with_expectations(models: &Models) -> std::path::PathBuf {
         { "id": "lead", "text": "Drain.lead_time_s always <= 1min", "scenarios": ["Short"] }
     ]);
     model["scenarios"] = short();
-    let path = models.0.join("expected.json");
+    models.put("expected.json", &model.to_string());
+    let path = models.folder.join("expected.json");
     std::fs::write(&path, model.to_string()).unwrap();
     path
 }
@@ -938,7 +958,7 @@ fn a_single_run_watches_which_mus_an_object_takes_and_names_the_first_that_broke
         { "id": "any", "text": "Drain.class always in MU", "scenarios": ["Short"] }
     ]);
     model["scenarios"] = short();
-    let path = models.0.join("entry.json");
+    let path = models.folder.join("entry.json");
     std::fs::write(&path, model.to_string()).unwrap();
     let output = crabsim(&["--model", path.to_str().unwrap(), "--scenario", "Short"]);
     assert!(output.status.success(), "{output:?}");
@@ -953,13 +973,13 @@ fn a_single_run_watches_which_mus_an_object_takes_and_names_the_first_that_broke
 fn run_takes_an_experiment_in_a_scenario_and_figures_lists_the_vocabulary() {
     let models = Models::new("expectations-run");
     demo_with_expectations(&models);
-    let output = crabsim(&["run", "--models", models.arg(), "--model", "expected.json", "--scenario", "Short"]);
+    let output = crabsim(&["run", "--file", models.arg(), "--model", "expected.json", "--scenario", "Short"]);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.contains("1 observation of 04:00:00"), "one observation without randomness: {printed}");
     assert!(printed.contains("Expectations\n"), "{printed}");
     assert!(printed.lines().any(|line| line.starts_with("failed ") && line.contains(" met ")), "{printed}");
-    let figures = stdout(&crabsim(&["figures", "--models", models.arg(), "--of", "Drain"]));
+    let figures = stdout(&crabsim(&["figures", "--file", models.arg(), "--of", "Drain"]));
     assert!(figures.lines().any(|line| line.starts_with("throughput_per_hour") && line.contains("per hour")), "{figures}");
     assert!(!figures.contains("switching_share"), "only a Drain's: {figures}");
 }
@@ -967,12 +987,12 @@ fn run_takes_an_experiment_in_a_scenario_and_figures_lists_the_vocabulary() {
 #[test]
 fn syntax_prints_the_form_of_a_kind_of_line_with_examples() {
     let models = Models::new("syntax");
-    let output = crabsim(&["syntax", "--models", models.arg(), "entering_mu"]);
+    let output = crabsim(&["syntax", "--file", models.arg(), "entering_mu"]);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.contains("<instance or class>.entering_mu.<class|step|orientation|lead_time_s|load[.<MU class>]|<attribute>>"), "{printed}");
     assert!(printed.lines().any(|line| line.trim_start().starts_with("Weld 1.entering_mu.class = Frame")), "{printed}");
-    let refused = crabsim(&["syntax", "--models", models.arg(), "colour"]);
+    let refused = crabsim(&["syntax", "--file", models.arg(), "colour"]);
     assert!(!refused.status.success(), "{refused:?}");
 }
 
@@ -997,14 +1017,13 @@ fn operations_lists_every_operation_and_gives_one_in_full() {
 fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_the_next() {
     let models = Models::new("call");
     let call = |agent: Option<&str>, operation: &str, input: &str| {
-        let mut args = vec!["call", "--models", models.arg()];
+        let mut args = vec!["call", "--file", models.arg()];
         if let Some(agent) = agent {
             args.extend(["--agent", agent]);
         }
         args.extend([operation, input]);
         crabsim(&args)
     };
-    assert!(call(None, "adopt_model", r#"{"path": "demo.json"}"#).status.success());
     // An agent through the CLI needs a claim, as over MCP.
     let propose = r#"{"path": "demo.json", "words": "ship something", "drafts": [{"text": "model.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"]}]}"#;
     let refused = call(Some("tester"), "add_request", propose);
@@ -1039,8 +1058,7 @@ fn call_as_an_agent_keeps_its_identity_claims_and_refusals_from_one_command_to_t
 #[test]
 fn call_writes_a_drawn_model_into_a_file_and_says_where() {
     let models = Models::new("draw");
-    std::fs::write(std::path::Path::new(models.arg()).join("demo.json"), std::fs::read_to_string(demo_file()).unwrap()).unwrap();
-    let drawn = json_out(&crabsim(&["call", "--models", models.arg(), "draw_model", r#"{"path": "demo.json"}"#]));
+    let drawn = json_out(&crabsim(&["call", "--file", models.arg(), "draw_model", r#"{"path": "demo.json"}"#]));
     assert!(drawn.get("image").is_none(), "{drawn}");
     let file = std::fs::read(drawn["file"].as_str().unwrap()).unwrap();
     assert!(file.starts_with(b"\x89PNG"), "{drawn}");
@@ -1049,28 +1067,27 @@ fn call_writes_a_drawn_model_into_a_file_and_says_where() {
 #[test]
 fn the_user_sees_the_status_answers_and_checks() {
     let models = Models::new("answer");
-    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
-    let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
+    let agent = |operation: &str, input: &str| crabsim(&["call", "--file", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
     let proposed = agent("add_request", r#"{"path": "demo.json", "words": "ship something", "drafts": [{"id": "out", "text": "model.throughput_per_hour since start >= 0.5/h", "scenarios": ["Without breakdowns"]}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
-    let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
+    let status = stdout(&crabsim(&["status", "--file", models.arg(), "demo.json"]));
     assert!(status.starts_with("demo.json: nothing agreed yet"), "{status}");
     assert!(status.contains("r1  waiting for the user  out"), "{status}");
     assert!(status.contains("Drafts\n"), "{status}");
-    let asked = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "ask-for-changes"]);
+    let asked = crabsim(&["answer", "--file", models.arg(), "demo.json", "r1", "ask-for-changes"]);
     assert!(!asked.status.success(), "asking for changes says which");
-    let asked = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "ask-for-changes", "--comment", "one an hour"]);
+    let asked = crabsim(&["answer", "--file", models.arg(), "demo.json", "r1", "ask-for-changes", "--comment", "one an hour"]);
     assert!(asked.status.success(), "the user answers past the agent's claim: {asked:?}");
-    let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
+    let status = stdout(&crabsim(&["status", "--file", models.arg(), "demo.json"]));
     assert!(status.contains("waiting for the agent") && status.contains("user said ask for changes: one an hour"), "{status}");
     let revised = agent("set_draft", r#"{"path": "demo.json", "request": "r1", "id": "out", "draft": {"text": "model.throughput_per_hour since start >= 1/h"}}"#);
     assert!(revised.status.success(), "the answer doesn't refuse the agent's change: {revised:?}");
-    let accepted = crabsim(&["answer", "--models", models.arg(), "demo.json", "r1", "accept"]);
+    let accepted = crabsim(&["answer", "--file", models.arg(), "demo.json", "r1", "accept"]);
     assert!(accepted.status.success(), "{accepted:?}");
     assert!(stdout(&accepted).starts_with("Accepted r1 in demo.json: out agreed"), "{accepted:?}");
-    assert!(!crabsim(&["accept", "--models", models.arg(), "demo.json", "r1"]).status.success(), "`accept` became `answer`");
-    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    assert!(!crabsim(&["accept", "--file", models.arg(), "demo.json", "r1"]).status.success(), "`accept` became `answer`");
+    let checked = crabsim(&["check", "--file", models.arg(), "demo.json"]);
     assert!(checked.status.success(), "{checked:?}");
     let printed = stdout(&checked);
     assert!(printed.starts_with("demo.json: 1 of 1 scenario met"), "{printed}");
@@ -1080,35 +1097,33 @@ fn the_user_sees_the_status_answers_and_checks() {
 #[test]
 fn the_status_gives_a_layout_rule_a_row_and_a_check_fails_on_one_not_met() {
     let models = Models::new("layout-rule");
-    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
-    let user = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), operation, input]);
+    let user = |operation: &str, input: &str| crabsim(&["call", "--file", models.arg(), operation, input]);
     let agreed = user("add_expectations", r#"{"path": "demo.json", "expectations": [{"id": "line", "text": "model.curves = 0"}, {"id": "out", "text": "model.throughput_per_hour since start >= 1/h", "scenarios": ["Without breakdowns"]}]}"#);
     assert!(agreed.status.success(), "{agreed:?}");
     let row = |printed: &str, starts: &str, holds: &str| printed.lines().any(|line| line.starts_with(starts) && line.contains(holds));
-    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    let checked = crabsim(&["check", "--file", models.arg(), "demo.json"]);
     assert!(checked.status.success(), "{checked:?}");
     let printed = stdout(&checked);
     assert!(printed.starts_with("demo.json: 1 of 1 scenario met, 1 of 1 layout rule met"), "{printed}");
     assert!(row(&printed, "line  ", "layout rule         met"), "{printed}");
     let tight = user("set_expectation", r#"{"path": "demo.json", "id": "line", "text": "model.curves >= 1"}"#);
     assert!(tight.status.success(), "{tight:?}");
-    let checked = crabsim(&["check", "--models", models.arg(), "demo.json"]);
+    let checked = crabsim(&["check", "--file", models.arg(), "demo.json"]);
     assert!(!checked.status.success(), "{checked:?}");
     assert!(row(&stdout(&checked), "line  ", "not met"), "{checked:?}");
     // Asked for one scenario, only that one is judged.
-    let one = crabsim(&["check", "--models", models.arg(), "demo.json", "--scenario", "Without breakdowns"]);
+    let one = crabsim(&["check", "--file", models.arg(), "demo.json", "--scenario", "Without breakdowns"]);
     assert!(one.status.success(), "{one:?}");
 }
 
 #[test]
 fn the_status_says_which_expectation_cant_be_met_before_anything_runs() {
     let models = Models::new("bounds");
-    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
-    let agent = |operation: &str, input: &str| crabsim(&["call", "--models", models.arg(), "--agent", "tester", operation, input]);
+    let agent = |operation: &str, input: &str| crabsim(&["call", "--file", models.arg(), "--agent", "tester", operation, input]);
     agent("claim_model", r#"{"path": "demo.json", "goal": "agree", "doing": "proposing"}"#);
     let proposed = agent("add_request", r#"{"path": "demo.json", "reason": "a test", "drafts": [{"id": "fast", "text": "model.throughput_per_hour since start >= 100000/h", "scenarios": ["Without breakdowns"]}]}"#);
     assert!(proposed.status.success(), "{proposed:?}");
-    let status = stdout(&crabsim(&["status", "--models", models.arg(), "demo.json"]));
+    let status = stdout(&crabsim(&["status", "--file", models.arg(), "demo.json"]));
     assert!(status.contains("it can't be met: at most"), "{status}");
     assert!(status.contains("Next: crabsim works out that fast, which r1 proposes, can't be met as the model is"), "{status}");
 }
@@ -1119,33 +1134,26 @@ fn json_of(output: &Output) -> serde_json::Value {
     serde_json::from_str(&stdout(output)).unwrap_or_else(|error| panic!("{error}: {}", stdout(output)))
 }
 
-/// A folder whose demo crabsim saved, so changing it needs only a claim.
-fn adopted(name: &str) -> Models {
-    let models = Models::new(name);
-    assert!(crabsim(&["adopt", "--models", models.arg(), "demo.json"]).status.success());
-    models
-}
-
 #[test]
 fn in_an_agents_shell_the_cli_acts_as_that_agent() {
-    let models = adopted("shell-agent");
+    let models = Models::new("shell-agent");
     for vars in [&[("CLAUDECODE", "1")][..], &[("CRABSIM_AGENT", "copilot")][..]] {
         // Without a claim, an agent's change is refused where the user's goes through.
-        let edited = in_agents_shell(vars, &["edit", "--models", models.arg(), "demo.json", SLOWER]);
+        let edited = in_agents_shell(vars, &["edit", "--file", models.arg(), "demo.json", SLOWER]);
         assert!(!edited.status.success(), "{vars:?}: {edited:?}");
         assert!(stderr(&edited).contains("claim"), "{vars:?}: {}", stderr(&edited));
     }
-    let claimed = in_agents_shell(&[("CRABSIM_AGENT", "copilot")], &["call", "--models", models.arg(), "claim_model", r#"{"path": "demo.json", "goal": "try", "doing": "trying"}"#]);
+    let claimed = in_agents_shell(&[("CRABSIM_AGENT", "copilot")], &["call", "--file", models.arg(), "claim_model", r#"{"path": "demo.json", "goal": "try", "doing": "trying"}"#]);
     assert!(claimed.status.success(), "{claimed:?}");
-    let catalogue = crabsim_catalogue::Catalogue::open(crabsim_catalogue::Settings::new(&models.0, crabsim_catalogue::Source::Cli)).unwrap();
+    let catalogue = models.open(crabsim_catalogue::Source::Cli);
     let editors = catalogue.call("get_editors", serde_json::json!({ "path": "demo.json" })).unwrap();
     assert!(editors.to_string().contains("copilot"), "the claim is copilot's: {editors}");
 }
 
 #[test]
 fn as_user_makes_the_cli_the_user_in_an_agents_shell() {
-    let models = adopted("shell-as-user");
-    let edited = binary().env("CLAUDECODE", "1").args(["edit", "--models", models.arg(), "demo.json", "-", "--as-user"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let models = Models::new("shell-as-user");
+    let edited = binary().env("CLAUDECODE", "1").args(["edit", "--file", models.arg(), "demo.json", "-", "--as-user"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
     let edited = {
         use std::io::Write;
         let mut edited = edited;
@@ -1154,19 +1162,19 @@ fn as_user_makes_the_cli_the_user_in_an_agents_shell() {
     };
     assert!(edited.status.success(), "{edited:?}");
     // The user's own operations are refused to the agent, saying how a person acts as the user.
-    let editors = in_agents_shell(&[("CLAUDECODE", "1")], &["editors", "block", "--models", models.arg(), "someone"]);
+    let editors = in_agents_shell(&[("CLAUDECODE", "1")], &["editors", "block", "--file", models.arg(), "someone"]);
     assert!(!editors.status.success());
     assert!(stderr(&editors).contains("--as-user"), "{}", stderr(&editors));
 }
 
 #[test]
 fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
-    let models = adopted("shell-joined");
+    let models = Models::new("shell-joined");
     let mcp = agent(&models);
     mcp.set_client_name("claude-code");
     mcp.call("claim_model", serde_json::json!({ "path": "demo.json", "goal": "a faster line", "doing": "tuning" })).unwrap();
     // The claim is the MCP process's, and the CLI shares it.
-    let edited = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "set_instance_values", &format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)]);
+    let edited = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--file", models.arg(), "set_instance_values", &format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)]);
     assert!(edited.status.success(), "{edited:?}");
     let history = mcp.call("get_history", serde_json::json!({ "path": "demo.json" })).unwrap();
     let authors: Vec<String> = history["entries"].as_array().unwrap().iter().map(|change| change["author"].to_string()).collect();
@@ -1177,36 +1185,36 @@ fn the_cli_is_one_agent_with_the_mcp_process_of_its_name() {
     // With two processes of the name, the CLI is an agent of its own, without the claim.
     let second = agent(&models);
     second.set_client_name("claude-code");
-    let refused = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--models", models.arg(), "set_instance_values", &format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)]);
+    let refused = in_agents_shell(&[("CLAUDECODE", "1")], &["call", "--file", models.arg(), "set_instance_values", &format!(r#"{{"path": "demo.json", {SLOWER_VALUES}}}"#)]);
     assert!(!refused.status.success(), "{refused:?}");
     assert_ne!(json_of(&refused)["kind"], "invalid_input", "refused for the claim: {}", stdout(&refused));
 }
 
 /// `crabsim skills` lists the skills an agent can have and copies them where harnesses started in
-/// the models folder look for them, as crabsim's copies (ADR 0035).
+/// the crabsim file's folder look for them, as crabsim's copies (ADR 0035).
 #[test]
 fn skills_are_listed_and_installed_for_harnesses_started_by_hand() {
     let models = Models::new("skills");
-    let home = models.0.join("home");
+    let home = models.folder.join("home");
     let skills = |args: &[&str]| binary().env("CRABSIM_HOME", &home).args(args).output().expect("the binary runs");
-    let listed = skills(&["skills", "list", "--models", models.arg()]);
+    let listed = skills(&["skills", "list", "--file", models.arg()]);
     assert!(listed.status.success(), "{listed:?}");
     assert!(stdout(&listed).contains("agree-and-check  (crabsim's)") && stdout(&listed).contains("scripted-models"), "{}", stdout(&listed));
-    let installed = skills(&["skills", "install", "--models", models.arg()]);
+    let installed = skills(&["skills", "install", "--file", models.arg()]);
     assert!(installed.status.success(), "{installed:?}");
     for folder in [".claude/skills", ".agents/skills"] {
-        let skill = models.0.join(folder).join("agree-and-check");
+        let skill = models.folder.join(folder).join("agree-and-check");
         assert!(skill.join("SKILL.md").is_file() && skill.join(".crabsim-copy").is_file(), "{}", stdout(&installed));
     }
-    let outside = skills(&["skills", "install", "--models", models.arg(), "--into", "../elsewhere"]);
-    assert!(!outside.status.success(), "only inside the models folder");
+    let outside = skills(&["skills", "install", "--file", models.arg(), "--into", "../elsewhere"]);
+    assert!(!outside.status.success(), "only inside the crabsim file's folder");
 }
 
 #[test]
 fn debug_stops_before_a_hook_and_takes_one_letter_commands() {
     let folder = folder_with_code("debug");
     let input = "t {\"n\": 1, \"left\": \"Right\", \"right\": \"Left\"}\ns\n\nb hook=timer\nq\n";
-    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", "object=Fork,call=3"], input);
+    let output = crabsim_with_stdin(&["debug", "--file", &made_of(&folder), "every-nth.json", "--break", "object=Fork,call=3"], input);
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.contains("stopped before routing.every_nth (distribution) at Fork"), "{printed}");
@@ -1225,7 +1233,7 @@ fn debug_stops_at_one_observer_row_and_says_what_changed() {
     let left = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == "Left").unwrap();
     left["attributes"]["on_change"] = serde_json::json!({ "idle": { "function": "routing.watch" }, "busy": { "function": "routing.watch" } });
     std::fs::write(&file, model.to_string()).unwrap();
-    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", "object=Left,on_change=busy"], "q\n");
+    let output = crabsim_with_stdin(&["debug", "--file", &made_of(&folder), "every-nth.json", "--break", "object=Left,on_change=busy"], "q\n");
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.contains("stopped before routing.watch (on_change) at Left"), "{printed}");
@@ -1241,7 +1249,7 @@ fn debug_stops_at_a_line_and_shows_the_source_stack_and_variables() {
     std::fs::copy(repository.join("code-examples/routing/src/lib.rs"), folder.join("code/routing/src/lib.rs")).unwrap();
     let source = std::fs::read_to_string(repository.join("code-examples/routing/src/lib.rs")).unwrap();
     let line = source.lines().position(|line| line.contains("Answer::Successor(if count % n == 0")).unwrap() + 1;
-    let output = crabsim_with_stdin(&["debug", "--models", folder.to_str().unwrap(), "every-nth.json", "--break", &format!("lib.rs:{line}")], "c\ns\nq\n");
+    let output = crabsim_with_stdin(&["debug", "--file", &made_of(&folder), "every-nth.json", "--break", &format!("lib.rs:{line}")], "c\ns\nq\n");
     assert!(output.status.success(), "{output:?}");
     let printed = stdout(&output);
     assert!(printed.contains(&format!("stopped in routing.every_nth at routing:src/lib.rs:{line} (distribution)")), "{printed}");

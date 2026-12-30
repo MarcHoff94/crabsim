@@ -3,7 +3,7 @@
 //! its hall, what the objects are checked against (PR L5).
 //!
 //! A layout is a file like a model's to everything that knows a file by its path: claims, the
-//! change history with undo and redo, adopting, copying and deleting take `layouts/hall 3.json`
+//! change history with undo and redo, copying and deleting take `layouts/hall 3.json`
 //! as they take `line.json`. This module has what only layouts need: `get_layouts` reads them
 //! with the models that stand in each, and `set_layout` makes or changes one. A model names its
 //! layout through the change operation `use_layout` (`edits.rs`).
@@ -47,7 +47,7 @@ pub(crate) fn is_layout_text(text: &str) -> bool {
     text.contains("\"layout_version\"") && serde_json::from_str(text).is_ok_and(|file: Value| is_layout(&file))
 }
 
-/// The path of the layout `name` in the models folder.
+/// The path of the layout `name` in the project.
 pub(crate) fn path_of(name: &str) -> String {
     format!("{LAYOUTS_FOLDER}/{name}.json")
 }
@@ -82,20 +82,20 @@ fn files_in(folder: &TreeFolder, extension: &str) -> Vec<String> {
     files
 }
 
-/// Where the DXF file `file` of a layout lies in the models folder.
+/// Where the DXF file `file` of a layout lies in the project.
 pub(crate) fn drawing_key(file: &str) -> String {
     format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{file}")
 }
 
 /// Every file in `layouts/` that may be a layout, by its name.
 fn layout_names(catalogue: &Catalogue) -> Vec<String> {
-    let files = files_in(&catalogue.folder().tree().folder(LAYOUTS_FOLDER), "json");
+    let files = files_in(&catalogue.project().tree().folder(LAYOUTS_FOLDER), "json");
     files.iter().filter_map(|file| Some(file.strip_suffix(".json")?.to_string())).collect()
 }
 
 /// The DXF files in `layouts/drawings/`.
 fn drawing_files(catalogue: &Catalogue) -> Vec<String> {
-    files_in(&catalogue.folder().tree().folder(LAYOUTS_FOLDER).folder(DRAWINGS_FOLDER), "dxf")
+    files_in(&catalogue.project().tree().folder(LAYOUTS_FOLDER).folder(DRAWINGS_FOLDER), "dxf")
 }
 
 /// All that is read of a model's text to say where it stands: the rest is passed over.
@@ -161,7 +161,7 @@ pub(crate) fn before_copy(catalogue: &Catalogue, to: &str) -> Result<(), Operati
 pub(crate) fn look_through(catalogue: &Catalogue, text: &str) -> (Vec<ModelProblem>, Vec<ModelProblem>) {
     let given = |problems: Vec<crabsim_model::Problem>| problems.iter().map(ModelProblem::from).collect::<Vec<_>>();
     let (layout, problems) = load_layout_what_can_be_read(text);
-    let warnings = if problems.is_empty() { layout.warnings(catalogue.folder().tree()) } else { Vec::new() };
+    let warnings = if problems.is_empty() { layout.warnings(catalogue.project().tree()) } else { Vec::new() };
     (given(problems), given(warnings))
 }
 
@@ -174,7 +174,7 @@ const WORST_TOLD: usize = 5;
 /// is wrong, or stands in the wrong place, puts nearly every object outside it, so for everyone
 /// but the window, which marks each object, those of one part of the hall are folded.
 pub(crate) fn warnings_of(catalogue: &Catalogue, model: &Model) -> Vec<ModelProblem> {
-    let models = catalogue.folder().tree();
+    let models = catalogue.project().tree();
     let mut warnings: Vec<ModelProblem> = model.layout_warnings(models).iter().map(ModelProblem::from).collect();
     if warnings.len() <= FOLDED_FROM || catalogue.source() == crate::Source::Ui {
         return warnings;
@@ -229,8 +229,8 @@ pub(crate) fn warnings_of(catalogue: &Catalogue, model: &Model) -> Vec<ModelProb
     warnings
 }
 
-/// Refuses `name` for a model to stand in unless there is a layout of that name in the models
-/// folder `models`: a mistyped one would only be a warning later.
+/// Refuses `name` for a model to stand in unless there is a layout of that name in the
+/// project `models`: a mistyped one would only be a warning later.
 pub(crate) fn refuse_missing(models: &TreeFolder, name: &str) -> Result<(), String> {
     if let Some(why) = layout_name_problem(name) {
         return Err(why);
@@ -278,9 +278,6 @@ pub struct LayoutView {
     /// What is probably a mistake, such as a drawing whose DXF file isn't there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ModelProblem>,
-    /// It was changed outside crabsim, or crabsim never saved it: adopt_model before changing it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub changed_outside: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -292,7 +289,7 @@ pub struct GetLayoutsOutput {
 
 impl Operation for GetLayouts {
     const NAME: &'static str = "get_layouts";
-    const DESCRIPTION: &'static str = "Reads the layouts: what models stand in, each a file `layouts/<name>.json`, which no run reads, with CAD drawings shown under the model and the hall validate_model checks its objects against. Gives each one with the models that stand in it, and the DXF files there are to show. claim_model, copy_model, delete_model, undo_model, get_history and adopt_model take a layout's path as they take a model's.";
+    const DESCRIPTION: &'static str = "Reads the layouts: what models stand in, each a file `layouts/<name>.json`, which no run reads, with CAD drawings shown under the model and the hall validate_model checks its objects against. Gives each one with the models that stand in it, and the DXF files there are to show. claim_model, copy_model, delete_model, undo_model and get_history take a layout's path as they take a model's.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetLayoutsInput;
     type Output = GetLayoutsOutput;
@@ -320,7 +317,6 @@ impl Operation for GetLayouts {
                     None => continue,
                 }
             }
-            let changed_outside = crate::editing::changed_outside(catalogue, &path, &text)?;
             crate::editing::note_read(catalogue, &path, &text);
             let (problems, warnings) = look_through(catalogue, &text);
             let layout = load_layout_what_can_be_read(&text).0;
@@ -328,7 +324,7 @@ impl Operation for GetLayouts {
             let drawings = saved["drawings"].as_array_mut().map(std::mem::take).unwrap_or_default();
             let hall = saved.as_object_mut().and_then(|saved| saved.remove("hall"));
             let used_by = standing.iter().filter(|(_, layout)| layout.to_lowercase() == name.to_lowercase()).map(|(model, _)| model.clone()).collect();
-            layouts.push(LayoutView { file_hash: crate::edit::hash(&text), description: layout.description, drawings, hall, used_by, problems, warnings, changed_outside, name, path });
+            layouts.push(LayoutView { file_hash: crate::edit::hash(&text), description: layout.description, drawings, hall, used_by, problems, warnings, name, path });
         }
         Ok(GetLayoutsOutput { layouts, files: drawing_files(catalogue) })
     }
@@ -623,7 +619,7 @@ fn said(value: &Value) -> String {
 /// its own, removed again unless it is placed.
 struct Coming {
     file: String,
-    /// Its place, in the models folder.
+    /// Its place, in the project.
     key: String,
     replace: bool,
     copy: PathBuf,
@@ -634,7 +630,7 @@ struct Coming {
 impl Coming {
     fn copy(catalogue: &Catalogue, from: &str, drawing: &DrawingInput) -> Result<Coming, OperationError> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let draft = catalogue.drafts_agent().map(|agent| catalogue.folder().draft_file(&agent, from)).transpose()?;
+        let draft = catalogue.drafts_agent().map(|agent| catalogue.project().draft_file(&agent, from)).transpose()?;
         let source = draft.clone().unwrap_or_else(|| PathBuf::from(from));
         let unread = |error: std::io::Error| match error.kind() {
             std::io::ErrorKind::NotFound => OperationError::not_found(format!("there is no file `{from}`")),
@@ -643,8 +639,8 @@ impl Coming {
         let mut start = Vec::new();
         std::fs::File::open(&source).and_then(|file| file.take(256).read_to_end(&mut start)).map_err(unread)?;
         refuse_other_formats(from, &start)?;
-        let key = catalogue.folder().key(&drawing_key(&drawing.file))?;
-        let copy = catalogue.folder().crabsim_folder().join(format!("coming-{}-{}.dxf", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+        let key = catalogue.project().key(&drawing_key(&drawing.file))?;
+        let copy = catalogue.project().work_folder().join(format!("coming-{}-{}.dxf", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
         let coming = Coming { file: drawing.file.clone(), key, replace: drawing.replace, copy, draft };
         let copied = std::fs::create_dir_all(coming.copy.parent().expect("it is in a folder")).and_then(|()| std::fs::copy(&source, &coming.copy));
         copied.map_err(|error| OperationError::run_error(format!("`{from}` can't be copied: {error}")))?;
@@ -658,7 +654,7 @@ impl Coming {
 
     /// Refused if another file of its name is there and it isn't to replace it.
     fn check(&self, catalogue: &Catalogue) -> Result<(), OperationError> {
-        if self.replace || !self.replaces(catalogue.folder().tree()) {
+        if self.replace || !self.replaces(catalogue.project().tree()) {
             return Ok(());
         }
         Err(OperationError::new(
@@ -670,7 +666,7 @@ impl Coming {
     /// Refused to an agent if it would replace a drawing of a layout that is kept from agents, as
     /// `layout_rules::guard_layout` says, whichever layout the call is about.
     fn keep_agreed(&self, catalogue: &Catalogue) -> Result<(), OperationError> {
-        if catalogue.source().is_user() || !self.replaces(catalogue.folder().tree()) {
+        if catalogue.source().is_user() || !self.replaces(catalogue.project().tree()) {
             return Ok(());
         }
         for other in layout_names(catalogue).iter().map(|name| path_of(name)) {

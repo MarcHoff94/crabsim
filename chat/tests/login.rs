@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn setup() -> Setup {
-    Setup { project: Project::Folder(std::env::temp_dir()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
+    Setup { project: Project { file: PathBuf::from("/lines/Seat line.crabsim"), work: std::env::temp_dir() }, mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 fn recording(name: &str) -> PathBuf {
@@ -203,7 +203,7 @@ fn a_terminal_login_runs_the_agents_own_command_with_its_arguments_in_a_window_o
     assert_eq!(command.program, env!("CARGO_BIN_EXE_crabsim-fake-agent"));
     assert_eq!(command.args, [recording("login.acp").display().to_string(), "--cli".to_string(), "auth".to_string(), "login".to_string(), "--claudeai".to_string()]);
     assert!(command.env.contains(&("AGENT_SETTING".to_string(), "on".to_string())), "the agent's own environment goes with it");
-    assert_eq!(cwd, &std::env::temp_dir(), "in the models folder, as the agent runs");
+    assert_eq!(cwd, &std::env::temp_dir(), "where the agent runs");
 
     chat.poll();
     assert_eq!(*chat.conversation().phase(), Phase::LoggingIn, "the session waits for the window to close");

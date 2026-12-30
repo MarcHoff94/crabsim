@@ -15,7 +15,7 @@ fn a_chat_dropped_never_waits_for_an_agent_that_doesnt_end() {
     std::fs::create_dir_all(&models).unwrap();
     // It never reads its stdin, so it doesn't notice it closing.
     let command = AgentCommand { program: "sh".to_string(), args: vec!["-c".to_string(), "echo $$ > pid.partial; mv pid.partial pid; exec sleep 60".to_string()], env: Vec::new() };
-    let setup = Setup { project: Project::Folder(models.clone()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
+    let setup = Setup { project: Project { file: PathBuf::from("/lines/Seat line.crabsim"), work: models.clone() }, mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
     let chat = Chat::start(&command, setup, Arc::new(|| {}), None);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !models.join("pid").exists() {

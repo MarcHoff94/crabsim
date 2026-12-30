@@ -10,6 +10,7 @@ A trial is a real piece of modelling work done in crabsim's chat, with the sessi
    cd C:\Users\marcu\projects\crabsim
    git pull
    cargo build --release -p crabsim-mcp
+   cargo build --release --bin crabsim
    cargo build -p crabsim-ui --profile ui
    ```
 
@@ -29,9 +30,10 @@ A trial is a real piece of modelling work done in crabsim's chat, with the sessi
 
    function New-CrabsimTrial([string]$Name, [string]$Agent) {
        $trial = "$trials\$(Get-Date -Format 'yyyy-MM-dd-HHmm')-$Name"
-       New-Item -ItemType Directory -Force "$trial\models" | Out-Null
+       New-Item -ItemType Directory -Force "$trial" | Out-Null
+       & "$crabsim\target\release\crabsim.exe" new "$trial\trial.crabsim"
        New-Item -ItemType File -Force "$trial\notes.md" | Out-Null
-       $arguments = @("--models", "$trial\models", "--chat-log", "$trial\chat-$(Get-Date -Format 'HHmmss').acp")
+       $arguments = @("$trial\trial.crabsim", "--chat-log", "$trial\chat-$(Get-Date -Format 'HHmmss').acp")
        if ($Agent) { $arguments += @("--agent", $Agent) }
        & "$crabsim\target\ui\crabsim-ui.exe" @arguments
    }
@@ -39,7 +41,7 @@ A trial is a real piece of modelling work done in crabsim's chat, with the sessi
    function Resume-CrabsimTrial([string]$Name, [string]$Agent) {
        $trial = Get-ChildItem $trials -Directory | Where-Object Name -like "*$Name*" | Sort-Object Name | Select-Object -Last 1
        if (!$trial) { Write-Error "no trial matching $Name"; return }
-       $arguments = @("--models", "$($trial.FullName)\models", "--chat-log", "$($trial.FullName)\chat-$(Get-Date -Format 'HHmmss').acp")
+       $arguments = @("$($trial.FullName)\trial.crabsim", "--chat-log", "$($trial.FullName)\chat-$(Get-Date -Format 'HHmmss').acp")
        if ($Agent) { $arguments += @("--agent", $Agent) }
        & "$crabsim\target\ui\crabsim-ui.exe" @arguments
    }
@@ -51,11 +53,11 @@ A trial is a real piece of modelling work done in crabsim's chat, with the sessi
 New-CrabsimTrial conveyor-line
 ```
 
-This makes a folder `crabsim-trials\<date>-conveyor-line` with an empty `models` folder and a `notes.md`, and opens the window on it. Press `t9` to open the chat and work as you would.
+This makes a folder `crabsim-trials\<date>-conveyor-line` with an empty crabsim file, `trial.crabsim`, and a `notes.md`, and opens the window on it. Press `t9` to open the chat and work as you would.
 
 - The recording, `chat-<time>.acp`, is made by the window when the chat opens. You don't create it. If you never open the chat, there is none.
 - The agent is the one you chose in the chat. To use another, add `-Agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`.
-- To start from a model you already have, copy its `.json` file into the trial's `models` folder and press Adopt in the window. A file copied in counts as changed outside crabsim until it is adopted.
+- To start from a model you already have, put its `.json` file in a folder and make the trial's file of that instead: `crabsim new trial.crabsim --from <folder>`.
 
 ## Continuing a trial
 
@@ -86,7 +88,7 @@ cargo run -p crabsim-chat --bin crabsim-measure -- (Get-ChildItem "$HOME\project
 
 It prints, per operation, how many calls and bytes crabsim sent the agent, and replays the statuses folded and with a cache. Running it on trials of different kinds is how we find out whether the cache that was dropped in #58 helps elsewhere.
 
-A recording holds everything said in the chat, and a model folder holds the models, so leave out anything you wouldn't want in a shared file.
+A recording holds everything said in the chat, and a crabsim file holds the models, so leave out anything you wouldn't want in a shared file.
 
 ## Kinds of trial worth covering
 

@@ -698,7 +698,7 @@ mod in_code {
 
 // ---------- Libraries ----------
 
-/// A models folder of its own, gone with the value.
+/// A project's folder of its own, gone with the value.
 struct Folder(std::path::PathBuf);
 
 impl Folder {

@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 const HALL: &str = "layouts/hall 3.json";
@@ -76,9 +76,9 @@ fn with(fault: Fault) -> Value {
     model
 }
 
-/// A user and an agent on a models folder.
+/// A user and an agent on a crabsim file.
 struct Both {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
     agent: Catalogue,
 }
@@ -86,15 +86,14 @@ struct Both {
 impl Both {
     /// `line.json` as `model`, last changed by crabsim, and the agent holding it.
     fn on(name: &str, model: &Value) -> Both {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.set_take_over(true);
-        let agent = Catalogue::open(Settings::new(&folder.path, Source::Mcp)).unwrap();
+        let agent = folder.open(Source::Mcp);
         agent.set_client_name("test-harness");
         folder.write("layouts/drawings/hall.dxf", DXF);
         user.call("set_layout", json!({ "path": HALL, "drawings": [{ "file": "hall.dxf" }], "hall": { "outline": [[-5, -10], [45, -10], [45, 10], [-5, 10]] } })).unwrap();
         folder.write("line.json", &model.to_string());
-        user.call("adopt_model", json!({ "path": "line.json" })).unwrap();
         for path in ["line.json", HALL] {
             agent.call("claim_model", json!({ "path": path, "goal": "the table", "doing": "a cell of it" })).unwrap();
         }
@@ -154,17 +153,6 @@ fn a_model_written_whole_or_changed_is_held_to_every_check_and_the_user_to_what_
         },
     );
     assert_eq!(changed, [everyones, FAULTS.to_vec()]);
-}
-
-#[test]
-fn an_agent_adopts_a_value_of_the_wrong_type_on_purpose_but_nothing_agreed_or_never_right() {
-    let adopted = refused("adopt", |_| good(), |both, who, fault| {
-        // What crabsim last saved is known once it changed the file.
-        both.user.call("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Out", "position": { "x": 15, "y": 0 } }] })).unwrap();
-        both.folder.write("line.json", &with(fault).to_string());
-        call(both, who, "adopt_model", json!({ "path": "line.json" }))
-    });
-    assert_eq!(adopted, [vec![], vec![Agreed, LayoutRule, NeverRight]]);
 }
 
 #[test]

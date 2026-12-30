@@ -479,6 +479,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 ### Opening a models folder looks for one mark file (2026-12-22, ADR 0040, spec issue 339 PR A2c)
 - **Chosen:** `Catalogue::open` checks for `.crabsim/libraries-read-in`; a folder crabsim opened before without it has its phase 4 code read in as libraries once (`libraries::read_in`), a new folder is only marked. Chosen over checking `code/` on every open, which would read in modules a user puts there later, and over reading in on demand, which every operation reading code would have to ask for.
 - **Cost:** one file check per open; the read-in itself, once per folder, copies each version and reads each model file. Nothing per event or per run. Not measured.
+- **Since crabsim files** (2026-12-30, spec issue 478 F11) opening a project looks for nothing: the mark is asked for once, when a crabsim file is made of a folder.
 - **Decided by** the agent-interface specialist building A2c; Marcus reviews it in the PR.
 
 ### A model finds its library drafts by looking in `libraries/` each time it is read (2026-12-22, ADR 0040, spec issue 339 PR A2)

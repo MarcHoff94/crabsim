@@ -9,7 +9,7 @@ use crabsim_model::{is_library_name, ClashAnswer, ClashChoice, MeetingChoice, Ve
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// A library installed in crabsim or copied into the models folder.
+/// A library installed in crabsim or copied into the project.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Installed {
     pub library: String,

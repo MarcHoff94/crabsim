@@ -6,19 +6,20 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::{TempFolder, TempProject};
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 /// A models folder and crabsim's own folder beside it, with catalogues on them.
 struct Place {
-    folder: TempFolder,
+    folder: TempProject,
     home: TempFolder,
 }
 
 impl Place {
     fn new(name: &str) -> Place {
-        let place = Place { folder: TempFolder::new(name), home: TempFolder::new(&format!("{name}-home")) };
+        let home = TempFolder::new(&format!("{name}-home"));
+        let place = Place { folder: TempProject::with_home(name, &home), home };
         place.install(conveyors(1));
         place.install(conveyors(2));
         place.open(Source::Cli).call("write_model", json!({ "path": "line.json", "text": LINE })).unwrap();
@@ -26,9 +27,7 @@ impl Place {
     }
 
     fn open(&self, source: Source) -> Catalogue {
-        let mut settings = Settings::new(&self.folder.path, source);
-        settings.home = Some(self.home.path.clone());
-        Catalogue::open(settings).unwrap()
+        self.folder.open(source)
     }
 
     /// Installs a library version in crabsim's home, as publishing or importing will.
@@ -108,8 +107,8 @@ fn a_model_uses_a_library_only_by_a_request_the_user_accepts() {
     let user = place.open(Source::Cli);
     let answered = ok(&user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
     assert_eq!(answered["library_used"], json!({ "library": "conveyors", "version": 1 }), "{answered}");
-    assert!(place.folder.join("libraries/conveyors/v1/library.json").is_file());
-    assert!(!place.folder.join("libraries/conveyors/v2").exists(), "only the version used is copied");
+    assert!(place.folder.has("libraries/conveyors/v1/library.json"));
+    assert!(!place.folder.has("libraries/conveyors/v2"), "only the version used is copied");
     let saved: Value = serde_json::from_str(&place.folder.read("line.json")).unwrap();
     assert_eq!(saved["libraries"], json!({ "conveyors": 1 }));
     assert!(saved.get("classes").is_none(), "a library's classes are never saved in the model: {saved}");
@@ -162,7 +161,7 @@ fn a_model_uses_a_library_only_by_a_request_the_user_accepts() {
     assert_eq!(removed["uninstalled"], true, "{removed}");
     assert_eq!(removed["removed_from_folder"], false, "{removed}");
     assert!(!place.home.join("libraries/conveyors/v1").exists());
-    assert!(place.folder.join("libraries/conveyors/v1/library.json").is_file());
+    assert!(place.folder.has("libraries/conveyors/v1/library.json"));
     // The run reads back from the kept copy.
     ok(&agent, "run_results", json!({ "run": "run-1" }));
     ok(&agent, "describe_model", json!({ "run": "run-1" }));
@@ -188,10 +187,10 @@ fn a_library_found_only_in_crabsims_home_is_copied_into_the_models_folder_when_a
     let user = place.open(Source::Cli);
     let text = place.folder.read("line.json").replacen("{", "{\"libraries\": {\"conveyors\": 2},", 1);
     ok(&user, "write_model", json!({ "path": "line.json", "text": text, "overwrite": true }));
-    assert!(!place.folder.join("libraries").exists());
+    assert!(!place.folder.has("libraries"));
     ok(&user, "start_run", json!({ "model": "line.json", "length": "10min" }));
     user.wait_for_runs();
-    assert!(place.folder.join("libraries/conveyors/v2/library.json").is_file());
+    assert!(place.folder.has("libraries/conveyors/v2/library.json"));
 }
 
 #[test]
@@ -202,7 +201,7 @@ fn deleting_a_version_a_model_has_only_in_crabsims_home_leaves_the_models_folder
     ok(&user, "write_model", json!({ "path": "line.json", "text": text, "overwrite": true }));
     let removed = ok(&user, "remove_library", json!({ "library": "conveyors", "version": 2 }));
     assert_eq!((&removed["uninstalled"], &removed["removed_from_folder"]), (&json!(true), &json!(false)), "{removed}");
-    assert!(place.folder.join("libraries/conveyors/v2/library.json").is_file());
+    assert!(place.folder.has("libraries/conveyors/v2/library.json"));
     let status = ok(&user, "validate_model", json!({ "path": "line.json" }));
     assert_eq!(status["valid"], true, "{status}");
 }

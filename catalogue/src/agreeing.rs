@@ -4,8 +4,8 @@
 //! changes or removes an agreed expectation, nor a scenario one is checked in (ADR 0043). The user answers a request
 //! with `answer_request`: accept it whole, ask for changes or decline it. Every operation that
 //! changes a model file asks here before it writes, comparing the file before and after, so no way
-//! round it, such as writing the whole file, adopting one written outside or deleting it, lets an
-//! agent move the goalposts.
+//! round it, such as writing the whole file or deleting it, lets an agent
+//! move the goalposts.
 
 use crate::error::{ErrorKind, OperationError};
 use crate::checks::Purpose;
@@ -686,14 +686,14 @@ pub struct AnswerRequestOutput {
 #[derive(Serialize, JsonSchema)]
 pub struct Granted {
     pub library: String,
-    /// The model's draft of it, relative to the models folder, which the model uses in place of
+    /// The model's draft of it, relative to the project, which the model uses in place of
     /// the version it started from until it is published or removed.
     pub draft: String,
 }
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. Accepting one with `discard_library_draft` throws the model's draft of that library away, as discard_library_draft does, a change too. `versions` and `clashes` accept either with your own choices, and `publish_as` publishes the draft as a new library of your own, which the request's thread tells its agent.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the project and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. Accepting one with `discard_library_draft` throws the model's draft of that library away, as discard_library_draft does, a change too. `versions` and `clashes` accept either with your own choices, and `publish_as` publishes the draft as a new library of your own, which the request's thread tells its agent.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -755,7 +755,7 @@ impl Operation for AnswerRequest {
                         input.path
                     )));
                 }
-                let (draft, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, &mut opened.files, &input.path, &grant.library)?;
+                let (draft, made) = crate::libraries::make_draft(catalogue, &mut opened.files, &input.path, &grant.library)?;
                 if made && crate::library_drafts::follows_one_gone(catalogue, &draft) {
                     draft_made = crate::library_drafts::kept_texts(catalogue, &draft)?.into_iter().next();
                 }
@@ -825,7 +825,7 @@ impl Operation for AnswerRequest {
                 let (kind, wording) = &what;
                 let others: Vec<(String, crate::history::Change<'_>)> = draft_made
                     .iter()
-                    .map(|(key, made)| (key.clone(), crate::history::Change { before: crate::history::Before::Text(""), after: made, kind: *kind, wording: wording.clone() }))
+                    .map(|(key, made)| (key.clone(), crate::history::Change { before: "", after: made, kind: *kind, wording: wording.clone() }))
                     .collect();
                 opened.save(&edited, what.clone(), &others)
             }

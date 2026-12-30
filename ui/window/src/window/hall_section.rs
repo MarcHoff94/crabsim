@@ -545,7 +545,7 @@ pub fn names(ctx: &egui::Context, layouts: &Layouts, camera: &ViewCamera, canvas
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crabsim_catalogue::{Catalogue, Settings, Source};
+    use crabsim_catalogue::{for_tests, Catalogue, Source};
 
     /// A row wider than the left panel makes it grow, and it stays so.
     #[test]
@@ -560,9 +560,8 @@ mod tests {
             "keep_clear": [{ "name": "The aisle for the forklifts along the northern wall", "area": [[-110.25, 80.5], [120.5, 80.5], [120.5, 84.25], [-110.25, 84.25]], "up_to": 4.55 }],
             "clearance": 0.55
         } }"#;
-        std::fs::write(folder.join("layouts/hall.json"), layout).unwrap();
-        let mut settings = Settings::new(folder.clone(), Source::Cli);
-        settings.home = Some(folder.join("home"));
+        for_tests::put_in(&folder, "layouts/hall.json", layout);
+        let settings = for_tests::settings(&folder, Source::Cli);
         let catalogue = Catalogue::open(settings).unwrap();
         let mut layouts = Layouts::default();
         layouts.stand(Some(&(&folder).into()), Some(&crabsim_model::LayoutUse::new("hall".to_string())));

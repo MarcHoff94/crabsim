@@ -14,8 +14,7 @@ fn repository() -> std::path::PathBuf {
 /// The routing example's model, its fork sending every third MU left, with its module in `code/`.
 fn with_routing(setup: Setup) -> Setup {
     setup.folder.write("every-nth.json", &std::fs::read_to_string(repository().join("code-examples/routing/every-nth.json")).unwrap());
-    std::fs::create_dir_all(setup.folder.join("code")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/routing.wasm")).unwrap();
+    setup.folder.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
     setup
 }
 
@@ -86,7 +85,7 @@ fn a_timer_shows_its_log_and_actions() {
 #[test]
 fn an_observer_stops_saying_what_changed() {
     let setup = with_routing(Setup::new("debug-observer"));
-    let mut model: Value = serde_json::from_str(&std::fs::read_to_string(setup.folder.join("every-nth.json")).unwrap()).unwrap();
+    let mut model: Value = serde_json::from_str(&setup.folder.read("every-nth.json")).unwrap();
     let left = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == "Left").unwrap();
     left["attributes"]["on_change"] = json!({ "idle": { "function": "routing.watch", "with": {} }, "busy": { "function": "routing.watch", "with": {} } });
     setup.folder.write("every-nth.json", &model.to_string());
@@ -105,7 +104,7 @@ fn an_observer_stops_saying_what_changed() {
 #[test]
 fn a_breakpoint_on_one_row_stops_only_at_its_calls() {
     let setup = with_routing(Setup::new("debug-row"));
-    let mut model: Value = serde_json::from_str(&std::fs::read_to_string(setup.folder.join("every-nth.json")).unwrap()).unwrap();
+    let mut model: Value = serde_json::from_str(&setup.folder.read("every-nth.json")).unwrap();
     for name in ["Left", "Right"] {
         let instance = model["instances"].as_array_mut().unwrap().iter_mut().find(|instance| instance["name"] == name).unwrap();
         instance["attributes"]["on_change"] = json!({ "idle": { "function": "routing.watch" }, "busy": { "function": "routing.watch" } });
@@ -147,8 +146,7 @@ fn a_stored_run_is_reproduced_and_wrong_input_is_refused() {
 #[test]
 fn a_models_own_code_is_debugged_only_by_its_claim_holder() {
     let setup = with_routing(Setup::agent("debug-own"));
-    std::fs::create_dir_all(setup.folder.join("code/models/every-nth")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), setup.folder.join("code/models/every-nth/routing.wasm")).unwrap();
+    setup.folder.write_bytes("code/models/every-nth/routing.wasm", &std::fs::read(crabsim_code::testing::routing()).unwrap());
     assert_eq!(setup.err("debug_start", json!({ "path": "every-nth.json" }))["kind"], "not_editor");
     setup.ok("claim_model", json!({ "path": "every-nth.json", "goal": "find why MUs go left", "doing": "debugging" }));
     let stop = setup.ok("debug_start", json!({ "path": "every-nth.json" }));
@@ -158,9 +156,8 @@ fn a_models_own_code_is_debugged_only_by_its_claim_holder() {
 /// The routing example as a shared module built with debug information, its sources beside it.
 fn with_routing_debug(setup: Setup) -> Setup {
     setup.folder.write("every-nth.json", &std::fs::read_to_string(repository().join("code-examples/routing/every-nth.json")).unwrap());
-    std::fs::create_dir_all(setup.folder.join("code/routing/src")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing_debug(), setup.folder.join("code/routing.wasm")).unwrap();
-    std::fs::copy(repository().join("code-examples/routing/src/lib.rs"), setup.folder.join("code/routing/src/lib.rs")).unwrap();
+    setup.folder.write_bytes("code/routing.wasm", &std::fs::read(crabsim_code::testing::routing_debug()).unwrap());
+    setup.folder.write_bytes("code/routing/src/lib.rs", &std::fs::read(repository().join("code-examples/routing/src/lib.rs")).unwrap());
     setup
 }
 

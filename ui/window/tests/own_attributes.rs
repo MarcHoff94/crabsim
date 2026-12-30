@@ -6,7 +6,7 @@ mod common;
 
 use common::{FakeClock, Watched};
 use crabsim::LiveSession;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::Type;
 use crabsim_window::attributes::Form;
 use crabsim_window::inspector::ReadValues;
@@ -46,9 +46,9 @@ fn open(name: &str) -> (Folder, Workspace) {
             { "name": "Out", "class": "Drain", "position": { "x": 15, "y": 0 } }],
         "connections": [{ "from": "In", "to": "P1", "exit": 1, "entrance": 1 }, { "from": "P1", "to": "P2", "exit": 1, "entrance": 1 }, { "from": "P2", "to": "Out", "exit": 1, "entrance": 1 }]
     });
-    let user = Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap();
+    let user = Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap();
     user.call("write_model", json!({ "path": "presses.json", "text": model.to_string() })).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("presses.json"));
     (folder, workspace)
 }
@@ -227,8 +227,8 @@ fn three_thousand_objects_with_their_own_attributes_cost_a_window_nothing_notice
     let (folder, _) = open("large");
     let instances: Vec<Value> = (0..3_000).map(|at| json!({ "name": format!("Press {at}"), "class": "Press", "position": { "x": at * 3, "y": 0 }, "attributes": { "tool_wear": "40%", "next": "Press 7" } })).collect();
     let model = json!({ "format_version": 5, "classes": [{ "name": "Press", "parent": "Station", "attributes": { "own_attributes": { "tool_wear": { "type": "Share" }, "next": { "type": "Object<Press>" }, "any": { "type": "Object" } } } }], "instances": instances, "connections": [] });
-    Catalogue::open(Settings::new(&folder.0, Source::Cli)).unwrap().call("write_model", json!({ "path": "large.json", "text": model.to_string() })).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    Catalogue::open(for_tests::settings(&folder.0, Source::Cli)).unwrap().call("write_model", json!({ "path": "large.json", "text": model.to_string() })).unwrap();
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("large.json"));
     let ms = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1e3;
     let least = |what: &mut dyn FnMut()| (0..5).map(|_| { let from = std::time::Instant::now(); what(); ms(from) }).fold(f64::MAX, f64::min);

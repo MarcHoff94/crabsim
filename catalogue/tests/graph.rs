@@ -700,7 +700,6 @@ fn a_query_on_a_model_with_problems_answers_from_what_can_be_read_and_an_unknown
 #[test]
 fn a_runs_model_is_the_one_it_ran_even_after_the_file_changed() {
     let setup = setup("run-model");
-    setup.ok("adopt_model", json!({ "path": "branch.json" }));
     let run = setup.ok("start_run", json!({ "model": "branch.json", "length": "1:00", "observations": 1, "wait": 30 }))["run"].as_str().unwrap().to_string();
     setup.ok("edit_model", json!({ "path": "branch.json", "changes": [{ "change": "remove_instance", "name": "P3" }] }));
 

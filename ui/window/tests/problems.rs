@@ -3,7 +3,7 @@
 //! runs until its problems are fixed. No window, as in the other UI tests.
 
 use crabsim::Position;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::NoKind;
 use crabsim_window::flaws::{fix_first, placeholder_label, why_placeholder};
 use crabsim_window::table_columns::ColumnsForm;
@@ -35,7 +35,7 @@ const BROKEN: &str = r#"{"format_version":3,"instances":[
   {"from":"Test","to":"Out","exit":1,"entrance":1},
   {"from":"Out","to":"Test","exit":1,"entrance":2}]}"#;
 
-/// A models folder of its own, removed afterwards.
+/// A crabsim file of its own, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -47,22 +47,20 @@ impl Folder {
         Folder(path)
     }
 
-    /// Writes a model past crabsim, as a text editor would, and accepts it as the user does:
-    /// crabsim itself saves no connection out of a Drain, which `BROKEN` has.
+    /// Puts a model in as it is: crabsim itself saves no connection out of a Drain, which `BROKEN`
+    /// has.
     fn save(&self, path: &str, text: &str) {
-        std::fs::write(self.0.join(path), text).unwrap();
-        let user = Catalogue::open(Settings::new(&self.0, Source::Cli)).unwrap();
-        user.call("adopt_model", json!({ "path": path })).unwrap();
+        for_tests::put_in(&self.0, path, text);
     }
 
     fn open(&self, path: &str) -> Workspace {
-        let mut workspace = Workspace::open(&self.0);
+        let mut workspace = Workspace::open_with(for_tests::settings(&self.0, Source::Ui));
         assert!(workspace.open_model(path), "{path} opens: {:?}", workspace.take_unread());
         workspace
     }
 
     fn text(&self, path: &str) -> String {
-        std::fs::read_to_string(self.0.join(path)).unwrap()
+        for_tests::read_in(&self.0, path)
     }
 }
 
@@ -169,7 +167,7 @@ fn own_attributes_with_problems_are_said_and_the_rest_shows() {
 fn a_file_that_isnt_json_opens_showing_its_problem_and_no_objects() {
     let folder = Folder::new("not-json");
     folder.save("line.json", LINE);
-    std::fs::write(folder.0.join("torn.json"), "{ \"instances\": [").unwrap();
+    for_tests::put_in(&folder.0, "torn.json", "{ \"instances\": [");
     let mut workspace = folder.open("torn.json");
     let flaws = workspace.flaws().unwrap();
     assert!(flaws.not_json);
@@ -192,11 +190,11 @@ fn a_file_that_cant_be_read_leaves_the_model_open_and_says_why_once() {
     assert_eq!(workspace.take_unread().map(|unread| unread.path), Some("other.json".to_string()));
     assert_eq!(workspace.take_unread(), None);
 
-    std::fs::remove_file(folder.0.join("line.json")).unwrap();
+    for_tests::remove_in(&folder.0, "line.json");
     assert_eq!(workspace.check(), Some(ModelChange::CantBeRead));
     assert_eq!(workspace.check(), None, "said once");
     assert_eq!(workspace.description().object_count(), 3, "the model drawn stays");
-    std::fs::write(folder.0.join("line.json"), LINE).unwrap();
+    for_tests::put_in(&folder.0, "line.json", LINE);
     assert_eq!(workspace.check(), Some(ModelChange::Changed), "back again");
 }
 
@@ -206,9 +204,9 @@ fn a_file_that_cant_be_read_leaves_the_model_open_and_says_why_once() {
 fn the_list_the_top_bar_and_validate_count_the_same_problems() {
     let folder = Folder::new("counts");
     folder.save("line.json", BROKEN);
-    // A code module that isn't there is a problem too, which only the folder can tell.
+    // A code module that isn't there is a problem too, which only the project can tell.
     folder.save("coded.json", &LINE.replace("\"process_time\":\"8\"", "\"process_time\":\"8\",\"on_entry\":{\"code\":{\"function\":\"nowhere.count\"}}"));
-    let mut workspace = Workspace::open(&folder.0);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     for (path, count) in [("line.json", 3), ("coded.json", 1)] {
         assert_eq!(listed(&workspace, path), count, "{path} in the list before it is opened");
         assert!(workspace.open_model(path));
@@ -315,7 +313,7 @@ fn a_run_goes_on_with_its_model_and_the_new_one_waits_with_its_problems() {
     let folder = Folder::new("running");
     folder.save("line.json", LINE);
     let mut workspace = folder.open("line.json");
-    std::fs::write(folder.0.join("line.json"), BROKEN).unwrap();
+    for_tests::put_in(&folder.0, "line.json", BROKEN);
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
 
     assert!(workspace.has_pending(), "Reset takes it");
@@ -489,7 +487,7 @@ fn an_agents_changes_show_as_they_land_whether_or_not_they_have_problems() {
     let folder = Folder::new("agent");
     folder.save("line.json", LINE);
     let mut workspace = folder.open("line.json");
-    let agent = Catalogue::open(Settings::new(&folder.0, Source::Mcp)).unwrap();
+    let agent = Catalogue::open(for_tests::settings(&folder.0, Source::Mcp)).unwrap();
     agent.call("claim_model", json!({ "path": "line.json", "goal": "a second line", "doing": "adding it" })).unwrap();
     let written = LINE.replace(r#""class":"Station""#, r#""class":"Mill""#);
     agent.call("write_model", json!({ "path": "line.json", "text": written, "overwrite": true })).unwrap();
@@ -509,11 +507,9 @@ fn a_module_built_mends_the_model_without_its_file_changing() {
     let mut workspace = folder.open("line.json");
     let missing = problems(&workspace);
     assert!(missing.iter().any(|problem| problem.contains("routing")), "{missing:?}");
-    assert!(!workspace.watched_beside().is_empty(), "an idle window is woken by its code's folders");
     assert_eq!(workspace.check(), None);
 
-    std::fs::create_dir_all(folder.0.join("code")).unwrap();
-    std::fs::copy(crabsim_code::testing::routing(), folder.0.join("code/routing.wasm")).unwrap();
+    for_tests::put_in(&folder.0, "code/routing.wasm", std::fs::read(crabsim_code::testing::routing()).unwrap());
     std::thread::sleep(std::time::Duration::from_millis(1100));
     assert_eq!(workspace.check(), Some(ModelChange::Changed));
     workspace.apply_pending();
@@ -607,8 +603,8 @@ const VARIED: &str = r#"{"format_version":3,
 fn whatever_is_wrong_with_a_file_the_window_draws_it() {
     let folder = Folder::new("anything");
     let model: Value = serde_json::from_str(VARIED).unwrap();
-    std::fs::write(folder.0.join("any.json"), VARIED).unwrap();
-    let mut workspace = Workspace::open(&folder.0);
+    for_tests::put_in(&folder.0, "any.json", VARIED);
+    let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     assert!(workspace.open_model("any.json"));
     assert_eq!(Opened::read(workspace.model(), "Cycle times").unwrap().rows.len(), 1, "whole, its tables are read");
     assert_eq!(Opened::read(workspace.model(), "Orders").unwrap().orders.unwrap().sources, ["Second in"]);
@@ -617,7 +613,7 @@ fn whatever_is_wrong_with_a_file_the_window_draws_it() {
     let mut flawed = 0;
     for broken in all {
         let text = broken.to_string();
-        std::fs::write(folder.0.join("any.json"), &text).unwrap();
+        for_tests::put_in(&folder.0, "any.json", &text);
         assert!(workspace.open_model("any.json"), "{text}");
         let mut view = view_of(&workspace);
         flawed += usize::from(view.problems() > 0);

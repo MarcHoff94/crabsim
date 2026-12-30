@@ -2,7 +2,7 @@
 
 use crabsim::figures::Figure;
 use crabsim::ObjectKind;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use crabsim_catalogue::{for_tests, Catalogue, Source};
 use crabsim_model::Model;
 use crabsim_window::at_object::{lines, rows, About, Checked, Checks, Chosen, InWhich, Line, Row, Saving, Setting, Values, What};
 use crabsim_window::expecting::Said;
@@ -41,7 +41,7 @@ fn checked(name: &str) -> (Catalogue, PathBuf, Status) {
     let folder = std::env::temp_dir().join(format!("crabsim-ui-at-object-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    let catalogue = Catalogue::open(Settings::new(&folder, Source::Ui)).unwrap();
+    let catalogue = Catalogue::open(for_tests::settings(&folder, Source::Ui)).unwrap();
     catalogue.call("write_model", json!({ "path": "line.json", "text": file().to_string() })).unwrap();
     catalogue.call("run_scenarios", json!({ "path": "line.json" })).unwrap();
     for _ in 0..100 {

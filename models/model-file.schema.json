@@ -125,7 +125,7 @@
       "type": "object",
       "properties": {
         "name": {
-          "description": "The layout's name: its file is `layouts/<name>.json` in the models folder.",
+          "description": "The layout's name: its file is `layouts/<name>.json` in the project.",
           "type": "string",
           "pattern": "^[^\\s/\\\\:*?\"<>|\\x00-\\x1f]([^/\\\\:*?\"<>|\\x00-\\x1f]*[^\\s./\\\\:*?\"<>|\\x00-\\x1f])?$"
         },
@@ -504,7 +504,7 @@
           }
         },
         "csv_file": {
-          "description": "Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one. Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file means this one.",
+          "description": "Table, List: the CSV file that belongs to its rows, a path beside the crabsim file or a full one. Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file means this one.",
           "type": "string",
           "pattern": "\\.[cC][sS][vV]$"
         },
@@ -596,7 +596,7 @@
       "type": "object",
       "properties": {
         "function": {
-          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the models folder.",
+          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the project.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+$"
         },
@@ -2605,7 +2605,7 @@
           "$ref": "#/$defs/GrantFile"
         },
         "import_library": {
-          "description": "Libraries to import into crabsim from a `.crablib` or a folder in the models folder, which accepting the request does, with a choice for each version installed already with other content.",
+          "description": "Libraries to import into crabsim from a `.crablib` or a folder beside the crabsim file, which accepting the request does, with a choice for each version installed already with other content.",
           "$ref": "#/$defs/ImportLibraryFile"
         },
         "discard_library_draft": {
@@ -2935,7 +2935,7 @@
       "type": "object",
       "properties": {
         "file": {
-          "description": "The `.crablib`, or a folder, by its path in the models folder.",
+          "description": "The `.crablib`, or a folder, beside the crabsim file, by its path from there.",
           "type": "string"
         },
         "clashes": {

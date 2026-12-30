@@ -423,7 +423,7 @@
           }
         },
         "csv_file": {
-          "description": "Table, List: the CSV file that belongs to its rows, a path in the models folder or a full one. Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file means this one.",
+          "description": "Table, List: the CSV file that belongs to its rows, a path beside the crabsim file or a full one. Only a note: crabsim reads or writes a file when asked, never by this. Code that names no file means this one.",
           "type": "string",
           "pattern": "\\.[cC][sS][vV]$"
         },
@@ -515,7 +515,7 @@
       "type": "object",
       "properties": {
         "function": {
-          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the models folder.",
+          "description": "`<module>.<function>`, the module being `code/<module>.wasm` in the project.",
           "type": "string",
           "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_]+$"
         },

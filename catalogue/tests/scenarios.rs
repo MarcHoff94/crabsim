@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::TempFolder;
-use crabsim_catalogue::{Catalogue, Settings, Source};
+use common::TempProject;
+use crabsim_catalogue::{Catalogue, Source};
 use serde_json::{json, Value};
 
 const WITHOUT: &str = "Without breakdowns";
@@ -39,20 +39,20 @@ fn line(expectations: Value) -> String {
 }
 
 struct Folder {
-    folder: TempFolder,
+    folder: TempProject,
     user: Catalogue,
 }
 
 impl Folder {
     fn new(name: &str, expectations: Value) -> Folder {
-        let folder = TempFolder::new(name);
-        let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+        let folder = TempProject::new(name);
+        let user = folder.open(Source::Cli);
         user.call("write_model", json!({ "path": "line.json", "text": line(expectations) })).unwrap();
         Folder { folder, user }
     }
 
     fn agent(&self) -> Catalogue {
-        let agent = Catalogue::open(Settings::new(&self.folder.path, Source::Mcp)).unwrap();
+        let agent = self.folder.open(Source::Mcp);
         agent.set_client_name("test-harness");
         agent
     }
@@ -196,9 +196,9 @@ fn a_files_stages_become_scenarios_that_give_the_same_figures() {
         { "id": "rate", "text": "Out.mus_in since start = 8000 ± 10%", "stage": "validation", "source": "the MES" }
     ]);
     old["stages"] = json!({ "verification": { "length": "2d" }, "validation": { "length": "3d", "warm_up": "1d", "observations": 4 } });
-    let folder = TempFolder::new("scenarios-from-stages");
+    let folder = TempProject::new("scenarios-from-stages");
     folder.write("line.json", &old.to_string());
-    let user = Catalogue::open(Settings::new(&folder.path, Source::Cli)).unwrap();
+    let user = folder.open(Source::Cli);
     // As verification and validation ran: the model as it is, deterministic and not.
     let run = |input: Value| {
         let run = user.call("start_run", input).unwrap()["run"].as_str().unwrap().to_string();
@@ -686,16 +686,13 @@ fn an_accepted_request_is_met_broken_or_not_met_yet_from_its_checks_and_the_next
 fn a_store_from_before_scenarios_keeps_its_checks_stages() {
     let folder = Folder::new("scenarios-upgrade", json!([{ "id": "busy", "text": "Press A.working_share since start >= 70%" }]));
     let run = folder.check(&[WITHOUT])["runs"][0]["run"].as_str().unwrap().to_string();
-    drop(folder.user);
-    {
-        let store = rusqlite::Connection::open(folder.folder.join(".crabsim/results.sqlite")).unwrap();
+    let setup = common::Setup { folder: folder.folder, catalogue: folder.user };
+    let setup = common::from_an_older_store(setup, |store| {
         store
             .execute_batch("UPDATE runs SET stage = 'verification', check_number = number; ALTER TABLE runs DROP COLUMN scenario; ALTER TABLE runs DROP COLUMN scenario_text; ALTER TABLE runs DROP COLUMN base_hash; PRAGMA user_version = 16;")
             .unwrap();
-    }
-    let user = Catalogue::open(Settings::new(&folder.folder.path, Source::Cli)).unwrap();
-    let version = user.call("query_results", json!({ "sql": "SELECT user_version FROM pragma_user_version" })).unwrap();
-    assert_eq!(version["rows"][0][0], 18);
+    });
+    let user = setup.catalogue;
     let results = user.call("run_results", json!({ "run": run })).unwrap();
     assert_eq!((results["stage"].clone(), results["expectations"][0]["verdict"].clone()), (json!("verification"), json!("met")), "{results:#}");
     assert!(results.get("scenario").is_none());

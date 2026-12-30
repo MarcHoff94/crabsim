@@ -2,11 +2,11 @@
 //! (`Replay`): what the chat shows, crabsim's permission rules, steering and stopping. No Node,
 //! login or tokens.
 
-use crabsim_chat::{Conversation, Entry, NOTE, Operations, Phase, Recording, Replay, Project, Sent, Setup, ToolStatus, Whose};
+use crabsim_chat::{Conversation, Entry, Operations, Phase, Recording, Replay, Project, Sent, Setup, ToolStatus, Whose};
 use std::path::{Path, PathBuf};
 
 fn setup() -> Setup {
-    Setup { project: Project::Folder(std::env::temp_dir()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
+    Setup { project: Project { file: PathBuf::from("/lines/Seat line.crabsim"), work: std::env::temp_dir() }, mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 fn replay(name: &str) -> (Conversation, Replay) {
@@ -46,7 +46,7 @@ fn a_first_turn_shows_thinking_tool_calls_a_plan_and_the_answer() {
     assert_eq!(*conversation.phase(), Phase::Ready, "the turn ended");
 
     let entries = conversation.entries();
-    assert_eq!(entries[0], Entry::Note(NOTE.to_string()), "crabsim's note is at the top");
+    assert_eq!(entries[0], Entry::Note(setup().project.note()), "crabsim's note is at the top");
     assert!(matches!(&entries[1], Entry::User { text, steered: false, .. } if text == "Which station is the bottleneck in line.json?"));
     assert_eq!(entries[2], Entry::Thought { message: None, text: "The user wants the bottleneck. I'll read the status first.".to_string() }, "chunks join");
     let Entry::Tool(search) = &entries[3] else { panic!("{:?}", entries[3]) };
@@ -325,7 +325,7 @@ fn an_earlier_conversation_is_loaded_with_its_history() {
     assert_eq!(*conversation.phase(), Phase::Ready);
     assert!(conversation.generation() > generation, "the window forgets what it kept of the last one");
     let entries = conversation.entries();
-    assert_eq!(entries[0], Entry::Note(NOTE.to_string()));
+    assert_eq!(entries[0], Entry::Note(setup().project.note()));
     let Entry::User { text, steered: false, attached, .. } = &entries[1] else { panic!("{:?}", entries[1]) };
     assert_eq!(text, "Build the stator line", "crabsim's note and what went with it aren't the user's words");
     assert_eq!(attached.model.as_deref(), Some("stator_line.json"));
@@ -352,7 +352,7 @@ fn an_earlier_conversation_is_loaded_with_its_history() {
 
     conversation.new_conversation().unwrap();
     replay.finished(&mut conversation).unwrap();
-    assert_eq!(conversation.entries(), [Entry::Note(NOTE.to_string())]);
+    assert_eq!(conversation.entries(), [Entry::Note(setup().project.note())]);
     assert_eq!(conversation.header().title, None);
     assert_eq!(conversation.carry_on().map(|earlier| earlier.id.as_str()), Some("sess-2"));
 }
@@ -478,21 +478,21 @@ fn the_first_message_is_appended_to_the_system_prompt_where_the_agent_takes_it()
     assert_eq!(sent["new"]["params"]["systemPrompt"]["mode"], "append");
     assert_eq!(sent["new"]["params"]["systemPrompt"]["content"][0]["text"], first.as_str());
     let note = sent["prompt"]["params"]["prompt"][0]["text"].as_str().unwrap();
-    assert!(note.starts_with(NOTE) && !note.contains(&first), "not sent twice: {note}");
+    assert!(note.starts_with(&setup().project.note()) && !note.contains(&first), "not sent twice: {note}");
 
     let (conversation, sent) = opened("some-other-agent");
     assert!(!conversation.header().appends);
     assert!(sent["new"]["params"].get("systemPrompt").is_none());
     let note = sent["prompt"]["params"]["prompt"][0]["text"].as_str().unwrap();
-    assert!(note.starts_with(NOTE) && note.ends_with(&first), "{note}");
+    assert!(note.starts_with(&setup().project.note()) && note.ends_with(&first), "{note}");
 }
 
-/// The project may be a crabsim file (ADR 0049): the agent works in crabsim's folder for it, never
+/// The project is a crabsim file (ADR 0049): the agent works in crabsim's folder for it, never
 /// where the file lies, reaches it with `--file`, and is told so.
 #[test]
 fn an_agent_on_a_crabsim_file_works_in_crabsims_folder_for_it() {
     let (file, work) = (PathBuf::from("/downloads/Seat line.crabsim"), PathBuf::from("/crabsim/files/Seat line-1"));
-    let project = Project::File { file, work: work.clone() };
+    let project = Project { file, work: work.clone() };
     let note = project.note();
     assert!(note.contains("the crabsim file /downloads/Seat line.crabsim") && note.contains("--file \"/downloads/Seat line.crabsim\""), "{note}");
     assert!(!note.contains("models folder") && note.contains("Your requests show as cards"), "{note}");

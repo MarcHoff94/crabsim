@@ -1,11 +1,11 @@
 //! `export_model`: a model as a graph file for other tools, a Cypher script, Neo4j's CSV import or
-//! GraphML, written into `exports/` in the models folder (spec issue 56). The graph is the same in
+//! GraphML, written into `exports/` beside the crabsim file (spec issue 56). The graph is the same in
 //! every format: instances labelled with their built-in class and carrying their resolved values,
 //! classes with the values they set, and `FEEDS`, `IS_A` and `DERIVES_FROM` connections. An export
 //! is derived and never edited, so exporting again overwrites it.
 
 use crate::error::OperationError;
-use crate::folder::EXPORTS_FOLDER;
+use crate::beside::EXPORTS_FOLDER;
 use crate::graph::model_text;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{built_in_parent, Attribute, Attributes, Model, TimeDistribution, BUILT_IN_CLASSES};
@@ -458,7 +458,7 @@ pub struct ExportModelInput {
 
 #[derive(Serialize, JsonSchema)]
 pub struct WrittenFile {
-    /// Relative to the models folder, such as `exports/plant/line.cypher`.
+    /// Relative to the crabsim file's folder, such as `exports/plant/line.cypher`.
     pub path: String,
     pub bytes: u64,
 }
@@ -477,7 +477,7 @@ pub struct ExportModelOutput {
 
 impl Operation for ExportModel {
     const NAME: &'static str = "export_model";
-    const DESCRIPTION: &'static str = "Writes a valid model (`path`), or the one a run ran (`run`), as a graph for other tools, into the models folder's `exports` folder, over an earlier export of it in the same format. The graph is the same in every format: Instance nodes, labelled with their built-in class, with name, class, stream, position and every resolved attribute value (times in seconds, such as process_time_s); Class nodes, the built-in ones too, with the values each sets; FEEDS for each connection, from an instance to a successor, with its `exit`, `entrance` and `description`; IS_A from an instance to its class; and DERIVES_FROM from a class to its parent. Returns the paths and sizes of the files written: to answer questions about a model, use describe_model and query_model instead.";
+    const DESCRIPTION: &'static str = "Writes a valid model (`path`), or the one a run ran (`run`), as a graph for other tools, into the `exports` folder beside the crabsim file, over an earlier export of it in the same format. The graph is the same in every format: Instance nodes, labelled with their built-in class, with name, class, stream, position and every resolved attribute value (times in seconds, such as process_time_s); Class nodes, the built-in ones too, with the values each sets; FEEDS for each connection, from an instance to a successor, with its `exit`, `entrance` and `description`; IS_A from an instance to its class; and DERIVES_FROM from a class to its parent. Returns the paths and sizes of the files written: to answer questions about a model, use describe_model and query_model instead.";
     const EFFECT: Effect = Effect::Destructive;
     type Input = ExportModelInput;
     type Output = ExportModelOutput;
@@ -506,7 +506,7 @@ impl Operation for ExportModel {
         };
         let mut written = Vec::new();
         for (relative, text) in files {
-            let file = catalogue.folder().export_file(&relative)?;
+            let file = catalogue.project().beside().export_file(&relative)?;
             let shown = format!("{EXPORTS_FOLDER}/{relative}");
             let fail = |error: std::io::Error| OperationError::run_error(format!("`{shown}` can't be written: {error}"));
             if let Some(parent) = file.parent() {

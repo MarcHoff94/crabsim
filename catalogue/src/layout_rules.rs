@@ -60,7 +60,7 @@ pub(crate) fn judged(catalogue: &Catalogue, model: &Model, hash: &str) -> Arc<Ju
     if rules.is_empty() {
         return Arc::default();
     }
-    let tree = catalogue.folder().tree();
+    let tree = catalogue.project().tree();
     // Only what is out of place is about the layout, whose file changes without the model's.
     let stands = model.layout.as_ref().filter(|_| rules.iter().any(|rule| rule.figure == LayoutFigure::OutOfPlace));
     let layout_text = stands.map(|stands| tree.read_text(&crate::layouts::path_of(&stands.name)).unwrap_or_default()).unwrap_or_default();
@@ -135,7 +135,7 @@ pub(crate) fn guard(catalogue: &Catalogue, path: &str, before: &Model, after: &M
     }
     if before.layout != after.layout
         && let Some(stands) = &before.layout
-        && before.layout_in(catalogue.folder().tree()).ok().flatten().is_some_and(|layout| !layout.hall.is_empty())
+        && before.layout_in(catalogue.project().tree()).ok().flatten().is_some_and(|layout| !layout.hall.is_empty())
     {
         return Err(OperationError::new(
             ErrorKind::Agreed,

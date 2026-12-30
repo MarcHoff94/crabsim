@@ -16,7 +16,7 @@ crabsim exists to simulate long periods as fast as possible: a year of the demo 
 
 **Status:** the engine, the window, the command line, the server for AI agents and the chat all work on the same model files and the same operations.
 
-- **Models** are model files, readable JSON, kept in a models folder. Classes derive from the built-in Source, Station, Buffer and Drain, or from each other, and an instance sets only the values it changes.
+- **Models** are model files, readable JSON, kept in one crabsim file with their results and history. Classes derive from the built-in Source, Station, Buffer and Drain, or from each other, and an instance sets only the values it changes.
 - **The window**, a Bevy application with egui panels (ADR 0006), lists a folder's models and plays the one you choose live in 2D. You build models in it too: place instances from a class, connect them, set values and make classes, with the mouse or from the keyboard.
 - **The command line** runs model files headless, runs experiments of several observations and keeps their results, compares runs and changes models.
 - **The MCP server** gives AI agents the same operations. An agent claims a model before changing it, and you see and manage its claims.
@@ -60,11 +60,11 @@ Open the window, click "Open the demo" and press Start. The first build takes se
 cargo run -p crabsim-ui --profile ui
 ```
 
-To open a crabsim file at once, or to work on a models folder, such as the repo's own `models`, name it:
+To open a crabsim file at once, name it. The repo's own `models` are a folder of model files, which `crabsim new` makes a crabsim file of, leaving the folder as it is:
 
 ```powershell
-cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
-cargo run -p crabsim-ui --profile ui -- --models models
+cargo run --release --bin crabsim -- new demo.crabsim --from models
+cargo run -p crabsim-ui --profile ui -- demo.crabsim
 ```
 
 Run the demo model headless for a simulated day, then print each object's statistics and how long the run took. `models/demo.json` is the demo model as a file, `models/model-file.schema.json` is the format's JSON Schema, which editors such as VS Code use to check a file as you type, and `docs/design/model-file.md` describes the format:
@@ -106,7 +106,7 @@ Hover over any control to see what it does, and press `?` for the list of keys.
 - **Agents:** the Agents section of the Settings panel, behind the gear at the foot of the icons on the left, shows which agent holds which model, its goal and what it's doing, and lets you take the model, revoke the claim or block the agent.
 - **What the model must do** (`t5`, the first tab of the dock under the canvas, which says how many requests wait for you) says where the open model stands: what to do next, the requests waiting for your answer, and a block for each scenario with how its latest runs judged it, what is different in it from the model, and its expectations with their verdicts, what isn't met first. Add a scenario with New scenario, and in it values that differ, such as `Production station except M10`, availability, `94%`, the MU class a Source makes or an attribute of your own, and expectations, ticking the scenarios each counts in. Run checks a scenario, Run all every one, and Open results shows the figures of its last runs. To watch a scenario, choose it under Play beside Init: the canvas runs with its values, and Results shows its figures so far beside its last check. Answer a waiting request with Accept, Ask for changes or Decline, the last two with a comment, and change or take out what it proposes first.
 - **Chat** (`t9`, or Chat in the top bar) talks to an agent beside the model:
-  - **Starting:** the first time, you pick an agent and crabsim installs it, then starts it in the models folder with crabsim's operations. Build `crabsim-mcp` first (see "AI agents" below), since the chat's agent uses it. To give the agent as a command instead, start the window with `--agent`, such as `--agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`, which needs Node.js.
+  - **Starting:** the first time, you pick an agent and crabsim installs it, then starts it on the open crabsim file with crabsim's operations. Build `crabsim-mcp` first (see "AI agents" below), since the chat's agent uses it. To give the agent as a command instead, start the window with `--agent`, such as `--agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`, which needs Node.js.
   - **Writing:** `@` names an object of the open model, and `/` the agent's own commands. The objects you select go with your message.
   - **What the agent does:** crabsim's operations show in crabsim's words, and before each that changes a model you choose Allow once, Allow for this conversation or Deny. Its requests appear as cards you answer in the chat.
   - **Where it sits:** Pop out puts the chat in a window of its own, such as on a second screen, and Dock brings it back. `C` hides it.
@@ -115,45 +115,49 @@ Hover over any control to see what it does, and press `?` for the list of keys.
 
 Undo is for the model file. In a run, going back in time is what takes an intervention away.
 
-## The command line on a models folder
+## The command line on a crabsim file
 
-With `--models`, `crabsim` works on a models folder as you do in the window. These examples use the repo's `models` folder.
+With `--file`, `crabsim` works on a crabsim file as you do in the window. These examples use a file made of the repo's `models` folder:
+
+```powershell
+cargo run --release --bin crabsim -- new demo.crabsim --from models
+```
 
 Run an experiment of 5 observations of 30 simulated days and keep its results:
 
 ```powershell
-cargo run --release --bin crabsim -- run --models models --model demo.json --length 30d --observations 5
+cargo run --release --bin crabsim -- run --file demo.crabsim --model demo.json --length 30d --observations 5
 ```
 
 List the runs, then print one's results:
 
 ```powershell
-cargo run --release --bin crabsim -- runs --models models
+cargo run --release --bin crabsim -- runs --file demo.crabsim
 ```
 
 ```powershell
-cargo run --release --bin crabsim -- results --models models run-1
+cargo run --release --bin crabsim -- results --file demo.crabsim run-1
 ```
 
 See where a model stands: its scenarios, its requests, each expectation's verdict and what to do next:
 
 ```powershell
-cargo run --release --bin crabsim -- status --models models demo.json
+cargo run --release --bin crabsim -- status --file demo.crabsim demo.json
 ```
 
-The demo has no expectations yet. On a model of your own, here `line.json` in a folder `my-models`, add one, which is agreed at once since it's yours. It names the scenarios it counts in:
+The demo has no expectations yet. On a model of your own, here `line.json` in `Seat line.crabsim`, add one, which is agreed at once since it's yours. It names the scenarios it counts in:
 
 ```powershell
-cargo run --release --bin crabsim -- call --models my-models add_expectations '{"path": "line.json", "expectations": [{"text": "model.throughput_per_hour since start >= 200/h", "scenarios": ["Without breakdowns"]}]}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" add_expectations '{"path": "line.json", "expectations": [{"text": "model.throughput_per_hour since start >= 200/h", "scenarios": ["Without breakdowns"]}]}'
 ```
 
 Then run that scenario and wait for the verdicts, or every scenario without `--scenario`:
 
 ```powershell
-cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
+cargo run --release --bin crabsim -- check --file "Seat line.crabsim" line.json --scenario "Without breakdowns"
 ```
 
-A model file crabsim didn't write itself, such as one copied into the folder, needs `adopt` once first. An agent's lines arrive as requests, which `answer` answers.
+An agent's lines arrive as requests, which `answer` answers.
 
 The other subcommands, each with `--help`:
 
@@ -168,11 +172,12 @@ The other subcommands, each with `--help`:
 | `attributes` | Shows an object's values and where each comes from |
 | `edit` | Applies a batch of changes from a file or stdin |
 | `history`, `undo`, `redo` | Lists a model's changes and steps through them |
-| `adopt` | Accepts a file changed outside crabsim, such as by a text editor |
+| `new` | Makes a crabsim file, empty or, with `--from`, of a folder of model files |
+| `copy`, `share`, `size`, `make-smaller` | Copies a crabsim file, makes one to hand on, and says what takes its room and gives it back |
 | `editors` | Shows which agents hold which models, and revokes or blocks them |
 | `operations`, `call` | Lists the operations agents get, and calls one with a JSON input, as you or, with `--agent`, as an agent |
 
-While a window has a models folder open, the command line can read and run there but changes nothing.
+While a window has a crabsim file open, the command line can read and run in it but changes nothing.
 
 ## AI agents
 
@@ -182,7 +187,7 @@ While a window has a models folder open, the command line can read and run there
 cargo build --release -p crabsim-mcp
 ```
 
-Then point your harness, such as Claude Code or VS Code with GitHub Copilot, at `target\release\crabsim-mcp.exe` with the arguments `--models <folder>`. Build it again after pulling, with every harness using it closed, since Windows won't replace a running program: nothing else rebuilds it, and an old one tells agents what crabsim did then. It warns agents itself when it's older than its source. The server refuses a folder that holds source code, so give it a folder of models only, with code modules' sources at most in its `code/` folder. What the operations are and what they may touch is in `docs/design/operation-catalogue.md`.
+Then point your harness, such as Claude Code or VS Code with GitHub Copilot, at `target\release\crabsim-mcp.exe` with the arguments `--file "C:\Models\Seat line.crabsim"`. Build it again after pulling, with every harness using it closed, since Windows won't replace a running program: nothing else rebuilds it, and an old one tells agents what crabsim did then. It warns agents itself when it's older than its source. What the operations are and what they may touch is in `docs/design/operation-catalogue.md`.
 
 An agent works in four steps, which the server's instructions give it, starting from `get_status`, which says where a model stands and what to do next:
 1. **Agree:** it proposes what the model must do as a request, with your words or its own reason draft lines and the scenarios they count in, and waits for your answer. Nothing it proposes counts until you accept it, and it can't change the lines or scenarios you agreed, only propose to replace them.
@@ -192,7 +197,7 @@ An agent works in four steps, which the server's instructions give it, starting 
 
 An agent with a shell but no MCP, or an agent in a script, can call the same operations with `crabsim call --agent <name> <operation> '<json>'`, as that agent from one command to the next. `crabsim call --help` gives the process.
 
-The chat in crabsim's window starts an agent with this server already given, on the window's models folder, so there's nothing to set up there but building `crabsim-mcp`.
+The chat in crabsim's window starts an agent with this server already given, on the window's crabsim file, so there's nothing to set up there but building `crabsim-mcp`.
 
 ## User code
 
@@ -221,7 +226,7 @@ A model file names it by module and function, with its parameters, here as a Sta
 
 An answer can also be `Answer::Default`, the object's own strategy, or `Answer::Hold`. Besides a distribution, an object can have `on_entry` and `on_exit`, with `at` naming the trigger points, and a model can have `hooks` that run around Init and Reset. Code runs in a sandbox, with a limit on the work of each call and on its memory, and the same seed still gives the same result. `docs/design/model-file.md` has the form, and `docs/design/code-interface.md` and ADR 0029 the rest.
 
-To try it, build the module for WebAssembly, then put it in the `code/` folder of a models folder beside the model, here `target/code-demo`:
+To try it, build the module for WebAssembly, then put it in a `code/` folder beside the model, here in `target/code-demo`:
 
 ```powershell
 cargo build --release --target wasm32-unknown-unknown --manifest-path code-examples/routing/Cargo.toml
@@ -245,7 +250,15 @@ Run it for a simulated day, with the lines the code logs going to a file. Every 
 cargo run --release --bin crabsim -- --model target/code-demo/every-nth.json --length 1d --code-log target/code-demo/code.log
 ```
 
-The window runs it too, with `--models target/code-demo`.
+The window runs it too, from a crabsim file made of that folder:
+
+```powershell
+cargo run --release --bin crabsim -- new target/code-demo.crabsim --from target/code-demo
+```
+
+```powershell
+cargo run -p crabsim-ui --profile ui -- target/code-demo.crabsim
+```
 
 ## Using it as a library
 

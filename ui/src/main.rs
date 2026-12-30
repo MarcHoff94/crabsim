@@ -9,10 +9,16 @@
 //! The window works on one crabsim file (ADR 0049), or without one starts on what there is to open.
 //! With `--models` it works on a models folder instead, such as the repository's `models`.
 
+// On Windows a program of its own rather than a terminal's, which would open beside the window.
+// Started from a terminal it still writes there (`on_windows::write_to_the_terminal`).
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod drawing_scene;
 #[cfg(windows)]
 mod file_dialog;
 mod hall_scene;
+#[cfg(windows)]
+mod on_windows;
 
 use bevy::{
     camera::RenderTarget,
@@ -242,6 +248,8 @@ fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows
 }
 
 fn main() {
+    #[cfg(windows)]
+    on_windows::write_to_the_terminal();
     let opts = Opts::parse();
     let agent = match opts.agent.as_deref().map(AgentCommand::parse) {
         Some(Ok(command)) => Some(command),
@@ -286,8 +294,8 @@ fn main() {
         window.files.picker = Some(Arc::new(file_dialog::ask));
     }
 
-    App::new()
-        .insert_resource(ClearColor(BACKGROUND))
+    let mut app = App::new();
+    app.insert_resource(ClearColor(BACKGROUND))
         .add_plugins(
             DefaultPlugins
                 .set(WindowPlugin {
@@ -351,8 +359,13 @@ fn main() {
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
         .add_systems(PerformanceWindowPass, performance_window_pass)
-        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)))
-        .run();
+        .add_systems(Last, (pace_frames, remember_the_chat.after(ExitSystems), remember_the_performance_window.after(ExitSystems)));
+    #[cfg(windows)]
+    on_windows::say_why_it_ended(move || {
+        app.run();
+    });
+    #[cfg(not(windows))]
+    app.run();
     // The window is gone, and its chat with it: an agent that doesn't end by itself is ended
     // before crabsim's threads end.
     crabsim_chat::wait_for_ended_agents();

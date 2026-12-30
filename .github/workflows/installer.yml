@@ -1,0 +1,38 @@
+name: Installer
+on:
+  push:
+    branches: [claude/project-thread-5y6qg7]
+jobs:
+  trial:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: What there is
+        run: |
+          Get-ChildItem 'C:\Program Files (x86)\Inno Setup*'
+          (Get-Item 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe').VersionInfo.ProductVersion
+          whoami; query session; [Environment]::OSVersion.Version
+          Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        env: { RUSTFLAGS: '-C target-feature=+crt-static' }
+        run: cargo build --profile ui --target x86_64-pc-windows-msvc -p crabsim-ui -p crabsim-cli -p crabsim-mcp
+      - name: Open the window
+        run: |
+          $bin = "target/x86_64-pc-windows-msvc/ui"
+          & "$bin/crabsim.exe" new shot.crabsim
+          $env:RUST_BACKTRACE = "1"
+          $p = Start-Process "$bin/crabsim-ui.exe" -ArgumentList '"shot.crabsim"' -PassThru -RedirectStandardError err.txt -RedirectStandardOutput out.txt
+          Start-Sleep 25
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+          $bmp.Save("$PWD\shot.png")
+          $p.Refresh(); "exited: $($p.HasExited) title: $($p.MainWindowTitle)"
+          Get-Content err.txt, out.txt
+          if (-not $p.HasExited) { $p.CloseMainWindow(); $p.WaitForExit(15000); "closed: $($p.HasExited) code $($p.ExitCode)" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: trial, path: shot.png, retention-days: 1 }

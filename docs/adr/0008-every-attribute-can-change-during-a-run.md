@@ -15,3 +15,7 @@ Anything a user can set on a class or instance, an attribute, can also be change
 - **Performance:** interventions change the run directly and never become events, as `set_process_time` already does, so `ScheduledEvent` stays at 32 bytes and the per-event path is unchanged. A change that must wake something, such as raising a capacity so waiting predecessors retry, schedules ordinary events when it's made. Each attribute's mid-run support is measured with the benchmark as it's built, and this decision is to be looked at again if the cost shows up.
 - **A conveyor's direction is an exception** (amended on 2026-11-21): it is set before Init or after Reset only, like the seed. Reversing mid-run would slow, stop and move back every MU on it and swap its start and end. The reversible conveyor, whose direction is an intervention, is planned for later with its own ADR.
 - **Testing:** every attribute gets a test that changes it mid-run, goes back and replays, and checks the results are identical.
+
+## Amended on 2026-12-30 (ADR 0051), not built yet
+
+In a model with a driving area, the position and size of an object vehicles drive around can change results, so they can't be changed during a run. Everywhere else they stay visual.

@@ -163,7 +163,7 @@ _Avoid_: Taskbar (the operating system's)
 A dedicated OS window for comparing stored runs, experiments of one model, or candidates in a study side by side against a reference run, and authoring a report whose figures and verdicts come directly from the results store (ADR 0039).
 
 **Layout**:
-A file in the project saying where a line has to fit: its **drawings** and its **hall**. A model stands in at most one, several models can share one, and it has no effect on results (ADR 0046).
+A file in the project saying where a line has to fit: its **drawings** and its **hall**. A model stands in at most one, several models can share one, and it has no effect on results (ADR 0046), except that vehicles in a driving area drive around its hall's walls and pillars (ADR 0051).
 _Avoid_: Layout for where a model's objects stand: say their placement
 
 **Drawing**:
@@ -182,7 +182,7 @@ The rectangle around all of a model's objects, in square metres.
 _Avoid_: Footprint (an MU's length and width)
 
 **Dimensions**:
-An object's real size in metres: length, width and height, plus its rotation around the vertical axis. For a Source, Station, Buffer or Drain they are visual only and have no effect on results: MU moves stay instant whatever the distance. A geometry-aware object, such as a conveyor, reads its own dimensions and path, and what it can take depends on them.
+An object's real size in metres: length, width and height, plus its rotation around the vertical axis. For a Source, Station, Buffer or Drain they are visual only and have no effect on results: MU moves stay instant whatever the distance. Only vehicles in a driving area drive around them, so there they do count (ADR 0051). A geometry-aware object, such as a conveyor, reads its own dimensions and path, and what it can take depends on them.
 
 **Default state**:
 The state a material-flow object is in before a simulation run's Init, as configured by the user, including any starting MUs.
@@ -198,7 +198,7 @@ An item that travels through the modelled material flow. Its identity is unique 
 _Avoid_: Part, product, item
 
 **MU class**:
-What an MU is, kept in the class library beside the object classes. It gives the MU its size, a footprint of length and width in metres, and later other values, such as its own motion limits (a self-driven MU) or what it can carry (a pallet). Every Source is set to one MU class, and every MU it creates is of that class. The Source may change values of the MUs it creates, but never picks no class.
+What an MU is, kept in the class library beside the object classes. It gives the MU its size, a footprint of length and width in metres, and later other values, such as its driving values (a vehicle) or what it can carry (a pallet). Every Source is set to one MU class, and every MU it creates is of that class. The Source may change values of the MUs it creates, but never picks no class.
 _Avoid_: MU type
 
 **Booking point**:
@@ -273,7 +273,7 @@ How many MUs a Station or Buffer can hold at the same time. A Station's is a who
 When a Station with a capacity above 1 begins work on its MUs: individual, each MU on its entry, or batch, all of them once the Station is full, after which it takes no MU until it is completely empty.
 
 **Connection**:
-The way from one material-flow object to another along which MUs pass. It is a thing of its own in a model, with its own properties: its exit, its place in the order its object offers MUs to its successors, its entrance, its place among the connections into the object it leads to, and a description. Moving along it takes no time: travel time belongs to objects such as a conveyor.
+The way from one material-flow object to another along which MUs pass. It is a thing of its own in a model, with its own properties: its exit, its place in the order its object offers MUs to its successors, its entrance, its place among the connections into the object it leads to, and a description. Moving along it takes no time: travel time belongs to objects such as a conveyor. The exception is a connection by vehicle, which takes as long as the vehicle does (ADR 0051).
 _Avoid_: Edge (the graph view's word), link
 
 **Successor**:
@@ -283,13 +283,13 @@ An object a connection leads to from a given object. The object it comes from is
 
 **Conveyor**:
 A geometry-aware object that carries MUs along its path from its start to its end, holding as many as fit along its length, as wide as its width allows. MUs enter only at its start and leave only at its end. Its direction is set before a run. An MU never runs into the one ahead of it: when that one stops, it stops too, whatever its own conveyor is doing.
-_Avoid_: Belt, track (a conveyor of either drive)
+_Avoid_: Belt, track (vehicles drive on a track by themselves)
 
 **Accumulating**:
 What a conveyor does with the MUs behind one that stops. **Accumulating**, the default: they close up to it, keeping the gap, and stop one by one while the rest move on. **Non-accumulating** (`accumulating` false): every MU on the conveyor stops as a whole when its first can't leave, wherever it is, and they all start again together, as far apart as they were.
 
 **Drive**:
-What moves the MUs on a conveyor. **Conveyor-driven**: the conveyor's own drive moves every MU on it at its constant speed, as a belt or roller conveyor does, an MU standing while it is held back and moving at that speed again at once (ADR 0028). **MU-driven**: each MU moves by its own top speed, acceleration and deceleration, a trapezoidal profile without jerk, plus an optional start and stop time per trip, as a shuttle or carrier does, and the conveyor is only the way it follows.
+What moves the MUs on a conveyor: its own drive moves every MU on it at its constant speed, as a belt or roller conveyor does, an MU standing while it is held back and moving at that speed again at once (ADR 0028). MUs that drive themselves are vehicles, on a track or in a driving area (ADR 0051).
 
 **Path**:
 The line a conveyor's MUs follow, made of segments joined without kinks, any of them rising or falling. Only its length, and the limits it sets, such as its tightest bend and steepest incline, affect results: a path that breaks its conveyor's `min_radius` or `max_incline` can't run.
@@ -355,6 +355,64 @@ A cross conveyor whose exit sides turn the MU (`turns`), so it leaves lengthwise
 
 **Orientation**:
 How an MU lies, **lengthwise** or **crosswise**: crosswise after a cross conveyor sends it out sideways, until a turntable or another cross conveyor turns it again or an object without geometry takes it, which passes MUs on lengthwise. Lines read it of each MU entering an object (`entering_mu.orientation`) and rules as a condition (`orientation = crosswise`).
+
+### Vehicles
+
+Decided in ADR 0051, not built yet.
+
+**Vehicle**:
+An MU that drives itself, such as an AGV, a shuttle or a transfer car: its MU class has driving values. It carries other MUs as any carrier does, and a conveyor moves it like any MU.
+_Avoid_: AGV (one kind of vehicle), transporter, robot
+
+**Driving values**:
+How a vehicle drives, a table on its MU class: top speed, acceleration, braking, pick time and drop time, each for carrying nothing, any load or MUs of one class.
+_Avoid_: Motion limits, dynamics
+
+**Trip**:
+One drive of a vehicle from standing to its next stop: it speeds up, cruises and brakes evenly, slowing down for corners, zones and others on the way.
+_Avoid_: Move (takes no time), route
+
+**Hard braking**:
+The stronger braking a vehicle uses when something is suddenly in its way, beginning after its **reaction time**. Its other braking is for planned stops.
+_Avoid_: Emergency stop (a button people press)
+
+**Curve speed** and **turning speed**:
+The two ways a vehicle takes a corner: driving through a bend at its curve speed, in metres a second, or stopping and turning on the spot at its turning speed, in degrees a second.
+
+**Track**:
+A geometry-aware object that vehicles drive along, following its path from end to end and keeping their distance. It has no speed of its own. Several meet at their ends to split and join. One driven in **both directions** changes direction only when it is empty.
+_Avoid_: Conveyor (moves the MUs itself), rail, lane
+
+**Driving area**:
+Floor on which vehicles drive freely, the shortest way around the objects, pillars and walls there: an outline, or a layout's whole hall. The user says for each class or object whether vehicles drive around it.
+_Avoid_: Hall (what a layout has), zone (a part of a driving area)
+
+**Spot**:
+A named point in a driving area where a vehicle can stand, such as a parking spot. A **handover spot** is where it stops beside an object to pick up or set down.
+_Avoid_: Place (a position on an Indexing table), node, stop
+
+**Zone**:
+A part of a driving area with a rule of its own: no entry, a speed limit, one-way, or at most so many vehicles, as VDA 5050 has them.
+_Avoid_: Area kept clear (no object may stand there, but vehicles may drive), field
+
+**Field**:
+What a vehicle's sensor watches ahead of it, a row of a table on its MU class, such as a warning field or a protective field. Another vehicle in it makes this one slow down, stop or call a function.
+_Avoid_: Zone (lies on the floor), sensor
+
+**Give way**:
+What one of two vehicles does that would meet or block each other: it waits, or goes around. A vehicle that can't move never does. Otherwise it is the one whose trip started later, unless the driving area says the empty one or a function decides.
+_Avoid_: Priority
+
+**Vehicle pool**:
+A number of vehicles of one class that carry out transport orders together, with their parking and the rule for which vehicle takes which order.
+_Avoid_: Fleet, dispatcher
+
+**Transport order**:
+A job for a vehicle of a pool: **pick** these MUs here, **drop** them there. A connection by vehicle places one for each MU leaving along it, and user code may place any.
+_Avoid_: Order alone where an order list (what a Source makes) could be meant, mission
+
+**By vehicle**:
+A connection along which a pool's vehicles carry the MUs, so it takes as long as they do.
 
 ### Classes
 

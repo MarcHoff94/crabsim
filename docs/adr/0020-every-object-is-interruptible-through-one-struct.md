@@ -18,3 +18,7 @@ We decided it with the owner on 2026-11-20 in the design round for build step 7'
 - Off shift, when a shift calendar is designed, is another cause in `Interruption`, not a change to four types.
 - The glossary's names follow: the combined state is **Interrupted** (it was *Stop*) and the cause a person sets by hand is **Stopped** (it was *forced failure*). Operations and the window use the same words. The results store needed no change: it keeps failed and paused shares, with no column named after a stop.
 - Adding a material-flow type means implementing `Interruptible`, in place of `StopCtrl`.
+
+## Amended on 2026-12-30 (ADR 0051), not built yet
+
+Vehicles can fail too, with the same failure profiles on their MU class, each vehicle with clocks of its own. A failed vehicle stands where it is and keeps its load.

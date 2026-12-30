@@ -16,6 +16,19 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### Vehicles planned without time steps, and fields that cost most (2026-12-30, ADR 0051, spec issue 503, not built yet)
+- **Chosen:** a vehicle's place between two changes of speed is a formula, and events happen only where something changes. Over time steps, which would cost work for every vehicle all the time. Ways around objects are kept once found. Fields are off by default.
+- **Measured** in throwaway programs outside crabsim, in the cloud container, a hall of 70 × 70 m (150 × 150 m for 100 vehicles), every vehicle always driving:
+
+| | 5 vehicles | 20 vehicles | 100 vehicles |
+|---|---|---|---|
+| Meetings worked out at a trip's start | 0.4 µs | 1.8 µs | 8.7 µs |
+| Two fields on each, a simulated day | 0.1 s | 3.4 s | 134 s |
+
+- **Finding a way:** 0.12 ms around 50 objects, 0.45 around 200, 2 around 1,000, 14 around 6,000 (280 at worst). A known one takes about 10 ns.
+- **Open:** fields in large fleets need a faster method, such as looking only at vehicles nearby. Models without vehicles are to stay within ±2%.
+- **Decided by** the owner in the design round, who had these figures. The build measures them again in the engine.
+
 ### What a live session computes ahead is bounded by its memory too (2026-12-29)
 - **Chosen:** a live session stops computing ahead at 64 MB of occurrences and decisions (`buffer_bytes`), beside the limit of 100,000 instants. An instant holds everything at one time, so on a model where many things happen at the same moment the limit on instants alone bounded nothing: 40 equal lines of 50 Stations (2,080 objects) took 1.2 GB more every second, until the window was killed. Headless runs and races compute nothing ahead, so nothing changes there.
 - **Measured** in the cloud container, in a throwaway program that reads a session every 16 ms as the window does, `master` against this change, that model and the same with unequal process times:

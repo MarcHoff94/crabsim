@@ -122,7 +122,7 @@ pub(super) fn section(panel: &mut egui::Ui, updates: &Updates) -> Option<Ask> {
 
 fn words(note: &Note) -> String {
     match note {
-        Note::There { version, .. } => format!("crabsim {version} is there. You have {}.", Version::own()),
+        Note::There { version, .. } => format!("crabsim {version} is out. You have {}.", Version::own()),
         Note::Downloading(progress) => progress.clone(),
         Note::Downloaded { version } => format!("crabsim {version} is downloaded. crabsim closes to install it."),
         Note::Failed { why, .. } => why.clone(),

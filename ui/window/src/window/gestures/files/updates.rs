@@ -28,7 +28,7 @@ fn a_newer_one(stage: &mut Stage) -> Arc<Mutex<Option<Install>>> {
     let asset = json!({ "name": "crabsim-9.1.0-setup.exe", "browser_download_url": "the installer", "size": 61_000_000, "digest": format!("sha256:{digest}") });
     let answer = json!({ "tag_name": "v9.1.0", "html_url": "https://example.org/v9.1.0", "assets": [asset] });
     stage.ui.updates.look_at(Source::trial(Arc::new(Releases { answer, installer }), "trial".to_string()), stage.ui.remembered_file.clone());
-    stage.until("the note", |stage| stage.says("crabsim 9.1.0 is there"));
+    stage.until("the note", |stage| stage.says("crabsim 9.1.0 is out"));
     stage.ui.updates.at_the_end()
 }
 
@@ -87,10 +87,10 @@ fn a_note_put_away_is_in_settings_where_looking_is_switched_off() {
     a_newer_one(&mut stage);
     stage.click("Not now");
     stage.settle();
-    assert!(!stage.says("crabsim 9.1.0 is there"));
+    assert!(!stage.says("crabsim 9.1.0 is out"));
     show_place(&mut stage.ui, Place::Settings);
     stage.rest();
-    assert!(stage.says("crabsim 9.1.0 is there"));
+    assert!(stage.says("crabsim 9.1.0 is out"));
     stage.click("Look for a newer crabsim");
     stage.settle();
     assert!(!stage.ui.updates.by_itself());

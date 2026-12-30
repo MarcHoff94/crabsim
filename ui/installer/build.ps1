@@ -23,14 +23,15 @@ try {
     cargo build --locked --profile $BuildProfile --target $target -p crabsim-ui -p crabsim-cli -p crabsim-mcp
     $programs = "$repository/target/$target/$BuildProfile"
 
-    # The example: the demo model with the results of a check in each of its scenarios.
-    $trial = "$Output/example-home"
+    # The example: the demo model with two expectations, and the results of a check of them in each
+    # of its scenarios. A check that isn't met stops the build.
     $example = "$Output/example.crabsim"
-    Remove-Item -Recurse -Force -ErrorAction Ignore $trial, "$Output/example-models", $example
+    Remove-Item -Recurse -Force -ErrorAction Ignore "$Output/example-models", $example
     New-Item -ItemType Directory "$Output/example-models" | Out-Null
     Copy-Item "$repository/models/demo.json" "$Output/example-models/"
     & "$programs/crabsim.exe" new $example --from "$Output/example-models"
-    & "$programs/crabsim.exe" check --file $example demo.json
+    Get-Content -Raw "$PSScriptRoot/example-expects.json" | & "$programs/crabsim.exe" call --as-user --file $example add_expectations -
+    & "$programs/crabsim.exe" check --as-user --file $example demo.json
 
     $licences = "$Output/licences.html"
     cargo about generate --locked --fail --workspace -c "$PSScriptRoot/about.toml" -o $licences "$PSScriptRoot/about.hbs"

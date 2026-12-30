@@ -14,9 +14,9 @@ public static class Hand {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint what, int x, int y, uint data, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect at);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr window, ref Point at);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
-    public struct Rect { public int Left, Top, Right, Bottom; }
+    public struct Point { public int X, Y; }
 }
 "@
 [Hand]::SetProcessDPIAware() | Out-Null
@@ -54,6 +54,19 @@ function Close-Window($process) {
     $process.CloseMainWindow() | Out-Null
     Check "the window closes when asked" ($process.WaitForExit(20000))
 }
+function Click($process, [int]$x, [int]$y) {
+    [Hand]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
+    $corner = New-Object Hand+Point
+    [Hand]::ClientToScreen($process.MainWindowHandle, [ref]$corner) | Out-Null
+    [Hand]::SetCursorPos($corner.X + $x - 3, $corner.Y + $y) | Out-Null
+    Start-Sleep -Milliseconds 300
+    [Hand]::SetCursorPos($corner.X + $x, $corner.Y + $y) | Out-Null
+    Start-Sleep -Milliseconds 300
+    [Hand]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 100
+    [Hand]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+function Version-Installed { (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object DisplayName -eq "crabsim").DisplayVersion }
 function Hash([string]$path) { (Get-FileHash $path).Hash }
 function Class([string]$key) { (Get-ItemProperty "HKCU:\Software\Classes\$key" -ErrorAction Ignore).'(default)' }
 
@@ -87,10 +100,42 @@ Invoke-Item $file
 Start-Sleep 5
 Check "a second double-click opens no second window" ((Windows).Count -eq 1)
 
-"--- An update while the window is open"
+Close-Window $window
+
+"--- Updating from the window"
+$version = ($next.Name -split '-')[1]
+$asset = @{ name = $next.Name; browser_download_url = "file:///$($next.FullName.Replace('\', '/'))"; size = $next.Length; digest = "sha256:$((Hash $next.FullName).ToLower())" }
+@{ tag_name = "v$version"; html_url = "https://github.com/MarcHoff94/crabsim/releases"; assets = @($asset) } | ConvertTo-Json -Depth 4 | ForEach-Object { [IO.File]::WriteAllText("$Folder\latest.json", $_) }
+Start-Process "$app\crabsim-ui.exe" "--updates `"file:///$($Folder.Replace('\', '/'))/latest.json`" `"$file`""
+$window = Window "Seat line - crabsim"
+Start-Sleep 5
+Picture "3-a-newer-one"
+Click $window 300 72 # Download
+Start-Sleep 5
+Picture "4-downloaded"
+Click $window 450 72 # Close and install
+Check "the window closes to install it" ($window.WaitForExit(20000))
+$keys = New-Object -ComObject WScript.Shell
+$began = Get-Date
+$page = 0
+while (-not (Windows) -and ((Get-Date) - $began).TotalSeconds -lt 120) {
+    Start-Sleep 2
+    $setup = Get-Process "crabsim-*-setup*" -ErrorAction Ignore | Where-Object MainWindowTitle | Select-Object -First 1
+    if ($setup -and $keys.AppActivate($setup.Id)) {
+        Start-Sleep -Milliseconds 300
+        $page += 1
+        Picture "5-installer-$page"
+        $keys.SendKeys("{ENTER}")
+    }
+}
+$window = Window "Seat line - crabsim"
+Start-Sleep 5
+Picture "6-opened-again"
+Check "the newer one is installed" ((Version-Installed) -eq $version)
+
+"--- Installing over the open window"
 Install $next.FullName "update"
 Check "the open window was closed for it" ($window.WaitForExit(1000))
-Check "the update is installed" ((Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object DisplayName -eq "crabsim").DisplayVersion -eq ($next.Name -split '-')[1])
 Check "nothing is left beside the file" (@(Get-ChildItem (Split-Path $file) -Force | Where-Object Name -like "*Seat line*").Count -eq 1)
 $listed = & "$app\crabsim.exe" runs --file $file
 Check "the file still opens, with its results" ($LASTEXITCODE -eq 0 -and "$listed" -match "run-1")

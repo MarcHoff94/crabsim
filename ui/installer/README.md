@@ -6,6 +6,7 @@
 |---|---|
 | `crabsim.iss` | The installer, for [Inno Setup 6](https://jrsoftware.org/isinfo.php) |
 | `build.ps1` | Builds the programs, makes what goes in beside them, and the installer |
+| `example-expects.json` | What the example, `models/demo.json`, must do, so that it comes with checked results |
 | `about.toml`, `about.hbs` | What [cargo-about](https://github.com/EmbarkStudios/cargo-about) puts into `licences.html`. A crate under a licence nobody looked at stops the build |
 | `try.ps1`, `try-as-user.ps1` | Trying the installer as a new Windows user without admin rights, on GitHub's machine only |
 
@@ -24,7 +25,7 @@ GitHub builds and tries it on every pull request that touches it (`.github/workf
 
 Not before the licence is decided and Anthropic answered about subscription logins (issue 201).
 
-1. Raise `version` under `[workspace.package]` in the root `Cargo.toml`, build once so that `Cargo.lock` follows, and merge that.
+1. Raise `version` under `[workspace.package]` in the root `Cargo.toml`, build once so that `Cargo.lock` follows (and those of `code-examples/` and `code-host/tests/modules/`, when their tests run), and merge that.
 2. Push a tag of that version: `git tag v0.2.0 && git push origin v0.2.0`.
 3. `.github/workflows/release.yml` builds and tries the installer and puts it into a draft on the [releases page](https://github.com/MarcHoff94/crabsim/releases), with a list of what was merged. Only the owner sees it.
 4. Edit what it says, and publish it. From then on every installed crabsim hears of it within a day.

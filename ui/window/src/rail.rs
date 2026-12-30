@@ -41,7 +41,7 @@ impl Place {
             Place::Libraries => "This model's classes and code, crabsim's own and the libraries it uses. Drag a class onto the canvas.",
             Place::Layout => "The CAD drawings a model stands on. Add a DXF, switch its layers and put it in its place.",
             Place::History => "The open model's changes, newest first, with who made each.",
-            Place::Settings => "Theme, keys, MCP servers for agents, and the agents holding or blocked from the folder's models.",
+            Place::Settings => "Theme, keys, MCP servers for agents, and the agents holding or blocked from the project's models.",
         }
     }
 

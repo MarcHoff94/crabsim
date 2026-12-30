@@ -2130,10 +2130,10 @@ impl HookForm {
             return again;
         }
         let none = match self.used {
-            CodeUse::ProcessTime => "No function in the models folder's code/ gives back a Time. Write one ending in `-> Time`, and build it.",
-            CodeUse::Distribution => "No function in the models folder's code/ gives back an Answer. Write one ending in `-> Answer`, and build it.",
+            CodeUse::ProcessTime => "No function in the project's code/ gives back a Time. Write one ending in `-> Time`, and build it.",
+            CodeUse::Distribution => "No function in the project's code/ gives back an Answer. Write one ending in `-> Answer`, and build it.",
             CodeUse::OnChange => return None,
-            _ => "No function in the models folder's code/ fits: one called here acts and gives back nothing.",
+            _ => "No function in the project's code/ fits: one called here acts and gives back nothing.",
         };
         Some(again.map_or(none.to_string(), |again| format!("{none} {again}")))
     }

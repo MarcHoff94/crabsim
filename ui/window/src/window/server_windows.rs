@@ -84,9 +84,9 @@ pub fn section(panel: &mut egui::Ui, servers: &McpServers, has_folder: bool) -> 
     let mut asked = None;
     panel.add_space(10.0);
     panel.label(egui::RichText::new("MCP servers").strong());
-    panel.label(egui::RichText::new("Programs that give the agents in the chat more tools, beside crabsim's own. The same for every models folder.").weak());
+    panel.label(egui::RichText::new("Programs that give the agents in the chat more tools, beside crabsim's own. The same for every project.").weak());
     if !has_folder {
-        panel.weak("Open a models folder to see them.");
+        panel.weak("Open a project to see them.");
         return None;
     }
     if let Some((note, problem)) = servers.reach().and_then(|reach| reach.note()) {
@@ -176,7 +176,7 @@ fn confirm_removing(ctx: &egui::Context, server: &str) -> Option<bool> {
     let modal = egui::Modal::new(egui::Id::new("confirm removing a server")).show(ctx, |modal| {
         modal.set_max_width(420.0);
         modal.heading(format!("Remove the MCP server {server}?"));
-        modal.label("Agents in new conversations don't get it any more, in any models folder. The values of its environment go with it and can't be brought back.");
+        modal.label("Agents in new conversations don't get it any more, in any project. The values of its environment go with it and can't be brought back.");
         modal.add_space(8.0);
         if let Some(chosen) = answers(modal, &["Remove", "Cancel"]) {
             answer = Some(chosen == 0);

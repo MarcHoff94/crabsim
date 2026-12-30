@@ -8,6 +8,7 @@
 
 mod expectation_rows;
 mod expected_section;
+pub mod file_windows;
 mod finding_window;
 mod hall_section;
 mod layout_windows;
@@ -947,7 +948,9 @@ pub struct Ui {
     confirm_line: Option<(Building, Vec<String>)>,
     /// The macros in the models folder, and the macros file's size and time when they were read.
     macros: Vec<Macro>,
-    macros_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    macros_stamp: Option<Option<crabsim_model::Stamp>>,
+    /// When the file was last looked at, in wall time since the window opened.
+    macros_checked: Option<Duration>,
     /// The macro `q` is recording into, and the command lines given since.
     recording: Option<(String, Vec<String>)>,
     /// Agents' macros the user has seen the commands of, so they run without asking again.
@@ -998,6 +1001,8 @@ pub struct Ui {
     pub remembered_file: Option<PathBuf>,
     /// The window's theme, dark by default, kept in `remembered_file` (spec issue 297, PR 1).
     theme: Theme,
+    /// Opening, saving and sharing crabsim files (spec issue 478, F8).
+    pub files: file_windows::Files,
 }
 
 impl Ui {
@@ -1024,7 +1029,8 @@ impl Ui {
         session.set_speed(DEFAULT_SPEED).expect("a positive speed");
         let seed_text = workspace.seed().to_string();
         let period_text = format_time(workspace.measuring_period());
-        let ui = Ui {
+        let files = file_windows::Files::new(remembered_file.as_deref());
+        let mut ui = Ui {
             view,
             camera: None,
             camera_moved: false,
@@ -1126,6 +1132,7 @@ impl Ui {
             confirm_line: None,
             macros: Vec::new(),
             macros_stamp: None,
+            macros_checked: None,
             recording: None,
             seen_macros: std::collections::HashSet::new(),
             confirm_macro: None,
@@ -1148,7 +1155,9 @@ impl Ui {
             theme,
             expected,
             remembered_file,
+            files,
         };
+        file_windows::began(&mut ui);
         (ui, Session(Mutex::new(session)))
     }
 
@@ -1689,6 +1698,8 @@ const LIT_FRAME: Duration = Duration::from_millis(33);
 const CLICK_SLOP: f32 = 4.0;
 /// How long a frame may judge objects against the hall. A few hundred take one frame.
 const JUDGING: std::time::Duration = std::time::Duration::from_millis(4);
+/// How often the macros file is looked at for changes.
+const MACROS_CHECKED: Duration = Duration::from_millis(250);
 /// How long a shown claim may go unread, since it can end without the edit state file changing.
 const CLAIMS_READ_AGAIN: Duration = Duration::from_secs(3);
 
@@ -1728,6 +1739,7 @@ pub struct MouseButton {
 /// session sent, then what the mouse did on the canvas. `egui_has_the_mouse` is whether egui wanted
 /// it in the last pass, for a panel or a window. Answers the objects dragged, and where to.
 pub fn before_panels(ui: &mut Ui, session: &Session, mouse: &Mouse, egui_has_the_mouse: bool) -> Vec<(u32, Point)> {
+    file_windows::came(ui, session);
     pick_up_changes(ui, session);
     drain_session(ui, session);
     request_details(ui, session);
@@ -1746,7 +1758,20 @@ pub fn before_panels(ui: &mut Ui, session: &Session, mouse: &Mouse, egui_has_the
 /// windows' too, so one changed by an agent shows at once (spec issue 339, F2).
 pub fn watched_files(ui: &Ui) -> Vec<PathBuf> {
     let code: Vec<PathBuf> = ui.code.windows.keys().iter().filter_map(|key| ui.workspace.code_path(key)).collect();
-    ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).chain(ui.layouts.watched()).collect()
+    ui.workspace.watched_file().into_iter().chain(ui.workspace.editing_file()).chain(code).chain(ui.workspace.watched_beside()).chain(ui.layouts.watched()).chain(ui.files.watched()).collect()
+}
+
+/// Opens a crabsim file, as if chosen on the start screen.
+pub fn open_file(ui: &mut Ui, file: PathBuf) {
+    file_windows::does(ui, file_windows::Ask::OpenFile(file));
+}
+
+/// The operating system's title of the window: the crabsim file open, `*` before it while
+/// something in it waits to be saved.
+pub fn title(ui: &Ui) -> String {
+    let file = ui.workspace.crabsim_file().or_else(|| ui.workspace.models_folder());
+    let looking = ui.workspace.looking().is_some();
+    crate::project_file::title(file, ui.files.unsaved().is_some() && !looking, looking)
 }
 
 /// Fits the whole model into the canvas until the user pans or zooms.
@@ -1780,7 +1805,7 @@ pub fn may_close(ui: &mut Ui, session: &Session, asked: bool) -> bool {
     } else if ui.confirm_line.is_some() || ui.confirm_macro.is_some() {
         // The rest of a macro waits for an answer, as before it was closed.
         ui.closing = false;
-    } else if !ui.workspace.saving() && ui.pending_lines.is_empty() {
+    } else if !ui.workspace.saving() && ui.pending_lines.is_empty() && file_windows::may_close(ui) {
         write_codes_files(ui);
         ui.code_writes.finish();
         return true;
@@ -1788,8 +1813,13 @@ pub fn may_close(ui: &mut Ui, session: &Session, asked: bool) -> bool {
     false
 }
 
-/// A file dropped on the window: a DXF is added to the layout shown, or to a new one.
+/// A file dropped on the window: a crabsim file is opened, and a DXF is added to the layout shown,
+/// or to a new one.
 pub fn file_dropped(ui: &mut Ui, path: &std::path::Path) {
+    if crabsim_catalogue::is_crabsim_file(path) {
+        open_file(ui, path.to_path_buf());
+        return;
+    }
     let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase());
     if !matches!(ending.as_deref(), Some("dxf" | "dwg")) || !ui.workspace.has_folder() {
         return;
@@ -1885,8 +1915,8 @@ fn drain_session(ui: &mut Ui, session: &Session) {
 /// couldn't be.
 fn write_codes_files(ui: &mut Ui) {
     let written = ui.view.take_written();
-    if let Some(folder) = ui.workspace.models_folder() {
-        ui.code_writes.give(folder, written, ui.waker.clone());
+    if let Some(catalogue) = ui.workspace.catalogue() {
+        ui.code_writes.give(catalogue.folder(), written, ui.waker.clone());
     }
     for failed in ui.code_writes.take_in() {
         let why = failed.why_not.unwrap_or_default();
@@ -2244,6 +2274,14 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.viewport_rect()),
     );
     let wall = ui.clock.elapsed();
+    if !ui.workspace.has_folder() {
+        ui.canvas = None;
+        file_windows::start_screen(&ctx, &mut root, ui);
+        file_windows::dialogs(&ctx, ui, session);
+        ui.over_egui = true;
+        return;
+    }
+    file_windows::follow(&ctx, ui);
     status_came(ui, session, wall);
     layout_windows::follow(ui);
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
@@ -2273,8 +2311,13 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     if !dialog_open && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
         ui.palette.toggle();
     }
+    let mut file_asked = if dialog_open { None } else { file_windows::keys(&ctx) };
     let keyboard_free = !dialog_open && !left_a_field && ctx.memory(|memory| memory.focused().is_none());
     let key_request = if keyboard_free {
+        // Esc closes an open menu and does nothing else: the menu itself would never see it.
+        if egui::Popup::is_any_open(&ctx) && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            egui::Popup::close_all(&ctx);
+        }
         let typed = read_keys(&ctx);
         // egui has already read Tab and the arrows as moves of the keyboard to another widget,
         // which happen as the widgets are drawn: they're the canvas's keys, so that's called off.
@@ -2404,11 +2447,12 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     judge_layout_rules(&ctx, ui);
     read_orders_in_scenarios(ui);
     // The macros, read again when their file changes.
-    if let Some(file) = ui.workspace.macros_file() {
-        let stamp = stamp_of(&file);
-        if ui.macros_stamp.is_none() || stamp != ui.macros_stamp {
+    if ui.workspace.has_folder() && (ui.macros_stamp.is_none() || ui.macros_checked.is_none_or(|checked| wall.saturating_sub(checked) >= MACROS_CHECKED)) {
+        ui.macros_checked = Some(wall);
+        let stamp = ui.workspace.macros_stamp();
+        if ui.macros_stamp != Some(stamp) {
             ui.macros = ui.workspace.macros().unwrap_or_default();
-            ui.macros_stamp = stamp.or(Some((0, None)));
+            ui.macros_stamp = Some(stamp);
         }
     }
     // Who holds each model, for the marker and the Editing tab, read whenever the edit state
@@ -2428,10 +2472,11 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let mut request = None;
     let mut top_asked = TopAsk::default();
     let top = egui::Panel::top("top bar").show(&mut root, |panel| {
-        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, chat, .. } = &mut *ui;
+        let Ui { view, workspace, jump_text, seed_text, period_text, end_text, keep_changes, chat, files, .. } = &mut *ui;
         let texts = BarTexts { jump: jump_text, seed: seed_text, period: period_text, end: end_text };
-        request = top_bar(panel, view, workspace, texts, keep_changes, chat.shown(), &mut top_asked);
+        request = top_bar(panel, view, workspace, files, texts, keep_changes, chat.shown(), &mut top_asked);
     });
+    file_asked = file_asked.or(top_asked.file.take());
     if top_asked.chat && ui.chat.toggle() {
         open_the_chat(ui);
         ui.chat.want_keyboard();
@@ -2454,8 +2499,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let building = ui.workspace.building().map(|what| what.join(" and "));
     let run_wants_rust = ui.run_waits.as_ref().is_some_and(|(_, waits)| *waits == WaitsFor::Rust && !ui.workspace.builds_first().is_empty()).then(|| ui.workspace.builds_first().join(" and "));
     let mut dont_run = false;
+    let about_the_file = file_windows::Notices::of(&ctx, ui);
     let mut next_hook = false;
-    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() {
+    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() || about_the_file.any() {
         let strip = egui::Panel::top("notices").frame(egui::Frame::new().fill(c32(pal().panel))).show(&mut root, |panel| {
             panel.spacing_mut().item_spacing.y = 0.0;
             if let Some(error) = &error {
@@ -2476,6 +2522,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                     row.colored_label(c32(pal().notice_text), banner.as_str());
                 });
             }
+            file_asked = file_asked.take().or(about_the_file.show(panel, &mut ui.files));
             if let Some(marker) = &marker {
                 notice(panel, pal().notices.claim, |row| {
                     row.colored_label(c32(pal().notice_text), marker.as_str());
@@ -2496,7 +2543,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
             }
             let wish = match (&run_wants_rust, &rust_wanted) {
                 (Some(what), _) => Some((format!("The run needs the code of {what} built, and that needs"), "Install it, build the code and start the run", "Nothing is built or started")),
-                (None, Some(agent)) => Some((format!("{agent} wants to build code for a model, which needs"), "Install it when the agent next builds code in this models folder", "Hide this until crabsim starts again; the agent stays refused")),
+                (None, Some(agent)) => Some((format!("{agent} wants to build code for a model, which needs"), "Install it when the agent next builds code in this project", "Hide this until crabsim starts again; the agent stays refused")),
                 (None, None) => None,
             };
             if let Some((who, here, not_now)) = wish {
@@ -2508,10 +2555,10 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                             crabsim_catalogue::rust::download_megabytes()
                         );
                         row.colored_label(c32(pal().notice_text), words);
-                        if row.button("Allow for this folder").on_hover_text(here).clicked() {
+                        if row.button("Allow for this project").on_hover_text(here).clicked() {
                             rust_answer = Some(Some(false));
                         }
-                        if row.button("Allow for good").on_hover_text("Install it, and let every models folder build code with it").clicked() {
+                        if row.button("Allow for good").on_hover_text("Install it, and let every project build code with it").clicked() {
                             rust_answer = Some(Some(true));
                         }
                         if row.button("Not now").on_hover_text(not_now).clicked() {
@@ -2528,6 +2575,10 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         });
         bottom_of_bars = strip.response.rect.bottom();
     }
+    if let Some(asked) = file_asked {
+        file_windows::does(ui, asked);
+    }
+    file_windows::dialogs(&ctx, ui, session);
     match rust_answer {
         Some(Some(for_good)) => {
             if let Err(error) = ui.workspace.allow_rust(for_good) {
@@ -2628,7 +2679,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                         chosen = models_panel(panel, &mut ui.workspace, building, &mut models_asked);
                     }
                     Place::Models => {
-                        panel.weak("No models folder is open.");
+                        panel.weak("No project is open.");
                     }
                     Place::Libraries => {
                         // Its rows touch, which nothing after it should.
@@ -3180,7 +3231,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         painter.galley(canvas.center() - words.size() / 2.0, words, egui::Color32::from_gray(190));
     } else if !ui.view.has_model() && canvas.height() > 60.0 {
         let hint = match (ui.workspace.has_folder(), ui.workspace.opened().is_some()) {
-            (false, _) => "No models folder is open",
+            (false, _) => "No project is open",
             (true, false) => "Choose a model from the Models panel or the model menu",
             (true, true) => "Drag a class from the Libraries panel onto the canvas to place one",
         };
@@ -3298,6 +3349,7 @@ fn open_model(ui: &mut Ui, session: &Session, path: &str, wall: Duration) {
     }
     if ui.workspace.open_model(path) {
         replace_session(ui, session, true, wall);
+        file_windows::remember(ui);
         if ui.validation.is_some() {
             validate(ui);
         }
@@ -3519,19 +3571,19 @@ fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, as
     let mut chosen = None;
     ui.horizontal(|row| {
         row.heading("Models");
-        if row.small_button("Refresh").on_hover_text("List the folder's model files again").clicked() {
+        if row.small_button("Refresh").on_hover_text("List the project's models again").clicked() {
             workspace.refresh();
         }
         let new = row
             .add_enabled(building, egui::Button::new("New model").small())
-            .on_hover_text("Make an empty model file in this folder and open it, to build on")
+            .on_hover_text("Make an empty model in this project and open it, to build on")
             .on_disabled_hover_text(RESET_FIRST);
         if new.clicked() {
             *asked = Some(ModelsAsk::New);
         }
     });
     if workspace.models().is_empty() {
-        ui.label("No model files in this folder yet.");
+        ui.label("No models in this project yet.");
     }
     for entry in workspace.models() {
         let open = workspace.opened() == Some(entry.path.as_str());
@@ -4115,7 +4167,7 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
         RowKind::Folder { .. } if row.path != row.name => lines.push(row.path.clone()),
         RowKind::Model => lines.push("This model's own classes, MU classes and code.".to_string()),
         RowKind::BuiltIn => lines.push("The built-in classes every model has. A dot marks those this model sets values for.".to_string()),
-        RowKind::SharedCode => lines.push("Code modules in code/ that every model in the folder may call.".to_string()),
+        RowKind::SharedCode => lines.push("Code modules in code/ that every model in the project may call.".to_string()),
         RowKind::Folder { .. } | RowKind::MoreFiles => {}
     }
     lines
@@ -4399,7 +4451,7 @@ fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
         LibraryDialog::Meetings { library, from, to, meetings } => meetings_dialog(ctx, ui, (library, from, to), meetings),
         LibraryDialog::Delete { library, version } => {
             let answer = library_question(ctx, &format!("Delete {library} v{version}?"), "Delete", |modal| {
-                modal.label("It goes from the libraries installed in crabsim. This models folder keeps a copy while a model or a stored run in it uses it, and other folders keep the copies they have. Undo doesn't bring it back: export it first if you may want it again.");
+                modal.label("It goes from the libraries installed in crabsim. This project keeps a copy while a model or a stored run in it uses it, and other projects keep the copies they have. Undo doesn't bring it back: export it first if you may want it again.");
             });
             ui.library_dialog = Some(match answer {
                 None => LibraryDialog::Delete { library, version },
@@ -4672,7 +4724,7 @@ fn import_dialog(ctx: &egui::Context, ui: &mut Ui, mut file: String, offered: Ve
     let modal = egui::Modal::new(egui::Id::new("import library")).show(ctx, |modal| {
         modal.set_max_width(480.0);
         modal.heading("Import libraries");
-        modal.label("A .crablib file, or a folder one was unpacked to: its path, or its name when it is in the models folder.");
+        modal.label("A .crablib file, or a folder one was unpacked to: its path, or its name when it is in the project's folder.");
         for name in &offered {
             if modal.selectable_label(file == *name, name).clicked() {
                 file.clone_from(name);
@@ -5079,7 +5131,7 @@ impl Expected {
 
 /// What the open model is called where the scenario its windows show is kept: its whole path.
 fn expected_key(ui: &Ui) -> String {
-    ui.workspace.watched_file().map(|file| file.display().to_string()).unwrap_or_default()
+    ui.workspace.whole_name().map(|name| name.display().to_string()).unwrap_or_default()
 }
 
 /// Reads the figures of last checks away from the drawing thread, each run and object once.
@@ -5599,7 +5651,7 @@ fn ask_new_model(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
     let modal = egui::Modal::new(egui::Id::new("new model")).show(ctx, |modal| {
         modal.set_max_width(420.0);
         modal.heading("New model");
-        modal.label("A file name in this models folder, such as press line or plant/press line.");
+        modal.label("A name for it in this project, such as press line or plant/press line.");
         let field = modal.add(egui::TextEdit::singleline(typed).hint_text("press line").desired_width(300.0));
         // Enter takes the focus away, so the field is given it only when nothing has it yet.
         let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
@@ -5632,7 +5684,7 @@ fn ask_duplicate(ctx: &egui::Context, ui: &mut Ui) -> Option<(String, String)> {
     let modal = egui::Modal::new(egui::Id::new("duplicate model")).show(ctx, |modal| {
         modal.set_max_width(420.0);
         modal.heading(format!("Duplicate {from}"));
-        modal.label("The copy's file name in this models folder.");
+        modal.label("The copy's name in this project.");
         let field = modal.add(egui::TextEdit::singleline(typed).desired_width(300.0));
         let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
         if !entered && modal.memory(|memory| memory.focused().is_none()) {
@@ -5678,6 +5730,8 @@ struct TopAsk {
     palette: bool,
     /// The chat folded or unfolded.
     chat: bool,
+    /// Something from the File menu.
+    file: Option<file_windows::Ask>,
 }
 
 /// One notice in the strip under the top bar: a full-width row on its colour.
@@ -5765,6 +5819,7 @@ fn top_bar(
     ui: &mut egui::Ui,
     view: &ViewState,
     workspace: &Workspace,
+    files: &file_windows::Files,
     texts: BarTexts,
     keep_changes: &mut bool,
     chat_shown: bool,
@@ -5778,10 +5833,11 @@ fn top_bar(
         let (wordmark, aspect) = logo_texture(row.ctx(), theme_in_use(), Logo::Bar);
         row.add(egui::Image::new(&wordmark).fit_to_exact_size(egui::vec2(logo::BAR_HEIGHT * aspect, logo::BAR_HEIGHT)).alt_text("crabsim"));
         row.add_space(4.0);
-        // The open model as a menu: the folder's models, and checking it.
+        file_windows::menu(row, files, workspace, &mut asked.file);
+        // The open model as a menu: the project's models, and checking it.
         let name = workspace.opened().unwrap_or("No model open");
         let menu = row.add(egui::Button::new(egui::RichText::new(format!("{name}  \u{25be}")).strong()).truncate().min_size(egui::vec2(0.0, 30.0)));
-        let menu = row.allocate_rect(menu.rect, egui::Sense::hover()).union(menu).on_hover_text("The open model. Click for the folder's models and to check this one.");
+        let menu = row.allocate_rect(menu.rect, egui::Sense::hover()).union(menu).on_hover_text("The open model. Click for the project's models and to check this one.");
         egui::Popup::menu(&menu).show(|list| {
             list.set_min_width(240.0);
             for entry in workspace.models() {
@@ -5792,7 +5848,7 @@ fn top_bar(
                 }
             }
             if workspace.models().is_empty() {
-                list.weak("No model files in this folder yet");
+                list.weak("No models in this project yet");
             }
             list.separator();
             let validate = list
@@ -5910,16 +5966,26 @@ fn top_bar(
             // The search field, in what is left, from the left.
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
                 let width = (row.available_width() - 12.0).clamp(0.0, 340.0);
-                if width >= 120.0 {
-                    // Drawn as a field, its words at the left and the key that opens it at the right.
+                if width >= SEARCH_LEAST {
+                    // Drawn as a field, its words at the left and the key that opens it at the right,
+                    // as much of them as there is room for.
                     let (rect, search) = row.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
                     let visuals = row.style().interact(&search);
                     let painter = row.painter();
                     painter.rect(rect, visuals.corner_radius, row.visuals().extreme_bg_color, visuals.bg_stroke, egui::StrokeKind::Inside);
                     let weak = row.visuals().weak_text_color();
                     let font = egui::FontId::proportional(theme::TEXT_SIZE);
-                    painter.text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, "Search or type a command", font.clone(), weak);
-                    painter.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::monospace(theme::TEXT_SIZE - 2.0), weak);
+                    let laid = |words: &str, font| painter.layout_no_wrap(words.to_string(), font, weak);
+                    let (whole, short) = (laid("Search or type a command", font.clone()), laid("Search", font));
+                    let key = laid("Ctrl K", egui::FontId::monospace(theme::TEXT_SIZE - 2.0));
+                    let room = width - 20.0;
+                    let with_key = |words: &egui::Galley| words.size().x + 12.0 + key.size().x <= room;
+                    let (words, key_shown) = if with_key(&whole) { (whole, true) } else { (short.clone(), with_key(&short)) };
+                    let at = |galley: &egui::Galley, x: f32| egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+                    painter.galley(at(&words, rect.left() + 10.0), words, weak);
+                    if key_shown {
+                        painter.galley(at(&key, rect.right() - 10.0 - key.size().x), key, weak);
+                    }
                     let search = search.on_hover_text("Find an object, class, command or result, or type : for a command line.");
                     if search.clicked() {
                         asked.palette = true;
@@ -5934,6 +6000,10 @@ fn top_bar(
     }
     request
 }
+
+/// The least the search field takes in the top bar, in pixels: its one word. With less there is none,
+/// and its key still opens it.
+const SEARCH_LEAST: f32 = 70.0;
 
 /// The longest a scenario's name gets in the top bar, in pixels.
 const PLAY_WIDTH: f32 = 190.0;
@@ -7241,6 +7311,7 @@ fn a_dialog_is_open(ctx: &egui::Context, ui: &Ui) -> bool {
         || ui.layouts.adding.is_some()
         || ui.layouts.naming.is_some()
         || ui.layouts.deleting.is_some()
+        || ui.files.dialog_open()
 }
 
 /// A dialog's answers as a row of buttons, the one marked drawn selected: the first to start
@@ -7416,7 +7487,7 @@ fn codes_files(window: &mut egui::Ui, ui: &mut Ui) {
         if files.len() > FILES_NAMED {
             row.label(egui::RichText::new(format!("and {} more", files.len() - FILES_NAMED)).weak());
         }
-        open = row.small_button("Open folder").on_hover_text(format!("Opens the models folder: {folder}")).clicked();
+        open = row.small_button("Open folder").on_hover_text(format!("Opens the folder they are in: {folder}")).clicked();
     });
     // Why, readable without the pointer.
     for written in files.iter().filter(|written| written.why_not.is_some()).take(FAILURES_NAMED) {
@@ -7473,7 +7544,7 @@ fn log_contents(window: &mut egui::Ui, ui: &mut Ui) -> Option<Chosen> {
             window.horizontal(|row| {
                 row.label(egui::RichText::new(about).weak());
                 performance = row.small_button("Performance").on_hover_text("What each call of the model's code cost, in a window of its own.").clicked();
-                let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the models folder, one a line as `crabsim --code-log` writes them");
+                let save = row.small_button("Save to file").on_hover_text("Writes the lines up to shown time to logs/<model>.log in the project's folder, one a line as `crabsim --code-log` writes them");
                 if save.clicked() {
                     let name = |object: Option<u32>| object.and_then(|id| view.objects().get(id as usize)).map_or_else(|| "-".to_string(), |object| object.name.clone());
                     saved = Some(match workspace.save_log(log.lines().take(shown), name) {
@@ -7935,13 +8006,13 @@ fn agents_tab(ui: &mut egui::Ui, opened: Option<&str>, editors: Option<&Result<E
             return None;
         }
         None => {
-            ui.label(egui::RichText::new("No models folder is open.").weak());
+            ui.label(egui::RichText::new("No project is open.").weak());
             return None;
         }
     };
     let nobody = editors.files.iter().all(|file| file.claim.is_none()) && editors.blocked.is_empty();
     if nobody {
-        ui.label(egui::RichText::new("Agents working on this folder's models show here, with their goal and what they're doing. An agent changes a model only while it holds a claim on it.").weak());
+        ui.label(egui::RichText::new("Agents working on this project's models show here, with their goal and what they're doing. An agent changes a model only while it holds a claim on it.").weak());
         ui.add_space(4.0);
     }
     if let Some(note) = note {
@@ -8003,7 +8074,7 @@ fn agents_tab(ui: &mut egui::Ui, opened: Option<&str>, editors: Option<&Result<E
                         if revoke.clicked() {
                             asked = Some(EditAction::Revoke(path.to_string()));
                         }
-                        if row.button("Block").on_hover_text("Block this agent session from changing models in the folder").clicked() {
+                        if row.button("Block").on_hover_text("Block this agent session from changing models in the project").clicked() {
                             asked = Some(EditAction::Block(claim.agent.clone()));
                         }
                     });
@@ -8028,7 +8099,7 @@ fn agents_tab(ui: &mut egui::Ui, opened: Option<&str>, editors: Option<&Result<E
                     if row.button("Revoke").on_hover_text("End the agent's claim").clicked() {
                         asked = Some(EditAction::Revoke(file.path.clone()));
                     }
-                    if row.button("Block").on_hover_text("Block this agent session from changing models in the folder").clicked() {
+                    if row.button("Block").on_hover_text("Block this agent session from changing models in the project").clicked() {
                         asked = Some(EditAction::Block(claim.agent.clone()));
                     }
                 });
@@ -10277,7 +10348,7 @@ struct Code {
     /// The model the listing and the own code windows are of.
     model: Option<String>,
     /// Each open file's size and modified time when it was read, and when they were last looked at.
-    file_stamps: HashMap<CodeKey, Option<(u64, Option<std::time::SystemTime>)>>,
+    file_stamps: HashMap<CodeKey, Option<crabsim_model::Stamp>>,
     files_checked: Option<std::time::Instant>,
     /// The module being built from the window, and where its thread sends the answer.
     building: Option<(String, Arc<Mutex<Option<Result<Built, BuildRefused>>>>)>,
@@ -10340,7 +10411,7 @@ fn follow_the_code(ui: &mut Ui) {
     if !ui.code.windows.is_empty() && due(ui.code.files_checked) {
         ui.code.files_checked = Some(std::time::Instant::now());
         for key in ui.code.windows.keys() {
-            let stamp = ui.workspace.code_path(&key).and_then(|path| stamp_of(&path));
+            let stamp = ui.workspace.code_file_stamp(&key);
             let known = ui.code.file_stamps.get(&key).copied();
             if known != Some(stamp) {
                 ui.code.file_stamps.insert(key.clone(), stamp);
@@ -10380,7 +10451,7 @@ fn listing_setting(panel: &mut egui::Ui, ui: &mut Ui) {
     panel.add_space(10.0);
     panel.label(egui::RichText::new("Libraries").strong());
     let mut on = ui.workspace.agents_may_list();
-    let hint = "Off, an agent knows only the libraries its model uses. On, it can list every installed one by name and first line, to propose using it, for every models folder. An agent already running gets it once its session starts again.";
+    let hint = "Off, an agent knows only the libraries its model uses. On, it can list every installed one by name and first line, to propose using it, in every project. An agent already running gets it once its session starts again.";
     if panel.checkbox(&mut on, "Agents may list installed libraries").on_hover_text(hint).changed()
         && let Err(why) = ui.workspace.let_agents_list(on)
     {
@@ -10405,7 +10476,7 @@ fn editor_setting(panel: &mut egui::Ui, ui: &mut Ui) {
     panel.label(egui::RichText::new("Open in my editor runs this, with {file} and {line} put in. Empty, your system's program for the file opens it.").weak());
     let mut typed = ui.code.editor_typed.clone().unwrap_or_else(|| ui.code.editor.clone().unwrap_or_default());
     let field = panel.add(egui::TextEdit::singleline(&mut typed).font(egui::TextStyle::Monospace).hint_text("code -g {file}:{line}").desired_width(f32::INFINITY));
-    let field = field.on_hover_text("Such as code -g {file}:{line} for VS Code. Kept for every models folder.");
+    let field = field.on_hover_text("Such as code -g {file}:{line} for VS Code. Kept for every project.");
     if field.changed() {
         ui.code.editor_typed = Some(typed.clone());
     }
@@ -10425,6 +10496,9 @@ fn editor_setting(panel: &mut egui::Ui, ui: &mut Ui) {
 
 /// Opens a code window's file in the user's editor, at the line gone to.
 fn open_in_editor(ui: &mut Ui, key: &CodeKey) -> Result<String, String> {
+    if ui.workspace.crabsim_file().is_some() {
+        return Err("the code is inside the crabsim file, where no editor reaches it. Readable folder in the File menu writes it to a folder to read there".to_string());
+    }
     let path = ui.workspace.code_path(key).ok_or("the file's place isn't known: open its model first")?;
     let line = ui.code.windows.get(key).and_then(|window| window.marked).map_or(1, |line| line + 1);
     let (program, words) = crate::code_window::editor_command(ui.code.editor.as_deref(), &path, line)?;
@@ -10618,11 +10692,11 @@ fn code_window_title(area: &mut egui::Ui, window: &mut CodeWindow, building: Opt
     }
     if window.wants_rust {
         area.horizontal(|row| {
-            if row.button("Allow for this folder").on_hover_text("crabsim installs its pinned Rust, used for this models folder's code.").clicked() {
+            if row.button("Allow for this project").on_hover_text("crabsim installs its pinned Rust, used for this project's code.").clicked() {
                 window.wants_rust = false;
                 ask = Some(CodeAsk::AllowRust(false));
             }
-            if row.button("Allow for good").on_hover_text("crabsim installs its pinned Rust, used for every models folder's code.").clicked() {
+            if row.button("Allow for good").on_hover_text("crabsim installs its pinned Rust, used for every project's code.").clicked() {
                 window.wants_rust = false;
                 ask = Some(CodeAsk::AllowRust(true));
             }
@@ -10899,6 +10973,7 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
                     show_place(ui, Place::Settings);
                     server_windows::does(ctx, &mut ui.servers, server_windows::Ask::Open(None));
                 }
+                Opening::File(asked) => file_windows::does(ui, asked.into()),
                 Opening::Paths => ui.paths_open = true,
                 Opening::Performance => ui.performance_open = true,
             }
@@ -11622,7 +11697,7 @@ fn hook_fields(ui: &mut egui::Ui, hook: &mut crate::attributes::HookForm, salt: 
         value: &hook.function,
         shown: &shown,
         hint: none,
-        hover: "The function it calls, `<module>.<function>`, of the modules in the models folder's code/. Only those that fit here are listed. Type to narrow the list",
+        hover: "The function it calls, `<module>.<function>`, of the modules in the project's code/. Only those that fit here are listed. Type to narrow the list",
         width: 220.0,
         height: 0.0,
         focus: Some(salt),
@@ -11803,7 +11878,7 @@ fn observer_fields(ui: &mut egui::Ui, table: &mut crate::observer::ObserverTable
 /// What a row says when no function in `code/` takes its change.
 fn no_function_words(change: Option<&str>) -> String {
     let change = change.unwrap_or("Change<T>");
-    format!("No function in the models folder's code/ takes a {change}. Declare one with a parameter such as `change: {change}`, and build it.")
+    format!("No function in the project's code/ takes a {change}. Declare one with a parameter such as `change: {change}`, and build it.")
 }
 
 /// An observer's rows as they show during a run: each attribute, its function and `with`, where
@@ -12342,7 +12417,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
         });
         match workspace.profile_refused() {
             Some(why) => panel.add(egui::Label::new(egui::RichText::new(why).color(c32(pal().problem))).wrap()),
-            None => panel.label("The chat needs a models folder for its agent to work in."),
+            None => panel.label("The chat needs a project for its agent to work in."),
         };
         return asked;
     };
@@ -12361,7 +12436,7 @@ fn chat_panel(panel: &mut egui::Ui, workspace: &Workspace, selected: &[String], 
             where_the_chat_shows(row, state, &mut asked);
             if conversation.lists_earlier() {
                 let across = state.list() == crate::chat::List::Across;
-                let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this models folder, to carry one on, and a new one, with what fills the agent's context beside the conversation" };
+                let hover = if across { "Back to the conversation, the list in the sidebar" } else { "Your earlier conversations in this project, to carry one on, and a new one, with what fills the agent's context beside the conversation" };
                 if row.selectable_label(across, "Conversations").on_hover_text(hover).clicked() {
                     asked = Some(ChatAsk::Conversations);
                 }
@@ -12808,7 +12883,7 @@ fn conversations_list(list: &mut egui::Ui, conversation: &crabsim_chat::Conversa
         *asked = Some(ChatAsk::MoreConversations);
     }
     if earlier.is_empty() && !conversation.more_earlier() {
-        list.weak("No earlier conversations in this models folder yet");
+        list.weak("No earlier conversations in this project yet");
     }
 }
 
@@ -13121,7 +13196,7 @@ fn login_card(list: &mut egui::Ui, at: usize, card: &crabsim_chat::LoginCard, as
                 });
             }
             LoginState::ToRun { line, why } => {
-                inside.add(egui::Label::new(format!("crabsim can't open a window for it: {why}. Run this in a terminal, in the models folder, then press Done:")).wrap());
+                inside.add(egui::Label::new(format!("crabsim can't open a window for it: {why}. Run this in a terminal, in the project's folder, then press Done:")).wrap());
                 let mut shown = line.clone();
                 inside.add(egui::TextEdit::multiline(&mut shown).code_editor().desired_rows(1).desired_width(f32::INFINITY));
                 inside.horizontal(|row| {
@@ -13294,7 +13369,7 @@ fn agent_picker(panel: &mut egui::Ui, agent: &crate::agents::ChatAgent, state: &
         if let Some(why) = &state.command_refused {
             list.add(egui::Label::new(egui::RichText::new(why).color(refused)).wrap());
         }
-        if (list.add_enabled(!state.command.trim().is_empty(), egui::Button::new("Start")).on_hover_text("Starts it in the models folder, and keeps it as your choice").clicked() || entered) && !state.command.trim().is_empty() {
+        if (list.add_enabled(!state.command.trim().is_empty(), egui::Button::new("Start")).on_hover_text("Starts it in the project's folder, and keeps it as your choice").clicked() || entered) && !state.command.trim().is_empty() {
             asked = Some(ChatAsk::RunCommand(state.command.clone()));
         }
     });
@@ -13693,6 +13768,9 @@ fn stored_files(ui: &mut egui::Ui, files: &crate::stored::Files, open: &mut Opti
             row.label(&read.file);
             if let Some(why) = &read.why_not {
                 row.colored_label(c32(pal().note), why);
+            }
+            if read.kept {
+                row.colored_label(c32(pal().note), "as the crabsim file kept it").on_hover_text("The file wasn't beside the crabsim file, or its code wasn't allowed to read there, so the run read what the crabsim file last kept of it");
             }
             if read.changed_since {
                 row.colored_label(c32(pal().note), "changed since").on_hover_text("The file holds something else than this run read: run it again for figures on what it holds now");

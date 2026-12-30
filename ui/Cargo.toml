@@ -14,7 +14,9 @@ crabsim-model = { path = "../model" }
 # What the canvas draws of a model, which agents are shown too (spec issue 416, L5).
 crabsim-top-view = { path = "top-view" }
 clap = { version = "4.5", features = ["derive"] }
-# Where the models folder goes when none is given: the user's Documents, as the OS has it.
+# Whether a window has a crabsim file open already, before another one starts (ADR 0049).
+crabsim-catalogue = { path = "../catalogue" }
+# The user's Documents, as the OS has it, where the first crabsim file is made.
 dirs = "6"
 # The agent's command, read from `--agent`.
 crabsim-chat = { path = "../chat" }
@@ -22,3 +24,9 @@ crabsim-chat = { path = "../chat" }
 # which Bevy can't do itself. Both are in the tree through Bevy already, at these versions.
 image = { version = "0.25", default-features = false, features = ["png"] }
 winit = { version = "0.30", default-features = false }
+
+# The file dialogs of Windows, for which crabsim is shipped (ADR 0049), asked from its window.
+# Elsewhere the window asks for a path itself, rather than bring a desktop's own toolkit.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false }
+raw-window-handle = "0.6"

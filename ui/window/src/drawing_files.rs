@@ -6,12 +6,13 @@
 use crabsim_chat::Waker;
 use crabsim_dxf::{Bounds, Corner, Picture, Reading, Rgb};
 use crabsim_model::layout::LengthUnit;
+use crabsim_model::{Stamp, TreeFolder};
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// How many corners a part has at most, but for a fill that has more on its own: few enough that
 /// giving one to the graphics card isn't felt.
@@ -94,7 +95,30 @@ impl Ready {
     }
 }
 
-type Stamp = Option<(u64, Option<SystemTime>)>;
+/// Where a drawing is: in a project, whose files may lie in a crabsim file, or anywhere on this PC.
+#[derive(Debug, Clone, PartialEq)]
+pub struct At {
+    pub folder: TreeFolder,
+    /// Its path in `folder`.
+    pub file: String,
+}
+
+impl At {
+    /// The file at `path` on this PC.
+    pub fn on_disk(path: &Path) -> At {
+        At { folder: TreeFolder::from(path.parent().unwrap_or(Path::new(""))), file: path.file_name().unwrap_or_default().to_string_lossy().into_owned() }
+    }
+
+    /// Its whole path, which no other drawing has. One in a crabsim file can't be opened by it.
+    pub fn place(&self) -> PathBuf {
+        self.folder.place_of(&self.file)
+    }
+
+    fn stamp(&self) -> Option<Stamp> {
+        self.folder.stamp(&self.file)
+    }
+}
+
 type Inbox = Arc<Mutex<Option<Result<Ready, String>>>>;
 
 struct UnderWay {
@@ -113,7 +137,7 @@ impl Drop for UnderWay {
 #[derive(Default)]
 struct Known {
     /// As it was when it was last read, or began to be.
-    stamp: Stamp,
+    stamp: Option<Stamp>,
     /// How many metres one unit was taken to be.
     metres: Option<f64>,
     ready: Option<Arc<Ready>>,
@@ -137,33 +161,30 @@ pub struct DrawingFiles {
     readings: u64,
 }
 
-fn stamp_of(path: &Path) -> Stamp {
-    std::fs::metadata(path).ok().map(|metadata| (metadata.len(), metadata.modified().ok()))
-}
-
 impl DrawingFiles {
     /// Has every file in `wanted` read, each with how many metres one of its units is as far as
     /// that is known, reads again those that changed, and lets go of all others.
-    pub fn want(&mut self, wanted: &[(PathBuf, Option<f64>)], waker: Option<&Waker>) {
-        self.files.retain(|path, _| wanted.iter().any(|(file, _)| file == path));
+    pub fn want(&mut self, wanted: &[(At, Option<f64>)], waker: Option<&Waker>) {
+        let places: Vec<PathBuf> = wanted.iter().map(|(at, _)| at.place()).collect();
+        self.files.retain(|path, _| places.contains(path));
         let look = self.looked.is_none_or(|looked| looked.elapsed() >= LOOK_AGAIN);
         if look {
             self.looked = Some(Instant::now());
         }
-        for (path, metres) in wanted {
-            let new = !self.files.contains_key(path);
-            let known = self.files.entry(path.clone()).or_default();
+        for ((at, metres), path) in wanted.iter().zip(places) {
+            let new = !self.files.contains_key(&path);
+            let known = self.files.entry(path).or_default();
             // A larger unit needs finer curves in the file's own; a smaller one is served by them.
             let coarse = metres.is_some_and(|metres| known.metres.unwrap_or(0.001) * 2.0 < metres);
             if !new && !look && !coarse {
                 continue;
             }
-            let stamp = stamp_of(path);
+            let stamp = at.stamp();
             if new || coarse || stamp != known.stamp {
                 self.readings += 1;
                 known.stamp = stamp;
                 known.metres = metres.or(known.metres);
-                known.under_way = Some(start(path.clone(), known.metres, self.readings, waker.cloned()));
+                known.under_way = Some(start(at.clone(), known.metres, self.readings, waker.cloned()));
             }
         }
     }
@@ -213,21 +234,21 @@ impl DrawingFiles {
     }
 
     /// The file read at `from` was copied to `to`, so it needn't be read again there.
-    pub fn copied(&mut self, from: &Path, to: &Path) {
+    pub fn copied(&mut self, from: &Path, to: &At) {
         let Some(mut known) = self.files.remove(from) else { return };
-        let stamp = stamp_of(to);
-        if known.ready.is_some() && known.stamp.map(|(size, _)| size) == stamp.map(|(size, _)| size) {
+        let stamp = to.stamp();
+        if known.ready.is_some() && known.stamp.map(|stamp| stamp.size) == stamp.map(|stamp| stamp.size) {
             known.stamp = stamp;
-            self.files.insert(to.to_path_buf(), known);
+            self.files.insert(to.place(), known);
         }
     }
 }
 
-fn start(path: PathBuf, metres: Option<f64>, number: u64, waker: Option<Waker>) -> UnderWay {
+fn start(at: At, metres: Option<f64>, number: u64, waker: Option<Waker>) -> UnderWay {
     let (inbox, cancel): (Inbox, _) = (Arc::default(), Arc::new(AtomicBool::new(false)));
     let (to, stop) = (inbox.clone(), cancel.clone());
     let work = move || {
-        let read = std::panic::catch_unwind(AssertUnwindSafe(|| read(&path, metres, number, &stop)));
+        let read = std::panic::catch_unwind(AssertUnwindSafe(|| read(&at, metres, number, &stop)));
         let read = read.unwrap_or_else(|_| Err("reading it broke off, by an error in crabsim".to_string()));
         if stop.load(Ordering::Relaxed) {
             return;
@@ -243,13 +264,20 @@ fn start(path: PathBuf, metres: Option<f64>, number: u64, waker: Option<Waker>) 
     UnderWay { inbox, cancel, since: Instant::now() }
 }
 
-fn read(path: &Path, metres: Option<f64>, number: u64, cancel: &AtomicBool) -> Result<Ready, String> {
+fn read(at: &At, metres: Option<f64>, number: u64, cancel: &AtomicBool) -> Result<Ready, String> {
     let asked = Instant::now();
-    let file = std::fs::File::open(path).map_err(|error| match error.kind() {
-        std::io::ErrorKind::NotFound => "there is no such file".to_string(),
-        _ => format!("it can't be read: {error}"),
-    })?;
-    let picture = crabsim_dxf::read(std::io::BufReader::with_capacity(1 << 20, file), Reading { metres, cancel: Some(cancel) })?;
+    let reading = Reading { metres, cancel: Some(cancel) };
+    // One on the disk is read bit by bit, one in a crabsim file as a whole.
+    let picture = match std::fs::File::open(at.place()) {
+        Ok(file) => crabsim_dxf::read(std::io::BufReader::with_capacity(1 << 20, file), reading)?,
+        Err(_) => {
+            let bytes = at.folder.read(&at.file).map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => "there is no such file".to_string(),
+                _ => format!("it can't be read: {error}"),
+            })?;
+            crabsim_dxf::read(std::io::Cursor::new(bytes), reading)?
+        }
+    };
     Ok(prepare(picture, number, asked))
 }
 

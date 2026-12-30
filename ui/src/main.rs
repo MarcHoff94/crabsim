@@ -4,13 +4,14 @@
 //! and waking and pacing. Everything else, and what a frame does in which order, is in
 //! `crabsim_window::window`, where tests open the same window without Bevy.
 //!
-//! cargo run -p crabsim-ui --profile ui -- --models <folder>
+//! cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 //!
-//! The window lists the folder's model files and runs the one clicked. The repository's `models`
-//! folder holds the demo model, `demo.json`. Without `--models` it opens `crabsim-models` in the
-//! user's Documents, made on the first start with the demo in it.
+//! The window works on one crabsim file (ADR 0049), or without one starts on what there is to open.
+//! With `--models` it works on a models folder instead, such as the repository's `models`.
 
 mod drawing_scene;
+#[cfg(windows)]
+mod file_dialog;
 mod hall_scene;
 
 use bevy::{
@@ -80,17 +81,20 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Parser)]
 #[command(
     name = "crabsim-ui",
-    about = "crabsim's window: runs model files live and draws them in 2D",
-    after_help = "Example: crabsim-ui --models models"
+    about = "crabsim's window: builds models, runs them live and draws them in 2D",
+    after_help = "Example: crabsim-ui \"Seat line.crabsim\""
 )]
 struct Opts {
-    /// The models folder whose model files to list and run, such as the repository's `models`.
-    /// It must not hold source code. Left out, `crabsim-models` in your Documents, made with the
-    /// demo model in it the first time.
+    /// The crabsim file to open. Left out, the window offers the files opened before, a new one and
+    /// opening one. A file a window has open already brings that window to the front.
+    #[arg(conflicts_with = "models")]
+    file: Option<PathBuf>,
+    /// A models folder to work on instead of a crabsim file, such as the repository's `models`. It
+    /// must not hold source code.
     #[arg(long)]
     models: Option<PathBuf>,
-    /// The agent the chat hosts over the Agent Client Protocol, as a command started in the models
-    /// folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
+    /// The agent the chat hosts over the Agent Client Protocol, as a command started in the
+    /// project's folder, such as `npx -y @agentclientprotocol/claude-agent-acp@0.113.0`, which needs Node.js
     /// and the agent's own login, instead of the one you chose in the chat. Left out, the chat
     /// starts the agent you chose from the ACP registry, and offers the registry's agents until
     /// you have. Nothing starts until the chat is opened (t9).
@@ -104,7 +108,7 @@ struct Opts {
     /// `file://` address of a registry of one's own, to try the picker.
     #[arg(long, hide = true)]
     registry: Option<String>,
-    /// The `crabsim-mcp` the chat's agent starts on the models folder, when not the one built
+    /// The `crabsim-mcp` the chat's agent starts on the project, when not the one built
     /// beside the window (`cargo build --release -p crabsim-mcp`).
     #[arg(long)]
     mcp: Option<PathBuf>,
@@ -114,8 +118,8 @@ struct Opts {
     chat_log: Option<PathBuf>,
 }
 
-/// The models folder used when none is given.
-const DEFAULT_MODELS_FOLDER: &str = "crabsim-models";
+/// The models folder that crabsim made in Documents before it had crabsim files.
+const OLD_MODELS_FOLDER: &str = "crabsim-models";
 
 /// The schedule the chat's own window's egui context runs in, as bevy_egui's `two_windows` example
 /// runs a second window's (spec issue 174, PR 4).
@@ -138,6 +142,10 @@ struct PerformanceWindowOwn(Option<(Entity, Entity)>);
 /// idle.
 #[derive(Resource)]
 struct WatchedFile(Arc<Mutex<Vec<PathBuf>>>);
+
+/// The crabsim file the program was started on, until the window opens it.
+#[derive(Resource)]
+struct FirstFile(Option<PathBuf>);
 
 /// The entity drawing each object, by id, and the shade it shows, so only changes touch the ECS.
 #[derive(Resource)]
@@ -205,7 +213,7 @@ const TABLE_GRID: Color = seen_through(look::TABLE_GRID);
 
 /// Gives each window crabsim's icon, in its title bar and the taskbar, once winit has made it:
 /// Bevy has no setting for it. Runs on the main thread, where winit's windows are.
-fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows: Query<Entity, With<Window>>, mut given: Local<std::collections::HashSet<Entity>>) {
+fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows: Query<Entity, With<Window>>, mut given: Local<std::collections::HashSet<Entity>>, #[cfg(windows)] primary: Query<(), With<PrimaryWindow>>) {
     for entity in &windows {
         if given.contains(&entity) {
             continue;
@@ -224,6 +232,10 @@ fn give_windows_the_icon(_main_thread: bevy::ecs::system::NonSendMarker, windows
                 }
                 Err(error) => warn!("crabsim's icon: {error}"),
             }
+            #[cfg(windows)]
+            if primary.contains(entity) {
+                file_dialog::asked_from(window);
+            }
             given.insert(entity);
         });
     }
@@ -239,16 +251,12 @@ fn main() {
         }
         None => None,
     };
-    let mut workspace = match opts.models {
-        Some(models) => Workspace::open(&models),
-        None => match dirs::document_dir() {
-            Some(documents) => Workspace::open_or_create(&documents.join(DEFAULT_MODELS_FOLDER)),
-            None => {
-                eprintln!("Your Documents folder can't be found, so give a models folder with --models.");
-                std::process::exit(2);
-            }
-        },
-    };
+    let file = opts.file.map(|file| std::path::absolute(&file).unwrap_or(file));
+    // Before anything is shown: the window that has the file is the one to work in.
+    if file.as_deref().is_some_and(|file| crabsim_window::project_file::bring_forward(file, &crabsim_catalogue::default_home())) {
+        return;
+    }
+    let mut workspace = opts.models.as_deref().map_or_else(Workspace::empty, Workspace::open);
     if let Some(agent) = agent {
         workspace.set_agent(agent, None);
     }
@@ -268,7 +276,15 @@ fn main() {
     if let Some(mcp) = opts.mcp {
         workspace.set_mcp(mcp);
     }
-    let (window, session) = window::Ui::open(workspace, remembered_file);
+    let (mut window, session) = window::Ui::open(workspace, remembered_file);
+    let documents = dirs::document_dir();
+    window.files.old_folder = documents.as_ref().map(|documents| documents.join(OLD_MODELS_FOLDER)).filter(|folder| folder.is_dir());
+    window.files.documents = documents;
+    window.files.another = Some(Arc::new(open_another));
+    #[cfg(windows)]
+    {
+        window.files.picker = Some(Arc::new(file_dialog::ask));
+    }
 
     App::new()
         .insert_resource(ClearColor(BACKGROUND))
@@ -304,6 +320,7 @@ fn main() {
         .init_resource::<drawing_scene::DrawingScene>()
         .init_resource::<hall_scene::HallScene>()
         .insert_resource(WatchedFile(Arc::new(Mutex::new(Vec::new()))))
+        .insert_resource(FirstFile(file))
         .init_resource::<Dragged>()
         .init_resource::<ChatWindow>()
         .init_resource::<PerformanceWindowOwn>()
@@ -329,7 +346,7 @@ fn main() {
         .add_systems(Update, (chat_window, drop_a_drawing))
         // After what reads that a window is closing, in the same frame.
         .add_systems(Last, close_windows.before(ExitSystems))
-        .add_systems(Update, give_windows_the_icon)
+        .add_systems(Update, (give_windows_the_icon, name_the_window))
         .add_systems(Update, performance_window)
         .add_systems(EguiPrimaryContextPass, panels)
         .add_systems(ChatWindowPass, chat_window_pass)
@@ -339,6 +356,33 @@ fn main() {
     // The window is gone, and its chat with it: an agent that doesn't end by itself is ended
     // before crabsim's threads end.
     crabsim_chat::wait_for_ended_agents();
+}
+
+/// Opens a crabsim file in another window, a program of its own started as this one was.
+fn open_another(file: &std::path::Path) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("another crabsim couldn't be started: {error}");
+    let mut words = std::env::args_os().skip(1).peekable();
+    let mut command = std::process::Command::new(std::env::current_exe().map_err(failed)?);
+    // The options but for what this one was opened on. A session's record is one window's.
+    while let Some(word) = words.next() {
+        let text = word.to_string_lossy();
+        let (name, value) = text.split_once('=').map_or((text.as_ref(), None), |(name, value)| (name, Some(value)));
+        let taken = if value.is_none() && name.starts_with("--") { words.next() } else { None };
+        if name.starts_with("--") && !matches!(name, "--models" | "--chat-log") {
+            command.arg(&word).args(taken);
+        }
+    }
+    command.arg(file).stdin(std::process::Stdio::null()).spawn().map(|_| ()).map_err(failed)
+}
+
+/// Shows the project's file in the title bar and the taskbar.
+fn name_the_window(ui: Res<Ui>, mut primary: Query<&mut Window, With<PrimaryWindow>>) {
+    let title = window::title(&ui);
+    for mut window in &mut primary {
+        if window.title != title {
+            window.title.clone_from(&title);
+        }
+    }
 }
 
 /// Opens and closes the chat's own window as the chat pops out, hides and docks, docks it back when
@@ -439,6 +483,8 @@ fn chat_window(
         && let Ok((_, mut window, _, _)) = windows.get_mut(entity)
         && !window.focused
     {
+        // As when it was asked for by another crabsim, on a file it has open.
+        window.set_minimized(false);
         window.focused = true;
     }
 }
@@ -994,11 +1040,14 @@ fn shade_colour(shade: Shade) -> Color {
 }
 
 /// Gives the window what wakes it while it is idle.
-fn set_the_waker(mut ui: ResMut<Ui>, proxy: Res<EventLoopProxyWrapper>) {
+fn set_the_waker(mut ui: ResMut<Ui>, proxy: Res<EventLoopProxyWrapper>, mut first: ResMut<FirstFile>) {
     let proxy = (**proxy).clone();
     ui.set_waker(Arc::new(move || {
         let _ = proxy.send_event(WinitUserEvent::WakeUp);
     }));
+    if let Some(file) = first.0.take() {
+        window::open_file(&mut ui, file);
+    }
 }
 
 /// The first part of the window's frame, with what the mouse did since the last.

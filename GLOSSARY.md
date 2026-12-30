@@ -749,20 +749,20 @@ Taking back the latest change in a model file's change history, after which the 
 _Avoid_: Revert, go back (what a live session does), checkpoint
 
 **User**:
-The one person working with a models folder, through either the UI or the CLI, who controls who edits its model files. Only one UI can have a models folder open at a time: working in a second window means working on an independent copy of the folder.
+The one person working with a crabsim file (or a models folder), through either the UI or the CLI, who controls who edits its model files. Only one window can have a crabsim file open at a time: opening it again brings that window to the front, and a second file opens in a window of its own.
 _Avoid_: Agent (never a user)
 
 **Models folder**:
 The one folder whose model files crabsim's operations may touch, given when the MCP server or the CLI starts. It also holds crabsim's own `.crabsim` folder, with the results store. A folder holding source code is refused.
 
-**Crabsim file** (ADR 0049; in the CLI and for agents, not in the window yet):
+**Crabsim file** (ADR 0049):
 One file, such as `Seat line.crabsim`, holding everything a project needs: its models as readable text, their code, the library versions they use, layouts with drawings, results and undo history. One window works on one crabsim file, and it is what a person sends to someone else. It replaces the models folder.
 _Avoid_: Project file, package, model file (one model's text)
 
 **Unsaved changes**:
 The changes and runs in a crabsim file since the user last saved it, while "Save automatically" is off. They are in the file already, so a crash loses none, and are marked there. "Don't save" throws them away, back to the last save.
 
-**Readable folder** (ADR 0049; in the CLI, not in the window yet):
+**Readable folder** (ADR 0049):
 A folder the user may choose for a crabsim file, into which each save writes its models, code, libraries and layouts as plain files, so that Git shows what changed. crabsim never reads changes back from it.
 _Avoid_: Models folder, export
 

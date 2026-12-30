@@ -103,7 +103,7 @@ fn trouble(error: &std::io::Error, file: &str) -> String {
     let open_elsewhere = cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33));
     match error.kind() {
         _ if open_elsewhere => format!("{file} is open in another program, such as Excel: close it there first"),
-        ErrorKind::NotFound => format!("There is no {file}. A file outside the models folder needs its full path"),
+        ErrorKind::NotFound => format!("There is no {file}. A file outside the project's folder needs its full path"),
         _ => format!("{file}: {error}"),
     }
 }
@@ -119,7 +119,7 @@ impl Workspace {
     pub fn read_csv(&self, table: &str, file: &str) -> Result<ReadIn, String> {
         let file = with_ending(file);
         let opened = Opened::read(self.latest(), table)?;
-        let path = self.library_file(&file).ok_or("no models folder is open")?;
+        let path = self.library_file(&file).ok_or("no project is open")?;
         let contents = std::fs::read(path).map_err(|error| trouble(&error, &file))?;
         let (columns, rows, said) = if opened.columns.columns.is_empty() {
             let cells = crabsim_model::cells_of_csv(&contents).map_err(|why| listed(&file, &[why]))?;
@@ -138,7 +138,7 @@ impl Workspace {
     pub fn write_csv(&self, table: &str, form: &CsvForm, rows: Option<&Rows>) -> Result<(String, String), String> {
         let file = with_ending(&form.file);
         let opened = Opened::read(self.latest(), table)?;
-        let path = self.library_file(&file).ok_or("no models folder is open")?;
+        let path = self.library_file(&file).ok_or("no project is open")?;
         if path.is_file() && !form.there {
             return Err(format!("There is a {file} by now: look at it first"));
         }

@@ -26,7 +26,7 @@ Whoever changes a table, the results' among them, raises `FILE_VERSION`. Until s
 ## Outside it
 
 - **Beside it:** `~$Seat line.crabsim` while it is open, a lock naming the computer and the user, and SQLite's `-wal` and `-shm`, which go as the last program closes it. CSV files, exports and `.crablib` files lie beside it too: `ModelsFolder::root` is the folder it lies in.
-- **In its work folder,** `files/<name>-<hash of its path>/` in crabsim's home, which `ModelsFolder::crabsim_folder` gives: claims and the edit state, process locks, code unpacked to be built, agents' drafts and pictures, the format's files, files a run's code wrote, and safety copies. What an operation or an agent's text calls `.crabsim/` is this folder.
+- **In its work folder,** `files/<name>-<hash of its path>/` in crabsim's home, which `ModelsFolder::crabsim_folder` gives: claims and the edit state, process locks, code unpacked to be built, agents' drafts and pictures, the format's files, files a run's code wrote, safety copies, and `come-forward`, which a second start on the file writes so that the window it is open in comes to the front. What an operation or an agent's text calls `.crabsim/` is this folder.
 - **The chat's agent works in the work folder,** never where the file lies: that may be the user's downloads, whose files an agent would take for the project's own, with instructions and settings for it among them. It lists its earlier conversations by that folder, so a file that is moved or renamed starts without them.
 
 ## Saving

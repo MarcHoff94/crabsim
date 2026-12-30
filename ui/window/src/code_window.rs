@@ -6,7 +6,8 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use crabsim_model::TreeFolder;
 
 /// A source file the window can show: which module, where that module is, and the file in it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -40,7 +41,7 @@ impl CodeKey {
         match (self.own, self.version) {
             (_, Some(_)) => "a library's",
             (true, None) => "the model's own",
-            (false, None) => "shared by the folder's models",
+            (false, None) => "shared by the project's models",
         }
     }
 
@@ -803,18 +804,17 @@ impl Listed {
     }
 }
 
-/// Where a source file is on disk: the models folder `root` joined with its path, given the open
-/// model for its own code.
-pub fn path_on_disk(root: &Path, key: &CodeKey, model: Option<&str>) -> Option<PathBuf> {
+/// Where a source file is in the project `tree`, given the open model for its own code.
+pub fn path_in(tree: &TreeFolder, key: &CodeKey, model: Option<&str>) -> Option<String> {
     // A library version is copied to `libraries/<name>/v<N>/`, its code in a folder of its name;
     // phase 4's code libraries stay in `code/lib/` until they are read in.
     if let Some(version) = key.version {
-        let folder = crabsim_model::LibraryPlaces::version_folder(&root.join(crabsim_model::LIBRARIES_FOLDER), &key.module, version);
-        if folder.join(crabsim_model::LIBRARY_FILE).is_file() {
-            return Some(folder.join(&key.module).join(&key.file));
+        let folder = format!("{}/{}/v{version}", crabsim_model::LIBRARIES_FOLDER, key.module);
+        if tree.has_file(&format!("{folder}/{}", crabsim_model::LIBRARY_FILE)) {
+            return Some(format!("{folder}/{}/{}", key.module, key.file));
         }
     }
-    key.relative_path(model).map(|relative| root.join(relative))
+    key.relative_path(model)
 }
 
 /// How bright a colour looks, from 0 (black) to 1 (white): the relative luminance of WCAG 2.

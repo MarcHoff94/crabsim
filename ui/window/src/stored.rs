@@ -209,6 +209,8 @@ pub struct FileRead {
     pub why_not: Option<String>,
     /// It holds something else by now, so that running the model again would read that.
     pub changed_since: bool,
+    /// It was read as the crabsim file had kept it, not from beside that.
+    pub kept: bool,
 }
 
 /// A CSV file a run's code wrote.
@@ -254,7 +256,7 @@ impl Files {
     fn from_answer(results: &Value) -> Files {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         let list = |name: &str| results[name].as_array().cloned().unwrap_or_default();
-        let read = list("files_read").iter().map(|read| FileRead { file: text(&read["file"]), why_not: read["why_not"].as_str().map(str::to_string), changed_since: read["changed_since"] == true }).collect();
+        let read = list("files_read").iter().map(|read| FileRead { file: text(&read["file"]), why_not: read["why_not"].as_str().map(str::to_string), changed_since: read["changed_since"] == true, kept: read["kept"] == true }).collect();
         let failed = |written: &Value| written["failed"].as_array().into_iter().flatten().map(|failed| (failed["observation"].as_u64().unwrap_or_default(), text(&failed["why"]))).collect();
         let written = list("files_written")
             .iter()

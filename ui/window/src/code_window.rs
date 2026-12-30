@@ -41,7 +41,7 @@ impl CodeKey {
         match (self.own, self.version) {
             (_, Some(_)) => "a library's",
             (true, None) => "the model's own",
-            (false, None) => "shared by the folder's models",
+            (false, None) => "shared by the project's models",
         }
     }
 

@@ -717,29 +717,6 @@ impl Workspace {
         self.behind.waker.clone()
     }
 
-    /// The workspace on `models`, as `open`, but a folder that doesn't exist yet is made first
-    /// with the demo model saved in it through the catalogue, so a first start has a model to run
-    /// and crabsim counts it as its own. A folder that exists is opened as it is, so a demo the
-    /// user deleted doesn't come back.
-    pub fn open_or_create(models: &Path) -> Workspace {
-        if models.exists() {
-            return Workspace::open(models);
-        }
-        if let Err(error) = std::fs::create_dir_all(models) {
-            let mut workspace = Workspace::open(models);
-            workspace.banner = Some(format!("The models folder {} can't be made: {error}", models.display()));
-            return workspace;
-        }
-        let mut workspace = Workspace::open(models);
-        if let Some(catalogue) = &workspace.catalogue {
-            if let Err(error) = catalogue.call("write_model", json!({ "path": "demo.json", "text": DEMO })) {
-                workspace.banner = Some(format!("The demo model can't be saved in the new models folder: {error}"));
-            }
-            workspace.refresh();
-        }
-        workspace
-    }
-
     /// Why the window has no models folder, when one was asked for.
     pub fn banner(&self) -> Option<&str> {
         self.banner.as_deref()
@@ -1019,7 +996,7 @@ impl Workspace {
     /// Where the open model stands: its scenarios, requests, expectations and next step.
     pub fn status(&self) -> Result<Status, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         Ok(self.status_of(&read_status(catalogue, path)?))
     }
 
@@ -1046,7 +1023,7 @@ impl Workspace {
     /// one of them can't.
     pub fn run_scenarios(&self, names: &[String]) -> Result<RunGiven, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         run_scenarios(catalogue, path, names).map(|ran| RunGiven::from_json(&ran))
     }
 
@@ -1304,7 +1281,7 @@ impl Workspace {
     /// The forms of an expectation and of a line about each entering MU, with examples, as the
     /// `syntax` operation gives them.
     pub fn syntax(&self) -> Result<Vec<Syntax>, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         ["expectation", "entering_mu"].iter().map(|kind| catalogue.call("syntax", json!({ "kind": kind })).map(|syntax| Syntax::from_json(&syntax)).map_err(|error| error.to_string())).collect()
     }
 
@@ -1648,7 +1625,7 @@ impl Workspace {
 
     fn attributes_of(&self, target: Value) -> Result<Vec<AttributeView>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let mut got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true })).map_err(|error| error.to_string())?;
         // The attributes of one's own after the built-in ones, whose names none of them can have.
         let mut own: Vec<Value> = got["own"].as_array_mut().map(std::mem::take).unwrap_or_default();
@@ -1845,7 +1822,7 @@ impl Workspace {
     /// each with the instance or class it points into.
     pub fn validate(&self) -> Result<Vec<Issue>, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         Ok(self.issues_of(&validate(catalogue, path)?))
     }
 
@@ -1922,14 +1899,14 @@ impl Workspace {
 
     /// The macros in the models folder, through `list_macros`.
     pub fn macros(&self) -> Result<Vec<crabsim_catalogue::macros::Macro>, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let listed = catalogue.call("list_macros", json!({})).map_err(|error| error.to_string())?;
         serde_json::from_value(listed["macros"].clone()).map_err(|error| error.to_string())
     }
 
     /// Does one of the macro operations, such as `remove_macro`, as the user.
     pub fn macro_operation(&self, operation: &str, input: Value) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         catalogue.call(operation, input).map(|_| ()).map_err(|error| error.to_string())
     }
 
@@ -1952,14 +1929,14 @@ impl Workspace {
     /// Asks `query_model` a question about the open model file, such as `{"kind": "paths", ...}`.
     pub fn query(&self, query: Value) -> Result<Value, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         catalogue.call("query_model", json!({ "path": path, "query": query })).map_err(|error| error.to_string().replace(" → ", " to "))
     }
 
     /// The folder's runs for the Runs tab, newest first, each experiment's variants under it
     /// (spec issue 255, PR 3).
     pub fn runs(&self) -> Result<Vec<crate::runs::RunRow>, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let answer = catalogue.call("query_results", json!({ "sql": crate::runs::runs_query() })).map_err(|error| error.to_string())?;
         Ok(crate::runs::grouped(&answer))
     }
@@ -1969,17 +1946,17 @@ impl Workspace {
     /// `find_bottleneck` for what comes close to the bottleneck. `ended` is how many of its
     /// observations the list counted as ended.
     pub fn run_results(&self, run: &str, ended: u64) -> Result<crate::stored::StoredRun, String> {
-        crate::stored::StoredRun::read(self.catalogue.as_ref().ok_or("no models folder is open")?, run, ended)
+        crate::stored::StoredRun::read(self.catalogue.as_ref().ok_or("no project is open")?, run, ended)
     }
 
     /// What each line a run judged is about, by line id, from `run_results`, for the verdict badges.
     pub fn judged(&self, run: &str) -> Result<std::collections::HashMap<String, crate::badges::Judged>, String> {
-        crate::badges::read_judged(self.catalogue.as_ref().ok_or("no models folder is open")?, run)
+        crate::badges::read_judged(self.catalogue.as_ref().ok_or("no project is open")?, run)
     }
 
     /// Labels a run, or takes its label off with `None`, through `label_run`.
     pub fn label_run(&self, run: &str, label: Option<&str>) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let input = match label {
             Some(label) => json!({ "run": run, "label": label }),
             None => json!({ "run": run }),
@@ -1989,19 +1966,19 @@ impl Workspace {
 
     /// Cancels a run through `cancel_run`: refused for a run another crabsim process started.
     pub fn cancel_run(&self, run: &str) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         catalogue.call("cancel_run", json!({ "run": run })).map(|_| ()).map_err(|error| error.to_string())
     }
 
     /// Deletes a run and its results for good through `forget_run`.
     pub fn forget_run(&self, run: &str) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         catalogue.call("forget_run", json!({ "run": run })).map(|_| ()).map_err(|error| error.to_string())
     }
 
     /// An experiment's table, by its base run's id, as `experiment_table` gives it.
     pub fn experiment_table(&self, run: &str) -> Result<crate::runs::Table, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let answer = catalogue.call("experiment_table", json!({ "run": run })).map_err(|error| error.to_string())?;
         Ok(crate::runs::table(&answer))
     }
@@ -2206,7 +2183,7 @@ impl Workspace {
     /// Allows the Rust that builds code, for this folder or for good: the agent's next build_code
     /// installs it.
     pub fn allow_rust(&mut self, for_good: bool) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         catalogue.call("allow_rust", serde_json::json!({ "for_good": for_good })).map_err(|error| error.message)?;
         self.rust_wish = RustWish::default();
         Ok(())
@@ -2219,7 +2196,7 @@ impl Workspace {
 
     pub fn save_log<'a>(&self, lines: impl Iterator<Item = &'a crabsim::LoggedLine>, name: impl Fn(Option<u32>) -> String) -> Result<String, String> {
         use std::io::Write;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let opened = self.opened.as_deref().ok_or("no model file is open")?;
         let stem = Path::new(opened).with_extension("log");
         let relative = Path::new(LOGS_FOLDER).join(stem);
@@ -2297,7 +2274,7 @@ impl Workspace {
 
     /// A source file's whole text, through `get_code`, which gives it 64 KB at a time.
     pub fn code_text(&self, key: &crate::code_window::CodeKey) -> Result<String, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let mut text = String::new();
         let mut from_line = 1;
         loop {
@@ -2350,7 +2327,7 @@ impl Workspace {
     /// that module, or why it was refused. Refused at once while no model is open.
     pub fn build_code(&self, module: &str, done: impl FnOnce(Result<crate::code_window::Built, crate::code_window::BuildRefused>) + Send + 'static) -> Result<(), String> {
         use crate::code_window::Built;
-        let catalogue = self.catalogue.clone().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.clone().ok_or("no project is open")?;
         let path = self.opened.clone().ok_or("no model file is open")?;
         let module = module.to_string();
         std::thread::Builder::new()
@@ -2754,7 +2731,7 @@ impl Workspace {
 
     /// The libraries installed in crabsim or copied into the models folder, by name.
     pub fn installed_libraries(&self) -> Result<Vec<Installed>, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let listed = catalogue.call("list_libraries", json!({})).map_err(|error| error.message)?;
         Ok(crate::shared_libraries::installed(&listed, |library| self.opened.as_ref().and_then(|_| self.latest().library_version(library))))
     }
@@ -2789,7 +2766,7 @@ impl Workspace {
     /// Deletes an installed version, saying what became of it: the models folder's copy stays
     /// while a model or a stored run uses it.
     pub fn delete_library(&self, library: &str, version: u32) -> Result<String, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let removed = catalogue.call("remove_library", json!({ "library": library, "version": version })).map_err(|error| error.message)?;
         let done = if removed["uninstalled"] == true { format!("{library} v{version} is deleted from crabsim.") } else { format!("{library} v{version} is deleted.") };
         Ok(match removed["kept"].as_str() {
@@ -2811,7 +2788,7 @@ impl Workspace {
 
     /// Writes an installed version, with every version it builds on, as one `.crablib`.
     pub fn export_library(&self, library: &str, version: u32, file: &str) -> Result<String, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let written = catalogue.call("export_library", json!({ "library": library, "version": version, "file": file.trim() })).map_err(|error| error.message)?;
         let with: Vec<String> = written["libraries"].as_array().into_iter().flatten().skip(1).map(|item| format!("{} v{}", item["library"].as_str().unwrap_or_default(), item["version"])).collect();
         let with = if with.is_empty() { String::new() } else { format!(", with {}", with.join(", ")) };
@@ -2821,7 +2798,7 @@ impl Workspace {
     /// Installs the libraries of a `.crablib` or a folder into crabsim, `clashes` answering for
     /// each version installed already with other files. With one unanswered nothing is imported.
     pub fn import_library(&self, file: &str, clashes: &[ClashChoice]) -> Result<ImportOutcome, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let imported = catalogue.call("import_library", json!({ "file": file.trim(), "clashes": clashes })).map_err(|error| error.message)?;
         Ok(ImportOutcome::from_json(&imported))
     }
@@ -2846,7 +2823,7 @@ impl Workspace {
     }
 
     pub fn let_agents_list(&self, on: bool) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         catalogue.call("switch_operation", json!({ "operation": "list_libraries", "on": on })).map(|_| ()).map_err(|error| error.message)
     }
 
@@ -3286,7 +3263,7 @@ impl Workspace {
 
     /// Accepts a layout's file as it is, as `adopt` does the open model's.
     pub fn adopt_layout(&mut self, name: &str) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let adopted = catalogue.call("adopt_model", json!({ "path": crate::layouts::path_of(name) })).map_err(|error| error.to_string())?;
         self.note_undo(&adopted);
         Ok(())
@@ -3320,7 +3297,7 @@ impl Workspace {
     /// The open model file's change history, newest first: who changed what, and when.
     pub fn history(&self) -> Result<History, String> {
         let path = self.opened.as_deref().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let read = catalogue.call("get_history", json!({ "path": path, "limit": 200 })).map_err(|error| error.to_string())?;
         Ok(History::from_json(&read))
     }
@@ -3375,7 +3352,7 @@ impl Workspace {
 
     /// Who holds each model file in the folder, and the blocked agents.
     pub fn editors(&self) -> Result<Editors, String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let read = catalogue.call("get_editors", json!({})).map_err(|error| error.to_string())?;
         Ok(Editors::from_json(&read))
     }
@@ -3403,7 +3380,7 @@ impl Workspace {
             EditAction::Block(agent) => ("block_agent", json!({ "agent": agent })),
             EditAction::Unblock(agent) => ("unblock_agent", json!({ "agent": agent })),
         };
-        let catalogue = self.catalogue.as_ref().ok_or_else(|| ActRefusal::Refused("no models folder is open".into()))?;
+        let catalogue = self.catalogue.as_ref().ok_or_else(|| ActRefusal::Refused("no project is open".into()))?;
         catalogue.call(operation, input).map_err(|error| ActRefusal::Refused(error.to_string()))?;
         self.editors().map_err(ActRefusal::Refused)
     }
@@ -3435,7 +3412,7 @@ impl Workspace {
     pub fn adopt(&mut self) -> Result<(), String> {
         self.finish_saving();
         let path = self.opened.clone().ok_or("no model file is open")?;
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let adopted = catalogue.call("adopt_model", json!({ "path": path })).map_err(|error| error.to_string())?;
         self.note_undo(&adopted);
         if let Some(read) = self.read.as_mut() {
@@ -3899,7 +3876,7 @@ impl Workspace {
 
     /// Answers the request in its model file.
     pub fn save_card_answer(&mut self, answered: &CardAnswer) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no models folder is open")?;
+        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
         let mut input = json!({ "path": answered.path, "request": answered.request, "answer": answered.answer.name() });
         if let Some(comment) = &answered.comment {
             input["comment"] = json!(comment);

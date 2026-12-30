@@ -44,7 +44,7 @@ impl DockTab {
             DockTab::MustDo => "A scenario says how long the model runs, what is different in it and what its runs must meet. What agents ask for waits here for your answer, and the next step says what to do now.",
             DockTab::Results => "The run's figures at shown time, the same an agent reads: throughput, lead times, the likely bottleneck with its neighbours as evidence and every object's shares of time. After five measuring periods each has a 95% interval.",
             DockTab::Runs => "The results store's runs, the open model's unless All models is ticked, an experiment's variants under its base. A click shows a run's results over its observations or an experiment's table, and a right-click labels, cancels or forgets it.",
-            DockTab::Log => "The lines the model's code wrote, up to shown time. Save keeps them in logs/ in the models folder.",
+            DockTab::Log => "The lines the model's code wrote, up to shown time. Save keeps them in logs/ in the project's folder.",
         }
     }
 

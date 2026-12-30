@@ -185,7 +185,7 @@ fn used_words(row: &Row, opened: Option<&str>) -> String {
 /// The panel. Returns what was asked for.
 pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
     if !ui.workspace.has_folder() {
-        panel.weak("No models folder is open.");
+        panel.weak("No project is open.");
         return None;
     }
     let mut asked = None;
@@ -207,7 +207,7 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
         }
     }
     panel.horizontal(|row| {
-        if row.button("New layout\u{2026}").on_hover_text("An empty layout, to add drawings to. Any model of this folder can stand in it.").clicked() {
+        if row.button("New layout\u{2026}").on_hover_text("An empty layout, to add drawings to. Any model of this project can stand in it.").clicked() {
             asked = Some(Ask::Name(None));
         }
     });
@@ -216,7 +216,7 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
         if let Some(model) = model_name(ui) {
             panel.weak(format!("{model} stands in no layout. Make one, click one above, or add a drawing to put it under the model."));
         }
-        if panel.button("Add a drawing\u{2026}").on_hover_text("A DXF file from your CAD program, copied into this folder. You can also drop it on the window.").clicked() {
+        if panel.button("Add a drawing\u{2026}").on_hover_text("A DXF file from your CAD program, copied into this project. You can also drop it on the window.").clicked() {
             asked = Some(Ask::Add);
         }
         return asked;
@@ -238,7 +238,7 @@ pub fn panel(panel: &mut egui::Ui, ui: &mut Ui) -> Option<Ask> {
         panel.add_space(2.0);
         panel.separator();
     }
-    if panel.button("Add a drawing\u{2026}").on_hover_text("A DXF file from your CAD program, copied into this folder. You can also drop it on the window.").clicked() {
+    if panel.button("Add a drawing\u{2026}").on_hover_text("A DXF file from your CAD program, copied into this project. You can also drop it on the window.").clicked() {
         asked = Some(Ask::Add);
     }
     asked
@@ -359,7 +359,7 @@ fn layout_head(panel: &mut egui::Ui, ui: &mut Ui, name: &str) -> Option<Ask> {
             if let Some(ask) = move_button(row, &ui.layouts, Moving::Layout, "Drag the whole layout to where it belongs under the model.") {
                 asked = Some(ask);
             }
-            if row.button("Take it away").on_hover_text("The model stands in no layout then. The layout stays in the folder.").clicked() {
+            if row.button("Take it away").on_hover_text("The model stands in no layout then. The layout stays in the project.").clicked() {
                 asked = Some(Ask::Stand(None));
             }
         });
@@ -740,7 +740,7 @@ fn adding(ctx: &egui::Context, ui: &mut Ui) -> Option<Ask> {
                 }
                 if !files.is_empty() {
                     modal.add_space(4.0);
-                    modal.label("Or one that is in this folder already:");
+                    modal.label("Or one that is in this project already:");
                     egui::ScrollArea::vertical().id_salt("files there").max_height(140.0).show(modal, |list| {
                         for file in &files {
                             if list.selectable_label(false, file.as_str()).clicked() {
@@ -762,7 +762,7 @@ fn adding(ctx: &egui::Context, ui: &mut Ui) -> Option<Ask> {
                 let name = ui.layouts.adding.as_ref().and_then(|adding| Some(adding.source.as_ref()?.name())).unwrap_or_default();
                 modal.horizontal(|row| {
                     spinner(row);
-                    row.label(if step == Step::Saving { format!("Copying {name} into this folder\u{2026}") } else { format!("Reading {name}\u{2026}") });
+                    row.label(if step == Step::Saving { format!("Copying {name} into this project\u{2026}") } else { format!("Reading {name}\u{2026}") });
                 });
                 modal.add_space(8.0);
                 if step != Step::Saving {

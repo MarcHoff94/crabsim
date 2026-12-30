@@ -7,6 +7,7 @@ mod common;
 use common::{FakeClock, Watched};
 use crabsim_catalogue::{Catalogue, Settings, Source};
 use crabsim_window::code_writes::CodeWrites;
+use crabsim_window::project_file::Unseen;
 use crabsim_window::runs::{Runs, Shown};
 use crabsim_window::stored::{FileRead, FileWritten};
 use crabsim_window::view::ViewState;
@@ -88,6 +89,54 @@ fn a_run_on_the_canvas_reads_and_writes_the_folders_files() {
     assert_eq!(by_now(&mut watched, 6000).0, Some(5));
 }
 
+/// The same in a crabsim file from someone else, which kept orders.csv (spec issue 478, F7 and F8).
+#[test]
+fn a_run_on_the_canvas_reads_what_a_crabsim_file_kept_until_its_code_is_allowed() {
+    let (folder, workspace) = milling("kept");
+    let (home, file) = (folder.0.join("their home"), folder.0.join("theirs/Line.crabsim"));
+    drop(workspace);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let open = |home: &std::path::Path| {
+        let mut settings = Settings::new(&file, Source::Ui);
+        settings.home = Some(home.to_path_buf());
+        let mut workspace = Workspace::try_open(settings).unwrap();
+        assert!(workspace.open_model("line.json"));
+        workspace
+    };
+    let beside = |name: &str| file.with_file_name(name);
+    let mut writes = CodeWrites::default();
+    let mut play = |workspace: &Workspace| {
+        let mut watched = watched(workspace);
+        watched.session.start().unwrap();
+        watched.at(600);
+        writes.give(workspace.catalogue().unwrap().folder(), watched.view.take_written(), None);
+        writes.finish();
+        (workspace.kept_read(), beside("left.csv").is_file())
+    };
+    crabsim_catalogue::make_file_from_folder(&folder.0, None, &file, &home).unwrap();
+    // Whoever made it has the file beside it, which a run has the crabsim file keep.
+    std::fs::copy(folder.0.join("orders.csv"), beside("orders.csv")).unwrap();
+    let allow = |workspace: &Workspace| {
+        let unseen = Unseen::read(workspace.catalogue().unwrap()).unwrap();
+        assert_eq!(unseen.words(), "code that uses CSV files");
+        assert!(Unseen::allow(workspace.catalogue().unwrap(), &[], Some(&unseen.code.unwrap().hash)).unwrap().is_empty());
+    };
+    let own = open(&home);
+    allow(&own);
+    assert_eq!(play(&own), (vec![], true));
+    drop(own);
+    std::fs::remove_file(beside("left.csv")).unwrap();
+
+    // Someone else, whose code the user hasn't allowed: it reads what was kept and writes nothing.
+    let theirs = open(&folder.0.join("another home"));
+    assert_eq!(play(&theirs), (vec!["orders.csv".to_string()], false));
+    allow(&theirs);
+    assert_eq!(play(&theirs), (vec![], true));
+    // Allowed, but not there any more.
+    std::fs::remove_file(beside("orders.csv")).unwrap();
+    assert_eq!(play(&theirs).0, ["orders.csv"]);
+}
+
 #[test]
 fn a_stored_run_lists_its_files_and_a_check_says_which_changed() {
     let (folder, workspace) = milling("stored");
@@ -97,7 +146,7 @@ fn a_stored_run_lists_its_files_and_a_check_says_which_changed() {
     catalogue.wait_for_runs();
     let (check, experiment) = (checked["runs"][0]["run"].as_str().unwrap().to_string(), experiment["run"].as_str().unwrap().to_string());
 
-    let read = |changed_since| vec![FileRead { file: "orders.csv".into(), why_not: None, changed_since }];
+    let read = |changed_since| vec![FileRead { file: "orders.csv".into(), why_not: None, changed_since, kept: false }];
     let run = workspace.run_results(&experiment, 3).unwrap();
     assert_eq!(run.files.read, read(false));
     assert_eq!(run.files.written, [FileWritten { file: "left.csv".into(), observations: 3, itself: false, failed: vec![] }]);

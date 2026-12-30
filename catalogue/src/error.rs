@@ -39,6 +39,13 @@ pub enum ErrorKind {
     /// A crabsim window has the models folder open, so it alone changes models and who edits them
     /// there, and no second window may open it.
     FolderInUse,
+    /// The crabsim file is open to look at only, since someone else has it open or it can't be
+    /// written: work on a copy of it to change it.
+    OnlyLooking,
+    /// The crabsim file was made by a newer crabsim, which it needs.
+    TooNew,
+    /// The crabsim file can't be read: it is damaged, or isn't one.
+    Damaged,
     /// The model file's change history holds nothing to undo, or nothing to redo.
     NothingToUndo,
     /// The change to undo or redo was made by someone else: an agent undoes and redoes only its

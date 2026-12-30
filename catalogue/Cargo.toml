@@ -17,6 +17,8 @@ rusqlite = { version = "0.41", default-features = false, features = ["bundled", 
 # The hash of each run's canonical model text.
 sha2 = "0.11"
 log = "0.4"
+# The connection that writes a crabsim file, held by a step through every change it makes.
+parking_lot = "0.12"
 # Loads a module built by build_code to list its functions.
 crabsim-code = { path = "../code-host" }
 # Installing the pinned Rust that builds code modules (spec issue 156, PR 3b-2): its archives

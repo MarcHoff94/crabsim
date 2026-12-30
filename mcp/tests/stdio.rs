@@ -100,9 +100,13 @@ impl Server {
     }
 
     fn spawn_with(models: &Models, more: &[&str]) -> Server {
+        Server::spawn_on(models, ["--models".as_ref(), models.0.as_os_str()], more)
+    }
+
+    /// On what `project` names, with the home of `models`.
+    fn spawn_on(models: &Models, project: [&std::ffi::OsStr; 2], more: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp"))
-            .arg("--models")
-            .arg(&models.0)
+            .args(project)
             .args(more)
             .env("CRABSIM_HOME", models.home())
             .stdin(Stdio::piped())
@@ -371,6 +375,41 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("source code"), "{output:?}");
     assert!(output.stdout.is_empty(), "nothing on the protocol's channel");
     assert!(!models.0.join(".crabsim").exists());
+}
+
+/// An agent on a crabsim file (ADR 0049): what its instructions name is there to read, beside
+/// nothing but the file itself, and what it changes is in the file.
+#[test]
+fn an_agent_works_on_a_crabsim_file() {
+    let models = Models::new("file");
+    let file = models.0.join("Seat line.crabsim");
+    let start = |file: &std::path::Path| Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--file").arg(file).env("CRABSIM_HOME", models.home()).stdin(Stdio::null()).output().unwrap();
+    let none = start(&file);
+    assert!(!none.status.success() && String::from_utf8_lossy(&none.stderr).contains("there is no crabsim file"), "{none:?}");
+    crabsim_catalogue::make_file(&file).unwrap();
+
+    let mut server = Server::spawn_on(&models, ["--file".as_ref(), file.as_os_str()], &[]);
+    let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
+    let instructions = initialised["instructions"].as_str().unwrap();
+    assert!(instructions.contains("one crabsim file") && instructions.contains("two above your drafts folder"), "{instructions}");
+    let drafts = std::path::PathBuf::from(instructions.split_once("Your drafts folder is ").unwrap().1.split_once(": save").unwrap().0);
+    let work = drafts.parent().unwrap().parent().unwrap();
+    assert!(drafts.is_dir() && work.join("format/index.md").is_file() && work.join("results-tables.md").is_file(), "{instructions}");
+    server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    std::fs::write(drafts.join("small.json"), SMALL).unwrap();
+    server.call("claim_model", json!({ "path": "small.json", "goal": "g", "doing": "d" }));
+    let written = server.call("write_model", json!({ "path": "small.json", "file": "small.json" }));
+    assert_eq!(written["isError"], false, "{written}");
+    let run = server.call("start_run", json!({ "model": "small.json", "length": "8h", "quick": true, "wait": 30 }));
+    assert_eq!(run["isError"], false, "{run}");
+    drop(server);
+    let there: Vec<String> = std::fs::read_dir(&models.0).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| !name.contains("Seat line.crabsim")).collect();
+    assert_eq!(there, Vec::<String>::new(), "nothing lies beside the file");
+    let mut settings = crabsim_catalogue::Settings::new(&file, crabsim_catalogue::Source::Cli);
+    settings.home = Some(models.home());
+    let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
+    assert!(user.folder().tree().has_file("small.json"), "it was killed, and its change is there");
 }
 
 /// The tools the owner's two chat trials loaded through Claude Code's `ToolSearch` (issue 58):

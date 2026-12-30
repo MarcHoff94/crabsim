@@ -37,7 +37,7 @@ One row per run.
 
 ## observations
 
-One row per observation of a run.
+One row per observation of a run, written once all its figures are: figures of an observation without a row here are still being stored.
 
 - `run`, `number` from 1
 - `seed` TEXT: the observation's own seed

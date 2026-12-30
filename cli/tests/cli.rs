@@ -191,6 +191,42 @@ fn run_runs_an_experiment_prints_its_results_and_keeps_them() {
     }
 }
 
+/// A crabsim file made by `crabsim new` and worked on with `--file` (ADR 0049).
+#[test]
+fn commands_work_on_a_crabsim_file() {
+    let models = Models::new("file");
+    let file = models.0.join("Seat line.crabsim").display().to_string();
+    let on = |args: &[&str]| {
+        let (command, rest) = args.split_first().unwrap();
+        binary().env("CRABSIM_HOME", models.0.join("home")).arg(command).args(["--file", &file]).args(rest).output().unwrap()
+    };
+    let none = on(&["runs"]);
+    assert!(!none.status.success() && stderr(&none).contains("`crabsim new` makes one"), "{none:?}");
+    assert!(crabsim(&["new", &file]).status.success());
+    assert!(!crabsim(&["new", &file]).status.success(), "it replaces nothing");
+
+    let demo = std::fs::read_to_string(demo_file()).unwrap();
+    let written = on(&["call", "write_model", &serde_json::json!({ "path": "demo.json", "text": demo }).to_string()]);
+    assert!(written.status.success(), "{written:?}");
+    let run = on(&["run", "--model", "demo.json", "--length", "2:00:00", "--observations", "2"]);
+    assert!(run.status.success() && stdout(&run).contains("2 observations ended, none failed:"), "{run:?}");
+    assert!(stdout(&on(&["runs"])).contains("run-1"));
+    let edited = on(&["edit", "demo.json", "rename Drain to Shipping"]);
+    assert!(edited.status.success(), "{edited:?}");
+    assert!(stdout(&on(&["history", "demo.json"])).contains("Shipping"));
+    assert!(on(&["undo", "demo.json", "--yes"]).status.success());
+
+    for (args, why) in [
+        (vec!["runs"], "--models <MODELS>|--file <FILE>"),
+        (vec!["runs", "--models", models.arg(), "--file", &file], "cannot be used with"),
+        (vec!["runs", "--file", models.arg()], "is a folder"),
+        (vec!["runs", "--file", &demo_file()], "it is no crabsim file"),
+    ] {
+        let refused = crabsim(&args);
+        assert!(!refused.status.success() && stderr(&refused).contains(why), "{refused:?}");
+    }
+}
+
 #[test]
 fn runs_lists_the_runs_newest_first_and_results_prints_one() {
     let models = Models::new("runs");

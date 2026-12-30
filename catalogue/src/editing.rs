@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) fn entries() -> Vec<Entry> {
@@ -212,10 +212,14 @@ pub(crate) struct Held {
     path: PathBuf,
     state: State,
     changed: bool,
+    /// The project is in a crabsim file, which nothing but crabsim changes: every text in it is
+    /// crabsim's own, and none is recorded.
+    in_file: bool,
 }
 
 impl Held {
-    fn open(crabsim_folder: &Path) -> Result<Held, OperationError> {
+    fn open(folder: &crate::ModelsFolder) -> Result<Held, OperationError> {
+        let crabsim_folder = &folder.crabsim_folder();
         let fail = |what: &str, error: std::io::Error| OperationError::run_error(format!("the edit state can't be {what}: {error}"));
         std::fs::create_dir_all(crabsim_folder).map_err(|error| fail("made", error))?;
         let lock = File::options().create(true).truncate(false).read(true).write(true).open(crabsim_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
@@ -226,7 +230,18 @@ impl Held {
             Err(_) => State::default(),
         };
         let changed = state.upgrade();
-        Ok(Held { _lock: lock, path, state, changed })
+        Ok(Held { _lock: lock, path, state, changed, in_file: folder.file().is_some() })
+    }
+
+    fn recorded(&self, key: &str, text: &str) -> bool {
+        self.in_file || self.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
+    }
+
+    fn record(&mut self, key: String, hash: String) {
+        if !self.in_file {
+            self.state.records.insert(key, hash);
+        }
+        self.changed = true;
     }
 
     fn write(&mut self) -> Result<(), OperationError> {
@@ -297,8 +312,7 @@ impl Catalogue {
     /// The edit state for one call, held until the call is done.
     pub(crate) fn editing(&self) -> Result<Editing, OperationError> {
         let process = self.process_lock()?.to_string();
-        let crabsim_folder = self.folder().crabsim_folder();
-        let mut held = Held::open(&crabsim_folder)?;
+        let mut held = Held::open(self.folder())?;
         let now = now_ms();
         let asker = match self.agent_key()? {
             Some(key) => {
@@ -691,7 +705,7 @@ pub(crate) fn note_read(catalogue: &Catalogue, path: &str, text: &str) {
         return;
     }
     let Ok(key) = key(catalogue, path) else { return };
-    let Ok(mut held) = Held::open(&crabsim_folder) else { return };
+    let Ok(mut held) = Held::open(catalogue.folder()) else { return };
     let hash = crate::edit::hash(text);
     if let Some(claim) = held.state.files.get_mut(&key).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == me && claim.hash.as_deref() != Some(&hash)) {
         claim.sees(Some(hash));
@@ -729,7 +743,7 @@ pub(crate) fn changed_outside(catalogue: &Catalogue, path: &str, text: &str) -> 
 impl Editing {
     /// Whether `text` is the file at `key` as crabsim last saved or adopted it.
     pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
-        self.held.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
+        self.held.recorded(key, text)
     }
 
     /// Records the file the change was about as saved with `text`, and, for an agent holding it,
@@ -740,7 +754,7 @@ impl Editing {
         if let Some(claim) = self.claim_mut(&key) {
             claim.sees(Some(hash.clone()));
         }
-        self.state().records.insert(key, hash);
+        self.held.record(key, hash);
     }
 
     /// After the user's answer to a request, which isn't a change to the model: an agent holding
@@ -803,7 +817,9 @@ impl Editing {
 
     /// Records `text` as crabsim's own at `key`, such as a copy of a file crabsim saved.
     pub(crate) fn record_at(&mut self, key: String, text: &str) {
-        self.state().records.insert(key, crate::edit::hash(text));
+        if !self.held.in_file {
+            self.held.record(key, crate::edit::hash(text));
+        }
     }
 
     /// Who is asking, as the change history names an author, and an agent's process lock id.
@@ -828,6 +844,11 @@ impl Editing {
     /// When this call began, in milliseconds since 1970.
     pub(crate) fn now(&self) -> u64 {
         self.now
+    }
+
+    /// Whether the project is in a crabsim file, where nothing is ever changed outside crabsim.
+    pub(crate) fn in_file(&self) -> bool {
+        self.held.in_file
     }
 
     /// The hash of the file at `key` as crabsim last saved or adopted it.
@@ -869,7 +890,7 @@ pub(crate) struct CrabsimStep {
 
 impl CrabsimStep {
     pub(crate) fn open(catalogue: &Catalogue) -> Result<CrabsimStep, OperationError> {
-        Ok(CrabsimStep { held: Held::open(&catalogue.folder().crabsim_folder())?, now: now_ms() })
+        Ok(CrabsimStep { held: Held::open(catalogue.folder())?, now: now_ms() })
     }
 
     /// The files of one step, saved together or not at all.
@@ -879,12 +900,11 @@ impl CrabsimStep {
 
     /// Whether the file at `key` is as crabsim last saved it.
     pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
-        self.held.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
+        self.held.recorded(key, text)
     }
 
     pub(crate) fn record(&mut self, key: &str, text: &str) {
-        self.held.state.records.insert(key.to_string(), crate::edit::hash(text));
-        self.held.changed = true;
+        self.held.record(key.to_string(), crate::edit::hash(text));
     }
 
     pub(crate) fn finish(mut self) -> Result<(), OperationError> {
@@ -988,7 +1008,7 @@ impl Operation for AdoptModel {
         let text = opened.text()?.to_string();
         // An agent adopting a file holds it to what crabsim last saved of it: what the user agreed
         // there can't come in, or go, from outside.
-        if !catalogue.source().is_user() {
+        if !catalogue.source().is_user() && !opened.editing.in_file() {
             let before = opened.saved_hash().and_then(|hash| crate::history::text_with(catalogue, &input.path, &hash));
             let checks = opened.checks(false);
             checks.agreed(before.as_deref(), Some(&text), &OneChange)?;

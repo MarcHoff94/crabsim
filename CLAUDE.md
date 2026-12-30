@@ -22,6 +22,13 @@ cargo run --release --bin crabsim -- --model models/demo.json --scenario "With b
 cargo run --release --bin crabsim -- run --models my-models --model line.json --length 30d --observations 5
 cargo run --release --bin crabsim -- runs --models my-models
 
+# Make a crabsim file, which holds a project's models, history, code, libraries and results in one (ADR 0049); every command takes --file in place of --models
+cargo run --release --bin crabsim -- new "Seat line.crabsim"
+cargo run --release --bin crabsim -- runs --file "Seat line.crabsim"
+
+# What a save costs in a models folder and in a crabsim file, by the model's size
+cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long_a_save_takes
+
 # Where a model stands (its scenarios, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and check it in its scenarios, or those --scenario names
 cargo run --release --bin crabsim -- status --models my-models line.json
 cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
@@ -67,7 +74,7 @@ cargo bench --bench reference
 cargo bench --bench tables
 cargo bench -p crabsim-code --bench tables
 
-# Build the MCP server, then run it as `crabsim-mcp --models <folder>` from a harness, over stdio.
+# Build the MCP server, then run it as `crabsim-mcp --models <folder>` or `--file <file>` from a harness, over stdio.
 # Rebuild it after pulling: nothing else does, and a running one locks its .exe on Windows
 cargo build --release -p crabsim-mcp
 

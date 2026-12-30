@@ -2693,6 +2693,7 @@ dependencies = [
  "flate2",
  "jsonschema",
  "log",
+ "parking_lot",
  "png",
  "roxmltree",
  "rusqlite",

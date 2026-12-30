@@ -617,7 +617,7 @@ impl Operation for CopyModel {
         // A copy of a file crabsim saved is crabsim's own too, one of a file changed outside isn't.
         let changed_outside = !opened.editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
         let copy = crate::editing::key_of(catalogue, &input.to)?;
-        opened.made(&text, changed_outside);
+        opened.made(&text, changed_outside)?;
         crate::answers::keep_as_given(&mut opened.editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
         Ok(CopyModelOutput { path: input.to, changed_outside, code_copied, drafts_copied })
     }

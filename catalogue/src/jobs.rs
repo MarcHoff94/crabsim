@@ -6,7 +6,7 @@ use crate::error::OperationError;
 use crate::model_files::read_file;
 use crate::results::figures;
 use crate::run_files::{Noted, Put, SharedFiles};
-use crate::store::Store;
+use crate::store::{Store, StoreAt};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim::time::{format_time_exact, parse_time};
 use crabsim::{ModelDescription, SimTime, SimulationRun};
@@ -14,7 +14,6 @@ use rusqlite::{params, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -197,7 +196,7 @@ struct Shared {
     work: Condvar,
     /// Wakes anyone waiting for a job to change, such as `cancel_run`.
     changed: Condvar,
-    crabsim_folder: PathBuf,
+    store: StoreAt,
 }
 
 impl Shared {
@@ -214,8 +213,8 @@ pub(crate) struct Jobs {
 }
 
 impl Jobs {
-    pub fn new(crabsim_folder: PathBuf, threads: usize) -> Jobs {
-        let shared = Shared { pool: Mutex::default(), work: Condvar::new(), changed: Condvar::new(), crabsim_folder };
+    pub fn new(store: StoreAt, threads: usize) -> Jobs {
+        let shared = Shared { pool: Mutex::default(), work: Condvar::new(), changed: Condvar::new(), store };
         Jobs { shared: Arc::new(shared), threads: threads.max(1), workers: Mutex::new(Vec::new()) }
     }
 
@@ -500,21 +499,72 @@ fn advance(run: &mut SimulationRun, until: SimTime, reached: &mut impl FnMut(&Si
     }
 }
 
-/// Writes an observation and its figures to the store, in one transaction.
+/// How many rows of an observation's figures are written at once. A crabsim file takes one writer at
+/// a time, so a change to a model waits for no more than this (ADR 0049, spec issue 478 F1).
+const PIECE: usize = 2_000;
+
+/// How long the store is free between two pieces: whoever waits asks for it every millisecond.
+const BETWEEN: std::time::Duration = std::time::Duration::from_millis(3);
+
+/// The figures of an observation on their way into the store, a piece at a time.
+struct Pieces<'c> {
+    connection: &'c rusqlite::Connection,
+    rows: usize,
+}
+
+impl Pieces<'_> {
+    fn begin(connection: &rusqlite::Connection) -> rusqlite::Result<Pieces<'_>> {
+        connection.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(Pieces { connection, rows: 0 })
+    }
+
+    /// Another row was written.
+    fn row(&mut self) -> rusqlite::Result<()> {
+        self.rows += 1;
+        if self.rows == PIECE {
+            self.connection.execute_batch("COMMIT")?;
+            std::thread::sleep(BETWEEN);
+            self.connection.execute_batch("BEGIN IMMEDIATE")?;
+            self.rows = 0;
+        }
+        Ok(())
+    }
+
+    fn end(self) -> rusqlite::Result<()> {
+        self.connection.execute_batch("COMMIT")
+    }
+}
+
+impl Drop for Pieces<'_> {
+    fn drop(&mut self) {
+        if !self.connection.is_autocommit() {
+            let _ = self.connection.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+/// Writes an observation and its figures to the store, its figures a piece at a time and its row
+/// among the `observations` last, which says that all of them are there.
 fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite::Result<()> {
-    let transaction = store.connection_mut().transaction()?;
+    let written = write_down(store.connection(), plan, k, outcome);
+    if written.is_err()
+        && let Err(error) = crate::store::forget_figures(store.connection(), &plan.id, Some(k))
+    {
+        log::error!("what was written of an observation of {} couldn't be removed: {error}", plan.id);
+    }
+    written
+}
+
+fn write_down(connection: &rusqlite::Connection, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite::Result<()> {
+    let mut pieces = Pieces::begin(connection)?;
     let (error, error_time) = match &outcome.error {
         Some((error, time)) => (Some(error.as_str()), Some(time.as_secs_f64())),
         None => (None, None),
     };
-    transaction.execute(
-        "INSERT INTO observations (run, number, seed, events, wall_time_s, error, error_time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![plan.id, k, outcome.seed.to_string(), outcome.events as i64, outcome.wall.as_secs_f64(), error, error_time],
-    )?;
     // How long the engine and the code took, apart (spec issue 156): the engine's own part is the
     // run's wall time less its code's calls.
     let code_wall: f64 = outcome.code.iter().map(|code| code.figures.wall.as_secs_f64()).sum();
-    let mut insert_performance = transaction.prepare(
+    let mut insert_performance = connection.prepare(
         "INSERT INTO performance (run, observation, part, function, object, events, simulated_s, calls, fuel, wall_time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     insert_performance.execute(params![
@@ -544,11 +594,12 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
         ])?;
     }
     drop(insert_performance);
-    crate::run_files::record(&transaction, &plan.id, k, &outcome.files_read, &outcome.files_written)?;
+    crate::run_files::record(connection, &plan.id, k, &outcome.files_read, &outcome.files_written)?;
     if plan.code_log {
-        let mut insert_line = transaction.prepare("INSERT INTO log_lines (run, observation, time_s, object, function, module_hash, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+        let mut insert_line = connection.prepare("INSERT INTO log_lines (run, observation, time_s, object, function, module_hash, message) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
         for line in &outcome.log.lines {
             insert_line.execute(params![plan.id, k, line.time.as_secs_f64(), line.object, line.function, line.module_hash, line.message])?;
+            pieces.row()?;
         }
         if outcome.log.dropped > 0 {
             let last = outcome.log.lines.last().expect("lines were dropped only once the cap was reached");
@@ -557,11 +608,11 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
         }
     }
     if outcome.error.is_none() {
-        let mut insert = transaction.prepare(
+        let mut insert = connection.prepare(
             "INSERT INTO statistics (run, observation, object, class, built_in_class, statistic, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
-        let mut insert_bar = transaction.prepare("INSERT INTO histograms (run, observation, object, from_mus, to_mus, time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
-        let mut insert_profile = transaction.prepare("INSERT INTO failure_profiles (run, observation, object, profile, failures, failed_s, time_basis, availability) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+        let mut insert_bar = connection.prepare("INSERT INTO histograms (run, observation, object, from_mus, to_mus, time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+        let mut insert_profile = connection.prepare("INSERT INTO failure_profiles (run, observation, object, profile, failures, failed_s, time_basis, availability) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
         // A table has no figures (ADR 0044).
         for (object, info) in outcome.state.objects.iter().zip(&plan.objects).filter(|(object, _)| object.kind != crabsim::ObjectKind::Table) {
             for profile in &object.failure_profiles {
@@ -575,13 +626,16 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
                     crabsim_model::time_basis_name(profile.time_basis),
                     profile.availability()
                 ])?;
+                pieces.row()?;
             }
             for (statistic, value) in figures(object) {
                 insert.execute(params![plan.id, k, info.name, info.class, info.built_in, statistic, value])?;
+                pieces.row()?;
             }
             if let Some(fill) = &object.fill {
                 for (_, (from, to), time) in fill.histogram.used() {
                     insert_bar.execute(params![plan.id, k, info.name, from as i64, to.map(|to| to as i64), time.as_secs_f64()])?;
+                    pieces.row()?;
                 }
             }
         }
@@ -593,15 +647,15 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
                 insert.execute(params![plan.id, k, class, class, crabsim_model::BUILT_IN_MU_CLASS, statistic, value])?;
             }
         }
-        let mut insert_finding = transaction.prepare("INSERT INTO findings (run, observation, kind, objects, mus, began_s) VALUES (?1, ?2, 'gridlock', ?3, ?4, ?5)")?;
+        let mut insert_finding = connection.prepare("INSERT INTO findings (run, observation, kind, objects, mus, began_s) VALUES (?1, ?2, 'gridlock', ?3, ?4, ?5)")?;
         for gridlock in &outcome.gridlocks {
             let objects: Vec<&str> = gridlock.objects.iter().map(|&id| plan.objects[id as usize].name.as_str()).collect();
             let objects = serde_json::to_string(&objects).expect("names are text");
             let mus = serde_json::to_string(&gridlock.mus).expect("ids are numbers");
             insert_finding.execute(params![plan.id, k, objects, mus, gridlock.began.map(SimTime::as_secs_f64)])?;
         }
-        let mut insert_value = transaction.prepare("INSERT INTO expectation_values (run, observation, expectation, object, value) VALUES (?1, ?2, ?3, ?4, ?5)")?;
-        let mut insert_violation = transaction
+        let mut insert_value = connection.prepare("INSERT INTO expectation_values (run, observation, expectation, object, value) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+        let mut insert_violation = connection
             .prepare("INSERT INTO violations (run, observation, expectation, time_s, object, mu, value, class, step) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
         for (bound, observed) in plan.expectations.iter().zip(&outcome.observed) {
             let id = &plan.expectation_ids[bound.index];
@@ -623,7 +677,11 @@ fn record(store: &mut Store, plan: &Plan, k: u32, outcome: &Outcome) -> rusqlite
             }
         }
     }
-    transaction.commit()?;
+    connection.execute(
+        "INSERT INTO observations (run, number, seed, events, wall_time_s, error, error_time_s) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![plan.id, k, outcome.seed.to_string(), outcome.events as i64, outcome.wall.as_secs_f64(), error, error_time],
+    )?;
+    pieces.end()?;
     plan.files_noted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).extend(outcome.files_read.iter().map(Noted::file));
     Ok(())
 }
@@ -643,7 +701,7 @@ fn finish_in_store(shared: &Shared, id: &str, state: RunState) {
 /// can't be written loses the write and says so, rather than stopping the pool.
 fn with_store(shared: &Shared, store: &mut Option<Store>, write: impl FnOnce(&mut Store) -> rusqlite::Result<()>) {
     if store.is_none() {
-        match Store::open(&shared.crabsim_folder) {
+        match shared.store.open() {
             Ok(opened) => *store = Some(opened),
             Err(error) => {
                 log::error!("the results store can't be opened: {error}");

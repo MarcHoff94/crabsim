@@ -455,6 +455,16 @@ fn located(catalogue: &Catalogue, file: &str) -> PathBuf {
     if path.is_absolute() { path.to_path_buf() } else { catalogue.folder().root().join(path) }
 }
 
+/// Where a request finds the `.crablib` it names, in the models folder or beside the crabsim file
+/// that is `project`, and a folder on the disk to unpack it in.
+pub(crate) fn around(project: &TreeFolder) -> (PathBuf, PathBuf) {
+    let place = project.place();
+    match place.parent().filter(|_| place.is_file()) {
+        Some(folder) => (folder.to_path_buf(), std::env::temp_dir()),
+        None => (place, project.place_of(crate::folder::CRABSIM_FOLDER)),
+    }
+}
+
 /// The `.crablib` or folder an agent's request names, which lies in the models folder.
 pub(crate) fn in_models_folder(models_folder: &Path, file: &str) -> Result<PathBuf, String> {
     let path = Path::new(file);

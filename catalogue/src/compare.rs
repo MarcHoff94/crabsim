@@ -7,6 +7,7 @@
 //! object's random numbers come from the seed and its stream (ADR 0012), so an object with the
 //! same stream in both models drew the same numbers.
 
+use crate::store::FINISHED;
 use crate::error::{ErrorKind, OperationError};
 use crate::jobs::run_number;
 use crate::results::{choose_objects, shown, t_quantile, STATISTICS};
@@ -82,7 +83,7 @@ impl Run {
 /// Each observation's value of every figure of `object` in `run`, by statistic.
 fn figures(connection: &rusqlite::Connection, run: &Run, object: &str) -> Result<HashMap<String, BTreeMap<u32, f64>>, OperationError> {
     let mut values: HashMap<String, BTreeMap<u32, f64>> = HashMap::new();
-    let mut rows = connection.prepare("SELECT observation, statistic, value FROM statistics WHERE run = ?1 AND object = ?2 AND built_in_class != 'MU'")?;
+    let mut rows = connection.prepare(&format!("SELECT observation, statistic, value FROM statistics WHERE run = ?1 AND object = ?2 AND built_in_class != 'MU' AND {FINISHED}"))?;
     for row in rows.query_map(rusqlite::params![run.id, object], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?, row.get::<_, f64>(2)?)))? {
         let (observation, statistic, value) = row?;
         values.entry(statistic).or_default().insert(observation, value);

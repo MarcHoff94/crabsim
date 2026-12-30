@@ -55,6 +55,22 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### A crabsim file saves a step as one transaction (2026-12-30, ADR 0049, spec issue 478 F4)
+- **Chosen:** texts kept once by their SHA-256 and compressed with zlib's fastest level, the log moved into the file after each save, a run's figures 2,000 at a time with 3 ms between, and programs that wait for one another asking every millisecond. Nothing changes on the per-event path.
+- **One save** with its history (`how_long_a_save_takes`, `catalogue/src/saving.rs`, release, cloud container, 40 saves each), without reading and checking the model, which cost the same in both:
+
+| Copies of the demo | In a folder: median, 95%, longest | In a crabsim file |
+|---|---|---|
+| 6 kB | 0.5, 0.7, 0.9 ms | 0.6, 0.7, 0.7 ms |
+| 2.3 MB (6,006 objects) | 11, 13, 17 ms | 7, 8, 12 ms |
+| 3.4 MB | 17, 19, 24 ms | 11, 13, 16 ms |
+
+  A step of undo on 3.4 MB took 5.6 ms in the folder and 4.5 ms in the file, opening the project 7 and 9 ms, and reading that model the first time 0.5 and 2.2 ms, as it is unpacked.
+- **Memory:** the contents read or written last are kept unpacked, up to 32 MB in each program (`REMEMBERED`), so an operation doesn't unpack a large model each time.
+- **A safety copy** is made on a thread of its own as the file opens. A program that ends sooner waits for it.
+- **An observation counts once its row in `observations` is there,** which goes in last, so every read of figures asks for it (`FINISHED`): a lookup in a small table, not measured apart.
+- **Decided by** Claude, after the owner's choice in the trial above.
+
 ### Model files are written beside and swapped in, and flushed first (2026-12-29, ADR 0048, spec issue 475 PR S1)
 - **Chosen:** each file of a step is written in `.crabsim/saving/`, flushed to the disk and renamed over the old one, which a hard link keeps until the whole step is saved. Chosen over writing in place, which could leave a file cut short. Nothing changes on the per-event path or in a run.
 - **Cost,** `the_change_operations_on_6006_objects_and_a_line_built_in_five_calls` (`catalogue/tests/edits.rs`, release, cloud container), `master` against this change, medians of four alternating rounds: on 6,006 objects (2.3 MB) an agent's change of one value 355 → 353 ms, the user's 217 → 216 ms, a whole write 234 → 232 ms, all within the noise. An undo, which loads nothing, 5.5 → 6.0 ms. The demo built in five calls 6.6 → 7.7 ms, about 0.2 ms a save. A computer's own disk may take longer to flush than the container's, a few milliseconds a file; not measured.

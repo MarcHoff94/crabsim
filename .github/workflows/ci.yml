@@ -50,6 +50,10 @@ jobs:
         run: cargo test -p crabsim-catalogue --lib saving
       - name: Files other programs have open
         run: cargo test -p crabsim-catalogue --test saving -- --nocapture
+      - name: A crabsim file holds everything, whatever stops it
+        run: cargo test -p crabsim-catalogue --test crabsim_file
+      - name: The crabsim file's lock and journals
+        run: cargo test -p crabsim-catalogue --lib file
 
   # Opens crabsim's window without a screen and uses it as a person does (ADR 0050).
   window:

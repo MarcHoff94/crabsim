@@ -29,6 +29,7 @@ mod code;
 mod code_files;
 mod compare;
 mod contents;
+mod crabsim_file;
 mod debug;
 mod decisions;
 mod defaults;
@@ -41,6 +42,7 @@ mod expectations;
 mod experiments;
 mod findings;
 mod export;
+mod file_lock;
 mod folder;
 mod graph;
 mod history;
@@ -57,6 +59,7 @@ mod profiles;
 mod reading;
 mod results;
 mod run_files;
+mod safety_copies;
 mod saving;
 mod step;
 pub mod rust;
@@ -80,6 +83,8 @@ pub use crate::layouts::word_layout_call;
 pub use crate::editing::{EDITING_FILE, EDIT_TIMEOUT};
 pub use crate::error::{ErrorKind, GROUP_NAMES, ModelProblem, OperationError, group_problems};
 pub use crate::history::{HISTORY_BYTES, HISTORY_CHANGES, HISTORY_FILE};
+pub use crate::crabsim_file::{is_crabsim_file, make_file, project_place, Looking, FILE_EXTENSION};
+pub use crate::safety_copies::{safety_copies, SafetyCopy};
 pub use crate::folder::{drafts_folder_in, ModelsFolder, CRABSIM_FOLDER, DRAFTS_FOLDER, EXPORTS_FOLDER};
 pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
@@ -148,6 +153,7 @@ fn source_commit() -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+use crate::crabsim_file::CrabsimFile;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -399,7 +405,8 @@ pub const USER_LOCK_FILE: &str = "user.lock";
 /// How to open a catalogue.
 #[derive(Debug, Clone)]
 pub struct Settings {
-    /// The models folder: everything the operations touch is inside it.
+    /// The models folder, or the crabsim file (ADR 0049): everything the operations touch is
+    /// inside it.
     pub models: PathBuf,
     /// Who starts the runs, as the results store records it.
     pub source: Source,
@@ -456,8 +463,8 @@ pub struct Catalogue {
     no_new_problems: std::sync::atomic::AtomicBool,
     /// The operations an agent's profile gives it beside everyone's (`Audience::Profile`).
     given: Mutex<Vec<String>>,
-    /// The change history, opened on first use.
-    history: Mutex<Option<history::History>>,
+    /// A models folder's change history, opened on first use.
+    history: Mutex<Option<rusqlite::Connection>>,
     /// The model texts last read, with their models.
     last_read: reading::LastRead,
     /// How many changes and bytes of text a file's history keeps.
@@ -549,9 +556,13 @@ impl Catalogue {
             (Source::CliAgent, _) => return Err(OperationError::invalid_input("an agent through the CLI gives its name, such as `--agent claude-code`")),
             _ => None,
         };
-        let folder = ModelsFolder::open(&settings.models)?;
+        let home = settings.home.unwrap_or_else(default_home);
+        let folder = match settings.models.is_file() || is_crabsim_file(&settings.models) {
+            true => ModelsFolder::in_file(CrabsimFile::open(&settings.models, &home)?)?,
+            false => ModelsFolder::open(&settings.models)?,
+        };
         // A folder crabsim opened before has its phase 4 code read in as libraries, once.
-        let older = folder.crabsim_folder().is_dir();
+        let older = folder.file().is_none() && folder.crabsim_folder().is_dir();
         let user_lock = if settings.source == Source::Ui { Some(hold_folder(&folder)?) } else { None };
         if let Some(name) = &agent_name {
             let _ = std::fs::create_dir_all(folder.drafts_folder(name));
@@ -565,7 +576,7 @@ impl Catalogue {
         // A CLI agent that is an MCP process's agent has what its profile gives it.
         let given = joined.as_deref().map(|id| process::given_to(&folder.crabsim_folder(), id)).unwrap_or_default();
         let threads = settings.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |cores| cores.get()));
-        let jobs = jobs::Jobs::new(folder.crabsim_folder(), threads);
+        let jobs = jobs::Jobs::new(folder.store_at(), threads);
         let catalogue = Catalogue {
             folder,
             source: settings.source,
@@ -586,7 +597,7 @@ impl Catalogue {
             _user_lock: user_lock,
             process: std::sync::OnceLock::new(),
             debug: Mutex::new(None),
-            home: settings.home.unwrap_or_else(default_home),
+            home,
             fetch: Mutex::new(std::sync::Arc::new(rust::Https::default())),
         };
         libraries::read_in(&catalogue, older);
@@ -635,6 +646,9 @@ impl Catalogue {
                 ErrorKind::FolderInUse,
                 format!("a crabsim window has this models folder open, so `{name}` is refused here: change models and who edits them in the window. Reading and running work here"),
             ));
+        }
+        if entry.changes_models && let Some(looking) = self.looking() {
+            return Err(OperationError::new(ErrorKind::OnlyLooking, looking.refusal(&format!("`{name}` is refused"))));
         }
         // An agent gets alike problems grouped unless it asks for them in `full` (spec issue 258).
         let grouping = !self.source.is_user() && input.get("full") != Some(&Value::Bool(true));
@@ -782,6 +796,11 @@ impl Catalogue {
         Ok(self.process.get_or_init(|| lock).id())
     }
 
+    /// Why its crabsim file is only looked at, if it is.
+    pub fn looking(&self) -> Option<&Looking> {
+        self.folder.file().and_then(|file| file.looking())
+    }
+
     pub fn folder(&self) -> &ModelsFolder {
         &self.folder
     }
@@ -816,13 +835,17 @@ impl Catalogue {
         let mut store = self.store.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if store.is_none() {
             let crabsim_folder = self.folder.crabsim_folder();
-            let opened = Store::open(&crabsim_folder)?;
+            let opened = self.store_at().open()?;
             let id = self.process_lock()?;
             process::tidy(&crabsim_folder, id);
             opened.sweep(&crabsim_folder, id)?;
             *store = Some(opened);
         }
         Ok(StoreGuard(store))
+    }
+
+    fn store_at(&self) -> store::StoreAt {
+        self.folder.store_at()
     }
 
     /// This process's lock id, as runs record it. Only once the store is open.

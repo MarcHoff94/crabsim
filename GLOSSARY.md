@@ -755,7 +755,7 @@ _Avoid_: Agent (never a user)
 **Models folder**:
 The one folder whose model files crabsim's operations may touch, given when the MCP server or the CLI starts. It also holds crabsim's own `.crabsim` folder, with the results store. A folder holding source code is refused.
 
-**Crabsim file** (decided, not built yet, ADR 0049):
+**Crabsim file** (ADR 0049; in the CLI and for agents, not in the window yet):
 One file, such as `Seat line.crabsim`, holding everything a project needs: its models as readable text, their code, the library versions they use, layouts with drawings, results and undo history. One window works on one crabsim file, and it is what a person sends to someone else. It replaces the models folder.
 _Avoid_: Project file, package, model file (one model's text)
 

@@ -2,11 +2,11 @@
 //! (`Replay`): what the chat shows, crabsim's permission rules, steering and stopping. No Node,
 //! login or tokens.
 
-use crabsim_chat::{Conversation, Entry, NOTE, Operations, Phase, Recording, Replay, Sent, Setup, ToolStatus, Whose};
+use crabsim_chat::{Conversation, Entry, NOTE, Operations, Phase, Recording, Replay, Project, Sent, Setup, ToolStatus, Whose};
 use std::path::{Path, PathBuf};
 
 fn setup() -> Setup {
-    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
+    Setup { project: Project::Folder(std::env::temp_dir()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 fn replay(name: &str) -> (Conversation, Replay) {
@@ -485,6 +485,31 @@ fn the_first_message_is_appended_to_the_system_prompt_where_the_agent_takes_it()
     assert!(sent["new"]["params"].get("systemPrompt").is_none());
     let note = sent["prompt"]["params"]["prompt"][0]["text"].as_str().unwrap();
     assert!(note.starts_with(NOTE) && note.ends_with(&first), "{note}");
+}
+
+/// The project may be a crabsim file (ADR 0049): the agent works in crabsim's folder for it, never
+/// where the file lies, reaches it with `--file`, and is told so.
+#[test]
+fn an_agent_on_a_crabsim_file_works_in_crabsims_folder_for_it() {
+    let (file, work) = (PathBuf::from("/downloads/Seat line.crabsim"), PathBuf::from("/crabsim/files/Seat line-1"));
+    let project = Project::File { file, work: work.clone() };
+    let note = project.note();
+    assert!(note.contains("the crabsim file /downloads/Seat line.crabsim") && note.contains("--file \"/downloads/Seat line.crabsim\""), "{note}");
+    assert!(!note.contains("models folder") && note.contains("Your requests show as cards"), "{note}");
+
+    let mut conversation = Conversation::new(Setup { project, ..setup() });
+    assert_eq!(conversation.entries()[0], Entry::Note(note));
+    conversation.set_agent_name("some-agent");
+    conversation.outgoing();
+    conversation.receive(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": {}, "agentInfo": { "name": "some-agent", "version": "1" } } }).to_string());
+    let new = conversation.outgoing().pop().unwrap();
+    assert_eq!((&new["method"], new["params"]["cwd"].as_str()), (&serde_json::json!("session/new"), work.to_str()));
+    let args: Vec<&str> = new["params"]["mcpServers"][0]["args"].as_array().unwrap().iter().filter_map(|arg| arg.as_str()).collect();
+    assert!(args.windows(2).any(|pair| pair == ["--file", "/downloads/Seat line.crabsim"]) && !args.contains(&"--models"), "{args:?}");
+    conversation.receive(&serde_json::json!({ "jsonrpc": "2.0", "id": 2, "result": { "sessionId": "s" } }).to_string());
+    assert_eq!(conversation.send("Hello"), Sent::Prompted);
+    let sent = conversation.outgoing().pop().unwrap().to_string();
+    assert!(sent.contains("/crabsim/files/Seat line-1/drafts/some-agent"), "its drafts are in there too: {sent}");
 }
 
 /// A profile chooses Claude's built-in tools, narrows crabsim's server and adds another, whose

@@ -2,7 +2,7 @@
 //! folder and ended with the chat, the session recorded as the fake agent replays it, and the fake
 //! agent's own checks.
 
-use crabsim_chat::{AgentCommand, Chat, FakeAgent, Operations, Phase, Recording, Sent, Setup, wait_for_ended_agents};
+use crabsim_chat::{AgentCommand, Chat, FakeAgent, Operations, Phase, Recording, Project, Sent, Setup, wait_for_ended_agents};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,7 +13,7 @@ fn recording(name: &str) -> PathBuf {
 }
 
 fn setup(models: &Path) -> Setup {
-    Setup { models: models.to_path_buf(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
+    Setup { project: Project::Folder(models.to_path_buf()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 /// Polls until `done` holds, or fails after a few seconds.

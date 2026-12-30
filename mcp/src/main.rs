@@ -61,6 +61,10 @@ const DRAFTS: &str = "save a model or a list a script of yours writes there and 
 /// Where a crabsim file has what the first message names in the models folder's `.crabsim`.
 const IN_FILE: &str = "This project is one crabsim file, not a folder: `.crabsim/` stands for the folder two above your drafts folder.";
 
+/// What the instructions say while a crabsim file's own texts for agents wait for the user's yes,
+/// without a word of theirs (spec issue 478 F7).
+const TEXTS_WAIT: &str = "This file brings guidance, skills or profiles for agents that this computer hasn't seen. You get them only once the user has looked at them in crabsim and said yes: tell the user that they wait.";
+
 struct Server {
     catalogue: Arc<Catalogue>,
     /// The name was given with `--agent`, so the harness's doesn't replace it.
@@ -117,7 +121,11 @@ impl Server {
         }
         let Some(profile) = catalogue.profile(profile) else {
             let names: Vec<_> = catalogue.profiles().into_iter().map(|profile| profile.name).collect();
-            return Err(format!("there is no agent profile `{profile}`: there are {}", names.join(", ")));
+            let waiting = match catalogue.texts_waiting() {
+                0 => "",
+                _ => ". The crabsim file brings texts for agents that wait for the user's yes, which `crabsim unseen` shows",
+            };
+            return Err(format!("there is no agent profile `{profile}`: there are {}{waiting}", names.join(", ")));
         };
         if !profile.problems.is_empty() {
             return Err(format!("the agent profile `{}` can't be used: {}", profile.name, profile.problems.join("; ")));
@@ -172,7 +180,7 @@ impl Server {
             eprintln!("crabsim's defaults for agents couldn't be written into the models folder's .crabsim: {error}");
         }
         // The profile's first message, the user's `agents.md` named in it (ADR 0035).
-        let first = profile.first_message(catalogue.folder().tree(), catalogue.home()).naming_agents();
+        let first = catalogue.first_message_of(&profile).naming_agents();
         let instructions = match staleness(OutOfDate::now()) {
             Some(warning) => {
                 eprintln!("{warning}");
@@ -181,6 +189,7 @@ impl Server {
             None => first,
         };
         let instructions = if catalogue.folder().is_file() { format!("{instructions}\n\n{IN_FILE}") } else { instructions };
+        let instructions = if catalogue.texts_waiting() > 0 { format!("{instructions}\n\n{TEXTS_WAIT}") } else { instructions };
         let longest = with_drafts(&instructions, &catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER).join("an-agents-name").display().to_string());
         if longest.chars().count() > crabsim_catalogue::INSTRUCTIONS_LIMIT {
             eprintln!(

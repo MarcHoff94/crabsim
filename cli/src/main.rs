@@ -359,6 +359,17 @@ enum Command {
         #[arg(long)]
         for_good: bool,
     },
+    /// Shows what a crabsim file brings that this computer hasn't seen: texts for agents, which no
+    /// agent gets, and code that may use CSV files beside the file, which it may not, before you say
+    /// yes with --allow. This computer remembers it, and asks again about what changes (ADR 0049).
+    Unseen {
+        /// The crabsim file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Says yes to the `texts` or the `code` shown, or to both, separated by a comma.
+        #[arg(long, value_delimiter = ',', value_parser = ["texts", "code"])]
+        allow: Vec<String>,
+    },
     /// Lists the skills an agent on a models folder can have, or copies them where a harness
     /// started there looks for them (ADR 0035): crabsim's, replaced by your own of the same name in
     /// agent/skills/ in your crabsim folder, and those by the models folder's. A copy is marked as
@@ -830,6 +841,7 @@ fn main() -> ExitCode {
             let project = (models.is_some() || file.is_some()).then_some(Project { models, file });
             allow_rust(project.as_ref(), for_good)
         }
+        Some(Command::Unseen { file, allow }) => catalogue(&Project { models: None, file: Some(file) }).and_then(|catalogue| unseen(&catalogue, &allow)),
         Some(Command::Skills { action, project, into }) => catalogue(&project).and_then(|catalogue| skills(&catalogue, &action, into.as_deref())),
         Some(Command::Adopt { project, path }) => catalogue(&project).and_then(|catalogue| {
             let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
@@ -1015,9 +1027,38 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     Ok(true)
 }
 
+/// Shows what a crabsim file brings that this computer hasn't seen, and says yes to what `allow` names
+/// of exactly that.
+fn unseen(catalogue: &Catalogue, allow: &[String]) -> Result<bool, OperationError> {
+    let waiting = catalogue.call("list_unseen", json!({}))?;
+    print!("{}", tables::unseen(&waiting));
+    let allowed = |what: &str| allow.iter().any(|allowed| allowed == what);
+    let mut input = json!({});
+    if allowed("texts") {
+        input["texts"] = waiting["texts"].as_array().into_iter().flatten().map(|text| text["hash"].clone()).collect();
+    }
+    if allowed("code") && waiting["code"].is_object() {
+        input["code"] = waiting["code"]["hash"].clone();
+    }
+    if input["texts"].as_array().is_some_and(|texts| !texts.is_empty()) || input["code"].is_string() {
+        let (texts, code) = (input["texts"].as_array().is_some_and(|texts| !texts.is_empty()), input["code"].is_string());
+        catalogue.call("allow_unseen", input)?;
+        if texts {
+            println!("Allowed: agents started from now on get these texts.");
+        }
+        if code {
+            println!("Allowed: runs from now on use the CSV files.");
+        }
+    }
+    Ok(true)
+}
+
 /// Lists the skills an agent on the folder can have, or installs them into harnesses' folders.
 fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -> Result<bool, OperationError> {
     let skills = catalogue.skills();
+    if catalogue.texts_waiting() > 0 {
+        eprintln!("The crabsim file brings texts for agents this computer hasn't seen, left out here: `crabsim unseen` shows them");
+    }
     if action == "list" {
         for skill in &skills {
             let from = match skill.origin {

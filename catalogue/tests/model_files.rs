@@ -365,6 +365,8 @@ fn the_shortest_inputs_an_operation_accepts_pass_its_input_schema() {
         ("set_expectation", json!({ "path": "line.json", "id": "e1" })),
         ("remove_expectations", json!({ "path": "line.json", "ids": [] })),
         ("set_stream", json!({ "path": "line.json", "name": "In", "stream": 1 })),
+        ("list_unseen", json!({})),
+        ("allow_unseen", json!({})),
     ];
     for operation in setup.catalogue.operations() {
         assert!(inputs.iter().any(|(name, _)| *name == operation.name), "add the shortest input of {} here", operation.name);

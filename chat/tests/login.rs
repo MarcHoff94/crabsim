@@ -5,13 +5,13 @@
 //! credential: it only runs the agent's command.
 
 use crabsim_chat::login::{LoginKind, LoginState, LoginWindow, Terminal, TerminalLogin};
-use crabsim_chat::{AgentCommand, Chat, Conversation, Entry, LoginCard, Operations, Phase, Recording, Replay, Sent, Setup, Waker};
+use crabsim_chat::{AgentCommand, Chat, Conversation, Entry, LoginCard, Operations, Phase, Recording, Replay, Project, Sent, Setup, Waker};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn setup() -> Setup {
-    Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
+    Setup { project: Project::Folder(std::env::temp_dir()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None }
 }
 
 fn recording(name: &str) -> PathBuf {

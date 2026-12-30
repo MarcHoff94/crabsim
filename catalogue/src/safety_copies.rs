@@ -18,6 +18,10 @@ const APART: Duration = Duration::from_secs(600);
 
 const FOLDER: &str = "safety-copies";
 
+/// Of `files`, all but what is kept of CSV files (`crabsim_file::CSV_KEPT`): they lie beside the
+/// file, may be large, and are kept again when code reads them.
+const NO_CSV: &str = "path NOT LIKE '.crabsim/csv/%'";
+
 /// A copy crabsim kept of a file's models, code, libraries and layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafetyCopy {
@@ -84,7 +88,7 @@ fn made(database: &Database, work: &Path) -> io::Result<()> {
 /// A short name for the files and their contents, by which two copies are the same. None for a file
 /// that holds nothing yet.
 fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
-    let mut statement = connection.prepare("SELECT f.path, c.hash FROM files f JOIN contents c ON c.id = f.content ORDER BY f.path")?;
+    let mut statement = connection.prepare(&format!("SELECT f.path, c.hash FROM files f JOIN contents c ON c.id = f.content WHERE {NO_CSV} ORDER BY f.path"))?;
     let mut rows = statement.query([])?;
     let mut all = String::new();
     while let Some(row) = rows.next()? {
@@ -98,6 +102,6 @@ fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
 
 /// Copies the files of the tree with their contents, no version of their history.
 fn copy(from: &Connection, into: &Connection) -> rusqlite::Result<()> {
-    copy_rows(from, "SELECT path, content, changed FROM files", into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
-    copy_rows(from, "SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content FROM files)", into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
+    copy_rows(from, &format!("SELECT path, content, changed FROM files WHERE {NO_CSV}"), into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
+    copy_rows(from, &format!("SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content FROM files WHERE {NO_CSV})"), into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
 }

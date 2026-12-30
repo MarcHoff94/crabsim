@@ -88,7 +88,7 @@ fn the_agent_starts_when_the_chat_is_first_opened_and_only_then() {
         let started = started.lock().unwrap();
         assert_eq!(started.setups.len(), 1);
         let setup = &started.setups[0];
-        assert_eq!(setup.models.canonicalize().unwrap(), folder.0.canonicalize().unwrap(), "it works in the models folder");
+        assert_eq!(setup.project.working_directory().canonicalize().unwrap(), folder.0.canonicalize().unwrap(), "it works in the models folder");
         assert_eq!(setup.mcp, PathBuf::from("/opt/crabsim/crabsim-mcp"));
     }
     until(&mut workspace, |chat| *chat.conversation().phase() == Phase::Ready);

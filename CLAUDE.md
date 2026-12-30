@@ -31,6 +31,10 @@ cargo run --release --bin crabsim -- saving off --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- save --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- discard --yes --file "Seat line.crabsim"
 
+# See the texts for agents, and the code that uses CSV files, which a crabsim file from someone else brings, then allow them
+cargo run --release --bin crabsim -- unseen --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- unseen --allow texts,code --file "Seat line.crabsim"
+
 # What a save costs in a models folder and in a crabsim file, by the model's size, and what saving by hand costs
 cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long
 

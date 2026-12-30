@@ -128,6 +128,9 @@ pub fn find_mcp() -> PathBuf {
 /// A path without Windows' `\\?\` prefix, which other programs misread.
 pub fn plain(path: &Path) -> PathBuf {
     let text = path.display().to_string();
+    if let Some(on_server) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{on_server}"));
+    }
     PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
 }
 
@@ -344,14 +347,14 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// Starts the agent's command with the models folder as its working directory, and the
+    /// Starts the agent's command in its project's working directory (`Project`), and the
     /// conversation with it, keeping every line both ways in `log` if given (`record_to`). One
     /// that can't start is a conversation that ended, saying why.
     pub fn start(command: &AgentCommand, setup: Setup, waker: Waker, log: Option<&Path>) -> Chat {
         // The agent and the crabsim-mcp it starts go by one name, which its shell's CLI acts as
         // (ADR 0033).
         let name = command.agent_name();
-        let link = Link::spawn(&command.started(), &setup.models, waker.clone());
+        let link = Link::spawn(&command.started(), setup.project.working_directory(), waker.clone());
         let mut conversation = Conversation::new(setup);
         conversation.set_agent_name(&name);
         let mut chat = Chat { conversation, link: None, log: None, stamped: None, stderr: Vec::new(), command: Some(command.line()), agent: Some(command.clone()), waker: Some(waker), login: None };
@@ -519,13 +522,13 @@ impl Chat {
 
     /// Starts the login `id` on the card at `at` (`Conversation::log_in`): a terminal login runs
     /// the agent's own command with the login's arguments, or the program the agent names, in a
-    /// window `terminal` opens, in the models folder, and the card shows the command to run
+    /// window `terminal` opens, in the agent's working directory, and the card shows the command to run
     /// instead if it opens none.
     pub fn log_in(&mut self, at: usize, id: &str, terminal: &dyn Terminal) -> Result<(), String> {
         if let Some(login) = self.conversation.log_in(at, id)? {
             let command = login.command(&self.agent.clone().unwrap_or_default());
             let waker = self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
-            match terminal.open(&command, self.conversation.models(), waker) {
+            match terminal.open(&command, self.conversation.project().working_directory(), waker) {
                 Ok(window) => self.login = Some(window),
                 Err(why) => self.conversation.login_shown(command.line(), why),
             }

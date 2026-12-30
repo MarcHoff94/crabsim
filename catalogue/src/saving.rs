@@ -719,4 +719,31 @@ mod tests {
             println!("100 models of 200 changes each: {what} {:.1?}, longest {:.1?}", times[times.len() / 2], times[times.len() - 1]);
         }
     }
+
+    /// A measurement, printed as the ones above: what a crabsim file adds each time code reads a CSV
+    /// file, whose content it keeps, after looking whether the user was asked about its code.
+    #[test]
+    #[ignore = "a measurement, printed: run it on demand in release"]
+    fn how_long_keeping_a_csv_file_takes() {
+        let place = Place::new("speed-csv", true);
+        let file = place.user.folder().file().unwrap();
+        for module in 0..10u32 {
+            let code: Vec<u8> = (0..500_000u32).map(|n| (n.wrapping_mul(2_654_435_761 + module) >> 24) as u8).collect();
+            file.put(&format!("code/module-{module}.wasm"), &code, false).unwrap();
+        }
+        for at in ["first", "next"] {
+            let start = std::time::Instant::now();
+            assert!(crate::unseen::code_is_seen(file));
+            println!("10 modules, 5 MB: looked whether they were seen, {at} {:.1?}", start.elapsed());
+        }
+        for rows in [100_000u32, 1_000_000, 10_000_000] {
+            let text = |of: u32| (0..rows).map(|n| format!("Frame {},{}\n", n % 7, n.wrapping_mul(of) % 1_000)).collect::<String>().into_bytes();
+            let (one, another) = (text(7919), text(104_729));
+            for (what, bytes) in [("new", &one), ("the same", &one), ("changed", &another)] {
+                let start = std::time::Instant::now();
+                file.keep_csv("orders.csv", bytes).unwrap();
+                println!("{:.1} MB of CSV, {what}: {:.1?}", bytes.len() as f64 / 1e6, start.elapsed());
+            }
+        }
+    }
 }

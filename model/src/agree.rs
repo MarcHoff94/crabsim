@@ -188,12 +188,15 @@ pub struct Request {
 
 // Publishing a version of a library that every model may name, frozen once accepted: a module
 // of the model's own code as the library's code (spec issue 156, PR 3b-3), or without `module`
-// the model's draft of the library (ADR 0040, spec issue 339, PR A2b). Plain comments, since its
+// the model's draft of the library (ADR 0040, spec issue 339, PR A2b), or with `from` its draft of
+// that library as a new one of its own (ADR 0049, spec issue 478 F9). Plain comments, since its
 // schema is in get_status's tool, whose size is budgeted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct Publish {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     pub library: String,
     pub version: u32,
 }

@@ -12,7 +12,7 @@ mod updates;
 
 /// What the operating system would have done.
 #[derive(Clone, Default)]
-struct Outside {
+pub(super) struct Outside {
     /// The places chosen in the next dialogs, none for a dialog cancelled.
     picks: Arc<Mutex<VecDeque<Option<PathBuf>>>>,
     /// What the dialogs asked for.
@@ -22,7 +22,7 @@ struct Outside {
 }
 
 impl Outside {
-    fn pick(&self, path: impl Into<PathBuf>) {
+    pub(super) fn pick(&self, path: impl Into<PathBuf>) {
         self.picks.lock().unwrap().push_back(Some(path.into()));
     }
 
@@ -33,7 +33,7 @@ impl Outside {
 
 impl Stage {
     /// The window as it starts, with no file open, in a folder of its own.
-    fn start(name: &str) -> (Stage, Outside) {
+    pub(super) fn start(name: &str) -> (Stage, Outside) {
         let folder = std::env::temp_dir().join(format!("crabsim-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("documents")).unwrap();
@@ -64,7 +64,7 @@ impl Stage {
     }
 
     /// Closes the window and opens it again on nothing, as if it was started again.
-    fn again(self) -> (Stage, Outside) {
+    pub(super) fn again(self) -> (Stage, Outside) {
         let kept = self.folder.with_extension("kept");
         let folder = self.folder.clone();
         let _ = std::fs::remove_dir_all(&kept);
@@ -81,7 +81,7 @@ impl Stage {
     }
 
     /// The window on a new crabsim file `Line.crabsim` holding `models`, opened as a person does.
-    fn on_a_file(name: &str, models: &[(&str, &str)]) -> (Stage, Outside) {
+    pub(super) fn on_a_file(name: &str, models: &[(&str, &str)]) -> (Stage, Outside) {
         let (mut stage, outside) = Stage::start(name);
         let file = stage.make("Line.crabsim", models);
         stage.pick_and_open(&outside, &file);
@@ -89,7 +89,7 @@ impl Stage {
     }
 
     /// Makes a crabsim file without the window.
-    fn make(&self, name: &str, models: &[(&str, &str)]) -> PathBuf {
+    pub(super) fn make(&self, name: &str, models: &[(&str, &str)]) -> PathBuf {
         let file = self.folder.join(name);
         make_file(&file).unwrap();
         let cli = self.cli(&file);
@@ -99,7 +99,7 @@ impl Stage {
         file
     }
 
-    fn pick_and_open(&mut self, outside: &Outside, file: &Path) {
+    pub(super) fn pick_and_open(&mut self, outside: &Outside, file: &Path) {
         outside.pick(file);
         self.click("Open\u{2026}");
         self.until("the file", |stage| stage.ui.workspace.has_folder());
@@ -107,13 +107,13 @@ impl Stage {
     }
 
     /// The crabsim file, as the shell has it.
-    fn cli(&self, file: &Path) -> Catalogue {
+    pub(super) fn cli(&self, file: &Path) -> Catalogue {
         let mut settings = Settings::new(file, Source::Cli);
         settings.home = Some(self.folder.join("home"));
         Catalogue::open(settings).unwrap()
     }
 
-    fn line(&self) -> PathBuf {
+    pub(super) fn line(&self) -> PathBuf {
         self.folder.join("Line.crabsim")
     }
 
@@ -126,7 +126,7 @@ impl Stage {
     }
 
     /// Drags an object down a little, which is one change.
-    fn move_down(&mut self, object: &str) {
+    pub(super) fn move_down(&mut self, object: &str) {
         let at = self.object(object);
         self.drag(at, at + vec2(0.0, 120.0));
         self.settle();

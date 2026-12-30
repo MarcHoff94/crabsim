@@ -65,6 +65,15 @@ cargo run --release --bin crabsim -- call --models my-models get_decisions '{"ru
 # A picture of a model from above in its layout's hall, as the canvas draws it, written to .crabsim/images/ in the models folder
 cargo run --release --bin crabsim -- call --models my-models draw_model '{"path": "line.json"}'
 
+# Libraries through a shared folder, named once per computer: name it, put a library there, look for newer versions, lock one
+cargo run --release --bin crabsim -- call --models my-models add_library_folder '{"folder": "/mnt/team/libraries"}'
+cargo run --release --bin crabsim -- call --models my-models put_in_library_folder '{"library": "robots"}'
+cargo run --release --bin crabsim -- call --models my-models check_libraries '{}'
+cargo run --release --bin crabsim -- call --models my-models lock_library '{"library": "robots", "locked": true}'
+
+# What looking for newer versions costs (under a minute)
+cargo test --release -p crabsim-catalogue --test library_folders -- --ignored --nocapture how_long
+
 # As an agent with a shell: list the operations, then call one as JSON, as that agent
 cargo run --release --bin crabsim -- operations
 cargo run --release --bin crabsim -- call --models my-models --agent claude-code get_status '{"path": "line.json"}'

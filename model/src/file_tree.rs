@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+/// The folder a build leaves in a crate's folder, which is never read or copied.
+const BUILD_OUTPUT: &str = "target";
+
+/// How many folders lie in one another at most: a link that leads round in a circle ends there.
+const DEEPEST: usize = 32;
+
 /// How big a file is and when it was last changed, by which whoever remembers something of a file
 /// knows whether to read it again. Every write gives another stamp, so a time is as fine as the
 /// disk's, never whole seconds.
@@ -151,6 +157,22 @@ impl TreeFolder {
         let mut files = self.files();
         files.retain(|file| Path::new(file).extension().is_some_and(|end| end.eq_ignore_ascii_case(extension)));
         files
+    }
+
+    /// The paths of every file in it and in the folders in it, but what a build left, sorted.
+    pub fn all_files(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut waiting = vec![(String::new(), 0)];
+        while let Some((at, depth)) = waiting.pop() {
+            let inside = |name: String| if at.is_empty() { name } else { format!("{at}/{name}") };
+            let here = self.folder(&at);
+            found.extend(here.files().into_iter().map(inside));
+            if depth < DEEPEST {
+                waiting.extend(here.folders().into_iter().filter(|name| name != BUILD_OUTPUT).map(|name| (inside(name), depth + 1)));
+            }
+        }
+        found.sort();
+        found
     }
 
     /// The size and time of the file at `path`, if there is one.

@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 
 /// Those about crabsim files.
 mod files;
+/// Those about libraries shared with others.
+mod shared;
 
 /// How long a gesture may wait for what goes on behind the window.
 const PATIENCE: Duration = Duration::from_secs(20);

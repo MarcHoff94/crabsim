@@ -30,6 +30,7 @@ pub mod keys;
 pub mod layout_rules;
 pub mod layouts;
 pub mod libraries;
+pub mod library_folders;
 pub mod logo;
 pub mod markdown;
 pub mod marks;

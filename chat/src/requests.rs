@@ -133,6 +133,9 @@ fn optional(value: &Value) -> Option<String> {
 /// A request's publish entry as `get_status` gives it, worded for the user.
 pub fn publish_words(publish: &Value) -> Option<String> {
     let (library, version) = (publish["library"].as_str()?, publish["version"].as_u64()?);
+    if let Some(from) = publish["from"].as_str() {
+        return Some(format!("Publish the model's draft of library `{from}` as `{library}`, a new library of its own, for every model to use, and move the model to it"));
+    }
     Some(match publish["module"].as_str() {
         Some(module) => format!("Publish module `{module}` as library `{library}`, version {version}, for every model to use"),
         None => format!("Publish the model's draft of library `{library}` as version {version}, for every model to use, and move the model to it"),

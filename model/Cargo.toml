@@ -13,6 +13,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Generates the published JSON Schema. Pinned, because a new version can change the generated file.
 schemars = "=1.2.3"
+# What tells libraries of one name apart: the hash of a library's files (ADR 0049).
+sha2 = "0.11"
 
 [dev-dependencies]
 # Made-up files and tables, held against a plain reader and a plain loop.

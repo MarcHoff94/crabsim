@@ -50,7 +50,7 @@ pub const TRAIL_LENGTH: usize = 10;
 /// in a row than this between an agent's reads and changes are unlikely.
 const CARRIED_KEPT: usize = 16;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 

@@ -12,6 +12,7 @@ pub mod file_windows;
 mod finding_window;
 mod hall_section;
 mod layout_windows;
+mod library_windows;
 mod must_do;
 mod pick_field;
 mod scenario_grid;
@@ -64,8 +65,9 @@ use crate::chat::{ChatPanel, Escape, Remembered, WindowPlace};
 use crate::window_bar::{BarWindow, Open as BarOpen, WindowBar};
 use crabsim_model::{folder_of, own_name, MeetingChoice, NoKind};
 use crate::libraries::{self, Editing, RowKind, Whose};
+use crate::library_folders::LibraryFolders;
 use crate::several::Several;
-use crate::shared_libraries::{clashes_answered, meetings_answered, AcceptedWith, Choice, Clash, ImportOutcome, Installed, Meeting, ModulePublishing, Offer, RequestChoices};
+use crate::shared_libraries::{meetings_answered, AcceptedWith, Choice, Clash, Installed, Meeting, ModulePublishing, RequestChoices};
 use crate::code_window::{BuildRefused, Built, CodeKey, CodeWindow, CodeWindows, Listed};
 use crate::flaws::{placeholder_label, why_placeholder, Issue};
 use crate::workspace::{AttributeView, ClassEntry, ConnectionView, End, Came, ModelChange, DraftRefusal, Refusal, Stepped, ValueFrom, Workspace};
@@ -513,6 +515,13 @@ fn status_changed(ui: &mut Ui, action: StatusAction, take_over: bool, done: Resu
                 take_over: true,
             });
         }
+        Err(DraftRefusal::Refused(refusal)) if let Some((library, name)) = publishes_own(ui, &action, &refusal) => {
+            let (why, publishes) = (refused_text(&refusal), library_windows::Publishes::Request(Box::new(action)));
+            match name {
+                Some(name) => library_windows::own_refused(ui, library, name, why, publishes),
+                None => library_windows::locked(ui, library, &why, publishes),
+            }
+        }
         Err(DraftRefusal::Refused(refusal)) => {
             // Said on the canvas too when the tab that says it isn't in sight.
             if !ui.bottom.showing(DockTab::MustDo) {
@@ -529,6 +538,22 @@ fn status_changed(ui: &mut Ui, action: StatusAction, take_over: bool, done: Resu
         }
     }
     read_status_again(ui);
+}
+
+/// The library whose draft `action` was to publish by accepting a request, where it can be
+/// published as a library of the user's own instead: it is locked, or the name given, which comes
+/// with it, was refused.
+fn publishes_own(ui: &Ui, action: &StatusAction, refusal: &Refusal) -> Option<(String, Option<String>)> {
+    let StatusAction::Answer { request, answer: "accept", with, .. } = action else { return None };
+    let refused = match refusal {
+        Refusal::Locked(_) => None,
+        Refusal::Invalid(_) => Some(with.publish_as.clone()?),
+        _ => return None,
+    };
+    if ui.library_dialog.is_some() {
+        return None;
+    }
+    Some((ui.workspace.asks_to_publish(request)?, refused))
 }
 
 /// Runs these scenarios in the background: their blocks say so at once, and what came of it is
@@ -865,6 +890,8 @@ pub struct Ui {
     tree: LibraryTree,
     /// The dialog about libraries that is open.
     library_dialog: Option<LibraryDialog>,
+    /// The library folders, and the newer versions and locks found in them (ADR 0049).
+    pub library_folders: LibraryFolders,
     /// Which CSV file to read into a table or write of one.
     csv: csv_dialog::CsvAsk,
     /// An instance to select once the model it was just saved into is drawn, by name.
@@ -1091,6 +1118,7 @@ impl Ui {
             dragging: None,
             tree: LibraryTree::default(),
             library_dialog: None,
+            library_folders: LibraryFolders::default(),
             csv: csv_dialog::CsvAsk::default(),
             select_name: None,
             open_name: None,
@@ -1323,6 +1351,8 @@ enum Building {
     UseLibrary { library: String, from: Option<u32>, to: u32, versions: BTreeMap<String, MeetingChoice> },
     /// The model's draft of a library, as its next version.
     PublishDraft { library: String, version: u32 },
+    /// The model's draft of a library, as a new library of its own.
+    PublishOwn { library: String, name: String },
     /// A module of the model's own code, as a version of a library.
     PublishModule { module: String, library: String, version: u32 },
     /// The model's draft of a library thrown away.
@@ -1380,6 +1410,7 @@ impl Building {
             Building::UseLibrary { library, from: Some(from), to, .. } => format!("Upgrading {library} from v{from} to v{to}"),
             Building::UseLibrary { library, from: None, to, .. } => format!("Adding {library} v{to}"),
             Building::PublishDraft { library, version } => format!("Publishing {library} as v{version}"),
+            Building::PublishOwn { library, name } => format!("Publishing the draft of {library} as {name}"),
             Building::PublishModule { module, library, version } => format!("Publishing {module} as {library} v{version}"),
             Building::DiscardDraft { library } => format!("Throwing away the draft of {library}"),
             Building::Line { .. } => "The command line".to_string(),
@@ -1416,6 +1447,7 @@ impl Building {
             Building::CopyIntoModel { class } => workspace.copy_into_model(class, take_over).map(|()| None),
             Building::UseLibrary { library, to, versions, .. } => workspace.use_library(library, *to, versions, take_over).map(|()| None),
             Building::PublishDraft { library, version } => workspace.publish_draft(library, *version, take_over).map(|()| None),
+            Building::PublishOwn { library, name } => workspace.publish_as_own(library, name, take_over).map(|()| None),
             Building::PublishModule { module, library, version } => workspace.publish_module(module, library, *version, take_over).map(|()| None),
             Building::DiscardDraft { library } => workspace.discard_draft(library, take_over).map(|()| None),
             Building::RemoveClass { name } => workspace.remove_class(name, take_over).map(|()| None),
@@ -1446,6 +1478,7 @@ struct LibraryTree {
     /// The newest version installed of each library the model uses, and when it was read.
     newest: HashMap<String, u32>,
     newest_read: Option<std::time::Instant>,
+    newest_reading: bool,
     /// The libraries the user opened for editing in this model: the first change to one makes the
     /// model's draft of it.
     opened: BTreeSet<String>,
@@ -1645,13 +1678,19 @@ fn follow_libraries(ui: &mut Ui) {
         if let Some((_, to)) = changed.moved.iter().find(|(from, _)| from == class) {
             class.clone_from(to);
         }
+        for (was, library) in &changed.renamed {
+            if let Some(path) = class.strip_prefix(was.as_str()).filter(|path| path.starts_with(crabsim_model::PATH_SEPARATOR)) {
+                *class = format!("{library}{path}");
+            }
+        }
     }
-    for library in &changed.discarded {
+    for library in changed.discarded.iter().chain(changed.renamed.iter().map(|(was, _)| was)) {
         ui.tree.opened.remove(library);
     }
     if let Some(published) = changed.published {
         // The newest versions are other ones now, which the tree marks.
         ui.tree.newest_read = None;
+        library_windows::check(ui);
         ui.key_note = Some(published);
     }
 }
@@ -2296,6 +2335,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
         return;
     }
     file_windows::follow(&ctx, ui);
+    library_windows::follow(&ctx, ui);
     status_came(ui, session, wall);
     layout_windows::follow(ui);
     // The keyboard (spec issue 99): every key is a command unless a widget has the keyboard or a
@@ -2513,10 +2553,12 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let building = ui.workspace.building().map(|what| what.join(" and "));
     let run_wants_rust = ui.run_waits.as_ref().is_some_and(|(_, waits)| *waits == WaitsFor::Rust && !ui.workspace.builds_first().is_empty()).then(|| ui.workspace.builds_first().join(" and "));
     let mut dont_run = false;
+    let mut library_asked = None;
     let about_the_file = file_windows::Notices::of(&ctx, ui);
+    let newer_library = library_windows::Newer::of(ui);
     let mut next_hook = false;
     let mut update_asked = None;
-    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() || about_the_file.any() || update_notes::any(&ui.updates) {
+    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() || about_the_file.any() || newer_library.is_some() || update_notes::any(&ui.updates) {
         let strip = egui::Panel::top("notices").frame(egui::Frame::new().fill(c32(pal().panel))).show(&mut root, |panel| {
             panel.spacing_mut().item_spacing.y = 0.0;
             if let Some(error) = &error {
@@ -2582,6 +2624,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                     });
                 });
             }
+            if let Some(newer) = &newer_library {
+                library_asked = newer.show(panel, ui.view.reloads_now());
+            }
             if model_changed {
                 notice(panel, pal().notices.changed, |row| {
                     row.colored_label(c32(pal().notice_text), "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
@@ -2593,6 +2638,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     }
     if let Some(asked) = file_asked {
         file_windows::does(ui, asked);
+    }
+    if let Some(asked) = library_asked {
+        library_windows::does(ui, asked);
     }
     file_windows::dialogs(&ctx, ui, session);
     match rust_answer {
@@ -2718,6 +2766,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                         theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
                         editor_setting(panel, ui);
                         listing_setting(panel, ui);
+                        if let Some(asked) = library_windows::section(panel, ui) {
+                            library_asked = Some(LibraryAsk::Folders(asked));
+                        }
                         servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
                         panel.add_space(10.0);
                         update_wish = update_notes::section(panel, &ui.updates);
@@ -3680,6 +3731,8 @@ enum LibraryAsk {
     Publish(String),
     /// A module of the model's own code, as a library.
     PublishModule(String),
+    /// What has to do with library folders.
+    Folders(library_windows::Ask),
     /// The model's draft of a library, thrown away.
     DiscardDraft(String),
 }
@@ -3897,8 +3950,7 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
         return None;
     }
     if ui.tree.newest_read.is_none_or(|at| at.elapsed() >= NEWEST_READ_AGAIN) {
-        ui.tree.newest = ui.workspace.newest_libraries();
-        ui.tree.newest_read = Some(std::time::Instant::now());
+        library_windows::read_newest(ui);
     }
     let code = match code_listing(ui) {
         Ok(listed) => listed.clone(),
@@ -3908,7 +3960,10 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
         }
     };
     let drafts = ui.workspace.drafts();
-    let contents = libraries::Contents { model: opened.then(|| ui.workspace.model()), code: &code, newest: &ui.tree.newest, drafts: &drafts, opened: &ui.tree.opened };
+    // One the user skipped has no badge.
+    let mut newest = ui.tree.newest.clone();
+    newest.retain(|library, version| ui.library_folders.skipped(library).is_none_or(|skipped| *version > skipped));
+    let contents = libraries::Contents { model: opened.then(|| ui.workspace.model()), code: &code, newest: &newest, drafts: &drafts, opened: &ui.tree.opened };
     let rows = libraries::rows(&contents, &ui.tree.folds);
     let files_open = ui.code.windows.keys();
     let selected = ui.class_selected.as_deref();
@@ -3956,9 +4011,13 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
             RowKind::File(key) => files_open.contains(key),
             _ => false,
         };
-        // Its library can be opened for editing, which its menu offers.
-        let offered = ui.workspace.library_at(&row.path).is_some_and(|library| libraries::editing(ui.workspace.model(), &library, &drafts, &ui.tree.opened) == Editing::Offered);
-        if let Some(of_row) = tree_row(panel, rect, row, (shown, takes), offered, building) {
+        let of_library = ui.workspace.library_at(&row.path).map(|library| OfLibrary {
+            offered: libraries::editing(ui.workspace.model(), &library, &drafts, &ui.tree.opened) == Editing::Offered,
+            lock: ui.library_folders.lock(&library).map(crate::library_folders::lock_words),
+            skipped: ui.library_folders.skipped(&library),
+            named: ui.workspace.model().library_version(&library).is_some() && ui.workspace.looking().is_none(),
+        });
+        if let Some(of_row) = tree_row(panel, rect, row, (shown, takes), &of_library.unwrap_or_default(), building) {
             asked = Some(of_row);
         }
     }
@@ -3966,14 +4025,29 @@ fn libraries_tree(panel: &mut egui::Ui, ui: &mut Ui, building: bool) -> Option<L
     if panel.button("Add library\u{2026}").on_hover_text("Every library installed, to use one in this model, or to import, export or delete one").clicked() {
         asked = Some(LibraryAsk::Installed);
     }
+    if let Some(of_folders) = library_windows::foot(panel, ui) {
+        asked = Some(LibraryAsk::Folders(of_folders));
+    }
     panel.add_space(4.0);
     asked
 }
 
+/// What the tree's row of a library says of it beyond what the model does.
+#[derive(Default)]
+struct OfLibrary {
+    /// It can be opened for editing, which its menu offers, as those of its classes do.
+    offered: bool,
+    /// Who locked it.
+    lock: Option<String>,
+    /// The version that is there but not offered, as the user skipped it.
+    skipped: Option<u32>,
+    /// The model names it itself, so its versions can be skipped, and it shared and locked.
+    named: bool,
+}
+
 /// One row of the tree: what folds it, its icon, its name and what it adds at its right. It is
-/// `shown` when its class or file is, `takes` what is dragged over it, and its library may be
-/// `offered` for editing.
-fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown, takes): (bool, bool), offered: bool, building: bool) -> Option<LibraryAsk> {
+/// `shown` when its class or file is and `takes` what is dragged over it.
+fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown, takes): (bool, bool), of_library: &OfLibrary, building: bool) -> Option<LibraryAsk> {
     let mut asked = None;
     let id = panel.id().with(("library row", &row.path, &row.name, row.depth, std::mem::discriminant(&row.kind), row.fold.as_ref().map(|(node, _)| node), file_of(row)));
     let response = panel.interact(rect, id, egui::Sense::click_and_drag());
@@ -4106,6 +4180,9 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
         let size = painter.with_clip_rect(rect.with_max_x(right).intersect(panel.clip_rect())).text(egui::pos2(after, middle), egui::Align2::LEFT_CENTER, beside, font, muted);
         after = size.right() + 6.0;
     }
+    if matches!(row.kind, RowKind::Library { .. }) && of_library.lock.is_some() && after < right {
+        paint_padlock(&painter, egui::pos2(after + 5.0, middle), muted);
+    }
     if matches!(row.kind, RowKind::Class { set_here: true, .. }) && after < right {
         painter.circle_filled(egui::pos2(after + 2.0, middle), 3.0, c32(if on { palette.selection_text } else { palette.accent }));
     }
@@ -4128,10 +4205,10 @@ fn tree_row(panel: &mut egui::Ui, rect: egui::Rect, row: &libraries::Row, (shown
             _ => None,
         };
     }
-    if let Some(ask) = row_menu(&response, row, offered, building) {
+    if let Some(ask) = row_menu(&response, row, of_library, building) {
         asked = Some(ask);
     }
-    let lines = row_hint(row, building);
+    let lines = row_hint(row, of_library, building);
     // What stands at the right has a hint of its own, which the row's would cover.
     let at_name = response.hover_pos().is_none_or(|at| at.x < right);
     if !lines.is_empty() && at_name {
@@ -4153,7 +4230,7 @@ fn file_of(row: &libraries::Row) -> Option<&CodeKey> {
 }
 
 /// A row's hover text: a class's path, then what it is and what can be done with it.
-fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
+fn row_hint(row: &libraries::Row, of_library: &OfLibrary, building: bool) -> Vec<String> {
     let mut lines = Vec::new();
     match &row.kind {
         RowKind::Class { mu, whose, set_here } => {
@@ -4180,6 +4257,9 @@ fn row_hint(row: &libraries::Row, building: bool) -> Vec<String> {
                 Editing::Draft => lines.push(format!("This model uses its own draft of it, begun from v{version}, until you publish it or throw it away. Other models don't see it.")),
                 Editing::Opened => lines.push("Open for editing: your first change makes this model's own draft of it.".to_string()),
                 Editing::Offered | Editing::No => {}
+            }
+            if let Some(lock) = &of_library.lock {
+                lines.push(format!("It is {lock}: nothing is published to it until someone unlocks it."));
             }
         }
         RowKind::Module { problem: Some(problem), .. } => lines.push(problem.clone()),
@@ -4208,8 +4288,9 @@ const DISCARD_DRAFT: &str = "Throw this model's draft of the library away, and u
 const EDIT_IN_LIBRARY: &str = "Change the library itself, in this model's own draft of it, which your first change makes. Other models keep the version they use until you publish the draft and upgrade them";
 
 /// A row's right-click menu. What changes the model waits for no run in progress.
-fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, building: bool) -> Option<LibraryAsk> {
+fn row_menu(response: &egui::Response, row: &libraries::Row, of_library: &OfLibrary, building: bool) -> Option<LibraryAsk> {
     let path = || row.path.clone();
+    let offered = of_library.offered;
     let items: Vec<(String, &str, LibraryAsk)> = match &row.kind {
         RowKind::Model => vec![("New folder\u{2026}".into(), "A folder for this model's own classes", LibraryAsk::NewFolder(None))],
         RowKind::Folder { whose, empty } if whose.changes() => {
@@ -4250,6 +4331,12 @@ fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, buil
             let mut items: Vec<(String, &str, LibraryAsk)> = Vec::new();
             if let Some(newer) = newer {
                 items.push((format!("Upgrade to v{newer}\u{2026}"), "Use the newest version installed. It asks first", LibraryAsk::Upgrade(path(), *version, *newer)));
+                if of_library.named {
+                    items.push((format!("Skip v{newer}"), "Don't offer it in this project any more, until a later one comes", LibraryAsk::Folders(library_windows::Ask::Skip(path(), *newer, true))));
+                }
+            }
+            if let Some(skipped) = of_library.skipped.filter(|_| of_library.named) {
+                items.push((format!("Offer v{skipped} again"), "You skipped it in this project", LibraryAsk::Folders(library_windows::Ask::Skip(path(), skipped, false))));
             }
             if offered {
                 items.push(("Edit in library".into(), EDIT_IN_LIBRARY, LibraryAsk::EditLibrary(path())));
@@ -4262,6 +4349,13 @@ fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, buil
                 items.push(("Throw the draft away\u{2026}".into(), DISCARD_DRAFT, LibraryAsk::DiscardDraft(path())));
             }
             items.push((format!("Export v{version}\u{2026}"), "Write this version, and what it builds on, as one file for another crabsim", LibraryAsk::Export(row.name.clone(), *version)));
+            if of_library.named {
+                items.push(("Put in a library folder\u{2026}".into(), library_windows::PUT, LibraryAsk::Folders(library_windows::Ask::Put(path()))));
+                items.push(match of_library.lock {
+                    Some(_) => ("Unlock\u{2026}".into(), library_windows::UNLOCK, LibraryAsk::Folders(library_windows::Ask::Unlock(path()))),
+                    None => ("Lock".into(), library_windows::LOCK, LibraryAsk::Folders(library_windows::Ask::Lock(path()))),
+                });
+            }
             items
         }
         RowKind::Module { publishes: true, .. } => vec![("Publish as a library\u{2026}".into(), PUBLISH_MODULE, LibraryAsk::PublishModule(row.name.clone()))],
@@ -4270,7 +4364,7 @@ fn row_menu(response: &egui::Response, row: &libraries::Row, offered: bool, buil
     let mut asked = None;
     response.context_menu(|menu| {
         for (words, hint, ask) in items {
-            let enabled = building || matches!(ask, LibraryAsk::Export(..));
+            let enabled = building || matches!(ask, LibraryAsk::Export(..) | LibraryAsk::Folders(_));
             if menu.add_enabled(enabled, egui::Button::new(words)).on_hover_text(hint).on_disabled_hover_text(RESET_FIRST).clicked() {
                 asked = Some(ask);
                 menu.close();
@@ -4335,6 +4429,13 @@ fn paint_bin(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32)
     }
 }
 
+/// A closed padlock, about 10 points high, for what is locked.
+fn paint_padlock(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32) {
+    let at = |x: f32, y: f32| centre + egui::vec2(x, y);
+    painter.rect_filled(egui::Rect::from_min_max(at(-4.0, -0.5), at(4.0, 5.0)), 1.0, colour);
+    painter.line(vec![at(-2.5, -0.5), at(-2.5, -3.5), at(-1.5, -5.0), at(1.5, -5.0), at(2.5, -3.5), at(2.5, -0.5)], egui::Stroke::new(1.4, colour));
+}
+
 /// An arrow up out of a tray, about 12 points high, for what is published.
 fn paint_publish(painter: &egui::Painter, centre: egui::Pos2, colour: egui::Color32) {
     let stroke = egui::Stroke::new(1.4, colour);
@@ -4375,7 +4476,7 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
         }
         LibraryAsk::RemoveFolder(folder) => build(ui, Building::RemoveFolder { folder }),
         LibraryAsk::Upgrade(library, from, to) => ask_to_use(ui, library, Some(from), to),
-        LibraryAsk::Installed => ui.library_dialog = Some(LibraryDialog::installed(&ui.workspace, None)),
+        LibraryAsk::Installed => library_windows::list(ui, None),
         LibraryAsk::EditLibrary(path) => {
             let Some(library) = ui.workspace.library_at(&path) else { return };
             ui.tree.opened.insert(library);
@@ -4388,11 +4489,8 @@ fn do_in_libraries(ui: &mut Ui, asked: LibraryAsk, wall: Duration) {
             let file = ui.workspace.export_file(&library, version);
             ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused: None, from_list: false });
         }
-        LibraryAsk::Publish(library) => {
-            let version = ui.workspace.next_version(&library);
-            let overtaken = ui.workspace.overtaken(&library);
-            ui.library_dialog = Some(LibraryDialog::Publish { library, version, overtaken });
-        }
+        LibraryAsk::Publish(library) => library_windows::publish(ui, library, false),
+        LibraryAsk::Folders(asked) => library_windows::does(ui, asked),
         LibraryAsk::PublishModule(module) => ui.library_dialog = Some(LibraryDialog::PublishModule(ui.workspace.module_publishing(&module))),
         LibraryAsk::DiscardDraft(library) => {
             let to = ui.workspace.model().library_version(&library);
@@ -4416,8 +4514,11 @@ enum LibraryDialog {
     Import { file: String, offered: Vec<String>, clashes: Vec<Clash>, refused: Option<String> },
     /// `from_list` when it was opened from the installed libraries, which it returns to.
     Export { library: String, version: u32, file: String, refused: Option<String>, from_list: bool },
-    /// `overtaken` as `Workspace::overtaken` gives it, read once.
-    Publish { library: String, version: u32, overtaken: Option<(u32, u32)> },
+    /// `overtaken` as `Workspace::overtaken` gives it, read once. `meanwhile` when someone else
+    /// published the version it was to be.
+    Publish { library: String, version: u32, overtaken: Option<(u32, u32)>, meanwhile: bool },
+    /// What has to do with library folders.
+    Folders(library_windows::Dialog),
     PublishModule(ModulePublishing),
     /// Whether to throw the model's draft away, which goes back to version `to`.
     DiscardDraft { library: String, to: Option<u32> },
@@ -4452,7 +4553,7 @@ fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
     }
     match ui.library_dialog.take()? {
         LibraryDialog::Installed { list, note } => {
-            installed_dialog(ctx, ui, list, note);
+            library_windows::installed_dialog(ctx, ui, list, note);
             None
         }
         LibraryDialog::Upgrade { library, from, to } => {
@@ -4487,22 +4588,30 @@ fn library_dialog(ctx: &egui::Context, ui: &mut Ui) -> Option<Building> {
             None
         }
         LibraryDialog::Import { file, offered, clashes, refused } => {
-            import_dialog(ctx, ui, file, offered, clashes, refused);
+            library_windows::import_dialog(ctx, ui, file, offered, clashes, refused);
             None
         }
         LibraryDialog::Export { library, version, file, refused, from_list } => {
-            export_dialog(ctx, ui, (library, version), file, refused, from_list);
+            library_windows::export_dialog(ctx, ui, (library, version), file, refused, from_list);
             None
         }
-        LibraryDialog::Publish { library, version, overtaken } => {
+        LibraryDialog::Folders(dialog) => library_windows::dialog(ctx, ui, dialog),
+        LibraryDialog::Publish { library, version, overtaken, meanwhile } => {
+            let folder = ui.library_folders.lies_in(&library).map(str::to_string);
             let answer = library_question(ctx, &format!("Publish {library} as v{version}?"), "Publish", |modal| {
+                if meanwhile {
+                    prose_in(modal, &format!("Someone else published {library} v{} meanwhile, so nothing was published yet, and yours becomes v{version}.", version.saturating_sub(1)), c32(pal().note));
+                }
                 modal.label(format!("This model's draft becomes version {version} of {library}, which never changes again, and this model then uses it. Other models keep the version they use until you upgrade them."));
+                if let Some(folder) = &folder {
+                    prose_in(modal, &format!("It goes into {folder} too, where everyone with that folder is offered it."), c32(pal().text));
+                }
                 if let Some((from, newest)) = overtaken {
                     prose_in(modal, &format!("The draft was begun from v{from}, and the newest installed is v{newest}. Classes v{newest} moved or renamed go where it has them, here and in this model. What else v{newest} changed, such as values, isn't in the draft, so v{version} goes without it."), c32(pal().note));
                 }
             });
             match answer {
-                None => ui.library_dialog = Some(LibraryDialog::Publish { library, version, overtaken }),
+                None => ui.library_dialog = Some(LibraryDialog::Publish { library, version, overtaken, meanwhile }),
                 Some(true) => return Some(Building::PublishDraft { library, version }),
                 Some(false) => {}
             }
@@ -4638,160 +4747,6 @@ fn meetings_dialog(ctx: &egui::Context, ui: &mut Ui, (library, from, to): (Strin
     None
 }
 
-/// Every library installed in crabsim or copied into the models folder, with its versions: the
-/// open model uses one from here, and one is exported, deleted or imported.
-fn installed_dialog(ctx: &egui::Context, ui: &mut Ui, list: Result<Vec<Installed>, String>, note: Option<String>) {
-    enum Ask {
-        Close,
-        Import,
-        Use(String, Option<u32>, u32),
-        Export(String, u32),
-        Delete(String, u32),
-    }
-    let (opened, building) = (ui.workspace.opened().is_some(), ui.view.reloads_now());
-    let mut asked = None;
-    let modal = egui::Modal::new(egui::Id::new("installed libraries")).show(ctx, |modal| {
-        modal.set_width(520.0);
-        modal.heading("Libraries installed");
-        if let Some(note) = &note {
-            prose_in(modal, note, c32(pal().note));
-        }
-        match &list {
-            Err(why) => {
-                prose_in(modal, why, c32(pal().problem));
-            }
-            Ok(list) if list.is_empty() => {
-                modal.weak("None yet. Import one from a .crablib file, or publish the code of a model: the arrow beside its module in the Libraries panel, or an agent can propose it.");
-            }
-            Ok(list) => {
-                egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.6).show(modal, |modal| {
-                    for library in list {
-                        modal.add_space(6.0);
-                        modal.strong(&library.library);
-                        if !library.description.is_empty() {
-                            let faint = modal.visuals().weak_text_color();
-                            prose_in(modal, &library.description, faint);
-                        }
-                        for &version in &library.versions {
-                            modal.push_id((&library.library, version), |modal| {
-                                modal.horizontal(|row| {
-                                    row.add_space(12.0);
-                                    row.label(format!("v{version}"));
-                                    let mut offered = |words: String, from: Option<u32>| {
-                                        if row.add_enabled(building, egui::Button::new(words)).on_disabled_hover_text(RESET_FIRST).clicked() {
-                                            asked = Some(Ask::Use(library.library.clone(), from, version));
-                                        }
-                                    };
-                                    match library.offer(version) {
-                                        _ if !opened => {}
-                                        Offer::Add => offered("Add to this model".to_string(), None),
-                                        Offer::Upgrade(from) => offered(format!("Upgrade from v{from}"), Some(from)),
-                                        Offer::InUse => {
-                                            row.weak("used by this model");
-                                        }
-                                        Offer::Older(used) => {
-                                            row.weak("older").on_hover_text(format!("This model uses v{used}, and a model only moves to later versions. Undo takes an upgrade back"));
-                                        }
-                                    }
-                                    row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |right| {
-                                        if right.button("Delete\u{2026}").on_hover_text("Delete this version from crabsim. It asks first").clicked() {
-                                            asked = Some(Ask::Delete(library.library.clone(), version));
-                                        }
-                                        if right.button("Export\u{2026}").on_hover_text("Write it, and what it builds on, as one file for another crabsim").clicked() {
-                                            asked = Some(Ask::Export(library.library.clone(), version));
-                                        }
-                                    });
-                                });
-                            });
-                        }
-                    }
-                });
-            }
-        }
-        modal.add_space(8.0);
-        modal.horizontal(|row| {
-            if row.button("Import\u{2026}").on_hover_text("Install the libraries of a .crablib file or a folder").clicked() {
-                asked = Some(Ask::Import);
-            }
-            if row.button("Close").clicked() {
-                asked = Some(Ask::Close);
-            }
-        });
-    });
-    if modal.should_close() && asked.is_none() {
-        asked = Some(Ask::Close);
-    }
-    match asked {
-        None => ui.library_dialog = Some(LibraryDialog::Installed { list, note }),
-        Some(Ask::Close) => {}
-        Some(Ask::Import) => {
-            let offered = ui.workspace.crablib_files();
-            let file = offered.first().cloned().unwrap_or_default();
-            ui.library_dialog = Some(LibraryDialog::Import { file, offered, clashes: Vec::new(), refused: None });
-        }
-        Some(Ask::Use(library, from, to)) => ask_to_use(ui, library, from, to),
-        Some(Ask::Export(library, version)) => {
-            let file = ui.workspace.export_file(&library, version);
-            ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused: None, from_list: true });
-        }
-        Some(Ask::Delete(library, version)) => ui.library_dialog = Some(LibraryDialog::Delete { library, version }),
-    }
-}
-
-/// Asks which file to import, and what to do with each version installed already with other files:
-/// nothing is imported until every one is answered.
-fn import_dialog(ctx: &egui::Context, ui: &mut Ui, mut file: String, offered: Vec<String>, mut clashes: Vec<Clash>, refused: Option<String>) {
-    let mut answer = None;
-    let before = file.clone();
-    let modal = egui::Modal::new(egui::Id::new("import library")).show(ctx, |modal| {
-        modal.set_max_width(480.0);
-        modal.heading("Import libraries");
-        modal.label("A .crablib file, or a folder one was unpacked to: its path, or its name when it is in the project's folder.");
-        for name in &offered {
-            if modal.selectable_label(file == *name, name).clicked() {
-                file.clone_from(name);
-            }
-        }
-        let field = modal.add(egui::TextEdit::singleline(&mut file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-        let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
-        if let Some(why) = &refused {
-            prose_in(modal, why, c32(pal().problem));
-        }
-        if file == before {
-            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.5).show(modal, |modal| choose_clashes(modal, &mut clashes));
-        }
-        modal.add_space(8.0);
-        modal.horizontal(|row| {
-            let ready = !file.trim().is_empty() && clashes_answered(&clashes).is_some();
-            if row.add_enabled(ready, egui::Button::new("Import")).on_disabled_hover_text("Give the file and choose above first").clicked() || (entered && ready) {
-                answer = Some(true);
-            }
-            if row.button("Cancel").clicked() {
-                answer = Some(false);
-            }
-        });
-    });
-    if modal.should_close() && answer.is_none() {
-        answer = Some(false);
-    }
-    if file != before {
-        // Its clashes were another file's.
-        clashes.clear();
-    }
-    ui.library_dialog = Some(match answer {
-        None => LibraryDialog::Import { refused: refused.filter(|_| file == before), file, offered, clashes },
-        Some(false) => LibraryDialog::installed(&ui.workspace, None),
-        Some(true) => match ui.workspace.import_library(&file, &clashes_answered(&clashes).unwrap_or_default()) {
-            Ok(ImportOutcome::Imported(done)) => {
-                ui.tree.newest_read = None;
-                LibraryDialog::installed(&ui.workspace, Some(done))
-            }
-            Ok(ImportOutcome::Clashes(clashes)) => LibraryDialog::Import { file, offered, clashes, refused: None },
-            Err(why) => LibraryDialog::Import { file, offered, clashes, refused: Some(why) },
-        },
-    });
-}
-
 /// Asks what the library is called that a module of the model's own code is published as, saying
 /// what that makes.
 fn publish_module_dialog(ctx: &egui::Context, ui: &mut Ui, mut publishing: ModulePublishing) -> Option<Building> {
@@ -4813,6 +4768,7 @@ fn publish_module_dialog(ctx: &egui::Context, ui: &mut Ui, mut publishing: Modul
             words.set_min_height(2.0 * words.text_style_height(&egui::TextStyle::Body) + 4.0);
             match (&version, publishing.becomes()) {
                 (Err(why), _) => prose_in(words, why, c32(pal().problem)),
+                _ if let Some((why, _)) = publishing.refused.as_ref().filter(|(_, name)| *name == publishing.library()) => prose_in(words, why, c32(pal().problem)),
                 (_, becomes) => prose_in(words, &becomes.unwrap_or_default(), c32(pal().text)),
             }
         });
@@ -4839,51 +4795,6 @@ fn publish_module_dialog(ctx: &egui::Context, ui: &mut Ui, mut publishing: Modul
         return None;
     };
     named.map(|(library, version)| Building::PublishModule { module: publishing.module, library, version })
-}
-
-/// Asks where to write a version, saying when a file is there already.
-fn export_dialog(ctx: &egui::Context, ui: &mut Ui, (library, version): (String, u32), mut file: String, refused: Option<String>, from_list: bool) {
-    let mut answer = None;
-    let there = ui.workspace.library_file(&file).is_some_and(|file| file.is_file());
-    let modal = egui::Modal::new(egui::Id::new("export library")).show(ctx, |modal| {
-        modal.set_max_width(480.0);
-        modal.heading(format!("Export {library} v{version}"));
-        modal.label("It is written as one file, with every library it builds on, for another crabsim to import.");
-        let field = modal.add(egui::TextEdit::singleline(&mut file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
-        let entered = field.lost_focus() && modal.input(|input| input.key_pressed(egui::Key::Enter));
-        if there {
-            prose_in(modal, "There is a file of this name already: exporting replaces it.", c32(pal().note));
-        }
-        if let Some(why) = &refused {
-            prose_in(modal, why, c32(pal().problem));
-        }
-        modal.add_space(8.0);
-        modal.horizontal(|row| {
-            let ready = !file.trim().is_empty();
-            if row.add_enabled(ready, egui::Button::new(if there { "Replace" } else { "Export" })).clicked() || (entered && ready) {
-                answer = Some(true);
-            }
-            if row.button("Cancel").clicked() {
-                answer = Some(false);
-            }
-        });
-    });
-    if modal.should_close() && answer.is_none() {
-        answer = Some(false);
-    }
-    let done = match answer {
-        None => return ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused, from_list }),
-        Some(false) => None,
-        Some(true) => match ui.workspace.export_library(&library, version, &file) {
-            Ok(done) => Some(done),
-            Err(why) => return ui.library_dialog = Some(LibraryDialog::Export { library, version, file, refused: Some(why), from_list }),
-        },
-    };
-    if from_list {
-        ui.library_dialog = Some(LibraryDialog::installed(&ui.workspace, done));
-    } else if done.is_some() {
-        ui.key_note = done;
-    }
 }
 
 /// What a class's values reach.
@@ -5602,6 +5513,27 @@ fn built(ui: &mut Ui, building: Building, done: Result<Option<String>, Refusal>)
             }
         }
         Err(refusal @ (Refusal::NotEditor(_) | Refusal::ChangedOutside(_))) => ui.confirm_building = Some((building, refusal)),
+        Err(Refusal::Locked(why)) if let Building::PublishDraft { library, .. } = &building
+            && ui.library_dialog.is_none() =>
+        {
+            library_windows::locked(ui, library.clone(), &why, library_windows::Publishes::Draft);
+        }
+        Err(Refusal::PublishedMeanwhile(_)) if let Building::PublishDraft { library, .. } = &building => library_windows::published_meanwhile(ui, library.clone()),
+        Err(refusal @ (Refusal::Locked(_) | Refusal::PublishedMeanwhile(_))) if let Building::PublishModule { module, library, version } = &building
+            && ui.library_dialog.is_none() =>
+        {
+            let why = match refusal {
+                Refusal::Locked(_) => format!("{library} is locked, so nothing is published to it. Another name makes a library of its own"),
+                _ => format!("Someone else published {library} v{version} meanwhile, so nothing was published yet"),
+            };
+            let again = ui.workspace.module_publishing(module);
+            ui.library_dialog = Some(LibraryDialog::PublishModule(ModulePublishing { name: library.clone(), refused: Some((why, library.clone())), ..again }));
+        }
+        Err(Refusal::Invalid(why)) if let Building::PublishOwn { library, name } = &building
+            && ui.library_dialog.is_none() =>
+        {
+            library_windows::own_refused(ui, library.clone(), name.clone(), why, library_windows::Publishes::Draft);
+        }
         // Shown at the end of the frame, after whatever else this frame clears the banner for.
         Err(refusal) => ui.build_error = Some(format!("{} didn't happen: {refusal}", building.what())),
     }
@@ -8253,7 +8185,7 @@ fn step_asked(ui: &mut Ui, redo: bool, steps: usize, always: bool) {
 /// A building refusal in words.
 fn refused_text(refusal: &Refusal) -> String {
     match refusal {
-        Refusal::NotEditor(why) | Refusal::ChangedOutside(why) | Refusal::Invalid(why) | Refusal::Nothing(why) => why.clone(),
+        Refusal::NotEditor(why) | Refusal::ChangedOutside(why) | Refusal::Invalid(why) | Refusal::Nothing(why) | Refusal::Locked(why) | Refusal::PublishedMeanwhile(why) => why.clone(),
         Refusal::NoModel => "No model is open.".to_string(),
     }
 }
@@ -10991,6 +10923,7 @@ fn palette_asked(ctx: &egui::Context, ui: &mut Ui, session: &Session, enter: Pal
             match opening {
                 Opening::Settings => show_place(ui, Place::Settings),
                 Opening::Layout => show_place(ui, Place::Layout),
+                Opening::LibraryFolders => show_place(ui, Place::Settings),
                 Opening::NewMcpServer => {
                     show_place(ui, Place::Settings);
                     server_windows::does(ctx, &mut ui.servers, server_windows::Ask::Open(None));
@@ -12164,9 +12097,17 @@ fn chat_asked(ctx: &egui::Context, ui: &mut Ui, asked: ChatAsk) {
                 let saved = answered.clone();
                 save_change(ui, "The answer in the chat", false, move |workspace| workspace.save_card_answer(&saved), move |ui, done| {
                     ui.chat.answering = None;
+                    let locked = matches!(&done, Err(Refusal::Locked(_))) && ui.workspace.opened() == Some(answered.path.as_str());
                     // Refused, the card says why and keeps what was typed.
-                    if ui.workspace.card_answered(&answered, done).is_ok() {
+                    if ui.workspace.card_answered(&answered, done.map_err(|refusal| refusal.to_string())).is_ok() {
                         ui.chat.comments.remove(&at);
+                    }
+                    if locked
+                        && ui.library_dialog.is_none()
+                        && let Some(library) = ui.workspace.asks_to_publish(&answered.request)
+                    {
+                        let accepts = StatusAction::Answer { request: answered.request.clone(), answer: "accept", comment: answered.comment.clone(), with: AcceptedWith::default() };
+                        library_windows::locked(ui, library, "Someone locked it", library_windows::Publishes::Request(Box::new(accepts)));
                     }
                 });
             }

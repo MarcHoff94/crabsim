@@ -55,6 +55,13 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### Looking for newer library versions costs a run and a save nothing (2026-12-30, ADR 0049, spec issue 478 F9)
+- **Chosen:** the check runs in a thread as a project opens, installs what it finds, and holds nothing up. Over asking the folders whenever libraries are listed, which would wait for a network drive each time. A version published since is seen at the next check.
+- **Measured** (`how_long_a_check_takes`, `catalogue/tests/library_folders.rs`, release, cloud container, once, the folder on the same disk) on a project with a model of 14,000 Stations and 30 small ones, using 20 libraries that lie in the folder in 5 versions each: 29 to 32 ms to find which libraries the models name, nearly all of it reading the models' texts, so it doesn't belong on the window's drawing thread either. Then 5 ms with nothing to install, and 43 ms installing 80 versions. **Not measured:** a network drive, whose own time comes on top, one listing and a small read per library.
+- **A folder that doesn't answer** costs the check 10 s at most, and as much an attempt to publish a library that lay there. Someone who names no folder pays the reading of one small file when publishing.
+- **A model whose library is only in crabsim's home** has the library's id worked out on each read, a hash of its version 1 if it is from before ids. With the project's own copy, which every model saved by crabsim has, nothing is worked out.
+- **Decided by** Claude, within ADR 0049.
+
 ### The window does everything about a crabsim file off its drawing thread (2026-12-30, ADR 0049, spec issue 478 F8)
 - **Chosen:** opening, making, saving, throwing away, sharing, copying, the size and making smaller each run on a thread, and the window goes on drawing with a line saying what goes on. Over calling them in a frame, where they take 0.3 to 5 s on a file of 340 MB. What it costs is that their answers come some frames later, and one meant for a project no longer open is dropped.
 - **What waits to be saved** is asked again only when the file's stamp changed, at most every 300 ms, on a thread too. The mark in the title can lag by that much.
@@ -435,7 +442,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Decided by** Claude, on the owner's yes to building versions again.
 
 ### Library imports compare whole folders, and a change with problems is read once more (2026-12-22, ADR 0040 and 0041, spec issues 339 PR A3 and 353 PR E4)
-- **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`frozen_hash`, what a build writes left out since issue 339's question 3), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
+- **Chosen:** an import tells a version installed with the same files from a clash by hashing both folders (`version_hash`, what a build writes left out since issue 339's question 3), and a `.crablib` is unpacked into `.crabsim/` before it is read. A change operation whose result has problems reads that result once more, with the libraries it uses, to count connections that can never be right (out of a Drain, into a Source, to itself), as do `write_model` with problems and an agent's `adopt_model`.
 - **Cost:** an import reads every file of each version twice (a library's sources and built module, tens to hundreds of KB). The extra read happens only on a call whose result has problems, and costs about what the call's own check of the result costs. Neither was measured, and neither is on the per-event path.
 - **Decided by** Claude: the first building #339's A3, the second for Marcus's rule that no one may give a Drain a successor.
 

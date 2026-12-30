@@ -62,6 +62,9 @@ pub enum ErrorKind {
     NotAllowed,
     /// crabsim is still installing what it needs, such as Rust to build code: call again.
     Installing,
+    /// Someone locked the library, so nothing is published to it (ADR 0049): publish as a library of
+    /// your own, or have it unlocked.
+    Locked,
     /// The model changed since validate_model last found it valid: validate it, or start a quick
     /// run (spec issue 353, PR E5).
     NotValidated,

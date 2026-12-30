@@ -395,6 +395,23 @@ fn someone_else_looks_at_an_open_file_and_changes_nothing() {
     theirs.move_out(32.0);
 }
 
+/// As long as a program reads what was there before a save, SQLite can't move the save from its log
+/// into the file. The safety copy made at opening does so, and it is slow on a slow disk.
+#[test]
+fn someone_else_sees_what_was_saved_while_a_program_read() {
+    let project = Project::new("read-meanwhile");
+    let owner = project.user();
+    let reader = rusqlite::Connection::open(project.file()).unwrap();
+    reader.execute_batch("BEGIN; SELECT count(*) FROM files").unwrap();
+    owner.run();
+    owner.move_out(30.0);
+    let theirs = project.try_as(Source::Cli, "someone elses home").unwrap();
+    assert!(theirs.0.looking().is_some());
+    assert_eq!(theirs.runs(), 1);
+    assert_eq!(theirs.read("line.json"), owner.read("line.json"));
+    assert_eq!(theirs.run(), "run-2");
+}
+
 #[test]
 fn a_window_on_a_file_is_found_while_it_is_open() {
     let project = Project::new("window-on");

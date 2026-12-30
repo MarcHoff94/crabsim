@@ -27,7 +27,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -364,27 +364,63 @@ fn header(path: &Path) -> io::Result<Result<Header, &'static str>> {
 }
 
 /// Copies the file at `from` as it stands between two saves to `to`, for someone who may not write
-/// it, nor even beside it, which SQLite would have to.
+/// it, nor even beside it, which SQLite would have to. With it goes SQLite's log, which holds the
+/// saves that aren't in the file yet: a program that still reads what was there before keeps them
+/// out of it, and until they are all in it the file alone may be neither the old step nor the new.
 fn copy_whole(from: &Path, to: &Path) -> io::Result<()> {
-    let journal = PathBuf::from(format!("{}-journal", from.display()));
+    let beside = |file: &Path, what: &str| PathBuf::from(format!("{}-{what}", file.display()));
+    let (journal, log, log_copy) = (beside(from, "journal"), beside(from, "wal"), beside(to, "wal"));
     let stamp = || std::fs::metadata(from).and_then(|about| Ok((about.len(), about.modified()?)));
-    let mut tries = 0;
-    loop {
+    let attempt = || -> io::Result<bool> {
         let before = stamp()?;
         let written = journal.exists();
+        // The log first: what moves from it into the file meanwhile is then in both.
+        match std::fs::copy(&log, &log_copy) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::write(&log_copy, "")?,
+            copied => drop(copied?),
+        }
         std::fs::copy(from, to)?;
-        if !written && !journal.exists() && stamp()? == before {
-            // One that can't be written stays so when copied.
-            let mut may = std::fs::metadata(to)?.permissions();
+        // One that can't be written stays so when copied.
+        for copy in [to, &log_copy] {
+            let mut may = std::fs::metadata(copy)?.permissions();
             #[allow(clippy::permissions_set_readonly_false)]
             may.set_readonly(false);
-            return std::fs::set_permissions(to, may);
+            std::fs::set_permissions(copy, may)?;
         }
-        tries += 1;
-        if tries == 20 {
-            return Err(io::Error::other("it was written again and again meanwhile"));
+        Ok(!written && !journal.exists() && stamp()? == before && same_log(&log, &log_copy)?)
+    };
+    for tries in 0.. {
+        match attempt() {
+            Ok(true) => break,
+            Ok(false) if tries == 19 => return Err(io::Error::other("it was written again and again meanwhile")),
+            Err(error) if tries == 19 => return Err(error),
+            _ => std::thread::sleep(Duration::from_millis(100)),
         }
-        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
+/// Whether SQLite's log at `log` still holds what its `copy` does, where none is an empty one. Its
+/// bytes tell: it is written over from its start, so its size stays, and Windows tells the time of a
+/// file that is open late.
+fn same_log(log: &Path, copy: &Path) -> io::Result<bool> {
+    let mut copy = io::BufReader::new(std::fs::File::open(copy)?);
+    let mut log = match std::fs::File::open(log) {
+        Ok(log) => io::BufReader::new(log),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(copy.fill_buf()?.is_empty()),
+        Err(error) => return Err(error),
+    };
+    loop {
+        let (now, then) = (log.fill_buf()?, copy.fill_buf()?);
+        let both = now.len().min(then.len());
+        if now[..both] != then[..both] || (both == 0 && now.len() != then.len()) {
+            return Ok(false);
+        }
+        if both == 0 {
+            return Ok(true);
+        }
+        log.consume(both);
+        copy.consume(both);
     }
 }
 

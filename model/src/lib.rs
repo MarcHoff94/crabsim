@@ -57,8 +57,8 @@ pub use rename::{enum_attributes_in_file, rename_enum_in_file, rename_enum_word_
 mod sketch;
 pub use sketch::{NoKind, Placeholder, Sketch, SketchedConnection};
 pub mod using;
-pub use using::{kept_name, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, KEEP_ALL, VersionsMeeting, LIBRARIES_FOLDER};
-pub use library::{is_library_id, load_library, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
+pub use using::{kept_name, libraries_named, load_with_libraries, load_with_libraries_what_can_be_read, LibraryPlaces, LibraryRefused, LinkedLibrary, MeetingAnswer, MeetingChoice, MeetingVersion, VersionChoices, KEEP_ALL, VersionsMeeting, LIBRARIES_FOLDER};
+pub use library::{hash_of_files, is_library_id, library_id, load_library, stated_id, version_hash, versions_in, Library, Move, LIBRARY_FILE, LIBRARY_FORMAT_VERSION};
 pub mod rules;
 pub mod scenario;
 pub use scenario::{ChangedValue, Changeable, Except, InScenario, NewValue, Scenario, ScenarioDraft};

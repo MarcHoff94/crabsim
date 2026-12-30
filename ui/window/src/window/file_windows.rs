@@ -77,6 +77,8 @@ enum Target {
     /// A crabsim file of these models of a folder.
     FromFolder { folder: PathBuf, models: Vec<String> },
     ReadableFolder,
+    /// Another library folder, to put this library in if one is given.
+    LibraryFolder(Option<String>),
     /// Where a safety copy goes, of this file.
     Rescue { copy: PathBuf, of: PathBuf },
 }
@@ -180,6 +182,11 @@ impl Files {
         self.doing.is_some()
     }
 
+    /// What is being done to a file, and how long it has been.
+    pub(super) fn doing(&self) -> Option<(String, Duration)> {
+        self.doing.as_ref().map(|(doing, since)| (doing.clone(), since.elapsed()))
+    }
+
     /// What waits to be saved, as last read.
     pub(super) fn unsaved(&self) -> Option<&Unsaved> {
         self.saving.unsaved.as_ref()
@@ -236,8 +243,20 @@ fn away<T: Send + 'static>(ui: &mut Ui, doing: String, work: impl FnOnce() -> T 
     });
 }
 
+/// As `beside`, for work on the project's catalogue that belongs to this project alone: nothing
+/// comes of it once another is open.
+pub(super) fn beside_project<T: Send + 'static>(ui: &mut Ui, work: impl FnOnce(Arc<Catalogue>) -> T + Send + 'static, then: impl FnOnce(&mut Ui, Option<T>) + Send + 'static) {
+    let Some(catalogue) = ui.workspace.shared_catalogue() else { return };
+    let project = ui.files.project;
+    beside(ui, move || work(catalogue), move |ui, _, came| {
+        if ui.files.project == project {
+            then(ui, came);
+        }
+    });
+}
+
 /// As `away`, for work on the project's catalogue.
-fn away_on<T: Send + 'static>(ui: &mut Ui, doing: String, work: impl FnOnce(&Catalogue) -> T + Send + 'static, then: impl FnOnce(&mut Ui, &Session, T) + Send + 'static) {
+pub(super) fn away_on<T: Send + 'static>(ui: &mut Ui, doing: String, work: impl FnOnce(&Catalogue) -> T + Send + 'static, then: impl FnOnce(&mut Ui, &Session, T) + Send + 'static) {
     let Some(catalogue) = ui.workspace.shared_catalogue() else { return };
     away(ui, doing, move || work(&catalogue), then);
 }
@@ -320,6 +339,7 @@ fn pick_for(ui: &Ui, target: &Target) -> Pick {
         Target::Folder => (PickKind::Folder, "Open a models folder".to_string(), String::new()),
         Target::FromFolder { folder, .. } => (PickKind::Save, "Where the crabsim file goes".to_string(), name_of(folder)),
         Target::ReadableFolder => (PickKind::Folder, "The folder for the readable files".to_string(), String::new()),
+        Target::LibraryFolder(_) => (PickKind::Folder, "A folder to share libraries in".to_string(), String::new()),
         Target::Rescue { of, .. } => (PickKind::Save, "Where the rescued file goes".to_string(), format!("{} rescued", name_of(of))),
     };
     let folder = match target {
@@ -405,6 +425,7 @@ fn chose(ui: &mut Ui, _session: &Session, target: Target, path: PathBuf) {
             });
         }
         Target::ReadableFolder => write_readable(ui, path, false),
+        Target::LibraryFolder(put) => super::library_windows::add_folder(ui, plain(&path), put, |ui, why, put| said(ui, "The folder isn't added", why, true, Some(Target::LibraryFolder(put)))),
     }
 }
 
@@ -601,12 +622,28 @@ fn close(ui: &mut Ui) {
 
 // ---------- What the user asks ----------
 
+/// Asks for a folder to share libraries in, and goes on to put `put` in it.
+pub(super) fn ask_library_folder(ui: &mut Ui, put: Option<String>) {
+    ask_place(ui, Target::LibraryFolder(put));
+}
+
+/// Says in a dialog why something wasn't done.
+pub(super) fn refused(ui: &mut Ui, heading: &str, why: String) {
+    said(ui, heading, why, true, None);
+}
+
+/// Whether nothing is being done that the next thing has to wait for, saying so otherwise.
+pub(super) fn is_free(ui: &mut Ui) -> bool {
+    if let Some((doing, _)) = &ui.files.doing {
+        ui.key_note = Some(format!("{doing}: wait until that is done"));
+        return false;
+    }
+    true
+}
+
 /// Does what was asked about files. One thing at a time: while one goes on the next is refused.
 pub(super) fn does(ui: &mut Ui, asked: Ask) {
-    if let Some((doing, _)) = &ui.files.doing
-        && !matches!(asked, Ask::Save | Ask::Forget(_) | Ask::Unseen)
-    {
-        ui.key_note = Some(format!("{doing}: wait until that is done"));
+    if !matches!(asked, Ask::Save | Ask::Forget(_) | Ask::Unseen) && !is_free(ui) {
         return;
     }
     if matches!(asked, Ask::SaveCopy | Ask::WorkOnCopy | Ask::Share | Ask::Size | Ask::Readable) && ui.workspace.crabsim_file().is_none() {
@@ -1030,7 +1067,7 @@ impl Notices {
 
 /// Whether the open dialog says itself what goes on.
 fn waits_in_a_dialog(ui: &Ui) -> bool {
-    matches!(ui.files.dialog, Some(Dialog::Share { size: None, .. } | Dialog::Size { size: None, .. } | Dialog::Readable(None)))
+    matches!(ui.library_dialog, Some(super::LibraryDialog::Installed { .. } | super::LibraryDialog::Import { .. } | super::LibraryDialog::Export { .. })) || matches!(ui.files.dialog, Some(Dialog::Share { size: None, .. } | Dialog::Size { size: None, .. } | Dialog::Readable(None)))
 }
 
 // ---------- The dialogs ----------

@@ -686,15 +686,16 @@ impl ScenarioInput {
     }
 }
 
-/// Without `module`, your draft of `library`, which else defaults to the module's name (ADR 0040).
+/// Without `module`, your draft of `library`, or of `from` as a new one. `library` defaults to `module`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PublishInput {
     pub module: Option<String>,
     pub library: Option<String>,
+    pub from: Option<String>,
 }
 
-/// `version` defaults to the newest installed (ADR 0040).
+/// `version` defaults to the newest installed.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseLibraryInput {
@@ -816,6 +817,16 @@ impl Draft {
         if !crabsim_model::is_library_name(&library) {
             return Err(format!("`{library}` isn't a library's name: lowercase letters, digits and `_`, starting with a letter"));
         }
+        // The library whose draft it is: `from`, for one to become a new library of its own.
+        let of = publish.from.as_ref().unwrap_or(&library);
+        if publish.from.is_some() {
+            if publish.module.is_some() {
+                return Err("`from` names a library whose draft becomes one of its own, so give no `module` with it".to_string());
+            }
+            if *of == library || !crate::libraries::known_versions(&self.places, &library).is_empty() {
+                return Err(format!("there is a library `{library}` already: give the new one another name in `library`"));
+            }
+        }
         match &publish.module {
             Some(module) => {
                 if !self.folder.has_folder(&format!("{}/{module}/src", crabsim_model::model_code_folder(&self.path))) {
@@ -823,11 +834,11 @@ impl Draft {
                 }
             }
             None => {
-                if !self.folder.has_file(&format!("{}/{}", crate::libraries::draft_folder(&self.path, &library), crabsim_model::LIBRARY_FILE)) {
-                    return Err(format!("the model has no draft of library `{library}` to publish: ask for a `grant` to edit it first"));
+                if !self.folder.has_file(&format!("{}/{}", crate::libraries::draft_folder(&self.path, of), crabsim_model::LIBRARY_FILE)) {
+                    return Err(format!("the model has no draft of library `{of}` to publish: ask for a `grant` to edit it first"));
                 }
-                if self.model["libraries"].get(&library).is_none() {
-                    return Err(format!("the model gets `{library}` only through another library, so publishing its draft isn't possible yet: draft and publish a library the model names in `libraries`"));
+                if self.model["libraries"].get(of).is_none() {
+                    return Err(format!("the model gets `{of}` only through another library, so publishing its draft isn't possible yet: draft and publish a library the model names in `libraries`"));
                 }
             }
         }
@@ -843,6 +854,11 @@ impl Draft {
         let mut entry = json!({ "library": library, "version": version });
         if let Some(module) = publish.module {
             entry["module"] = json!(module);
+        }
+        if let Some(from) = publish.from {
+            entry["from"] = json!(from);
+            // It is new, whatever other requests propose.
+            entry["version"] = json!(1);
         }
         Ok(entry)
     }

@@ -481,7 +481,7 @@ impl Sizes {
         let page: i64 = connection.pragma_query_value(None, "page_size", |row| row.get(0))?;
         let free = (free * page) as u64;
         let results = OF_A_RUN.iter().chain(&["runs", "file_contents"]).map(|table| self.table(table)).sum();
-        let history = versions + ["versions", "entries", "saved_files", "saved_versions", "saved_entries", "saved_runs"].map(|table| self.table(table)).iter().sum::<u64>();
+        let history = versions + ["versions", "entries", "saved_files", "saved_histories", "saved_versions", "saved_entries", "saved_runs"].map(|table| self.table(table)).iter().sum::<u64>();
         // What holds it all together counts to the models.
         let models = self.total.saturating_sub(drawings + csv + results + history + free);
         Ok(Parts { models, drawings, csv, results, history, free })
@@ -616,7 +616,7 @@ mod tests {
 
     /// What a copy to share takes of each table. Whoever adds a table says here what goes along, and
     /// `copy_to_share`, `Sizes` and opening a folder see to it.
-    const SHARED: [(&str, &str); 26] = [
+    const SHARED: [(&str, &str); 27] = [
         ("about", "made anew"),
         ("contents", "of the files that go along"),
         ("entries", "none: the history"),
@@ -636,6 +636,7 @@ mod tests {
         ("runs", "the runs"),
         ("saved_entries", "none: what waits to be saved is"),
         ("saved_files", "none: what waits to be saved is"),
+        ("saved_histories", "none: what waits to be saved is"),
         ("saved_runs", "none: what waits to be saved is"),
         ("saved_versions", "none: what waits to be saved is"),
         ("sqlite_sequence", "all, so no number is given twice"),

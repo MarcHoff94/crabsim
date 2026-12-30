@@ -369,7 +369,7 @@ fn a_file_says_what_takes_its_room_and_gives_it_back() {
     assert_eq!((user.read("line.json"), user.changes("line.json")), (text, 0));
     let after = user.ok("get_size", json!({}));
     assert_eq!((part(&after, "free"), after["runs"].as_array().unwrap().len()), (0, 3));
-    assert!(part(&after, "history") <= 11 * 4_096, "a page for each empty table and index: {after:#}");
+    assert!(part(&after, "history") <= 12 * 4_096, "a page for each empty table and index: {after:#}");
     user.move_out("line.json", 12.0);
     assert_eq!(user.changes("line.json"), 1);
     drop(user);

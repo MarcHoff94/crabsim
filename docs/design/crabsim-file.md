@@ -12,7 +12,7 @@ One SQLite database with `application_id` `crab` (0x63726162) and the format's v
 | `contents` | Every content once, by its SHA-256: its size and its bytes, compressed (zlib) |
 | `files` | The tree a models folder has, under the same paths: a path, its content, and when it changed in ns |
 | `versions`, `entries` | The undo history, whose versions name contents |
-| `unsaved`, `saved_files`, `saved_versions`, `saved_entries`, `saved_runs` | What the user last saved, while something since waits (below). Empty otherwise |
+| `unsaved`, `saved_files`, `saved_histories`, `saved_versions`, `saved_entries`, `saved_runs` | What the user last saved, while something since waits (below). Empty otherwise |
 | `runs`, `observations`, `statistics` … | The results, table by table as in a models folder's `results.sqlite` (`catalogue/src/results-tables.md`) |
 
 - **A model's text is byte for byte what the models folder has.** It is kept once with its history, so a save writes one new content and changes one row. A content goes when no file and no version names it, now or as last saved. A stranger's content whose bytes aren't what its hash says is refused as damaged where crabsim would reuse it. The history's limit of 50 MB (ADR 0017) counts compressed bytes here, so it reaches back further than in a models folder.
@@ -40,7 +40,7 @@ Whoever changes a table, the results' among them, raises `FILE_VERSION`. Until s
 The code is `catalogue/src/unsaved.rs`. "Save automatically" is one setting for every file (`save-by-hand` in crabsim's home, there while it is off).
 
 - **Everything is written at once either way,** so a crash loses nothing. With the setting off, what came since the last save is only marked as unsaved, in the file, where every program sees it.
-- **The mark is the last save itself.** In the transaction of the first change that waits, the rows of `files`, `versions` and `entries` are copied, not their contents. So "Don't save" puts exactly those rows back, however many changes ago and past the undo limit, and Save drops them. What it costs is in [performance-trade-offs.md](performance-trade-offs.md).
+- **The mark is the last save itself.** In the transaction of the first change that waits, the rows of `files` are copied, and with the first change to a file's history that file's rows of `versions` and `entries` (`saved_histories` says whose), not their contents. So "Don't save" puts exactly those rows back, however many changes ago and past the undo limit, and Save drops them. What it costs is in [performance-trade-offs.md](performance-trade-offs.md).
 - **Runs** since the last save are those with a higher number. A run of before it that is forgotten keeps its row in `saved_runs` and its figures where they are until the save, so a query of the figures alone still finds them. A run given another label keeps the old one there. Numbers of runs and changes thrown away aren't given again.
 - **Changes are counted as steps of undo:** one undone counts no more, and with nothing left to save the mark goes. What crabsim keeps for itself in `.crabsim/` doesn't count.
 - **Changes wait only while a window has the file open,** since someone must be asked. Without one an agent's and the CLI's are saved at once, except after a window that left something waiting, as in a crash or in a copy made meanwhile: they build on it, so they wait with it for the answer at the next opening (`Catalogue::left_unsaved`).

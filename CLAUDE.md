@@ -46,7 +46,7 @@ cargo run --release --bin crabsim -- unseen --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- unseen --allow texts,code --file "Seat line.crabsim"
 
 # What a save costs in a models folder and in a crabsim file, by the model's size, and what saving by hand costs
-cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long
+cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture --test-threads 1 how_long
 
 # What copying, sharing and shrinking a crabsim file of 340 MB costs, and a readable folder at each save (under a minute)
 cargo test --release -p crabsim-catalogue --test sharing -- --ignored --nocapture how_long

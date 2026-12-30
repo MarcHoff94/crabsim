@@ -615,6 +615,9 @@ fn not_saving_goes_back_to_exactly_the_last_save() {
     let project = Project::new("discard");
     let window = by_hand(&project);
     window.ok("copy_model", json!({ "from": "line.json", "to": "second.json" }));
+    // One that stays as it is.
+    window.ok("copy_model", json!({ "from": "line.json", "to": "third.json" }));
+    window.ok("move_instances", json!({ "path": "third.json", "moves": [{ "name": "Out", "position": { "x": 9, "y": 0 } }] }));
     for x in 0..4 {
         window.move_out(f64::from(x));
     }

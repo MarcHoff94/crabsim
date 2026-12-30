@@ -4,8 +4,9 @@
 //! the same and a crash loses nothing: `save_project` takes the mark away, and `discard_unsaved`
 //! goes back to it, however many changes ago it was.
 //!
-//! The mark is what the last save was: the first unsaved change copies the rows of the tree and of
-//! its history, whose contents are kept once and stay while a mark names them. Runs came after it
+//! The mark is what the last save was: the first unsaved change copies the rows of the tree, and
+//! the first change to a file's history that file's rows there. Their contents are kept once and
+//! stay while a mark names them. Runs came after it
 //! by their number. A run of before that is forgotten or relabelled since keeps its row, and its
 //! figures lie where they were until the save.
 //!
@@ -29,9 +30,10 @@ pub(crate) fn entries() -> Vec<Entry> {
 /// The mark, there while anything is unsaved, and what the last save held.
 const TABLES: &str = concat!(
     "
-CREATE TABLE unsaved (one INTEGER PRIMARY KEY CHECK (one = 1), since INTEGER NOT NULL, last_run INTEGER NOT NULL, changes INTEGER NOT NULL, grp INTEGER);
+CREATE TABLE unsaved (one INTEGER PRIMARY KEY CHECK (one = 1), since INTEGER NOT NULL, last_run INTEGER NOT NULL, last_content INTEGER NOT NULL, changes INTEGER NOT NULL, grp INTEGER);
 CREATE TABLE saved_files (path TEXT NOT NULL, content INTEGER NOT NULL, changed INTEGER NOT NULL);
 CREATE INDEX saved_files_by_content ON saved_files (content);
+CREATE TABLE saved_histories (path TEXT PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE saved_versions (id INTEGER PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL, content INTEGER NOT NULL);
 CREATE INDEX saved_versions_by_content ON saved_versions (content);
 CREATE TABLE saved_entries (id INTEGER PRIMARY KEY, ",
@@ -127,12 +129,21 @@ pub(crate) fn before_change(connection: &Connection, when: Option<&When>) -> rus
         return Ok(());
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
-    connection.execute("INSERT INTO unsaved (one, since, last_run, changes) VALUES (1, ?1, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0), 0)", [now])?;
-    connection.execute_batch(
-        "INSERT INTO saved_files SELECT path, content, changed FROM files;
-         INSERT INTO saved_versions SELECT id, path, hash, content FROM versions;
-         INSERT INTO saved_entries SELECT * FROM entries;",
-    )
+    connection.execute(
+        "INSERT INTO unsaved (one, since, last_run, last_content, changes) VALUES (1, ?1, COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'runs'), 0), COALESCE((SELECT MAX(id) FROM contents), 0), 0)",
+        [now],
+    )?;
+    connection.execute_batch("INSERT INTO saved_files SELECT path, content, changed FROM files")
+}
+
+/// Before the history of the file at `path` changes: keeps it as the last save held it, if this is
+/// the first change to it since, so a change costs no more for all the other files' histories.
+pub(crate) fn before_history(connection: &Connection, path: &str) -> rusqlite::Result<()> {
+    if last_run(connection)?.is_none() || connection.prepare("INSERT OR IGNORE INTO saved_histories (path) VALUES (?1)")?.execute([path])? == 0 {
+        return Ok(());
+    }
+    connection.execute("INSERT INTO saved_versions SELECT id, path, hash, content FROM versions WHERE path = ?1", [path])?;
+    connection.execute("INSERT INTO saved_entries SELECT * FROM entries WHERE path = ?1", [path]).map(|_| ())
 }
 
 /// Counts `by` changes, those of the history's group `group`: each group counts once, whatever
@@ -154,7 +165,7 @@ fn take_mark_away(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "DELETE FROM contents WHERE id IN (SELECT content FROM saved_files UNION SELECT content FROM saved_versions)
            AND NOT EXISTS (SELECT 1 FROM files WHERE content = contents.id) AND NOT EXISTS (SELECT 1 FROM versions WHERE content = contents.id);
-         DELETE FROM saved_files; DELETE FROM saved_versions; DELETE FROM saved_entries; DELETE FROM saved_runs; DELETE FROM unsaved;",
+         DELETE FROM saved_files; DELETE FROM saved_histories; DELETE FROM saved_versions; DELETE FROM saved_entries; DELETE FROM saved_runs; DELETE FROM unsaved;",
     )
 }
 
@@ -282,13 +293,14 @@ fn discard(catalogue: &Catalogue) -> Result<Option<Unsaved>, OperationError> {
              INSERT INTO runs ({columns}) SELECT {columns} FROM saved_runs WHERE number NOT IN (SELECT number FROM runs);
              DELETE FROM files;
              INSERT INTO files SELECT path, content, changed FROM saved_files;
-             DELETE FROM entries;
+             DELETE FROM entries WHERE path IN (SELECT path FROM saved_histories);
              INSERT INTO entries SELECT * FROM saved_entries;
-             DELETE FROM versions;
-             INSERT INTO versions SELECT id, path, hash, content FROM saved_versions;"
+             DELETE FROM versions WHERE path IN (SELECT path FROM saved_histories);
+             INSERT INTO versions SELECT id, path, hash, content FROM saved_versions;
+             DELETE FROM contents WHERE id > (SELECT last_content FROM unsaved)
+               AND NOT EXISTS (SELECT 1 FROM files WHERE content = contents.id) AND NOT EXISTS (SELECT 1 FROM versions WHERE content = contents.id);"
         ))?;
         take_mark_away(connection)?;
-        connection.execute_batch("DELETE FROM contents WHERE NOT EXISTS (SELECT 1 FROM files WHERE content = contents.id) AND NOT EXISTS (SELECT 1 FROM versions WHERE content = contents.id)")?;
         Ok((Some(discarded), runs))
     })?;
     for number in runs {

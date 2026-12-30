@@ -61,7 +61,7 @@ CREATE INDEX files_by_content ON files (content);
 
 /// The tables `query_results` may not read: a project's files and their history go through the
 /// operations made for them.
-pub(crate) const NOT_RESULTS: [&str; 10] = ["about", "contents", "files", "versions", "entries", "unsaved", "saved_files", "saved_versions", "saved_entries", "saved_runs"];
+pub(crate) const NOT_RESULTS: [&str; 11] = ["about", "contents", "files", "versions", "entries", "unsaved", "saved_files", "saved_histories", "saved_versions", "saved_entries", "saved_runs"];
 
 /// Where crabsim keeps files of its own in the tree.
 const OWN_FOLDER: &str = ".crabsim/";

@@ -89,10 +89,17 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **Size:** the file grows by each CSV file's compressed content, once. Safety copies leave it out.
 - **Decided by** the owner (ADR 0049: the content last read is kept). How is Claude's choice.
 
-### The first unsaved change copies the project's rows (2026-12-30, ADR 0049, spec issue 478 F6)
-- **Chosen:** with "Save automatically" off, the first change after a save copies the rows of the tree and the undo history, without the contents, so that "Don't save" goes back exactly. Every change after it costs a few lookups. With the setting on, a change costs one look for the setting's file.
-- **Measured** (`how_long_the_first_unsaved_change_takes`, `catalogue/src/saving.rs`, release, cloud container) in a project of 100 small models with 200 changes each, 20,000 entries of history, whole operations with reading and checking the model: a change saved at once 2.3 ms, the first unsaved change 20 ms, the next 2.6 ms, Save 15 ms, "Don't save" 74 ms.
-- **Turned down:** keeping what each change replaces, which spreads the 20 ms over the changes but needs a second way of writing each table. Going back through the undo history, which ends at the undo limit.
+### The first unsaved change copies a few of the project's rows (2026-12-30, ADR 0049, spec issue 478 F6)
+- **Chosen:** with "Save automatically" off, the first change after a save copies the rows of the tree, and the first change to each file those of its undo history, without the contents, so that "Don't save" goes back exactly. Every other change costs a few lookups. With the setting on, a change costs one look for the setting's file.
+- **Measured** (`how_long_the_first_unsaved_change_takes`, `catalogue/src/saving.rs`, release) in a project of 100 small models with 200 changes each, 20,000 steps of history, medians of whole operations with reading and checking the model:
+
+| | Saved at once | First unsaved change | The next | Save | "Don't save" |
+|---|---|---|---|---|---|
+| Cloud container | 2.4 ms | 2.7 ms | 2.3 ms | 0.7 ms | 2.2 ms |
+| The same, copying every file's history at once | 2.3 ms | 20 ms | 2.6 ms | 15 ms | 74 ms |
+| That on GitHub's Windows machine, `D:` | 5.6 ms | 64 ms | 6.4 ms | 35 ms | 252 ms |
+
+- **Turned down:** copying every file's history at once, which was simpler and missed the 50 ms of a save on Windows. Going back through the undo history, which ends at the undo limit.
 - **"Don't save" with many results** also deletes the figures of the runs that go, which takes as long as forgetting them.
 - **Decided by** Claude, within ADR 0049.
 

@@ -33,7 +33,7 @@ pub(crate) fn mark_of(catalogue: &Catalogue, path: &str, text: &str) -> Mark {
 /// built `.wasm`, and of its library drafts, each by its place and its bytes; build output in a
 /// `target` folder left out.
 fn code_print(catalogue: &Catalogue, path: &str) -> String {
-    let tree = catalogue.folder().tree();
+    let tree = catalogue.project().tree();
     let own = crabsim_model::model_code_folder(path);
     let drafts = crate::libraries::drafts_of(tree, path).into_iter().map(|(library, folder)| (crate::libraries::draft_folder(path, &library), folder));
     let mut digest = Sha256::new();

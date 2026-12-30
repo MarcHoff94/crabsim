@@ -2492,7 +2492,7 @@ pub(crate) struct Changed {
 /// model file `target.path`, all or nothing, as one step in its history worded as `wording` or
 /// else its changes in the command language, under `rule`. `for_user` makes the changes the
 /// user's in the agreed-lines guard, for an agent given the agreed-lines operations by its
-/// profile; its history names the agent still. The claim, a file changed outside crabsim and
+/// profile; its history names the agent still. The claim and
 /// `expected_hash` are checked as for any change.
 pub(crate) fn change_file(catalogue: &Catalogue, target: ChangeTarget<'_>, labelled: Vec<(String, Change)>, wording: Option<String>, rule: Rule, for_user: bool) -> Result<Changed, OperationError> {
     let path = target.path;
@@ -2619,9 +2619,9 @@ impl Catalogue {
             return Err(OperationError::invalid_input("call_together needs at least one call"));
         }
         // As `call` refuses a change operation from the CLI while a window holds the folder.
-        if self.source() == crate::Source::Cli && crate::window_holds(&self.folder.crabsim_folder()) {
+        if self.source() == crate::Source::Cli && crate::window_holds(&self.project().work_folder()) {
             return Err(OperationError::new(
-                ErrorKind::FolderInUse,
+                ErrorKind::FileInUse,
                 "a crabsim window has this models folder open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",
             ));
         }
@@ -3135,9 +3135,6 @@ pub struct GetAttributesOutput {
     /// SHA-256 of the model in canonical form, as runs record it: left out when it equals `file_hash`, unless `all` asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_hash: Option<String>,
-    /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
-    /// changing it.
-    pub changed_outside: bool,
     pub built_in_class: String,
     /// Its classes, nearest first, ending with the built-in class.
     pub chain: Vec<String>,
@@ -3424,13 +3421,11 @@ impl Operation for GetAttributes {
                 }
             })
             .collect();
-        let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         let (file_hash, model_hash) = (hash(&text), read.saved_hash().to_string());
         Ok(GetAttributesOutput {
             path: input.path,
             model_hash: (input.all || model_hash != file_hash).then_some(model_hash),
             file_hash,
-            changed_outside,
             built_in_class: built_in.to_string(),
             chain,
             attributes,

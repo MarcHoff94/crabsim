@@ -216,7 +216,7 @@ fn shortened(text: &str) -> String {
 impl Placed<'_> {
     fn read<'a>(catalogue: &Catalogue, drawing: &'a Drawing) -> Result<Placed<'a>, OperationError> {
         let cant = |why: String| OperationError::invalid_input(format!("the drawing `{}` can't be read: {why}", drawing.file));
-        let file = catalogue.folder().tree().read(&crate::layouts::drawing_key(&drawing.file)).map_err(|error| cant(error.to_string()))?;
+        let file = catalogue.project().tree().read(&crate::layouts::drawing_key(&drawing.file)).map_err(|error| cant(error.to_string()))?;
         let metres = drawing.unit.map(|unit| unit.metres() * drawing.scale.times());
         let contents = crabsim_dxf::read_contents(std::io::Cursor::new(file), Reading { metres, cancel: None }).map_err(cant)?;
         let Some(bounds) = contents.picture.bounds else { return Err(cant("it holds nothing crabsim can draw".to_string())) };

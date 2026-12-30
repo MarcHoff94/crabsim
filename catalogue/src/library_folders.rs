@@ -17,7 +17,7 @@ use crate::crablib::{peek, Peek, CRABLIB_EXTENSION};
 use crate::defaults::plain;
 use crate::error::{ErrorKind, OperationError};
 use crate::file_lock::Holder;
-use crate::folder::CRABSIM_FOLDER;
+use crate::project::CRABSIM_FOLDER;
 use crate::libraries::{draft_folder, installed_root, installed_versions, listed, places, Held, Kin, BUILT_IN_LIBRARY, STAYS_WAITING};
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{LibraryPlaces, TreeFolder, LIBRARY_FILE};
@@ -778,14 +778,14 @@ impl Operation for SkipLibraryVersion {
         if let Some(looking) = catalogue.looking() {
             return Err(OperationError::new(ErrorKind::OnlyLooking, looking.refusal("the choice can't be kept in it")));
         }
-        let mut versions = skipped(catalogue.folder().tree());
+        let mut versions = skipped(catalogue.project().tree());
         if input.skip {
             versions.insert(input.library.clone(), input.version);
         } else if versions.get(&input.library).is_some_and(|skipped| *skipped >= input.version) {
             versions.remove(&input.library);
         }
         let text = serde_json::to_string_pretty(&versions).expect("versions always serialise") + "\n";
-        catalogue.folder().write(&format!("{CRABSIM_FOLDER}/{SKIPPED_FILE}"), text.as_bytes()).map_err(|error| OperationError::run_error(format!("the choice can't be kept: {error}")))?;
+        catalogue.project().write(&format!("{CRABSIM_FOLDER}/{SKIPPED_FILE}"), text.as_bytes()).map_err(|error| OperationError::run_error(format!("the choice can't be kept: {error}")))?;
         Ok(SkipLibraryVersionOutput { skipped: versions.get(&input.library).copied(), library: input.library })
     }
 }

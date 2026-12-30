@@ -142,7 +142,7 @@ struct Scene {
 impl Scene {
     fn of(catalogue: &Catalogue, model: &Model, problems: usize) -> Scene {
         let mut notes = Vec::new();
-        let layout = model.layout_in(catalogue.folder().tree()).unwrap_or_else(|warning| {
+        let layout = model.layout_in(catalogue.project().tree()).unwrap_or_else(|warning| {
             notes.push(warning.message);
             None
         });
@@ -358,7 +358,7 @@ struct ReadDrawing {
 
 impl ReadDrawing {
     fn read(catalogue: &Catalogue, drawing: &Drawing, stands: &LayoutUse) -> Result<ReadDrawing, String> {
-        let file = catalogue.folder().tree().read(&crate::layouts::drawing_key(&drawing.file)).map_err(|error| format!("its file can't be read: {error}"))?;
+        let file = catalogue.project().tree().read(&crate::layouts::drawing_key(&drawing.file)).map_err(|error| format!("its file can't be read: {error}"))?;
         let metres = drawing.unit.map(|unit| unit.metres() * drawing.scale.times());
         let picture = crabsim_dxf::read(std::io::Cursor::new(file), crabsim_dxf::Reading { metres, cancel: None })?;
         let unit = picture.unit.and_then(LengthUnit::from_name);

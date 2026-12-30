@@ -338,14 +338,14 @@ pub struct ListUnseen;
 
 impl Operation for ListUnseen {
     const NAME: &'static str = "list_unseen";
-    const DESCRIPTION: &'static str = "For the user: what a crabsim file brings that this computer hasn't seen and that waits for the user's yes (allow_unseen): texts for agents in full, and code that reads or writes CSV files beside the file. Nothing for a models folder.";
+    const DESCRIPTION: &'static str = "For the user: what a crabsim file brings that this computer hasn't seen and that waits for the user's yes (allow_unseen): texts for agents in full, and code that reads or writes CSV files beside the file.";
     const EFFECT: Effect = Effect::ReadOnly;
     const AUDIENCE: Audience = Audience::User;
     type Input = ListUnseenInput;
     type Output = ListUnseenOutput;
 
     fn run(catalogue: &Catalogue, _: ListUnseenInput) -> Result<ListUnseenOutput, OperationError> {
-        catalogue.folder().file().map_or(Ok(ListUnseenOutput { texts: Vec::new(), code: None }), |file| unseen(file))
+        unseen(catalogue.project().file())
     }
 }
 
@@ -373,9 +373,7 @@ impl Operation for AllowUnseen {
 
     fn run(catalogue: &Catalogue, input: AllowUnseenInput) -> Result<ListUnseenOutput, OperationError> {
         let another = || OperationError::new(ErrorKind::Conflict, "that isn't what waits for a yes now: it changed, or was allowed already. Look at list_unseen again");
-        let Some(file) = catalogue.folder().file() else {
-            return Err(OperationError::invalid_input("nothing in a models folder waits for a yes, only what a crabsim file brings"));
-        };
+        let file = catalogue.project().file();
         // Everything is found before anything is allowed.
         let texts = texts_in(file).map_err(cant_be_read)?;
         if input.texts.iter().any(|hash| !texts.iter().any(|text| text.hash() == *hash)) {

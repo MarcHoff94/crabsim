@@ -17,7 +17,7 @@ pub enum ErrorKind {
     /// No such model file, folder, run, object or class.
     NotFound,
     /// The path leaves the models folder, or names crabsim's own `.crabsim` folder.
-    OutsideModelsFolder,
+    OutsideProject,
     /// The target already exists, and the operation never overwrites.
     AlreadyExists,
     /// Something went wrong while running or storing, such as a file that can't be written.
@@ -31,14 +31,11 @@ pub enum ErrorKind {
     ModelChanged,
     /// The user has blocked this agent from changing models in this folder.
     Blocked,
-    /// The file was written outside crabsim since crabsim last saved it, or crabsim never saved
-    /// it: adopt_model accepts it as it is.
-    ChangedOutside,
     /// The file isn't the version `expected_hash` names any more: read it again.
     Conflict,
     /// A crabsim window has the models folder open, so it alone changes models and who edits them
     /// there, and no second window may open it.
-    FolderInUse,
+    FileInUse,
     /// The crabsim file is open to look at only, since someone else has it open or it can't be
     /// written: work on a copy of it to change it.
     OnlyLooking,

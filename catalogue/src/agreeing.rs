@@ -755,7 +755,7 @@ impl Operation for AnswerRequest {
                         input.path
                     )));
                 }
-                let (draft, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, &mut opened.files, &input.path, &grant.library)?;
+                let (draft, made) = crate::libraries::make_draft(catalogue, &mut opened.files, &input.path, &grant.library)?;
                 if made && crate::library_drafts::follows_one_gone(catalogue, &draft) {
                     draft_made = crate::library_drafts::kept_texts(catalogue, &draft)?.into_iter().next();
                 }
@@ -825,7 +825,7 @@ impl Operation for AnswerRequest {
                 let (kind, wording) = &what;
                 let others: Vec<(String, crate::history::Change<'_>)> = draft_made
                     .iter()
-                    .map(|(key, made)| (key.clone(), crate::history::Change { before: crate::history::Before::Text(""), after: made, kind: *kind, wording: wording.clone() }))
+                    .map(|(key, made)| (key.clone(), crate::history::Change { before: "", after: made, kind: *kind, wording: wording.clone() }))
                     .collect();
                 opened.save(&edited, what.clone(), &others)
             }

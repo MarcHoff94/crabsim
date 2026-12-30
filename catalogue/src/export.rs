@@ -5,7 +5,7 @@
 //! is derived and never edited, so exporting again overwrites it.
 
 use crate::error::OperationError;
-use crate::folder::EXPORTS_FOLDER;
+use crate::beside::EXPORTS_FOLDER;
 use crate::graph::model_text;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{built_in_parent, Attribute, Attributes, Model, TimeDistribution, BUILT_IN_CLASSES};
@@ -506,7 +506,7 @@ impl Operation for ExportModel {
         };
         let mut written = Vec::new();
         for (relative, text) in files {
-            let file = catalogue.folder().export_file(&relative)?;
+            let file = catalogue.project().beside().export_file(&relative)?;
             let shown = format!("{EXPORTS_FOLDER}/{relative}");
             let fail = |error: std::io::Error| OperationError::run_error(format!("`{shown}` can't be written: {error}"));
             if let Some(parent) = file.parent() {

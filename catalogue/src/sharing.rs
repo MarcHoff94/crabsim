@@ -11,7 +11,7 @@
 use crate::contents::{contents_of, within, Contents};
 use crate::crabsim_file::{copy_rows, fill_new, is_crabsim_file, keep_content, plain, range, release, why, CrabsimFile, CSV_KEPT, FILE_EXTENSION};
 use crate::error::{ErrorKind, OperationError};
-use crate::folder::CRABSIM_FOLDER;
+use crate::project::CRABSIM_FOLDER;
 use crate::jobs::{run_number, RunState};
 use crate::store::OF_A_RUN;
 use crate::{entry, Audience, Catalogue, Effect, Entry, Operation};
@@ -22,7 +22,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<SaveCopy>(), entry::<ShareCopy>(), entry::<GetSize>(), entry::<MakeSmaller>()]
@@ -185,11 +184,6 @@ pub(crate) fn copy_table(from: &Connection, into: &Connection, table: &str, cond
     copy_rows(from, &format!("SELECT {names} FROM {table} WHERE {condition}"), into, &format!("INSERT INTO {table} ({names}) VALUES ({places})"))
 }
 
-/// The crabsim file the project is in, for `what`, which only one has.
-fn in_file<'a>(catalogue: &'a Catalogue, what: &str) -> Result<&'a Arc<CrabsimFile>, OperationError> {
-    catalogue.folder().file().ok_or_else(|| OperationError::invalid_input(format!("{what} is for a crabsim file, and this is a models folder: make a crabsim file of it first, as `crabsim new <file> --from <folder>` does")))
-}
-
 /// A connection that sees the file as it is now, however long it reads.
 fn as_it_is_now(file: &CrabsimFile) -> rusqlite::Result<Connection> {
     let connection = file.database().connect()?;
@@ -199,13 +193,13 @@ fn as_it_is_now(file: &CrabsimFile) -> rusqlite::Result<Connection> {
 
 /// Where the user wants `to`: beside the crabsim file, unless it says all of the way.
 fn wanted(catalogue: &Catalogue, to: &str) -> PathBuf {
-    catalogue.folder().root().join(to)
+    catalogue.project().root().join(to)
 }
 
 /// Every model of the project, by its path, with its text.
 fn models(catalogue: &Catalogue) -> Result<Vec<(String, String)>, OperationError> {
     let paths = crate::model_files::model_paths(catalogue, "")?;
-    Ok(paths.into_iter().filter_map(|path| Some((path.clone(), catalogue.folder().tree().read_text(&path).ok()?))).collect())
+    Ok(paths.into_iter().filter_map(|path| Some((path.clone(), catalogue.project().tree().read_text(&path).ok()?))).collect())
 }
 
 // --- save_copy ---
@@ -236,7 +230,7 @@ impl Operation for SaveCopy {
     type Output = SaveCopyOutput;
 
     fn run(catalogue: &Catalogue, input: SaveCopyInput) -> Result<SaveCopyOutput, OperationError> {
-        let file = in_file(catalogue, "saving a copy")?;
+        let file = catalogue.project().file();
         let new = NewFile::at(&wanted(catalogue, &input.to))?;
         let missing = missing_libraries(&crate::libraries::places(catalogue), models(catalogue)?)?;
         new.copy_all(&file.database().connect()?)?;
@@ -280,7 +274,7 @@ impl Operation for ShareCopy {
     type Output = ShareCopyOutput;
 
     fn run(catalogue: &Catalogue, input: ShareCopyInput) -> Result<ShareCopyOutput, OperationError> {
-        let file = in_file(catalogue, "sharing a copy")?;
+        let file = catalogue.project().file();
         let new = NewFile::at(&wanted(catalogue, &input.to))?;
         let missing = missing_libraries(&crate::libraries::places(catalogue), models(catalogue)?)?;
         // So runs whose crabsim ended count as ended.
@@ -331,7 +325,7 @@ fn ended(connection: &Connection, runs: &[String]) -> Result<Vec<i64>, Operation
 fn latest_checks(catalogue: &Catalogue, connection: &Connection) -> rusqlite::Result<BTreeSet<i64>> {
     let mut statement = connection.prepare("SELECT model_path, max(number) FROM runs WHERE check_number IS NOT NULL AND scenario IS NOT NULL AND state IN ('done', 'failed') GROUP BY model_path, scenario")?;
     let checks = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(checks.into_iter().filter(|(model, _)| catalogue.folder().tree().has_file(model)).map(|(_, number)| number).collect())
+    Ok(checks.into_iter().filter(|(model, _)| catalogue.project().tree().has_file(model)).map(|(_, number)| number).collect())
 }
 
 /// The folders holding sources of code, of the models' own and of libraries.
@@ -422,7 +416,7 @@ impl Operation for GetSize {
     type Output = GetSizeOutput;
 
     fn run(catalogue: &Catalogue, _: GetSizeInput) -> Result<GetSizeOutput, OperationError> {
-        let file = in_file(catalogue, "the size by part")?;
+        let file = catalogue.project().file();
         drop(catalogue.swept_store()?);
         let connection = as_it_is_now(file)?;
         let sizes = Sizes::of(&connection)?;
@@ -561,9 +555,9 @@ impl Operation for MakeSmaller {
     type Output = MakeSmallerOutput;
 
     fn run(catalogue: &Catalogue, input: MakeSmallerInput) -> Result<MakeSmallerOutput, OperationError> {
-        let file = in_file(catalogue, "making it smaller")?;
+        let file = catalogue.project().file();
         // Nobody changes a model or its history meanwhile.
-        let _held = crate::editing::CrabsimStep::open(catalogue)?;
+        let _held = crate::editing::Held::open(catalogue.project())?;
         // Compacting writes the file anew, which a run would wait too long for.
         let going: Option<String> = catalogue.swept_store()?.connection().query_row("SELECT id FROM runs WHERE state IN ('queued', 'running') ORDER BY number LIMIT 1", [], |row| row.get(0)).optional()?;
         if let Some(run) = going {
@@ -589,7 +583,7 @@ impl Operation for MakeSmaller {
         }
         let forgotten: Vec<String> = forgotten.into_iter().map(|run| format!("run-{run}")).collect();
         for run in &forgotten {
-            crate::run_files::remove_folder(catalogue.folder(), run);
+            crate::run_files::remove_folder(catalogue.project(), run);
         }
         file.compact().map_err(|error| {
             let deleted = if forgotten.is_empty() && !input.history { "" } else { "What was to be deleted is, but " };

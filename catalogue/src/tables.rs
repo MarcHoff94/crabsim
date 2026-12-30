@@ -627,7 +627,7 @@ impl Operation for WriteRows {
         if !file.to_ascii_lowercase().ends_with(".csv") {
             return Err(OperationError::invalid_input(format!("`{file}` isn't a CSV file: name one ending in .csv, such as `times.csv`")));
         }
-        let to = catalogue.folder().csv_file(file)?;
+        let to = catalogue.project().beside().csv_file(file)?;
         let (table, _, _) = open(catalogue, input.path, input.run, &input.table)?;
         if table.columns.columns.is_empty() {
             return Err(OperationError::invalid_input(format!("`{}` has no columns yet, so there is nothing to write", input.table)));

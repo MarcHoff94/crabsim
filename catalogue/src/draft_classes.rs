@@ -15,7 +15,7 @@ use serde_json::Value;
 
 /// Applies `labelled`, class changes each with how a refusal names it, to the model at
 /// `target.path`'s draft of `library`, all or nothing, carrying what they rename and remove into
-/// the model, as one step in the model's history. The claim, a file changed outside crabsim and
+/// the model, as one step in the model's history. The claim and
 /// `expected_hash` are the model file's, as for any change; an agent needs the grant for the
 /// library besides. `valid` and `problems` are the model's with the draft in it, under `rule`.
 pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, library: &str, labelled: Vec<(String, Change)>, rule: Rule, for_user: bool) -> Result<Changed, OperationError> {
@@ -27,8 +27,8 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     opened.editing.may_change_draft(&crate::editing::key_of(catalogue, path)?, library)?;
     opened.text()?;
     // A draft made for a call that is refused goes again: nothing was changed.
-    let (relative, made) = crate::libraries::make_draft(catalogue, &mut opened.editing, &mut opened.files, path, library)?;
-    let folder = catalogue.folder().tree().folder(&relative);
+    let (relative, made) = crate::libraries::make_draft(catalogue, &mut opened.files, path, library)?;
+    let folder = catalogue.project().tree().folder(&relative);
     let draft_key = format!("{relative}/{LIBRARY_FILE}");
     let draft_text = folder.read_text(LIBRARY_FILE).map_err(|error| OperationError::run_error(format!("`{draft_key}` can't be read: {error}")))?;
     let draft = crabsim_model::load_library(&draft_text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{draft_key}`"), &problems))?;
@@ -96,10 +96,10 @@ pub(crate) fn change_draft(catalogue: &Catalogue, target: ChangeTarget<'_>, libr
     checks.agreed(opened.before(), Some(&edited), &OneChange)?;
     // Made again after one was thrown away or published, it follows on from there, so undoing goes back past both.
     let draft_before = if made && crate::library_drafts::follows_one_gone(catalogue, &relative) { "" } else { &draft_text };
-    let draft_change = crate::history::Change { before: crate::history::Before::Text(draft_before), after: &new_draft, kind: crate::history::Kind::Change, wording: wording.clone() };
+    let draft_change = crate::history::Change { before: draft_before, after: &new_draft, kind: crate::history::Kind::Change, wording: wording.clone() };
     let mut others = vec![(draft_key, draft_change)];
     if new_moves != moves_text {
-        others.push((moves_key, crate::history::Change { before: crate::history::Before::Text(&moves_text), after: &new_moves, kind: crate::history::Kind::Change, wording: wording.clone() }));
+        others.push((moves_key, crate::history::Change { before: &moves_text, after: &new_moves, kind: crate::history::Kind::Change, wording: wording.clone() }));
     }
     let cant_be_undone = opened.save(&edited, (crate::history::Kind::Change, wording.clone()), &others)?;
 

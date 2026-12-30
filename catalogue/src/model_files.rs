@@ -8,7 +8,7 @@ use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use crate::folder::ModelsFolder;
+use crate::project::Project;
 use std::path::{Path, PathBuf};
 
 pub(crate) fn entries() -> Vec<Entry> {
@@ -73,8 +73,8 @@ pub(crate) fn model_text_schema(_: &mut SchemaGenerator) -> Schema {
 
 /// Reads the model file at `path` in the models folder: its path in the folder's tree, and its text.
 pub(crate) fn read_file(catalogue: &Catalogue, path: &str) -> Result<(String, String), OperationError> {
-    let key = catalogue.folder().model_key(path)?;
-    let tree = catalogue.folder().tree();
+    let key = catalogue.project().model_key(path)?;
+    let tree = catalogue.project().tree();
     if !tree.has_file(&key) {
         return Err(OperationError::not_found(format!("there is no model file `{path}` in the models folder")));
     }
@@ -129,7 +129,7 @@ fn code_problems(catalogue: &Catalogue, path: Option<&str>, model: &crabsim_mode
     if !model.has_code() && model.libraries.is_empty() {
         return Vec::new();
     }
-    let (library, mut found) = model.load_code(catalogue.folder().tree(), path);
+    let (library, mut found) = model.load_code(catalogue.project().tree(), path);
     let more: Vec<_> = model.code_problems(&library).into_iter().filter(|problem| !found.iter().any(|known| known.pointer == problem.pointer)).collect();
     found.extend(more);
     found.iter().map(ModelProblem::from).collect()
@@ -169,9 +169,6 @@ pub struct ValidateModelOutput {
     /// object or making the model invalid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenario_problems: Vec<ModelProblem>,
-    /// For a file: it was changed outside crabsim, or crabsim never saved it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_outside: Option<bool>,
 }
 
 impl Operation for ValidateModel {
@@ -183,13 +180,9 @@ impl Operation for ValidateModel {
 
     fn run(catalogue: &Catalogue, input: ValidateModelInput) -> Result<ValidateModelOutput, OperationError> {
         let checked_path = input.path.clone();
-        let (text, changed_outside) = match (input.path, input.text) {
-            (Some(path), None) => {
-                let text = read_file(catalogue, &path)?.1;
-                let changed = crate::editing::changed_outside(catalogue, &path, &text)?;
-                (text, Some(changed))
-            }
-            (None, Some(text)) => (text, None),
+        let text = match (input.path, input.text) {
+            (Some(path), None) => read_file(catalogue, &path)?.1,
+            (None, Some(text)) => text,
             _ => return Err(OperationError::invalid_input("give either `path` or `text`, not both and not neither")),
         };
         // A file's own code modules and library drafts changed since they were built are built
@@ -212,7 +205,7 @@ impl Operation for ValidateModel {
         if let Some(path) = checked_path.as_deref().filter(|_| marks && problems.is_empty()) {
             crate::validated::mark(catalogue, path, &text)?;
         }
-        Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, scenario_problems, changed_outside })
+        Ok(ValidateModelOutput { valid: problems.is_empty(), problems, warnings, scenario_problems })
     }
 }
 
@@ -256,10 +249,10 @@ impl Operation for ListModels {
 
     fn run(catalogue: &Catalogue, input: ListModelsInput) -> Result<ListModelsOutput, OperationError> {
         let start = match &input.folder {
-            Some(folder) => catalogue.folder().key(folder)?,
+            Some(folder) => catalogue.project().key(folder)?,
             None => String::new(),
         };
-        if !catalogue.folder().tree().has_folder(&start) {
+        if !catalogue.project().tree().has_folder(&start) {
             return Err(OperationError::not_found(format!("there is no folder `{}` in the models folder", input.folder.unwrap_or_default())));
         }
         let models = model_paths(catalogue, &start)?;
@@ -267,7 +260,7 @@ impl Operation for ListModels {
             models
                 .iter()
                 .map(|path| {
-                    let text = catalogue.folder().tree().read_text(path).unwrap_or_default();
+                    let text = catalogue.project().tree().read_text(path).unwrap_or_default();
                     ProblemCount { path: path.clone(), problems: problems_of(catalogue, path, &text).len() }
                 })
                 .collect()
@@ -292,7 +285,7 @@ pub(crate) fn model_paths(catalogue: &Catalogue, start: &str) -> Result<Vec<Stri
 /// Every `.json` file in `start` and further down where a model file may be, by its path and with
 /// its text, in no order.
 pub(crate) fn each_json_file(catalogue: &Catalogue, start: &str, mut each: impl FnMut(String, &str)) -> Result<(), OperationError> {
-    let folder = catalogue.folder();
+    let folder = catalogue.project();
     for name in folder.json_files(start)? {
         if let Ok(text) = folder.tree().read_text(&name) {
             each(name, &text);
@@ -336,24 +329,20 @@ pub struct ReadModelOutput {
     /// `file_hash`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_hash: Option<String>,
-    /// The file was changed outside crabsim, or crabsim never saved it: adopt_model before
-    /// changing it.
-    pub changed_outside: bool,
 }
 
 impl Operation for ReadModel {
     const NAME: &'static str = "read_model";
-    const DESCRIPTION: &'static str = "Gives a model file's text exactly as it is, its `file_hash` for the change operations' or write_model's `expected_hash`, its `model_hash`, which runs record, to tell whether a run ran this model, and `changed_outside`: true when it was written outside crabsim since, or crabsim never saved it, so it needs adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Gives a model file's text exactly as it is, its `file_hash` for the change operations' or write_model's `expected_hash`, and its `model_hash`, which runs record, to tell whether a run ran this model.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = PathInput;
     type Output = ReadModelOutput;
 
     fn run(catalogue: &Catalogue, input: PathInput) -> Result<ReadModelOutput, OperationError> {
         let (_, text) = read_file(catalogue, &input.path)?;
-        let changed_outside = crate::editing::changed_outside(catalogue, &input.path, &text)?;
         crate::editing::note_read(catalogue, &input.path, &text);
         let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
-        Ok(ReadModelOutput { file_hash: crate::edit::hash(&text), model_hash, changed_outside, path: input.path, text })
+        Ok(ReadModelOutput { file_hash: crate::edit::hash(&text), model_hash, path: input.path, text })
     }
 }
 
@@ -419,19 +408,19 @@ pub struct WriteModelOutput {
 
 impl Operation for WriteModel {
     const NAME: &'static str = "write_model";
-    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`. To change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A model with problems is saved exactly as given, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. A file changed outside crabsim isn't replaced until adopt_model, and with `expected_hash` only the version you read is.";
+    const DESCRIPTION: &'static str = "Saves a whole model file in the models folder, such as a new model, given as `text` or as `file`. To change a model, run_commands or a change operation is usually better. A text without `expectations`, `requests` and `scenarios` keeps the file's own, and an instance it gives without a `stream` keeps that of the file's instance of the same name, so a regenerated model keeps what the user agreed. A new model that gives no `scenarios` gets the two every model starts with, `Without breakdowns` and `With breakdowns`. A model with problems is saved exactly as given, and its problems come back to fix, but a value of the wrong type is refused. An agent needs its claim on the path first (claim_model), also for a new file. With `expected_hash` only the version you read is replaced.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = WriteModelInput;
     type Output = WriteModelOutput;
 
     fn run(catalogue: &Catalogue, input: WriteModelInput) -> Result<WriteModelOutput, OperationError> {
-        let key = catalogue.folder().model_key(&input.path)?;
+        let key = catalogue.project().model_key(&input.path)?;
         let mut opened = crate::step::open(catalogue, &input.path, Purpose::Write, Opening { expected_hash: input.expected_hash.as_deref(), past_claims: false })?;
-        if catalogue.folder().tree().has_folder(&key) {
+        if catalogue.project().tree().has_folder(&key) {
             return Err(OperationError::invalid_input(format!("`{}` is a folder", input.path)));
         }
-        if catalogue.folder().tree().has_file(&key) && !input.overwrite {
+        if catalogue.project().tree().has_file(&key) && !input.overwrite {
             return Err(OperationError::new(
                 ErrorKind::AlreadyExists,
                 format!("`{}` already exists: change it with the change operations or run_commands, or give `overwrite: true` to replace it", input.path),
@@ -582,9 +571,6 @@ pub struct CopyModelInput {
 pub struct CopyModelOutput {
     /// The copy's path.
     pub path: String,
-    /// The copy, like its source, was changed outside crabsim, or crabsim never saved it: adopt it
-    /// with adopt_model before changing it.
-    pub changed_outside: bool,
     /// The model's own code in `code/models/` was copied with it (spec issue 156). Only the user
     /// and the agent holding the source's claim copy it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -596,7 +582,7 @@ pub struct CopyModelOutput {
 
 impl Operation for CopyModel {
     const NAME: &'static str = "copy_model";
-    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists. A copy of a file changed outside crabsim is too, as `changed_outside` says, and needs adopt_model before crabsim changes it.";
+    const DESCRIPTION: &'static str = "Copies a model file in the models folder to a new path there, such as to start a variant, with its own code in `code/models/` and its library drafts if you hold its claim. Never overwrites: refused if the target already exists.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = CopyModelInput;
@@ -611,20 +597,18 @@ impl Operation for CopyModel {
         }
         opened.files.create(&input.to, &text)?;
         // Its own code goes with it, for whoever may read it, into a folder not yet there.
-        let has_code = |model: &str| Ok::<bool, OperationError>(catalogue.folder().tree().has_folder(&catalogue.folder().key(&crabsim_model::model_code_folder(model))?));
+        let has_code = |model: &str| Ok::<bool, OperationError>(catalogue.project().tree().has_folder(&catalogue.project().key(&crabsim_model::model_code_folder(model))?));
         let readable = crate::code_files::may_read_with(catalogue, &opened.editing, &input.from).is_ok();
         let code_copied = has_code(&input.from)? && !has_code(&input.to)? && readable;
         if code_copied {
-            crate::code_files::copy_folder(catalogue, &mut opened.editing, &mut opened.files, &input.from, &input.to)?;
+            crate::code_files::copy_folder(catalogue, &mut opened.files, &input.from, &input.to)?;
         }
         // So are its library drafts, which the same people read.
-        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut opened.editing, &mut opened.files, &input.from, &input.to)? } else { Vec::new() };
-        // A copy of a file crabsim saved is crabsim's own too, one of a file changed outside isn't.
-        let changed_outside = !opened.editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
+        let drafts_copied = if readable { crate::libraries::copy_drafts(catalogue, &mut opened.files, &input.from, &input.to)? } else { Vec::new() };
         let copy = crate::editing::key_of(catalogue, &input.to)?;
-        opened.made(&text, changed_outside)?;
+        opened.made(&text)?;
         crate::answers::keep_as_given(&mut opened.editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
-        Ok(CopyModelOutput { path: input.to, changed_outside, code_copied, drafts_copied })
+        Ok(CopyModelOutput { path: input.to, code_copied, drafts_copied })
     }
 }
 
@@ -643,7 +627,7 @@ pub struct DeleteModelOutput {
 
 impl Operation for DeleteModel {
     const NAME: &'static str = "delete_model";
-    const DESCRIPTION: &'static str = "Deletes a model file in the models folder, with its library drafts. Results of its runs stay in the results store. An agent needs its claim first (claim_model), and no file changed outside crabsim is deleted until adopt_model.";
+    const DESCRIPTION: &'static str = "Deletes a model file in the models folder, with its library drafts. Results of its runs stay in the results store. An agent needs its claim first (claim_model).";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = PathInput;
@@ -773,8 +757,8 @@ fn format_part(document: &str, topic: Option<&str>) -> String {
 /// and gives the index's path and the schema's, for an agent that reads files rather than calling
 /// an operation (spec issue 258). Written to a temporary file first and renamed, so a reader never
 /// sees half of one.
-pub fn write_format_files(folder: &ModelsFolder) -> std::io::Result<(PathBuf, PathBuf)> {
-    let directory = folder.crabsim_folder();
+pub fn write_format_files(folder: &Project) -> std::io::Result<(PathBuf, PathBuf)> {
+    let directory = folder.work_folder();
     let format = directory.join(FORMAT_FOLDER);
     std::fs::create_dir_all(&format)?;
     let document = format_document();
@@ -872,7 +856,7 @@ impl Operation for ModelFileFormat {
             return Err(OperationError::invalid_input(format!("there is no topic `{topic}`: the topics are {}", names.join(", "))));
         }
         let document = format_document();
-        let files = write_format_files(catalogue.folder()).ok();
+        let files = write_format_files(catalogue.project()).ok();
         Ok(ModelFileFormatOutput {
             topic: topic.unwrap_or(OVERVIEW).to_string(),
             text: format_part(&document, topic),

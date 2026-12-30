@@ -3,7 +3,7 @@
 //! every start, to read and copy, not to edit; the user's own are in `agent/`, in the user's
 //! crabsim folder or in the models folder, the models folder's replacing the user's of the same name.
 
-use crate::folder::ModelsFolder;
+use crate::project::Project;
 use crate::contents::{contents_of, write_into};
 use crabsim_model::TreeFolder;
 use std::path::{Path, PathBuf};
@@ -58,8 +58,8 @@ pub fn first_message() -> String {
 
 /// Writes crabsim's defaults into the models folder's `.crabsim/defaults/`, each only when missing
 /// or different, and gives that folder's path.
-pub fn write_defaults(folder: &ModelsFolder) -> std::io::Result<PathBuf> {
-    let directory = folder.crabsim_folder().join(DEFAULTS_FOLDER);
+pub fn write_defaults(folder: &Project) -> std::io::Result<PathBuf> {
+    let directory = folder.work_folder().join(DEFAULTS_FOLDER);
     std::fs::create_dir_all(&directory)?;
     crate::model_files::write_if_different(&directory, FIRST_MESSAGE_FILE, &(first_message() + "\n"))?;
     for (folder, skills) in [(SKILLS_FOLDER, &SKILLS[..]), (EXAMPLES_FOLDER, &EXAMPLES[..])] {

@@ -82,7 +82,7 @@ struct MacrosFile {
 /// dropped.
 pub(crate) struct Held {
     _lock: File,
-    folder: crate::ModelsFolder,
+    folder: crate::Project,
     archive: PathBuf,
     pub macros: Vec<Macro>,
     changed: bool,
@@ -111,23 +111,23 @@ fn now() -> String {
 
 impl Held {
     pub(crate) fn open(catalogue: &Catalogue) -> Result<Held, OperationError> {
-        let crabsim_folder = catalogue.folder().crabsim_folder();
-        std::fs::create_dir_all(&crabsim_folder).map_err(|error| fail("locked", error))?;
-        let lock = File::options().create(true).truncate(false).read(true).write(true).open(crabsim_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
+        let work_folder = catalogue.project().work_folder();
+        std::fs::create_dir_all(&work_folder).map_err(|error| fail("locked", error))?;
+        let lock = File::options().create(true).truncate(false).read(true).write(true).open(work_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
         lock.lock().map_err(|error| fail("locked", error))?;
-        let folder = catalogue.folder().clone();
+        let folder = catalogue.project().clone();
         let file: MacrosFile = match folder.tree().read_text(MACROS_FILE) {
             Ok(text) => serde_json::from_str(&text).map_err(|error| OperationError::run_error(format!("{MACROS_FILE} can't be read: {error}")))?,
             Err(_) => MacrosFile::default(),
         };
-        let mut held = Held { _lock: lock, folder, archive: crabsim_folder.join(ARCHIVE_FILE), macros: file.macros, changed: false };
-        held.sweep(&crabsim_folder, catalogue.process_lock().ok())?;
+        let mut held = Held { _lock: lock, folder, archive: work_folder.join(ARCHIVE_FILE), macros: file.macros, changed: false };
+        held.sweep(&work_folder, catalogue.process_lock().ok())?;
         Ok(held)
     }
 
     /// Moves agents' macros whose process ended to the archive.
-    fn sweep(&mut self, crabsim_folder: &Path, own: Option<&str>) -> Result<(), OperationError> {
-        let ended = |process: &str| Some(process) != own && !crate::process::is_alive(crabsim_folder, process);
+    fn sweep(&mut self, work_folder: &Path, own: Option<&str>) -> Result<(), OperationError> {
+        let ended = |process: &str| Some(process) != own && !crate::process::is_alive(work_folder, process);
         let (gone, kept): (Vec<Macro>, Vec<Macro>) = std::mem::take(&mut self.macros)
             .into_iter()
             .partition(|r#macro| matches!(&r#macro.author, Author::Agent { process, .. } if ended(process)));

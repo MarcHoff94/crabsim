@@ -575,7 +575,7 @@ fn floor(catalogue: &Catalogue, model: &Model) -> Option<FloorSummary> {
         return None;
     }
     // One that isn't there is a warning of validate_model.
-    let layout = model.layout_in(catalogue.folder().tree()).ok().flatten();
+    let layout = model.layout_in(catalogue.project().tree()).ok().flatten();
     let figures = model.layout_figures(layout.as_ref());
     let to_the_centimetre = |value: f64| placed.then(|| (value * 100.0).round() / 100.0);
     Some(FloorSummary {

@@ -1,7 +1,7 @@
 //! The change history, undo and redo (spec issue 107, ADR 0017): every change crabsim makes to a
-//! model file, by anyone, in order, each with its author, time and wording, kept in one SQLite
-//! database, `<models folder>/.crabsim/history.sqlite`, so it survives restarts and is shared by
-//! the window, the CLI and agents.
+//! model file, by anyone, in order, each with its author, time and wording, kept in the crabsim file
+//! (ADR 0049), so it survives restarts, goes along with the project and is shared by the window, the
+//! CLI and agents.
 //!
 //! An entry points at the file's whole text before and after its change, each text stored once,
 //! so an undo writes the earlier text back exactly: a removed instance returns with its stream,
@@ -20,7 +20,7 @@ use crate::editing::Editing;
 use crate::error::{ErrorKind, OperationError};
 use crate::step::Opening;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -30,7 +30,8 @@ pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<GetHistory>(), entry::<UndoModel>(), entry::<RedoModel>()]
 }
 
-/// The history's file name inside `.crabsim`.
+/// The history's file name inside `.crabsim` in a folder crabsim worked on before it had crabsim
+/// files, which one is made of.
 pub const HISTORY_FILE: &str = "history.sqlite";
 
 /// The most changes a model file's history keeps, unless set when the catalogue is opened.
@@ -103,7 +104,8 @@ pub enum Kind {
     Change,
     /// The whole file written over, through write_model.
     Written,
-    /// A change made outside crabsim, accepted with adopt_model.
+    /// A change made outside crabsim in a models folder, accepted there, which came along as a crabsim
+    /// file was made of it.
     Adopted,
     /// The user's answer to a request, through answer_request, which changes the file but not
     /// the model a check runs, so "not checked since" never names one.
@@ -130,18 +132,10 @@ impl Kind {
     }
 }
 
-/// The file's text before a change.
-pub(crate) enum Before<'a> {
-    /// As it was read.
-    Text(&'a str),
-    /// Whatever the history ends at, which must have this hash: for an adoption, where the text
-    /// crabsim last saved is known only by its hash.
-    Head(&'a str),
-}
-
 /// A change to keep.
 pub(crate) struct Change<'a> {
-    pub before: Before<'a>,
+    /// The file's text before it.
+    pub before: &'a str,
     pub after: &'a str,
     pub kind: Kind,
     pub wording: String,
@@ -245,22 +239,22 @@ pub(crate) trait Files {
     fn save_other(&self, key: &str, text: &str) -> Result<(), OperationError>;
 }
 
-/// The history, open for one use: in a models folder a database of its own, in a crabsim file among
-/// its tables.
+/// The history, open for one use.
 pub(crate) struct History<'a> {
     connection: &'a Connection,
     /// The crabsim file it is in, which keeps its texts.
-    file: Option<&'a CrabsimFile>,
+    file: &'a CrabsimFile,
 }
 
 fn failed(error: rusqlite::Error) -> OperationError {
     OperationError::run_error(format!("the change history: {error}"))
 }
 
-/// Opens the history of a models folder.
-pub(crate) fn open(crabsim_folder: &Path) -> Result<Connection, OperationError> {
-    std::fs::create_dir_all(crabsim_folder).map_err(|error| OperationError::run_error(format!("the change history's folder can't be made: {error}")))?;
-    let connection = Connection::open(crabsim_folder.join(HISTORY_FILE)).map_err(failed)?;
+/// Opens the history of a folder crabsim worked on, brought up to date, to be copied into a crabsim
+/// file.
+pub(crate) fn open_old(work_folder: &Path) -> Result<Connection, OperationError> {
+    std::fs::create_dir_all(work_folder).map_err(|error| OperationError::run_error(format!("the change history's folder can't be made: {error}")))?;
+    let connection = Connection::open(work_folder.join(HISTORY_FILE)).map_err(failed)?;
     connection.busy_timeout(Duration::from_secs(10)).map_err(failed)?;
     connection.pragma_update(None, "journal_mode", "WAL").map_err(failed)?;
     connection.execute_batch(&format!("{VERSIONS}{ENTRIES}")).map_err(failed)?;
@@ -307,7 +301,7 @@ impl History<'_> {
 
     /// Before anything of the history of `path` changes, or of its versions.
     fn before_change(&self, path: &str) -> rusqlite::Result<()> {
-        self.file.map_or(Ok(()), |_| crate::unsaved::before_history(self.connection, path))
+        crate::unsaved::before_history(self.connection, path)
     }
 
     fn clear(&self, path: &str) -> rusqlite::Result<()> {
@@ -319,10 +313,7 @@ impl History<'_> {
     /// Removes the texts no entry points at any more.
     fn prune(&self, path: &str) -> rusqlite::Result<()> {
         let unused = "FROM versions WHERE path = ?1 AND id NOT IN (SELECT before FROM entries WHERE path = ?1 UNION SELECT after FROM entries WHERE path = ?1)";
-        let contents: Vec<i64> = match self.file {
-            Some(_) => self.connection.prepare(&format!("SELECT content {unused}"))?.query_map([path], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?,
-            None => Vec::new(),
-        };
+        let contents: Vec<i64> = self.connection.prepare(&format!("SELECT content {unused}"))?.query_map([path], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         self.connection.prepare(&format!("DELETE {unused}"))?.execute([path])?;
         match contents.is_empty() {
             true => Ok(()),
@@ -332,33 +323,22 @@ impl History<'_> {
 
     fn insert_version(&self, path: &str, text: &str) -> rusqlite::Result<i64> {
         let hash = crate::edit::hash(text);
-        match self.file {
-            Some(file) => {
-                let content = file.keep_content(self.connection, text.as_bytes(), None)?;
-                self.connection.execute("INSERT INTO versions (path, hash, content) VALUES (?1, ?2, ?3)", (path, hash, content))?
-            }
-            None => self.connection.execute("INSERT INTO versions (path, hash, text) VALUES (?1, ?2, ?3)", (path, hash, text))?,
-        };
+        let content = self.file.keep_content(self.connection, text.as_bytes(), None)?;
+        self.connection.execute("INSERT INTO versions (path, hash, content) VALUES (?1, ?2, ?3)", (path, hash, content))?;
         Ok(self.connection.last_insert_rowid())
     }
 
     /// The hash and the text of the version numbered `id`.
     fn version(&self, id: i64) -> rusqlite::Result<(String, String)> {
-        let Some(file) = self.file else {
-            return self.connection.query_row("SELECT hash, text FROM versions WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)));
-        };
         let (hash, content) = self.connection.query_row("SELECT hash, content FROM versions WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?)))?;
         let broken = |error: Box<dyn std::error::Error + Send + Sync>| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Blob, error);
-        let text = file.content(self.connection, content).map_err(|error| broken(error.into()))?;
+        let text = self.file.content(self.connection, content).map_err(|error| broken(error.into()))?;
         Ok((hash, String::from_utf8(text.to_vec()).map_err(|error| broken(error.into()))?))
     }
 
-    /// How many bytes the versions of `path` take: in a crabsim file compressed.
+    /// How many bytes the versions of `path` take, compressed.
     fn size(&self, path: &str) -> rusqlite::Result<i64> {
-        let sum = match self.file {
-            Some(_) => "SELECT COALESCE(SUM(OCTET_LENGTH(c.packed)), 0) FROM versions v JOIN contents c ON c.id = v.content WHERE v.path = ?1",
-            None => "SELECT COALESCE(SUM(OCTET_LENGTH(text)), 0) FROM versions WHERE path = ?1",
-        };
+        let sum = "SELECT COALESCE(SUM(OCTET_LENGTH(c.packed)), 0) FROM versions v JOIN contents c ON c.id = v.content WHERE v.path = ?1";
         self.connection.prepare(sum)?.query_row([path], |row| row.get(0))
     }
 
@@ -375,12 +355,6 @@ impl History<'_> {
             (path, after.unwrap_or(0)),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
-    }
-
-    /// The text with this hash that the history keeps for `path`, if it does.
-    fn text_with(&self, path: &str, hash: &str) -> rusqlite::Result<Option<String>> {
-        let id = self.connection.query_row("SELECT id FROM versions WHERE path = ?1 AND hash = ?2 ORDER BY id DESC LIMIT 1", (path, hash), |row| row.get(0)).optional()?;
-        id.map(|id| Ok(self.version(id)?.1)).transpose()
     }
 
     /// Forgets a file's history, such as when the file is deleted.
@@ -412,24 +386,20 @@ impl History<'_> {
         self.before_change(path)?;
         let head = self.head(path)?;
         let after_hash = crate::edit::hash(change.after);
-        let before = match (&change.before, head) {
-            (Before::Text(text), Some((version, hash))) if hash == crate::edit::hash(text) => Some((version, hash)),
-            (Before::Head(expected), Some((version, hash))) if hash == *expected => Some((version, hash)),
-            (before, head) => {
+        let (before, before_hash) = match (change.before, head) {
+            (text, Some((version, hash))) if hash == crate::edit::hash(text) => (version, hash),
+            (text, head) => {
                 // The history doesn't end at this text, or there is none: it starts afresh.
                 if head.is_some() {
                     self.clear(path)?;
                 }
-                match before {
-                    Before::Text(text) => Some((self.insert_version(path, text)?, crate::edit::hash(text))),
-                    Before::Head(_) => None,
-                }
+                (self.insert_version(path, text)?, crate::edit::hash(text))
             }
         };
-        let Some((before, before_hash)) = before.filter(|(_, hash)| unchanged_too || *hash != after_hash) else {
+        if before_hash == after_hash && !unchanged_too {
             self.prune(path)?;
             return Ok(None);
-        };
+        }
         self.connection.execute("DELETE FROM entries WHERE path = ?1 AND undone = 1", [path])?;
         // A text that didn't change is kept once.
         let after = if before_hash == after_hash { before } else { self.insert_version(path, change.after)? };
@@ -449,10 +419,8 @@ impl History<'_> {
             }
             self.connection.execute("DELETE FROM entries WHERE id = (SELECT MIN(id) FROM entries WHERE path = ?1)", [path])?;
         }
-        if let Some(file) = self.file {
-            crate::unsaved::count(self.connection, 1, Some(group))?;
-            file.counted();
-        }
+        crate::unsaved::count(self.connection, 1, Some(group))?;
+        self.file.counted();
         Ok(Some(group))
     }
 
@@ -561,7 +529,7 @@ impl History<'_> {
             let (expected, _) = self.version(*now).map_err(failed)?;
             if files.read(other).map(|text| crate::edit::hash(&text)) != Some(expected) {
                 let what = if way == Way::Undo { "undone" } else { "redone" };
-                return Err(OperationError::new(ErrorKind::ChangedOutside, format!("`{other}`, which this step changed too, changed since, so the step can't be {what}")));
+                return Err(OperationError::new(ErrorKind::Conflict, format!("`{other}`, which this step changed too, changed since, so the step can't be {what}")));
             }
             putting.push((other, self.version(*gets).map_err(failed)?.1));
         }
@@ -576,12 +544,10 @@ impl History<'_> {
                 self.connection.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), id)).map_err(failed)?;
             }
         }
-        if let Some(file) = self.file {
-            for step in taken.chunk_by(|a, b| a.group == b.group) {
-                crate::unsaved::count_step(self.connection, step[0].id, way == Way::Undo).map_err(failed)?;
-            }
-            file.counted();
+        for step in taken.chunk_by(|a, b| a.group == b.group) {
+            crate::unsaved::count_step(self.connection, step[0].id, way == Way::Undo).map_err(failed)?;
         }
+        self.file.counted();
         check(&text)?;
         // The file itself goes last, so where another can't be written it was never touched.
         for (other, text) in putting {
@@ -593,34 +559,16 @@ impl History<'_> {
 }
 
 impl Catalogue {
-    /// Reads the change history, opened on first use.
+    /// Reads the change history.
     fn read_history<T>(&self, read: impl FnOnce(&History<'_>) -> rusqlite::Result<T>) -> Result<T, OperationError> {
-        match self.folder().file() {
-            Some(file) => file.with(|connection| read(&History { connection, file: Some(file) })).map_err(failed),
-            None => self.in_own_database(|connection| read(&History { connection, file: None }).map_err(failed)),
-        }
+        let file = self.project().file();
+        file.with(|connection| read(&History { connection, file })).map_err(failed)
     }
 
-    /// Changes the change history by `work`, all of it or none: in a crabsim file as part of the
-    /// step that is open. `taken_back` has the say on an error once `work` is done.
-    pub(crate) fn change_history<T>(&self, work: impl FnOnce(&History<'_>) -> Result<T, OperationError>, taken_back: impl FnOnce(OperationError) -> OperationError) -> Result<T, OperationError> {
-        match self.folder().file() {
-            Some(file) => file.change(|connection| work(&History { connection, file: Some(file) })),
-            None => self.in_own_database(|connection| {
-                let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate).map_err(failed)?;
-                let done = work(&History { connection: &transaction, file: None })?;
-                transaction.commit().map_err(|error| taken_back(failed(error)))?;
-                Ok(done)
-            }),
-        }
-    }
-
-    fn in_own_database<T>(&self, with: impl FnOnce(&Connection) -> Result<T, OperationError>) -> Result<T, OperationError> {
-        let mut history = self.history.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if history.is_none() {
-            *history = Some(open(&self.folder().crabsim_folder())?);
-        }
-        with(history.as_ref().expect("opened above"))
+    /// Changes the change history by `work`, all of it or none, as part of the step that is open.
+    pub(crate) fn change_history<T>(&self, work: impl FnOnce(&History<'_>) -> Result<T, OperationError>) -> Result<T, OperationError> {
+        let file = self.project().file();
+        file.change(|connection| work(&History { connection, file }))
     }
 
     /// From now on, every change this catalogue makes is one step of undo, until
@@ -658,7 +606,7 @@ pub(crate) fn keep(catalogue: &Catalogue, editing: &Editing, path: &str, change:
         let open = group.is_some();
         let joined = (*group).flatten();
         let (changes, bytes) = catalogue.history_limits;
-        let started = catalogue.change_history(|history| history.append(&key, &change, &by, joined, changes, bytes).map_err(failed), |error| error)?;
+        let started = catalogue.change_history(|history| history.append(&key, &change, &by, joined, changes, bytes).map_err(failed))?;
         if open && joined.is_none() {
             *group = Some(started);
         }
@@ -682,7 +630,7 @@ pub(crate) fn keep_together(catalogue: &Catalogue, editing: &Editing, path: &str
         let joined = (*group).flatten();
         let (changes, bytes) = catalogue.history_limits;
         let parts: Vec<(&str, &Change<'_>)> = std::iter::once((key.as_str(), &change)).chain(others.iter().map(|(key, change)| (key.as_str(), change))).collect();
-        let started = catalogue.change_history(|history| history.append_together(&parts, &by, joined, changes, bytes).map_err(failed), |error| error)?;
+        let started = catalogue.change_history(|history| history.append_together(&parts, &by, joined, changes, bytes).map_err(failed))?;
         if open && joined.is_none() {
             *group = Some(started);
         }
@@ -696,7 +644,7 @@ pub(crate) fn keep_together(catalogue: &Catalogue, editing: &Editing, path: &str
 pub(crate) fn keep_by_crabsim(catalogue: &Catalogue, key: &str, at: u64, change: Change<'_>) {
     let (changes, bytes) = catalogue.history_limits;
     let by = By { author: "crabsim", process: None, doing: None, at };
-    if let Err(error) = catalogue.change_history(|history| history.append(key, &change, &by, None, changes, bytes).map_err(failed), |error| error) {
+    if let Err(error) = catalogue.change_history(|history| history.append(key, &change, &by, None, changes, bytes).map_err(failed)) {
         log::warn!("crabsim's change to `{key}` wasn't kept in its history: {error}");
     }
 }
@@ -714,12 +662,6 @@ pub(crate) fn since(catalogue: &Catalogue, path: &str, after: Option<i64>) -> (O
     catalogue.read_history(|history| history.since(&key, after)).unwrap_or((None, 0))
 }
 
-/// The text of the model file at `path` with this hash, if its history keeps it.
-pub(crate) fn text_with(catalogue: &Catalogue, path: &str, hash: &str) -> Option<String> {
-    let key = crate::editing::key_of(catalogue, path).ok()?;
-    catalogue.read_history(|history| history.text_with(&key, hash)).ok().flatten()
-}
-
 /// Keeps a change to a model's code file at `key` (its path in the models folder, spec issue 156,
 /// PR 3b), as `keep` does a model file's.
 pub(crate) fn keep_at(catalogue: &Catalogue, editing: &Editing, key: &str, change: Change<'_>) -> Option<String> {
@@ -727,7 +669,7 @@ pub(crate) fn keep_at(catalogue: &Catalogue, editing: &Editing, key: &str, chang
         let (author, process) = editing.author();
         let by = By { author: &author, process: process.as_deref(), doing: None, at: editing.now() };
         let (changes, bytes) = catalogue.history_limits;
-        catalogue.change_history(|history| history.append(key, &change, &by, None, changes, bytes).map_err(failed), |error| error)?;
+        catalogue.change_history(|history| history.append(key, &change, &by, None, changes, bytes).map_err(failed))?;
         Ok(())
     })();
     unkept(key, kept)
@@ -743,14 +685,14 @@ pub(crate) fn ends_gone(catalogue: &Catalogue, key: &str) -> bool {
 /// Forgets the history of a model's code file at `key`, which is new, or of a library draft's file,
 /// which goes with its model.
 pub(crate) fn forget_at(catalogue: &Catalogue, key: &str) {
-    if let Err(error) = catalogue.change_history(|history| history.forget(key).map_err(failed), |error| error) {
+    if let Err(error) = catalogue.change_history(|history| history.forget(key).map_err(failed)) {
         log::warn!("the history of `{key}` wasn't dropped: {error}");
     }
 }
 
 /// Forgets the history of the model file at `path`, which was deleted or is new.
 pub(crate) fn forget(catalogue: &Catalogue, path: &str) {
-    let forgotten = crate::editing::key_of(catalogue, path).and_then(|key| catalogue.change_history(|history| history.forget(&key).map_err(failed), |error| error));
+    let forgotten = crate::editing::key_of(catalogue, path).and_then(|key| catalogue.change_history(|history| history.forget(&key).map_err(failed)));
     if let Err(error) = forgotten {
         log::warn!("the history of `{path}` wasn't dropped: {error}");
     }
@@ -767,8 +709,8 @@ pub struct EntryView {
     pub author: String,
     /// When, UTC.
     pub at: String,
-    /// What it did, in the command language, such as `connect Split > Drill`, or `written whole`
-    /// or `changed outside crabsim`.
+    /// What it did, in the command language, such as `connect Split > Drill`, or `written
+    /// whole`.
     pub what: String,
     pub kind: Kind,
     /// Entries of one group were one command, and are undone and redone together.
@@ -806,7 +748,7 @@ pub struct GetHistoryOutput {
 
 impl Operation for GetHistory {
     const NAME: &'static str = "get_history";
-    const DESCRIPTION: &'static str = "Gives a model file's change history, newest first: each change's author, time, what it did in the command language (such as `connect Split > Drill`), kind (a change, the file written whole, an outside change adopted, or the user's answer to a request), group, whether it was undone, and whether you made it, never the model's earlier text. A file keeps its last 200 changes, fewer for a large model, and a deleted file's history is gone.";
+    const DESCRIPTION: &'static str = "Gives a model file's change history, newest first: each change's author, time, what it did in the command language (such as `connect Split > Drill`), kind (a change, the file written whole, or the user's answer to a request), group, whether it was undone, and whether you made it, never the model's earlier text. A file keeps its last 200 changes, fewer for a large model, and a deleted file's history is gone.";
     const EFFECT: Effect = Effect::ReadOnly;
     type Input = GetHistoryInput;
     type Output = GetHistoryOutput;
@@ -872,7 +814,7 @@ fn step(catalogue: &Catalogue, way: Way, input: &StepInput) -> Result<(Vec<Entry
 
 impl Operation for UndoModel {
     const NAME: &'static str = "undo_model";
-    const DESCRIPTION: &'static str = "Undoes the latest change to a model file: the file is again exactly as it was before it, text and hash. `steps` undoes several. A step is one change, or everything one command made, such as a macro run. You can undo only your own latest changes, while you hold your claim: it stops at the first change by someone else, saying whose in `stopped`, and is refused with not_yours when the latest change isn't yours. With nothing to undo it is refused with nothing_to_undo. redo_model brings an undone change back, until the next change to the file, which drops what could be redone. A file changed outside crabsim is refused until adopt_model, after which one undo takes the outside change back. get_history shows the changes.";
+    const DESCRIPTION: &'static str = "Undoes the latest change to a model file: the file is again exactly as it was before it, text and hash. `steps` undoes several. A step is one change, or everything one command made, such as a macro run. You can undo only your own latest changes, while you hold your claim: it stops at the first change by someone else, saying whose in `stopped`, and is refused with not_yours when the latest change isn't yours. With nothing to undo it is refused with nothing_to_undo. redo_model brings an undone change back, until the next change to the file, which drops what could be redone. get_history shows the changes.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     type Input = StepInput;

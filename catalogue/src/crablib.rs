@@ -492,7 +492,7 @@ fn take_newer_builds(bundle: &Bundle, planned: &[Imported], installed: &Path) ->
 pub(crate) fn import_from(catalogue: &Catalogue, source: &Path, clashes: &[ClashChoice]) -> Result<ImportOutput, OperationError> {
     let places = places(catalogue);
     let installed = installed_root(catalogue.home());
-    let bundle = open(source, &catalogue.folder().crabsim_folder(), &places)?;
+    let bundle = open(source, &catalogue.project().work_folder(), &places)?;
     let _lock = lock(catalogue.home()).map_err(|error| OperationError::run_error(format!("nothing can be installed in crabsim's home: {error}")))?;
     let planned = plan(&bundle, &installed, &places, clashes)?;
     let imported = !planned.iter().any(|imported| imported.outcome == Outcome::Clash);
@@ -539,7 +539,7 @@ pub(crate) fn bring(places: &LibraryPlaces, home: &Path, file: &Path, library: &
 /// it can't be: the file is gone, or a clash came about since that it doesn't answer.
 pub(crate) fn accept_import(catalogue: &Catalogue, import: &crabsim_model::ImportLibrary) -> Result<ImportOutput, OperationError> {
     let waiting = crate::libraries::STAYS_WAITING;
-    let source = in_models_folder(catalogue.folder().root(), &import.file).map_err(|why| OperationError::invalid_input(format!("{why}{waiting}")))?;
+    let source = in_models_folder(catalogue.project().root(), &import.file).map_err(|why| OperationError::invalid_input(format!("{why}{waiting}")))?;
     let output = import_from(catalogue, &source, &import.clashes).map_err(|mut error| {
         error.message += waiting;
         error
@@ -553,7 +553,7 @@ pub(crate) fn accept_import(catalogue: &Catalogue, import: &crabsim_model::Impor
 /// The file or folder `file` names: absolute, or in the models folder.
 fn located(catalogue: &Catalogue, file: &str) -> PathBuf {
     let path = Path::new(file);
-    if path.is_absolute() { path.to_path_buf() } else { catalogue.folder().root().join(path) }
+    if path.is_absolute() { path.to_path_buf() } else { catalogue.project().root().join(path) }
 }
 
 /// Where a request finds the `.crablib` it names, in the models folder or beside the crabsim file
@@ -562,7 +562,7 @@ pub(crate) fn around(project: &TreeFolder) -> (PathBuf, PathBuf) {
     let place = project.place();
     match place.parent().filter(|_| place.is_file()) {
         Some(folder) => (folder.to_path_buf(), std::env::temp_dir()),
-        None => (place, project.place_of(crate::folder::CRABSIM_FOLDER)),
+        None => (place, project.place_of(crate::project::CRABSIM_FOLDER)),
     }
 }
 

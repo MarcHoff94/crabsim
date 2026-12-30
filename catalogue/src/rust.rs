@@ -469,25 +469,25 @@ fn allowed_for_good(home: &Path) -> PathBuf {
 }
 
 /// Where the user allowed it for one models folder, in its `.crabsim`.
-fn allowed_here(crabsim_folder: &Path) -> PathBuf {
-    crabsim_folder.join("rust-allowed")
+fn allowed_here(work_folder: &Path) -> PathBuf {
+    work_folder.join("rust-allowed")
 }
 
 /// Where an agent's wish for Rust waits for the user, in the models folder's `.crabsim`, which
 /// the window shows as a card.
-pub fn wanted_file(crabsim_folder: &Path) -> PathBuf {
-    crabsim_folder.join("rust-wanted")
+pub fn wanted_file(work_folder: &Path) -> PathBuf {
+    work_folder.join("rust-wanted")
 }
 
 /// Whether the user allowed the install for this models folder or for good.
-pub fn allowed(home: &Path, crabsim_folder: &Path) -> bool {
-    allowed_for_good(home).is_file() || allowed_here(crabsim_folder).is_file()
+pub fn allowed(home: &Path, work_folder: &Path) -> bool {
+    allowed_for_good(home).is_file() || allowed_here(work_folder).is_file()
 }
 
 /// Keeps the user's allowance, and takes away an agent's wish, now answered.
-pub fn allow(home: &Path, crabsim_folder: &Path, for_good: bool) -> Result<(), String> {
-    keep_allowance(&if for_good { allowed_for_good(home) } else { allowed_here(crabsim_folder) })?;
-    let _ = std::fs::remove_file(wanted_file(crabsim_folder));
+pub fn allow(home: &Path, work_folder: &Path, for_good: bool) -> Result<(), String> {
+    keep_allowance(&if for_good { allowed_for_good(home) } else { allowed_here(work_folder) })?;
+    let _ = std::fs::remove_file(wanted_file(work_folder));
     Ok(())
 }
 
@@ -504,14 +504,14 @@ fn keep_allowance(file: &Path) -> Result<(), String> {
 }
 
 /// Notes that `agent` asked for Rust, for the window's card.
-pub fn want(crabsim_folder: &Path, agent: &str) {
-    let _ = std::fs::create_dir_all(crabsim_folder);
-    let _ = std::fs::write(wanted_file(crabsim_folder), format!("{agent}\n"));
+pub fn want(work_folder: &Path, agent: &str) {
+    let _ = std::fs::create_dir_all(work_folder);
+    let _ = std::fs::write(wanted_file(work_folder), format!("{agent}\n"));
 }
 
 /// Who asked for Rust and still waits for the user, if anyone.
-pub fn wanted_by(crabsim_folder: &Path) -> Option<String> {
-    std::fs::read_to_string(wanted_file(crabsim_folder)).ok().map(|text| text.trim().to_string())
+pub fn wanted_by(work_folder: &Path) -> Option<String> {
+    std::fs::read_to_string(wanted_file(work_folder)).ok().map(|text| text.trim().to_string())
 }
 
 /// About how many megabytes an install downloads, for the user's consent.
@@ -703,8 +703,8 @@ pub fn stale(sources: &TreeFolder, folder: &TreeFolder, wasm: &str) -> bool {
 }
 
 /// Refused until the user allows Rust: says how, and notes the wish for the window.
-pub(crate) fn not_allowed(crabsim_folder: &Path, agent: &str) -> OperationError {
-    want(crabsim_folder, agent);
+pub(crate) fn not_allowed(work_folder: &Path, agent: &str) -> OperationError {
+    want(work_folder, agent);
     OperationError::new(
         ErrorKind::NotAllowed,
         format!(

@@ -19,9 +19,9 @@ pub(crate) struct ProcessLock {
 }
 
 impl ProcessLock {
-    /// Takes a lock of this process's own in `crabsim_folder`.
-    pub fn acquire(crabsim_folder: &Path) -> std::io::Result<ProcessLock> {
-        let folder = crabsim_folder.join(PROCESSES_FOLDER);
+    /// Takes a lock of this process's own in `work_folder`.
+    pub fn acquire(work_folder: &Path) -> std::io::Result<ProcessLock> {
+        let folder = work_folder.join(PROCESSES_FOLDER);
         std::fs::create_dir_all(&folder)?;
         let started = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_nanos());
         let id = format!("{}-{started}", std::process::id());
@@ -51,12 +51,12 @@ impl Drop for ProcessLock {
 /// Whether the process with lock id `id` is still alive. A process whose lock file is gone, or
 /// whose lock can be taken, has ended, and its lock file is removed. If the lock can't be tested,
 /// the process counts as alive, so a run is never marked interrupted by mistake.
-pub(crate) fn is_alive(crabsim_folder: &Path, id: &str) -> bool {
+pub(crate) fn is_alive(work_folder: &Path, id: &str) -> bool {
     // An agent through the CLI is no one process: the edit state keeps how long it lasts.
     if id.starts_with(crate::CLI_AGENT_PREFIX) {
         return true;
     }
-    let path = crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.lock"));
+    let path = work_folder.join(PROCESSES_FOLDER).join(format!("{id}.lock"));
     let Ok(file) = File::options().read(true).write(true).open(&path) else {
         return path.exists();
     };
@@ -73,12 +73,12 @@ pub(crate) fn is_alive(crabsim_folder: &Path, id: &str) -> bool {
 }
 
 /// Removes the lock files of processes that have ended, such as ones whose runs were forgotten.
-pub(crate) fn tidy(crabsim_folder: &Path, own: &str) {
-    let Ok(entries) = std::fs::read_dir(crabsim_folder.join(PROCESSES_FOLDER)) else { return };
+pub(crate) fn tidy(work_folder: &Path, own: &str) {
+    let Ok(entries) = std::fs::read_dir(work_folder.join(PROCESSES_FOLDER)) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(id) = name.strip_suffix(".lock").filter(|id| *id != own) {
-            is_alive(crabsim_folder, id);
+            is_alive(work_folder, id);
         }
     }
 }
@@ -88,8 +88,8 @@ const AGENT_EXTENSION: &str = "agent";
 
 /// Notes beside the lock of the process `id` that it is the agent called `name`, as its harness
 /// named it, so the CLI in that agent's shell finds it and acts as the same agent (ADR 0033).
-pub(crate) fn note_agent(crabsim_folder: &Path, id: &str, name: &str) {
-    let _ = std::fs::write(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{AGENT_EXTENSION}")), name);
+pub(crate) fn note_agent(work_folder: &Path, id: &str, name: &str) {
+    let _ = std::fs::write(work_folder.join(PROCESSES_FOLDER).join(format!("{id}.{AGENT_EXTENSION}")), name);
 }
 
 /// The extension of the file beside an agent's process lock naming the operations its profile
@@ -98,18 +98,18 @@ const GIVEN_EXTENSION: &str = "given";
 
 /// Notes beside the lock of the process `id` the operations its profile gives it, so the CLI in
 /// that agent's shell, acting as the same agent, has them too.
-pub(crate) fn note_given(crabsim_folder: &Path, id: &str, names: &[String]) {
-    let _ = std::fs::write(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{GIVEN_EXTENSION}")), names.join("\n"));
+pub(crate) fn note_given(work_folder: &Path, id: &str, names: &[String]) {
+    let _ = std::fs::write(work_folder.join(PROCESSES_FOLDER).join(format!("{id}.{GIVEN_EXTENSION}")), names.join("\n"));
 }
 
 /// The operations the process `id`'s profile gives it, as `note_given` noted them.
-pub(crate) fn given_to(crabsim_folder: &Path, id: &str) -> Vec<String> {
-    std::fs::read_to_string(crabsim_folder.join(PROCESSES_FOLDER).join(format!("{id}.{GIVEN_EXTENSION}"))).map(|text| text.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+pub(crate) fn given_to(work_folder: &Path, id: &str) -> Vec<String> {
+    std::fs::read_to_string(work_folder.join(PROCESSES_FOLDER).join(format!("{id}.{GIVEN_EXTENSION}"))).map(|text| text.lines().map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()).unwrap_or_default()
 }
 
 /// The lock ids of the processes still alive that are the agent called `name`.
-pub(crate) fn agents_named(crabsim_folder: &Path, name: &str) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(crabsim_folder.join(PROCESSES_FOLDER)) else { return Vec::new() };
+pub(crate) fn agents_named(work_folder: &Path, name: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(work_folder.join(PROCESSES_FOLDER)) else { return Vec::new() };
     let mut ids: Vec<String> = entries
         .flatten()
         .filter_map(|entry| {
@@ -118,7 +118,7 @@ pub(crate) fn agents_named(crabsim_folder: &Path, name: &str) -> Vec<String> {
             let named = std::fs::read_to_string(entry.path()).ok()?;
             (named.trim() == name).then_some(id)
         })
-        .filter(|id| is_alive(crabsim_folder, id))
+        .filter(|id| is_alive(work_folder, id))
         .collect();
     ids.sort();
     ids

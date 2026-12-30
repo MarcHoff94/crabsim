@@ -216,8 +216,8 @@ const RESULTS_TABLES: &str = include_str!("results-tables.md");
 /// Writes the description of the results store's tables into the models folder's `.crabsim` if it
 /// is missing or differs, and gives its path. Its line ends are `\n` whatever git checked out, as
 /// the model file format's are, so every build writes the same text.
-pub fn write_results_tables(folder: &crate::folder::ModelsFolder) -> std::io::Result<PathBuf> {
-    let directory = folder.crabsim_folder();
+pub fn write_results_tables(folder: &crate::project::Project) -> std::io::Result<PathBuf> {
+    let directory = folder.work_folder();
     std::fs::create_dir_all(&directory)?;
     crate::model_files::write_if_different(&directory, RESULTS_TABLES_FILE, &RESULTS_TABLES.replace("\r\n", "\n"))
 }
@@ -236,20 +236,20 @@ pub struct Store {
     when: Option<When>,
 }
 
-/// Where a results store is, for a thread that opens it itself.
+/// Where a project's results store is, for a thread that opens it itself.
 #[derive(Debug, Clone)]
-pub(crate) enum StoreAt {
-    /// In a models folder's `.crabsim`.
-    Folder(PathBuf),
-    File(Database, Option<When>),
+pub(crate) struct StoreAt {
+    database: Database,
+    when: Option<When>,
 }
 
 impl StoreAt {
+    pub(crate) fn new(database: Database, when: Option<When>) -> StoreAt {
+        StoreAt { database, when }
+    }
+
     pub(crate) fn open(&self) -> Result<Store, OperationError> {
-        match self {
-            StoreAt::Folder(crabsim_folder) => Store::open(crabsim_folder),
-            StoreAt::File(database, when) => Store::in_file(database, when.clone()),
-        }
+        Store::in_file(&self.database, self.when.clone())
     }
 }
 
@@ -292,12 +292,12 @@ impl Store {
         Ok(Store { connection: database.connect()?, path: database.path().to_path_buf(), in_file: true, when })
     }
 
-    /// Opens the store in `crabsim_folder`, creating the folder, the file and its tables if they
+    /// Opens the store in `work_folder`, creating the folder, the file and its tables if they
     /// don't exist yet.
-    pub fn open(crabsim_folder: &Path) -> Result<Store, OperationError> {
-        std::fs::create_dir_all(crabsim_folder)
+    pub fn open(work_folder: &Path) -> Result<Store, OperationError> {
+        std::fs::create_dir_all(work_folder)
             .map_err(|error| OperationError::run_error(format!("the results store's folder can't be made: {error}")))?;
-        let path = crabsim_folder.join(STORE_FILE);
+        let path = work_folder.join(STORE_FILE);
         let mut connection = Connection::open(&path)?;
         connection.busy_timeout(Duration::from_secs(10))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -396,7 +396,7 @@ impl Store {
     /// Marks interrupted every run still queued or running whose process has ended, keeping the
     /// observations it finished. A run of the first tables' version has no process recorded, so
     /// any process but its own counts it as ended. `own` is this process's lock id.
-    pub(crate) fn sweep(&self, crabsim_folder: &Path, own: &str) -> rusqlite::Result<()> {
+    pub(crate) fn sweep(&self, work_folder: &Path, own: &str) -> rusqlite::Result<()> {
                 let processes = self
             .connection
             .prepare("SELECT DISTINCT process FROM runs WHERE state IN ('queued', 'running')")?
@@ -405,7 +405,7 @@ impl Store {
         for process in processes {
             let ended = match &process {
                 None => true,
-                Some(id) => id != own && !crate::process::is_alive(crabsim_folder, id),
+                Some(id) => id != own && !crate::process::is_alive(work_folder, id),
             };
             if ended {
                 // An observation it was still writing has figures, but isn't among the finished.
@@ -567,7 +567,7 @@ impl Operation for QueryResults {
         catalogue.store()?.query(&input.sql).map_err(|mut error| {
             // A query that can't run is most often a column guessed wrong.
             if error.kind == crate::error::ErrorKind::InvalidInput
-                && let Ok(tables) = write_results_tables(catalogue.folder())
+                && let Ok(tables) = write_results_tables(catalogue.project())
             {
                 error.message = format!("{} Every table and column, with its meaning, is in {}.", error.message, tables.display());
             }

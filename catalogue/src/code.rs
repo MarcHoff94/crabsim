@@ -121,7 +121,7 @@ impl Operation for GetCode {
     type Output = GetCodeOutput;
 
     fn run(catalogue: &Catalogue, input: GetCodeInput) -> Result<GetCodeOutput, OperationError> {
-        let tree = catalogue.folder().tree();
+        let tree = catalogue.project().tree();
         let folder = tree.folder(CODE_FOLDER);
         if let Some(module) = &input.module {
             plain_name(module)?;
@@ -132,7 +132,7 @@ impl Operation for GetCode {
             Some(path) => match crate::code_files::may_read(catalogue, path) {
                 Ok(()) => {
                     let relative = crabsim_model::model_code_folder(path);
-                    Some((tree.folder(&catalogue.folder().key(&relative)?), relative))
+                    Some((tree.folder(&catalogue.project().key(&relative)?), relative))
                 }
                 Err(error) => {
                     not_yours = Some(error);
@@ -228,7 +228,7 @@ fn used_libraries(catalogue: &Catalogue, path: &str) -> Result<Vec<UsedLibrary>,
         .iter()
         .filter(|linked| !linked.library.code.is_empty())
         .filter_map(|linked| {
-            let place = catalogue.folder().key_at(&linked.files.place())?;
+            let place = catalogue.project().key_at(&linked.files.place())?;
             let phase_4 = !linked.files.has_file(crabsim_model::LIBRARY_FILE);
             let draft = place.contains(&format!("/{}/", crate::libraries::DRAFTS_FOLDER));
             Some(UsedLibrary { name: linked.library.name.clone(), version: linked.library.version, place, phase_4, draft })
@@ -378,8 +378,8 @@ fn source_text(catalogue: &Catalogue, place: &str, module: &str, file: &str, fro
         return Err(OperationError::invalid_input("`from_line` counts from 1"));
     }
     // Checked as every path is: inside the models folder after following links.
-    let key = catalogue.folder().key(&format!("{place}/{module}/{file}"))?;
-    let tree = catalogue.folder().tree();
+    let key = catalogue.project().key(&format!("{place}/{module}/{file}"))?;
+    let tree = catalogue.project().tree();
     if !tree.has_file(&key) {
         return Err(OperationError::not_found(format!("there is no file `{file}` in `{place}/{module}/`: get_code with `module` lists its files")));
     }

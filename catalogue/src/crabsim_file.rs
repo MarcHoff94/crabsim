@@ -622,7 +622,7 @@ fn check(connection: &Connection, path: &Path) -> Result<(), Refused> {
 pub(crate) fn is_plain_path(path: &str) -> bool {
     path.split('/').all(|name| {
         let short = name.trim_end_matches(['.', ' ']);
-        let gits = short.eq_ignore_ascii_case(crate::folder::GIT_FOLDER) || short.eq_ignore_ascii_case("git~1");
+        let gits = short.eq_ignore_ascii_case(crate::project::GIT_FOLDER) || short.eq_ignore_ascii_case("git~1");
         !short.is_empty() && !gits && !name.contains(['\\', ':']) && !name.contains(char::is_control)
     })
 }

@@ -481,7 +481,7 @@ impl Operation for TryMcpServer {
         let servers = kept(catalogue.home()).map_err(OperationError::run_error)?;
         let tried = servers[place_of(&servers, &input.name)?].clone();
         // Not under the lock: it can take minutes.
-        let tools = mcp_trial::tools_of(&tried.for_agents(None), catalogue.folder().root(), mcp_trial::ANSWER_WITHIN, cancelled)
+        let tools = mcp_trial::tools_of(&tried.for_agents(None), catalogue.project().root(), mcp_trial::ANSWER_WITHIN, cancelled)
             .map_err(|failed| OperationError::new(if failed.cancelled { ErrorKind::Cancelled } else { ErrorKind::RunError }, tried.hidden_in(&failed.why)))?;
         let tools: Vec<McpTool> = tools.into_iter().map(|tool| McpTool { name: tool.name, description: tried.hidden_in(&tool.description) }).collect();
         change(catalogue.home(), |servers| {

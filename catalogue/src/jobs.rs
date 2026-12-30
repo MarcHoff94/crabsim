@@ -889,9 +889,6 @@ pub struct StartRunOutput {
     /// The run's id, such as `run-3`, for run_status, run_results and cancel_run.
     pub run: String,
     pub state: RunState,
-    /// The model file was changed outside crabsim, or crabsim never saved it. It runs all the
-    /// same, as it is now.
-    pub changed_outside: bool,
     /// With `wait`, how the run stands when it ended or the wait was up, as run_status says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<RunStatusOutput>,
@@ -939,23 +936,21 @@ pub(crate) struct Prepared {
     /// Its canonical text and that text's hash, as runs record them.
     pub canonical: String,
     pub hash: String,
-    pub changed_outside: bool,
     /// The code modules it runs, each with its SHA-256, as runs record them.
     pub modules: Vec<(String, String)>,
 }
 
 /// Reads and checks the model file at `path`, whose text is `text`, with its code.
 pub(crate) fn prepare(catalogue: &Catalogue, path: &str, text: &str) -> Result<Prepared, OperationError> {
-    let changed_outside = crate::editing::changed_outside(catalogue, path, text)?;
     let model = crate::libraries::load(catalogue, Some(path), text).map_err(|problems| OperationError::invalid_model(&format!("`{path}`"), &problems))?;
     // Its own code modules changed since they were built are built first (spec issue 156, PR 3b-2).
     crate::code_files::build_stale(catalogue, path)?;
-    prepare_model(catalogue, path, &format!("`{path}`"), model, changed_outside)
+    prepare_model(catalogue, path, &format!("`{path}`"), model)
 }
 
 /// Checks `model`, the model file `path`'s or a variant of it, called `what` in a refusal, for
 /// running, with its code.
-pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model: crabsim_model::Model, changed_outside: bool) -> Result<Prepared, OperationError> {
+pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model: crabsim_model::Model) -> Result<Prepared, OperationError> {
     // Each library version it uses is kept in the models folder, so the run can be read back
     // and run again after the version leaves crabsim's home (ADR 0040).
     crate::libraries::keep_in_folder(catalogue, &model)?;
@@ -963,7 +958,7 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     crate::code_files::build_older(catalogue, path, &model)?;
     // Its code, from the folder's `code/`, is loaded and checked now too (ADR 0029).
     let invalid = |problems: Vec<crabsim_model::Problem>| OperationError::invalid_model(what, &problems);
-    let (library, problems) = model.load_code(catalogue.folder().tree(), Some(path));
+    let (library, problems) = model.load_code(catalogue.project().tree(), Some(path));
     if !problems.is_empty() {
         return Err(invalid(problems));
     }
@@ -973,7 +968,7 @@ pub(crate) fn prepare_model(catalogue: &Catalogue, path: &str, what: &str, model
     let description = model.to_description_with_code(std::sync::Arc::new(library), options).map_err(invalid)?;
     let canonical = model.save();
     let hash = crate::edit::hash(&canonical);
-    Ok(Prepared { model, description, canonical, hash, changed_outside, modules })
+    Ok(Prepared { model, description, canonical, hash, modules })
 }
 
 /// The scenario a run is of (ADR 0043), its model already the scenario's.
@@ -1138,13 +1133,13 @@ impl Operation for StartRun {
         }
         // In a scenario, the model with its values is what runs, a variant's too: its commands
         // apply to the model first.
-        let mut base = (prepared.changed_outside, None, input.deterministic, None);
+        let mut base = (None, input.deterministic, None);
         if let Some(name) = &input.scenario {
             let (ready, run, scenario) = crate::scenarios::prepare_scenario(catalogue, &input.model, &format!("`{}`", input.model), &prepared, name)?;
             (length, warm_up, observations) = (run.settings.length, run.settings.warm_up, run.settings.observations);
-            base = (prepared.changed_outside, Some(ready), crate::scenarios::decided_by_one(&run), Some(scenario));
+            base = (Some(ready), crate::scenarios::decided_by_one(&run), Some(scenario));
         }
-        let (changed_outside, inside, deterministic, scenario) = base;
+        let (inside, deterministic, scenario) = base;
         let mut input = input;
         if !input.sweep.is_empty() {
             // What is left for the sweep's variants beside the base and those given.
@@ -1167,7 +1162,7 @@ impl Operation for StartRun {
             }
             let model = variant_model(&prepared.model, place, variant, (&crate::libraries::places_for(catalogue, Some(&input.model)), &input.model))?;
             let what = format!("variant `{}` of `{}`", variant.label, input.model);
-            let ready = prepare_model(catalogue, &input.model, &what, model, changed_outside)?;
+            let ready = prepare_model(catalogue, &input.model, &what, model)?;
             variants.push(match &input.scenario {
                 None => (ready, None, deterministic),
                 Some(name) => {
@@ -1186,7 +1181,7 @@ impl Operation for StartRun {
         // (ADR 0043). A quick run starts none.
         let checks = if input.deterministic || input.quick { Vec::new() } else { crate::scenarios::run_by_themselves(catalogue, &input.model, &prepared)? };
         let ready = inside.as_ref().unwrap_or(&prepared);
-        let files = SharedFiles::new(catalogue.folder());
+        let files = SharedFiles::new(catalogue.project());
         let launch = Launch {
             seed: input.seed,
             length,
@@ -1230,7 +1225,7 @@ impl Operation for StartRun {
         }
         let next = crate::agreeing::next_step(catalogue, &prepared.model);
         let Some(wait) = input.wait else {
-            return Ok(StartRunOutput { run: id, state: RunState::Queued, changed_outside, status: None, checks, variants: runs, next });
+            return Ok(StartRunOutput { run: id, state: RunState::Queued, status: None, checks, variants: runs, next });
         };
         // Waits for a short run, saving the agent a call to run_status.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(wait));
@@ -1241,7 +1236,7 @@ impl Operation for StartRun {
                 ended &= !matches!(RunStatus::run(catalogue, RunInput { run: variant.run.clone() })?.state, RunState::Queued | RunState::Running);
             }
             if ended || std::time::Instant::now() >= deadline {
-                return Ok(StartRunOutput { run: id, state: status.state, changed_outside, status: Some(status), checks, variants: runs, next });
+                return Ok(StartRunOutput { run: id, state: status.state, status: Some(status), checks, variants: runs, next });
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

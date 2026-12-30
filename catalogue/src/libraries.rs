@@ -37,7 +37,7 @@ pub fn installed_root(home: &Path) -> PathBuf {
 /// Where the catalogue's models find their libraries: the models folder's copies first, then
 /// those installed in crabsim's home.
 pub(crate) fn places(catalogue: &Catalogue) -> LibraryPlaces {
-    LibraryPlaces::new(catalogue.folder().tree()).and_installed(installed_root(catalogue.home()))
+    LibraryPlaces::new(catalogue.project().tree()).and_installed(installed_root(catalogue.home()))
 }
 
 /// Where the project's copy of a library's version lies in it.
@@ -88,7 +88,7 @@ pub(crate) fn read(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Arc
 /// while a stored run names them, and the drafts its model file has there now.
 pub(crate) fn load_ran(catalogue: &Catalogue, connection: &rusqlite::Connection, run: &str, text: &str) -> Result<Model, Vec<Problem>> {
     let path: Option<String> = connection.query_row("SELECT model_path FROM runs WHERE id = ?1", [run], |row| row.get(0)).ok();
-    crabsim_model::load_with_libraries(text, &with_drafts(LibraryPlaces::new(catalogue.folder().tree()), path.as_deref()))
+    crabsim_model::load_with_libraries(text, &with_drafts(LibraryPlaces::new(catalogue.project().tree()), path.as_deref()))
 }
 
 // --- Library drafts (ADR 0040, spec issue 339, PR A2) ---
@@ -120,14 +120,13 @@ pub fn drafts_of(root: impl Into<TreeFolder>, model: &str) -> Vec<(String, TreeF
 }
 
 /// The model at `path`'s draft of `library`, made if it has none (ADR 0040): a copy of the version
-/// the model uses, its `library.json`, its code module's sources and its built module, the
-/// sources recorded as crabsim's own so the code operations change them. A phase 4 code library
+/// the model uses, its `library.json`, its code module's sources and its built module. A phase 4 code library
 /// is drafted in a version's shape: a `library.json` holding only its module. Made as part of a
 /// step saving `files`. Returns the draft's folder, relative to the models folder, and whether it
 /// was made now.
-pub(crate) fn make_draft(catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>, path: &str, library: &str) -> Result<(String, bool), OperationError> {
-    let relative = catalogue.folder().key(&draft_folder(path, library))?;
-    let target = catalogue.folder().tree().folder(&relative);
+pub(crate) fn make_draft(catalogue: &Catalogue, files: &mut Files<'_>, path: &str, library: &str) -> Result<(String, bool), OperationError> {
+    let relative = catalogue.project().key(&draft_folder(path, library))?;
+    let target = catalogue.project().tree().folder(&relative);
     if target.has_file(LIBRARY_FILE) {
         return Ok((relative, false));
     }
@@ -137,7 +136,6 @@ pub(crate) fn make_draft(catalogue: &Catalogue, editing: &mut crate::editing::Ed
         return Err(OperationError::invalid_input(format!("`{path}` uses no library `{library}`, so it has no draft of it: a draft starts from a version the model uses")));
     };
     files.make_draft(&relative, || as_a_version(linked))?;
-    record_sources(editing, &target.folder(library), &format!("{relative}/{library}"));
     Ok((relative, true))
 }
 
@@ -185,7 +183,7 @@ pub(crate) fn draft_moves_text(moves: &[crabsim_model::Move]) -> String {
 
 /// Whether a linked library's `folder` is a draft in the project.
 pub(crate) fn is_draft(catalogue: &Catalogue, folder: &TreeFolder) -> bool {
-    catalogue.folder().key_at(&folder.place()).is_some_and(|key| key.split('/').nth(2) == Some(DRAFTS_FOLDER))
+    catalogue.project().key_at(&folder.place()).is_some_and(|key| key.split('/').nth(2) == Some(DRAFTS_FOLDER))
 }
 
 /// A hash of every file in the draft `folder` but `target/`: its `library.json`, sources and built
@@ -197,7 +195,7 @@ pub(crate) fn draft_hash(folder: &TreeFolder) -> String {
 /// The other folders holding `version` of library `name`, among the project's copy and the one
 /// installed in crabsim's home, whose sources are those in `folder`.
 pub(crate) fn other_copies(catalogue: &Catalogue, name: &str, version: u32, folder: &TreeFolder) -> Vec<TreeFolder> {
-    [catalogue.folder().tree().folder(&copy_of(name, version)), installed_at(catalogue.home(), name, version)]
+    [catalogue.project().tree().folder(&copy_of(name, version)), installed_at(catalogue.home(), name, version)]
         .into_iter()
         .filter(|copy| copy != folder && copy.has_file(LIBRARY_FILE) && same_version(copy, folder, name))
         .collect()
@@ -212,8 +210,8 @@ fn installed_at(home: &Path, name: &str, version: u32) -> TreeFolder {
 /// at all.
 pub(crate) fn write_in(catalogue: &Catalogue, folder: &TreeFolder, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let place = folder.place_of(name);
-    match catalogue.folder().key_at(&place) {
-        Some(key) => catalogue.folder().write(&key, bytes),
+    match catalogue.project().key_at(&place) {
+        Some(key) => catalogue.project().write(&key, bytes),
         None => crate::contents::write_file(&place, bytes),
     }
 }
@@ -224,7 +222,7 @@ pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connecti
     let mut statement = connection.prepare("SELECT library, draft_hash FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL")?;
     let drafts = statement.query_map([run], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
     for (library, hash) in drafts {
-        let folder = catalogue.folder().tree().folder(&draft_folder(path, &library));
+        let folder = catalogue.project().tree().folder(&draft_folder(path, &library));
         if !folder.has_file(LIBRARY_FILE) || draft_hash(&folder) != hash {
             return Err(OperationError::invalid_input(format!(
                 "`{run}` ran `{path}`'s draft of library `{library}`, which changed since or is gone, so its observations can't be run again as they ran: start a new run"
@@ -238,7 +236,7 @@ pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connecti
 /// models folder) lists, unless it does, as part of a step saving `files`. The file's text before,
 /// if it changed, and its text now.
 pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: &str, module: &str) -> Result<Option<(String, String)>, OperationError> {
-    let text = catalogue.folder().tree().read_text(&format!("{folder}/{LIBRARY_FILE}")).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be read: {error}")))?;
+    let text = catalogue.project().tree().read_text(&format!("{folder}/{LIBRARY_FILE}")).map_err(|error| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` can't be read: {error}")))?;
     let mut library = crabsim_model::load_library(&text).map_err(|_| OperationError::run_error(format!("`{folder}/{LIBRARY_FILE}` has problems, so its code module can't be added")))?;
     if library.code.iter().any(|name| name == module) {
         return Ok(None);
@@ -250,38 +248,21 @@ pub(crate) fn note_module(catalogue: &Catalogue, files: &mut Files<'_>, folder: 
 }
 
 /// Copies the model at `from`'s library drafts as the model at `to`'s, each where `to` has none,
-/// as crabsim's own files, as part of a step saving `files`: a copy of a model runs on the same
+/// as part of a step saving `files`: a copy of a model runs on the same
 /// drafts. The libraries copied.
-pub(crate) fn copy_drafts(catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>, from: &str, to: &str) -> Result<Vec<String>, OperationError> {
-    let tree = catalogue.folder().tree();
+pub(crate) fn copy_drafts(catalogue: &Catalogue, files: &mut Files<'_>, from: &str, to: &str) -> Result<Vec<String>, OperationError> {
+    let tree = catalogue.project().tree();
     let mut copied = Vec::new();
     for (library, folder) in drafts_of(tree, from) {
-        let relative = catalogue.folder().key(&draft_folder(to, &library))?;
+        let relative = catalogue.project().key(&draft_folder(to, &library))?;
         let target = tree.folder(&relative);
         if target.has_file(LIBRARY_FILE) {
             continue;
         }
         files.make_draft(&relative, || contents_of(&folder))?;
-        record_sources(editing, &target, &relative);
         copied.push(library);
     }
     Ok(copied)
-}
-
-/// Records each text file under `folder`, but `target/` and the drafts of models in a folder
-/// called as the one `folder` is of, as crabsim's own at `key`.
-pub(crate) fn record_sources(editing: &mut crate::editing::Editing, folder: &TreeFolder, key: &str) {
-    for name in folder.files() {
-        if let Ok(text) = folder.read_text(&name) {
-            editing.record_at(format!("{key}/{name}"), &text);
-        }
-    }
-    for name in folder.folders().into_iter().filter(|name| name != "target") {
-        let inner = folder.folder(&name);
-        if !crate::library_drafts::holds_a_draft(&inner) {
-            record_sources(editing, &inner, &format!("{key}/{name}"));
-        }
-    }
 }
 
 /// What a refusal to use a version adds when a request asked for it.
@@ -519,7 +500,7 @@ pub(crate) fn publish(catalogue: &Catalogue, path: &str, model: &mut Model, publ
 }
 
 fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, version: u32) -> Result<Published, OperationError> {
-    let source = catalogue.folder().tree().folder(&catalogue.folder().key(&format!("{}/{module}", crabsim_model::model_code_folder(path)))?);
+    let source = catalogue.project().tree().folder(&catalogue.project().key(&format!("{}/{module}", crabsim_model::model_code_folder(path)))?);
     if !source.has_folder("src") {
         return Err(OperationError::not_found(format!("`{path}` has no module `{module}` to publish any more")));
     }
@@ -545,7 +526,7 @@ fn publish_module(catalogue: &Catalogue, path: &str, module: &str, name: &str, v
 /// Refused if there is none, or it isn't of the version the model uses.
 fn draft_to_publish(catalogue: &Catalogue, path: &str, model: &Model, name: &str) -> Result<(String, TreeFolder, String, crabsim_model::Library), OperationError> {
     let relative = draft_folder(path, name);
-    let folder = catalogue.folder().tree().folder(&catalogue.folder().key(&relative)?);
+    let folder = catalogue.project().tree().folder(&catalogue.project().key(&relative)?);
     let text = folder.read_text(LIBRARY_FILE).map_err(|_| OperationError::not_found(format!("`{path}` has no draft of library `{name}` to publish any more")))?;
     let library = crabsim_model::load_library(&text).map_err(|problems| OperationError::invalid_model(&format!("the draft `{relative}`"), &problems))?;
     let Some(used) = model.library_version(name) else {
@@ -655,13 +636,13 @@ pub(crate) fn take_back(catalogue: &Catalogue, published: &Published) {
     if let Some(folder) = &published.folder {
         Shelf::take_back(Path::new(folder), name, version);
     }
-    let copy = catalogue.folder().tree().folder(&copy_of(name, version));
+    let copy = catalogue.project().tree().folder(&copy_of(name, version));
     let installed = installed_at(catalogue.home(), name, version);
     // Another library of that name may be installed, which `publish` left alone.
     if same_version(&installed, &copy, name) {
         let _ = std::fs::remove_dir_all(installed.place());
     }
-    let _ = catalogue.folder().remove(&copy_of(name, version));
+    let _ = catalogue.project().remove(&copy_of(name, version));
 }
 
 /// Freezes `library` as its version: its `library.json`, its code module's `sources` and built
@@ -728,7 +709,7 @@ fn write_version(catalogue: &Catalogue, mut library: crabsim_model::Library, sou
         // A module read in from phase 4 may be only its `.wasm`.
         contents.push((module, wasm.read().map_err(failed)?));
     }
-    catalogue.folder().make_folder(&copy_of(&name, version), &contents).map_err(failed)?;
+    catalogue.project().make_folder(&copy_of(&name, version), &contents).map_err(failed)?;
     let installed = LibraryPlaces::version_folder(&installed_root(catalogue.home()), &name, version);
     // Another library may be installed under this one's name: they are never mixed.
     if !installed.exists() && places(catalogue).another_installed(&name).is_none() {
@@ -764,7 +745,7 @@ fn copy_with_dependencies(catalogue: &Catalogue, name: &str, version: u32, copie
     };
     if found != places.project.folder(&copy_of(name, version)) {
         contents_of(&found)
-            .and_then(|contents| catalogue.folder().make_folder(&copy_of(name, version), &contents))
+            .and_then(|contents| catalogue.project().make_folder(&copy_of(name, version), &contents))
             .map_err(|error| OperationError::run_error(format!("library `{name}` version {version} can't be copied into the models folder: {error}")))?;
         copied.push((name.to_string(), version));
     }
@@ -781,7 +762,7 @@ fn copy_with_dependencies(catalogue: &Catalogue, name: &str, version: u32, copie
 /// crabsim's home.
 pub(crate) fn keep_in_folder(catalogue: &Catalogue, model: &Model) -> Result<(), OperationError> {
     for linked in &model.linked {
-        if catalogue.folder().key_at(&linked.files.place()).is_none() {
+        if catalogue.project().key_at(&linked.files.place()).is_none() {
             copy_into_folder(catalogue, &linked.library.name, linked.library.version)?;
         }
     }
@@ -810,7 +791,7 @@ pub(crate) fn named_versions(catalogue: &Catalogue) -> Result<Vec<(String, u32)>
         }
     };
     for path in crate::model_files::model_paths(catalogue, "")? {
-        let Ok(text) = catalogue.folder().tree().read_text(&path) else { continue };
+        let Ok(text) = catalogue.project().tree().read_text(&path) else { continue };
         for (name, version) in versions_of(&load_what_can_be_read(catalogue, Some(&path), &text).0) {
             add(&name, version);
         }
@@ -933,7 +914,7 @@ impl Operation for GetLibrary {
             library: linked.name_in_model.clone(),
             version: library.version.to_string(),
             description: library.description.clone(),
-            draft: catalogue.folder().key_at(&linked.files.place()).filter(|place| place.contains(&format!("/{DRAFTS_FOLDER}/"))),
+            draft: catalogue.project().key_at(&linked.files.place()).filter(|place| place.contains(&format!("/{DRAFTS_FOLDER}/"))),
             installed: if catalogue.source().is_user() { installed_versions(&places(catalogue), &library.name) } else { Vec::new() },
             needed_by: linked.needed_by.clone(),
             libraries: library.libraries.iter().map(|(library, version)| LibraryVersion { library: library.clone(), version: *version }).collect(),
@@ -1112,10 +1093,8 @@ fn built_in(class: Option<&str>) -> Result<GetLibraryOutput, OperationError> {
 
 // --- Reading in phase 4's code (ADR 0040, spec issue 339, PR A2c) ---
 
-/// In crabsim's own folder: marks a models folder whose phase 4 code is read in as libraries.
-pub const READ_IN_MARK: &str = "libraries-read-in";
-/// In crabsim's own folder: where what was read in is kept as it was, in a folder per time.
-pub const READ_IN_FOLDER: &str = "read-in";
+/// In `.crabsim` of a folder crabsim worked on: marks that its phase 4 code was read in as libraries.
+pub(crate) const READ_IN_MARK: &str = "libraries-read-in";
 
 /// What reading in did.
 #[derive(Debug, Default)]
@@ -1128,50 +1107,24 @@ pub(crate) struct ReadIn {
     pub left: Vec<String>,
 }
 
-/// Reads in phase 4's code as libraries on the first open of a models folder made before them,
-/// once (ADR 0040): `older` says crabsim's own folder was there before this open, and a new
-/// folder is only marked. A failure is logged, and tried again at the next open.
-pub(crate) fn read_in(catalogue: &Catalogue, older: bool) {
-    let crabsim = catalogue.folder().crabsim_folder();
-    if crabsim.join(READ_IN_MARK).exists() {
-        return;
-    }
-    if !older {
-        let _ = std::fs::create_dir_all(&crabsim);
-        let _ = std::fs::write(crabsim.join(READ_IN_MARK), READ_IN_NOTE);
-        return;
-    }
-    match read_in_now(catalogue) {
-        Ok(done) if done.libraries.is_empty() => {}
-        Ok(done) => log::info!("read in phase 4's code as libraries: {:?}, naming them in {:?}, leaving {:?} in code/", done.libraries, done.models, done.left),
-        Err(error) => log::warn!("phase 4's code wasn't read in as libraries, so it is tried again at the next open: {error}"),
-    }
-}
-
-const READ_IN_NOTE: &str = "crabsim reads in code/lib/ and the modules shared in code/ as libraries once (ADR 0040); this file says it has.\n";
-
 /// Each `code/lib/<name>/v<N>/` with its `.wasm` becomes library `<name>`'s version N, and each
 /// module shared in `code/` library `<module>`'s version 1, each a library holding only its code
-/// module, in the models folder's `libraries/` and crabsim's home, unless the version is there
-/// already or, for a shared module, the library is. Each model file crabsim saved as it is, and
-/// that reads, calling a shared module without naming it then names its library, a change of
-/// crabsim's own in its history. What was read in moves into `.crabsim/read-in/<time>/`, but a
-/// shared module some other model still calls stays in `code/`, where it is read as before.
-pub(crate) fn read_in_now(catalogue: &Catalogue) -> Result<ReadIn, OperationError> {
-    // Held, the edit state's lock lets one process read in.
-    let mut step = crate::editing::CrabsimStep::open(catalogue)?;
-    let crabsim = catalogue.folder().crabsim_folder();
+/// module, in the project's `libraries/` and crabsim's home, unless the version is there already or, for
+/// a shared module, the library is. Each model that reads, calling a shared module without naming it
+/// then names its library, a change of crabsim's own in its history. What was read in goes from
+/// `code/`, but a shared module some other model still calls stays there, where it is read as before.
+///
+/// For a crabsim file just made of a folder from before libraries (`open_folder.rs`), which keeps all
+/// of it as it was.
+pub(crate) fn read_in(catalogue: &Catalogue) -> Result<ReadIn, OperationError> {
+    let now = crate::editing::now_ms();
     let mut done = ReadIn::default();
-    if crabsim.join(READ_IN_MARK).exists() {
-        return Ok(done);
-    }
-    let tree = catalogue.folder().tree();
+    let tree = catalogue.project().tree();
     let code = tree.folder(crabsim_model::CODE_FOLDER);
-    let kept = format!("{}/{READ_IN_FOLDER}/{}", crate::folder::CRABSIM_FOLDER, step.now);
     // What is called `name` in `code/`.
-    let move_away = |name: &str| -> Result<(), OperationError> {
-        let from = format!("{}/{name}", crabsim_model::CODE_FOLDER);
-        catalogue.folder().move_to(&from, &format!("{kept}/{from}")).map_err(|error| OperationError::run_error(format!("{from} can't be moved into {kept}: {error}")))
+    let take_out = |name: &str| -> Result<(), OperationError> {
+        let key = format!("{}/{name}", crabsim_model::CODE_FOLDER);
+        catalogue.project().remove(&key).map_err(|error| OperationError::run_error(format!("{key} can't be taken out: {error}")))
     };
     let only_code = |name: &str, version: u32| crabsim_model::Library { name: name.to_string(), version, code: vec![name.to_string()], ..crabsim_model::Library::default() };
 
@@ -1190,7 +1143,7 @@ pub(crate) fn read_in_now(catalogue: &Catalogue) -> Result<ReadIn, OperationErro
         }
     }
     if code.has_folder(crabsim_model::LIBRARIES) {
-        move_away(crabsim_model::LIBRARIES)?;
+        take_out(crabsim_model::LIBRARIES)?;
     }
 
     // The modules shared in `code/`: a folder of sources or a `.wasm`, named as a library can be.
@@ -1226,19 +1179,19 @@ pub(crate) fn read_in_now(catalogue: &Catalogue) -> Result<ReadIn, OperationErro
         }
         let key = crate::editing::key_of(catalogue, &path)?;
         let mut changed = model.clone();
-        let used = problems.is_empty() && step.recorded(&key, &text) && calls.iter().all(|module| changed.use_library(module, 1, &[], &places).is_ok());
+        let used = problems.is_empty() && calls.iter().all(|module| changed.use_library(module, 1, &[], &places).is_ok());
         let saved = changed.save();
         if !used || crabsim_model::load_with_libraries(&saved, &places).is_err() {
             still_called.extend(calls);
             continue;
         }
-        let mut files = step.files(catalogue);
+        let mut files = Files::open(catalogue);
         files.write(&path, &saved)?;
         files.keep();
-        step.record(&key, &saved);
         let named: Vec<String> = calls.iter().map(|module| format!("`{module}`")).collect();
         let wording = format!("name the shared module {} as a library, read in from code/ (ADR 0040)", named.join(", "));
-        crate::history::keep_by_crabsim(catalogue, &key, step.now, crate::history::Change { before: crate::history::Before::Text(&text), after: &saved, kind: crate::history::Kind::Change, wording });
+        crate::history::keep_by_crabsim(catalogue, &key, now, crate::history::Change { before: &text, after: &saved, kind: crate::history::Kind::Change, wording });
+        files.finish()?;
         done.models.push(path);
     }
     for module in &shared {
@@ -1248,11 +1201,9 @@ pub(crate) fn read_in_now(catalogue: &Catalogue) -> Result<ReadIn, OperationErro
         }
         for name in [module.clone(), format!("{module}.wasm")] {
             if code.has_folder(&name) || code.has_file(&name) {
-                move_away(&name)?;
+                take_out(&name)?;
             }
         }
     }
-    std::fs::write(crabsim.join(READ_IN_MARK), READ_IN_NOTE).map_err(|error| OperationError::run_error(format!("crabsim's mark of reading in can't be written: {error}")))?;
-    step.finish()?;
     Ok(done)
 }

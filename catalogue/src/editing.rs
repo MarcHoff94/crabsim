@@ -11,9 +11,7 @@
 //! window or command that took it, each known by its process lock (see `process.rs`), so a holder
 //! whose process ended is noticed the next time anyone looks.
 
-use crate::checks::{OneChange, Purpose};
 use crate::error::{ErrorKind, OperationError};
-use crate::step::Opening;
 use crate::{entry, process, Catalogue, Effect, Entry, Operation, Source};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,7 +22,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) fn entries() -> Vec<Entry> {
     vec![
-        entry::<AdoptModel>(),
         entry::<ClaimModel>(),
         entry::<ReleaseModel>(),
         entry::<GetEditors>(),
@@ -82,10 +79,6 @@ struct State {
     agents: BTreeMap<String, Agent>,
     /// Every model file someone holds, by its path in the models folder.
     files: BTreeMap<String, FileState>,
-    /// The hash of each model file as crabsim last saved or adopted it, by its path. A file whose
-    /// hash differs, or that has none here, was changed outside crabsim.
-    #[serde(default)]
-    records: BTreeMap<String, String>,
     /// What each agent was given of the user's answers and changes in its requests' threads
     /// (spec issue 172, PR 2): by model file, then by the agent's name as its requests name it,
     /// then by request, each thing said by its fingerprint. Kept by name, as requests are, so an
@@ -120,9 +113,6 @@ struct FileState {
     /// An agent's claim, paused while the user holds the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     claim: Option<Claim>,
-    /// The editor of a state written before claims (ADR 0011), turned into a claim when read.
-    #[serde(default, skip_serializing)]
-    editor: Option<OldEditor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,41 +158,11 @@ struct Activity {
     since: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct OldEditor {
-    process: Option<String>,
-    #[serde(default)]
-    purpose: Option<String>,
-    since: u64,
-    last_active: u64,
-}
-
 impl Claim {
     /// The claim sees the file as `hash`, other than by being carried over an answer.
     fn sees(&mut self, hash: Option<String>) {
         self.hash = hash;
         self.carried.clear();
-    }
-}
-
-impl State {
-    /// Turns a state written before claims into one with claims: an agent that held a file keeps
-    /// it, its purpose as its goal, and queues and the user's holds are dropped. Gives whether
-    /// anything changed.
-    fn upgrade(&mut self) -> bool {
-        let mut changed = false;
-        for (path, file) in &mut self.files {
-            if let Some(old) = file.editor.take() {
-                changed = true;
-                if let Some(process) = old.process {
-                    let goal = old.purpose.unwrap_or_default();
-                    let hash = self.records.get(path).cloned();
-                    file.claim = Some(Claim { process, goal, doing: String::new(), trail: Vec::new(), since: old.since, last_active: old.last_active, hash, carried: Vec::new(), awaits_user: 0, libraries: Vec::new() });
-                }
-            }
-        }
-        self.files.retain(|_, file| file.user.is_some() || file.claim.is_some());
-        changed
     }
 }
 
@@ -212,36 +172,21 @@ pub(crate) struct Held {
     path: PathBuf,
     state: State,
     changed: bool,
-    /// The project is in a crabsim file, which nothing but crabsim changes: every text in it is
-    /// crabsim's own, and none is recorded.
-    in_file: bool,
 }
 
 impl Held {
-    fn open(folder: &crate::ModelsFolder) -> Result<Held, OperationError> {
-        let crabsim_folder = &folder.crabsim_folder();
+    pub(crate) fn open(folder: &crate::Project) -> Result<Held, OperationError> {
+        let work_folder = &folder.work_folder();
         let fail = |what: &str, error: std::io::Error| OperationError::run_error(format!("the edit state can't be {what}: {error}"));
-        std::fs::create_dir_all(crabsim_folder).map_err(|error| fail("made", error))?;
-        let lock = File::options().create(true).truncate(false).read(true).write(true).open(crabsim_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
+        std::fs::create_dir_all(work_folder).map_err(|error| fail("made", error))?;
+        let lock = File::options().create(true).truncate(false).read(true).write(true).open(work_folder.join(LOCK_FILE)).map_err(|error| fail("locked", error))?;
         lock.lock().map_err(|error| fail("locked", error))?;
-        let path = crabsim_folder.join(EDITING_FILE);
-        let mut state: State = match std::fs::read_to_string(&path) {
+        let path = work_folder.join(EDITING_FILE);
+        let state: State = match std::fs::read_to_string(&path) {
             Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
             Err(_) => State::default(),
         };
-        let changed = state.upgrade();
-        Ok(Held { _lock: lock, path, state, changed, in_file: folder.file().is_some() })
-    }
-
-    fn recorded(&self, key: &str, text: &str) -> bool {
-        self.in_file || self.state.records.get(key).is_some_and(|hash| *hash == crate::edit::hash(text))
-    }
-
-    fn record(&mut self, key: String, hash: String) {
-        if !self.in_file {
-            self.state.records.insert(key, hash);
-        }
-        self.changed = true;
+        Ok(Held { _lock: lock, path, state, changed: false })
     }
 
     fn write(&mut self) -> Result<(), OperationError> {
@@ -312,7 +257,7 @@ impl Catalogue {
     /// The edit state for one call, held until the call is done.
     pub(crate) fn editing(&self) -> Result<Editing, OperationError> {
         let process = self.process_lock()?.to_string();
-        let mut held = Held::open(self.folder())?;
+        let mut held = Held::open(self.project())?;
         let now = now_ms();
         let asker = match self.agent_key()? {
             Some(key) => {
@@ -338,7 +283,7 @@ impl Catalogue {
             None => Asker::User(process),
         };
         let mut editing = Editing { held, asker, now, key: None, take_over: self.take_over() };
-        editing.sweep(self.folder(), self.edit_timeout());
+        editing.sweep(self.project(), self.edit_timeout());
         Ok(editing)
     }
 }
@@ -352,8 +297,8 @@ impl Editing {
     /// Drops agents whose process ended, the user's holds whose window or command ended, giving
     /// the paused claim back, and claims of ended or blocked agents and claims unused for longer
     /// than `timeout`, unless paused.
-    fn sweep(&mut self, folder: &crate::ModelsFolder, timeout: Duration) {
-        let crabsim_folder = &folder.crabsim_folder();
+    fn sweep(&mut self, folder: &crate::Project, timeout: Duration) {
+        let work_folder = &folder.work_folder();
         let own = self.asker.process().to_string();
         let now = self.now;
         let timeout = timeout.as_millis() as u64;
@@ -367,7 +312,7 @@ impl Editing {
             .map(|(key, _)| key.clone())
             .collect();
         let alive = |process: &str| {
-            process == own || if process.starts_with(crate::CLI_AGENT_PREFIX) { cli_agents.iter().any(|key| key == process) } else { process::is_alive(crabsim_folder, process) }
+            process == own || if process.starts_with(crate::CLI_AGENT_PREFIX) { cli_agents.iter().any(|key| key == process) } else { process::is_alive(work_folder, process) }
         };
         let ended: Vec<String> = self.held.state.agents.keys().filter(|process| !alive(process)).cloned().collect();
         let before = serde_json::to_string(&self.held.state.files).unwrap_or_default();
@@ -644,12 +589,12 @@ impl Catalogue {
 
 /// The key of a model file in the edit state: its path in the models folder, as listed.
 fn key(catalogue: &Catalogue, path: &str) -> Result<String, OperationError> {
-    catalogue.folder().model_key(path)
+    catalogue.project().model_key(path)
 }
 
 /// The hash of the model file at `path` now, if it exists.
 fn current_hash(catalogue: &Catalogue, path: &str) -> Result<Option<String>, OperationError> {
-    Ok(catalogue.folder().tree().read_text(&catalogue.folder().model_key(path)?).ok().as_deref().map(crate::edit::hash))
+    Ok(catalogue.project().tree().read_text(&catalogue.project().model_key(path)?).ok().as_deref().map(crate::edit::hash))
 }
 
 /// Before an operation changes the model file at `path`: refused unless the caller may change it
@@ -662,17 +607,7 @@ pub(crate) fn before_change(catalogue: &Catalogue, path: &str, expected_hash: Op
     let mut editing = catalogue.editing()?;
     editing.take_over |= past_claims && catalogue.source().is_user();
     editing.may_change(&key)?;
-    let text = crate::saving::read(catalogue.folder(), &key)?;
-    if let Some(text) = &text
-        && !editing.recorded(&key, text)
-    {
-        return Err(OperationError::new(
-            ErrorKind::ChangedOutside,
-            format!(
-                "`{path}` was changed outside crabsim since crabsim last saved it, or crabsim never saved it, so crabsim won't change it: look at it with read_model, then accept it as it is with adopt_model"
-            ),
-        ));
-    }
+    let text = crate::saving::read(catalogue.project(), &key)?;
     let current = text.as_deref().map(crate::edit::hash);
     if let Some(expected) = expected_hash
         && current.as_deref() != Some(expected)
@@ -700,28 +635,17 @@ pub(crate) fn note_read(catalogue: &Catalogue, path: &str, text: &str) {
         return;
     }
     let Some(me) = catalogue.known_agent_key() else { return };
-    let crabsim_folder = catalogue.folder().crabsim_folder();
-    if !crabsim_folder.join(EDITING_FILE).exists() {
+    let work_folder = catalogue.project().work_folder();
+    if !work_folder.join(EDITING_FILE).exists() {
         return;
     }
     let Ok(key) = key(catalogue, path) else { return };
-    let Ok(mut held) = Held::open(catalogue.folder()) else { return };
+    let Ok(mut held) = Held::open(catalogue.project()) else { return };
     let hash = crate::edit::hash(text);
     if let Some(claim) = held.state.files.get_mut(&key).and_then(|file| file.claim.as_mut()).filter(|claim| claim.process == me && claim.hash.as_deref() != Some(&hash)) {
         claim.sees(Some(hash));
         held.changed = true;
     }
-}
-
-/// Before an operation that changes who owns a file's content but not the content, such as
-/// adopting it: only the editor rules. The file's text with it, `None` if it isn't there.
-pub(crate) fn before_adopt(catalogue: &Catalogue, path: &str) -> Result<(Editing, Option<String>), OperationError> {
-    let key = key(catalogue, path)?;
-    let mut editing = catalogue.editing()?;
-    editing.may_change(&key)?;
-    let text = crate::saving::read(catalogue.folder(), &key)?;
-    editing.key = Some(key);
-    Ok((editing, text))
 }
 
 /// Before an operation makes a file at `path`, where there is none, such as a copy.
@@ -733,28 +657,15 @@ pub(crate) fn before_making(catalogue: &Catalogue, path: &str) -> Result<Editing
     Ok(editing)
 }
 
-/// Whether the model file at `path`, whose text is `text`, was changed outside crabsim.
-pub(crate) fn changed_outside(catalogue: &Catalogue, path: &str, text: &str) -> Result<bool, OperationError> {
-    let key = key(catalogue, path)?;
-    let editing = catalogue.editing()?;
-    Ok(!editing.recorded(&key, text))
-}
-
 impl Editing {
-    /// Whether `text` is the file at `key` as crabsim last saved or adopted it.
-    pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
-        self.held.recorded(key, text)
-    }
-
     /// Records the file the change was about as saved with `text`, and, for an agent holding it,
     /// as its own last change.
     pub(crate) fn record(&mut self, text: &str) {
         let key = self.key.clone().expect("a change names its file");
         let hash = crate::edit::hash(text);
         if let Some(claim) = self.claim_mut(&key) {
-            claim.sees(Some(hash.clone()));
+            claim.sees(Some(hash));
         }
-        self.held.record(key, hash);
     }
 
     /// After the user's answer to a request, which isn't a change to the model: an agent holding
@@ -815,13 +726,6 @@ impl Editing {
         }
     }
 
-    /// Records `text` as crabsim's own at `key`, such as a copy of a file crabsim saved.
-    pub(crate) fn record_at(&mut self, key: String, text: &str) {
-        if !self.held.in_file {
-            self.held.record(key, crate::edit::hash(text));
-        }
-    }
-
     /// Who is asking, as the change history names an author, and an agent's process lock id.
     pub(crate) fn author(&self) -> (String, Option<String>) {
         match &self.asker {
@@ -846,16 +750,6 @@ impl Editing {
         self.now
     }
 
-    /// Whether the project is in a crabsim file, where nothing is ever changed outside crabsim.
-    pub(crate) fn in_file(&self) -> bool {
-        self.held.in_file
-    }
-
-    /// The hash of the file at `key` as crabsim last saved or adopted it.
-    pub(crate) fn recorded_hash(&self, key: &str) -> Option<String> {
-        self.held.state.records.get(key).cloned()
-    }
-
     /// Ends the claims and holds of files that aren't in `tree`.
     pub(crate) fn forget_missing(&mut self, tree: &crabsim_model::TreeFolder) {
         let state = self.state();
@@ -869,7 +763,6 @@ impl Editing {
         if let Some(claim) = self.claim_mut(&key) {
             claim.sees(None);
         }
-        self.state().records.remove(&key);
         self.state().validated.remove(&key);
     }
 }
@@ -884,39 +777,6 @@ fn awaits_user(tree: &crabsim_model::TreeFolder, path: &str, client: &str) -> bo
 
 pub(crate) fn key_of(catalogue: &Catalogue, path: &str) -> Result<String, OperationError> {
     key(catalogue, path)
-}
-
-/// The edit state held for a step crabsim takes itself, not for a caller: reading in phase 4's
-/// code as libraries on a models folder's first open (ADR 0040). It changes only the files
-/// crabsim saved as they are, recording them as saved anew, so an agent holding one reads it
-/// again before its next change.
-pub(crate) struct CrabsimStep {
-    held: Held,
-    pub(crate) now: u64,
-}
-
-impl CrabsimStep {
-    pub(crate) fn open(catalogue: &Catalogue) -> Result<CrabsimStep, OperationError> {
-        Ok(CrabsimStep { held: Held::open(catalogue.folder())?, now: now_ms() })
-    }
-
-    /// The files of one step, saved together or not at all.
-    pub(crate) fn files<'a>(&self, catalogue: &'a Catalogue) -> crate::saving::Files<'a> {
-        crate::saving::Files::open(catalogue)
-    }
-
-    /// Whether the file at `key` is as crabsim last saved it.
-    pub(crate) fn recorded(&self, key: &str, text: &str) -> bool {
-        self.held.recorded(key, text)
-    }
-
-    pub(crate) fn record(&mut self, key: &str, text: &str) {
-        self.held.record(key.to_string(), crate::edit::hash(text));
-    }
-
-    pub(crate) fn finish(mut self) -> Result<(), OperationError> {
-        self.held.write()
-    }
 }
 
 fn user_only(catalogue: &Catalogue, operation: &str) -> Result<(), OperationError> {
@@ -982,60 +842,6 @@ pub struct PathInput {
     pub path: String,
 }
 
-// --- adopt_model ---
-
-pub struct AdoptModel;
-
-#[derive(Serialize, JsonSchema)]
-pub struct AdoptModelOutput {
-    pub path: String,
-    /// The SHA-256 of the file's bytes as adopted.
-    pub file_hash: String,
-    /// The SHA-256 of the model in canonical form, as runs record it. Only for a valid model.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model_hash: Option<String>,
-    /// Every problem in it, empty if it's valid. An invalid file is adopted too, so write_model
-    /// can then fix it.
-    pub problems: Vec<crate::ModelProblem>,
-    /// Why undo can't take the outside change back, if the change history couldn't be written.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cant_be_undone: Option<String>,
-}
-
-impl Operation for AdoptModel {
-    const NAME: &'static str = "adopt_model";
-    const DESCRIPTION: &'static str = "Accepts a model file as it is now, after it was changed outside crabsim, such as by a text editor, a harness's own file tools or git, or when crabsim never saved it. Until then crabsim reads and runs it but refuses to change it, with changed_outside. Look at the file with read_model first, or, for a copy, compare its file_hash with one you trust. It changes nothing in the file, needs your claim (claim_model), and gives the file's problems, if any: an invalid file is adopted too.";
-    const EFFECT: Effect = Effect::Additive;
-    const CHANGES_MODELS: bool = true;
-    type Input = PathInput;
-    type Output = AdoptModelOutput;
-
-    fn run(catalogue: &Catalogue, input: PathInput) -> Result<AdoptModelOutput, OperationError> {
-        let mut opened = crate::step::open(catalogue, &input.path, Purpose::Adopt, Opening::default())?;
-        let text = opened.text()?.to_string();
-        // An agent adopting a file holds it to what crabsim last saved of it: what the user agreed
-        // there can't come in, or go, from outside.
-        if !catalogue.source().is_user() && !opened.editing.in_file() {
-            let before = opened.saved_hash().and_then(|hash| crate::history::text_with(catalogue, &input.path, &hash));
-            let checks = opened.checks(false);
-            checks.agreed(before.as_deref(), Some(&text), &OneChange)?;
-            // Nor a connection that can never be right (Marcus, 2026-12-22). The user adopts the
-            // file as it is, to mend it in crabsim.
-            let read = |text: &str| crate::libraries::load_what_can_be_read(catalogue, Some(&input.path), text).0;
-            let (before, now) = (before.as_deref().map(read), read(&text));
-            checks.values(|| before.as_ref(), || None, &now, Some(&serde_json::Value::Null), false, &OneChange)?;
-            checks.layout_rules(|| before.as_ref(), &now, &OneChange)?;
-        }
-        let cant_be_undone = opened.adopt("changed outside crabsim")?;
-        let problems = match crate::layouts::is_layout_text(&text) {
-            true => crate::layouts::look_through(catalogue, &text).0,
-            false => crate::libraries::load(catalogue, Some(&input.path), &text).err().unwrap_or_default().iter().map(crate::ModelProblem::from).collect(),
-        };
-        let model_hash = crate::edit::model_hash(catalogue, Some(&input.path), &text);
-        Ok(AdoptModelOutput { path: input.path, file_hash: crate::edit::hash(&text), model_hash, problems, cant_be_undone })
-    }
-}
-
 // --- claim_model ---
 
 pub struct ClaimModel;
@@ -1063,7 +869,7 @@ pub struct ClaimModelOutput {
 
 impl Operation for ClaimModel {
     const NAME: &'static str = "claim_model";
-    const DESCRIPTION: &'static str = "Claims a model file, which you need before every change to it: the change operations, run_commands, write_model (also for a new file), delete_model and adopt_model. Say your overall `goal` and what you are `doing` now: the user sees both. Granted at once if nobody holds the file, and refused with model_in_use otherwise, naming who holds it: claims aren't queued, so tell your user or try again later. Claim again as you go to update `goal` and `doing`, which also renews the claim. It lasts while you use it and ends when you call release_model, after 10 minutes without a change or a claim, or when your session ends. The user can take the file at any time, which pauses your claim until they release it (claiming then says so in `paused`), can revoke it, and can block you. After anyone else changes the file, your next change is refused once with model_changed: read the model again, then carry on. Reading, copying and running need no claim.";
+    const DESCRIPTION: &'static str = "Claims a model file, which you need before every change to it: the change operations, run_commands, write_model (also for a new file) and delete_model. Say your overall `goal` and what you are `doing` now: the user sees both. Granted at once if nobody holds the file, and refused with model_in_use otherwise, naming who holds it: claims aren't queued, so tell your user or try again later. Claim again as you go to update `goal` and `doing`, which also renews the claim. It lasts while you use it and ends when you call release_model, after 10 minutes without a change or a claim, or when your session ends. The user can take the file at any time, which pauses your claim until they release it (claiming then says so in `paused`), can revoke it, and can block you. After anyone else changes the file, your next change is refused once with model_changed: read the model again, then carry on. Reading, copying and running need no claim.";
     const EFFECT: Effect = Effect::Additive;
     const CHANGES_MODELS: bool = true;
     type Input = ClaimModelInput;
@@ -1324,7 +1130,7 @@ fn set_blocked(catalogue: &Catalogue, agent: &str, blocked: bool) -> Result<Bloc
     if let Some(found) = editing.state().agents.get_mut(&process) {
         found.blocked = blocked;
     }
-    editing.sweep(catalogue.folder(), catalogue.edit_timeout());
+    editing.sweep(catalogue.project(), catalogue.edit_timeout());
     Ok(BlockOutput { agent: agent.to_string(), blocked })
 }
 

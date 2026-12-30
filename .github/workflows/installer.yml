@@ -14,8 +14,6 @@ on:
       - ui/logo/crabsim.ico
       - .github/workflows/installer.yml
       - .github/workflows/release.yml
-  push:
-    branches: [claude/project-thread-5y6qg7]
   workflow_dispatch:
   workflow_call:
 
@@ -29,6 +27,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # As it is shipped, but for a pull request, which needn't wait for the slowest optimising.
+  PROFILE: ${{ github.event_name == 'pull_request' && 'ui' || 'release' }}
 
 jobs:
   installer:
@@ -46,13 +46,13 @@ jobs:
       - name: Install cargo-about, which gathers the licences
         run: cargo install --locked cargo-about@0.9.3 --features cli
       - name: Build the installer
-        run: ./ui/installer/build.ps1 -Output out
+        run: ./ui/installer/build.ps1 -BuildProfile $env:PROFILE -Output out
       - name: Build it once more as a later version, to try an update
-        run: ./ui/installer/build.ps1 -Output out-next -As 99.0.0
+        run: ./ui/installer/build.ps1 -BuildProfile $env:PROFILE -Output out-next -As 99.0.0
       - name: The programs need nothing that Windows doesn't have
         run: |
           foreach ($program in "crabsim-ui", "crabsim", "crabsim-mcp") {
-            $needs = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/x86_64-pc-windows-msvc/release/$program.exe"))
+            $needs = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/x86_64-pc-windows-msvc/$env:PROFILE/$program.exe"))
             if ($needs -match "(?i)(vcruntime|msvcp)\d+\w*\.dll") { throw "$program needs $($Matches[0])" }
           }
       - name: Try it as a person without admin rights

@@ -250,7 +250,7 @@ Run it for a simulated day, with the lines the code logs going to a file. Every 
 cargo run --release --bin crabsim -- --model target/code-demo/every-nth.json --length 1d --code-log target/code-demo/code.log
 ```
 
-The window runs it too, from a crabsim file made of that folder. crabsim runs code from elsewhere only once you allowed it, which the window asks for:
+The window runs it too, from a crabsim file made of that folder:
 
 ```powershell
 cargo run --release --bin crabsim -- new target/code-demo.crabsim --from target/code-demo

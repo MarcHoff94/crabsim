@@ -55,6 +55,26 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### Copies, the size and the readable folder of a crabsim file (2026-12-30, ADR 0049, spec issue 478 F5)
+- **Chosen:** whatever reads or writes the whole file does so only when the user asks. A save costs one look for a file more, and with a readable folder it wakes a thread that writes what changed, for which nobody waits.
+- **Measured** (`how_long_copies_take`, `catalogue/tests/sharing.rs`, release, cloud container, one round) on a file of 339 MB: a model of 14,000 Stations, a drawing of 60 MB, which packs to under 30 MB, and 60 runs with 2.1 million figures.
+
+| | Time |
+|---|---|
+| `get_size` | 0.36 s, then 0.25 s |
+| `save_copy`, 325 MB | 0.7 s |
+| `share_copy` without results, 30 MB | 0.2 s |
+| `share_copy` with half the runs, 187 MB | 3.2 s |
+| `make_smaller`, half the runs deleted | 4.6 s |
+| `make_smaller`, nothing to delete, 181 MB | 0.6 s |
+| Choosing a readable folder, all of it written | 0.29 s |
+| A folder of the same texts and drawing made into a file | 0.7 s |
+
+- **A change of that model** took 423 ms at the median with and without a readable folder, nearly all of it checking the model. The folder was up to date 2 ms after the last of 21.
+- **None of these belongs on the window's drawing thread.** While `make_smaller` writes the file anew, every save waits, 0.6 s here, so it is refused while a run goes.
+- **Turned down:** having SQLite give unused pages back little by little (`auto_vacuum`), which costs every save extra pages for something asked for once in a while. Copying only the changed part of a file, as nothing in it says what a copy already has. Writing the readable folder within the save, which a slow or missing drive would hold up.
+- **Decided by** Claude, within ADR 0049.
+
 ### The first unsaved change copies the project's rows (2026-12-30, ADR 0049, spec issue 478 F6)
 - **Chosen:** with "Save automatically" off, the first change after a save copies the rows of the tree and the undo history, without the contents, so that "Don't save" goes back exactly. Every change after it costs a few lookups. With the setting on, a change costs one look for the setting's file.
 - **Measured** (`how_long_the_first_unsaved_change_takes`, `catalogue/src/saving.rs`, release, cloud container) in a project of 100 small models with 200 changes each, 20,000 entries of history, whole operations with reading and checking the model: a change saved at once 2.3 ms, the first unsaved change 20 ms, the next 2.6 ms, Save 15 ms, "Don't save" 74 ms.

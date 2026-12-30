@@ -762,7 +762,7 @@ _Avoid_: Project file, package, model file (one model's text)
 **Unsaved changes**:
 The changes and runs in a crabsim file since the user last saved it, while "Save automatically" is off. They are in the file already, so a crash loses none, and are marked there. "Don't save" throws them away, back to the last save.
 
-**Readable folder** (decided, not built yet, ADR 0049):
+**Readable folder** (ADR 0049; in the CLI, not in the window yet):
 A folder the user may choose for a crabsim file, into which each save writes its models, code, libraries and layouts as plain files, so that Git shows what changed. crabsim never reads changes back from it.
 _Avoid_: Models folder, export
 

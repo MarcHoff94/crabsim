@@ -69,6 +69,9 @@ Slice 1's operations, with `model_file_format` and `get_attributes` from slice 2
 | `query_results { sql }` | One read-only SQL query on the store |
 | `label_run { run, label? }` | Sets or clears a run's label |
 | `forget_run { run }` | Deletes a run's results |
+| `save_copy { to }`, `share_copy { to, runs? }` | For the user: a copy of the crabsim file, whole, or for someone else without the undo history and with the results of the runs named, at first the latest check of each scenario (ADR 0049, spec issue 478) |
+| `get_size {}`, `make_smaller { runs?, history? }` | For the user: what takes the room in the crabsim file, by part and run, and deleting runs or the undo history and giving the room back |
+| `set_readable_folder { folder?, replace? }`, `get_readable_folder {}` | For the user: the folder each save of the crabsim file is written to as plain files, for Git |
 
 ## Changing a model: the change operations and `get_attributes`
 

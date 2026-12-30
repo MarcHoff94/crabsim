@@ -94,3 +94,10 @@ All of spec issue 478 but the first release is built. How it works is in `docs/d
 - **Saving a crabsim file, throwing unsaved changes away, copying, sharing and shrinking it, and choosing its readable folder are the user's alone,** never an agent's. Like claims, this is a deliberate exception to ADR 0007.
 - **Nothing is adopted from outside any more** (ADR 0011).
 - **The models folder is gone from the operations.** crabsim makes a crabsim file of one and leaves the folder as it is.
+
+## Amended on 2026-12-30: texts for agents in the file
+
+Until now a crabsim file had texts for agents only if it was made from a folder with them. Decided in the design round on skills and agents (ADR 0035's amendment of the same day, [spec issue 501](https://github.com/MarcHoff94/crabsim/issues/501), not built yet):
+
+- **A skill, agent file or profile goes into the file only when the user puts it there,** from the agent folder. Copying in whatever was used, as with library versions, was rejected: a company's know-how could reach a customer unnoticed. "Share a copy" names what goes along.
+- **It is changed in the folder, with the user's own editor,** and updated in the file when the user says so. The file's copy counts until then. crabsim gets no text editor.

@@ -328,7 +328,7 @@ impl History<'_> {
         let hash = crate::edit::hash(text);
         match self.file {
             Some(file) => {
-                let content = file.keep_content(self.connection, text.as_bytes())?;
+                let content = file.keep_content(self.connection, text.as_bytes(), None)?;
                 self.connection.execute("INSERT INTO versions (path, hash, content) VALUES (?1, ?2, ?3)", (path, hash, content))?
             }
             None => self.connection.execute("INSERT INTO versions (path, hash, text) VALUES (?1, ?2, ?3)", (path, hash, text))?,

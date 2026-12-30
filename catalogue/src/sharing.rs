@@ -9,7 +9,7 @@
 //! on the computer, or delete the user's runs.
 
 use crate::contents::{contents_of, within, Contents};
-use crate::crabsim_file::{copy_rows, fill_new, is_crabsim_file, keep_content, plain, range, release, why, CrabsimFile, FILE_EXTENSION};
+use crate::crabsim_file::{copy_rows, fill_new, is_crabsim_file, keep_content, plain, range, release, why, CrabsimFile, CSV_KEPT, FILE_EXTENSION};
 use crate::error::{ErrorKind, OperationError};
 use crate::folder::CRABSIM_FOLDER;
 use crate::jobs::{run_number, RunState};
@@ -27,9 +27,6 @@ use std::sync::Arc;
 pub(crate) fn entries() -> Vec<Entry> {
     vec![entry::<SaveCopy>(), entry::<ShareCopy>(), entry::<GetSize>(), entry::<MakeSmaller>()]
 }
-
-/// Where a crabsim file keeps what was last read of the CSV files beside it.
-const CSV_KEPT: &str = ".crabsim/csv";
 
 // ---------- A new file ----------
 

@@ -5,13 +5,13 @@
 //! `get_editors`, `take_answers`) is given to it as JSON, as the window gives it. No Node, login
 //! or tokens.
 
-use crabsim_chat::{Answer, Attached, Conversation, Entry, NOTE, Operations, Recording, Replay, RequestCard, Setup, Standing};
+use crabsim_chat::{Answer, Attached, Conversation, Entry, NOTE, Operations, Recording, Replay, RequestCard, Project, Setup, Standing};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn replay(name: &str) -> (Conversation, Replay) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recordings").join(name);
-    let setup = Setup { models: std::env::temp_dir(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
+    let setup = Setup { project: Project::Folder(std::env::temp_dir()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: crabsim_catalogue::first_message(), profile: None };
     (Conversation::new(setup), Replay::new(Recording::read(&path).unwrap()))
 }
 

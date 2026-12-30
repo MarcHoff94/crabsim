@@ -277,7 +277,9 @@ fn a_shared_copy_has_no_history_and_the_results_that_were_ticked() {
     file.execute_batch(&format!(
         "INSERT INTO file_contents VALUES ('h3', 'one'), ('h1', 'two');
          INSERT INTO files_read (run, file, hash, size) VALUES ('run-3', 'orders.csv', 'h3', 3), ('run-1', 'orders.csv', 'h1', 3);
-         INSERT INTO files_written VALUES ('run-3', 2, 'left.csv', '{own}/run-3/2/left.csv', 3, 1.0, NULL), ('run-3', 1, 'all.csv', 'all.csv', 3, 1.0, NULL);"
+         INSERT INTO files_written VALUES ('run-3', 2, 'left.csv', '{own}/run-3/2/left.csv', 3, 1.0, NULL), ('run-3', 1, 'all.csv', 'all.csv', 3, 1.0, NULL);
+         INSERT INTO files SELECT '.crabsim/csv/orders.csv', content, changed FROM files WHERE path = 'line.json';
+         INSERT INTO files SELECT '.crabsim/discarded-drafts/1/library.json', content, changed FROM files WHERE path = 'line.json';"
     ))
     .unwrap();
     drop(file);
@@ -292,6 +294,8 @@ fn a_shared_copy_has_no_history_and_the_results_that_were_ticked() {
     let of_run_3 = "SELECT (SELECT count(*) FROM statistics WHERE run = 'run-3'), (SELECT count(*) FROM observations WHERE run = 'run-3'), (SELECT count(*) FROM expectation_values WHERE run = 'run-3')";
     assert_eq!(anna.query(of_run_3), user.query(of_run_3));
     assert_eq!(anna.query("SELECT count(*) FROM statistics WHERE run NOT IN (SELECT id FROM runs)"), json!([[0]]));
+    let has = |path: &str| anna.0.folder().tree().has_file(path);
+    assert!(has(".crabsim/csv/orders.csv") && !has(".crabsim/discarded-drafts/1/library.json"), "what was last read of a CSV file goes along, a draft kept for undo doesn't");
     assert_eq!(anna.query("SELECT hash FROM file_contents"), json!([["h3"]]));
     assert_eq!(anna.query("SELECT path FROM files_written ORDER BY path"), json!([[".crabsim/files/run-3/2/left.csv"], ["all.csv"]]));
     // The check still counts, and a new run gets a number no run ever had here.

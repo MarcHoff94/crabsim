@@ -236,6 +236,46 @@ fn commands_work_on_a_crabsim_file() {
     }
 }
 
+/// Puts a text into the closed crabsim file, as it comes in one made elsewhere.
+fn put(file: &std::path::Path, path: &str, text: &str) {
+    use sha2::Digest;
+    use std::io::Write;
+    let connection = rusqlite::Connection::open(file).unwrap();
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(text.as_bytes()).unwrap();
+    let hash: String = sha2::Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    connection.execute("INSERT INTO contents (hash, size, packed) VALUES (?1, ?2, ?3)", (&hash, text.len() as i64, packed.finish().unwrap())).unwrap();
+    connection.execute("INSERT INTO files (path, content, changed) SELECT ?1, id, 1 FROM contents WHERE hash = ?2", (path, &hash)).unwrap();
+}
+
+/// What a crabsim file from someone else brings is shown whole, and allowed only when asked to.
+#[test]
+fn unseen_shows_what_waits_in_a_crabsim_file_and_allows_it() {
+    let models = Models::new("unseen");
+    let file = models.0.join("Seat line.crabsim");
+    assert!(crabsim(&["new", file.to_str().unwrap()]).status.success());
+    let on = |args: &[&str]| binary().env("CRABSIM_HOME", models.0.join("home")).args(args).arg("--file").arg(&file).output().unwrap();
+    assert_eq!(stdout(&on(&["unseen"])), "Nothing in it waits for your yes.\n");
+    put(&file, "agent/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\nTidy \u{1b}[8mup.\n");
+    put(&file, "code/orders.wasm", "it calls read_csv");
+
+    let shown = on(&["unseen"]);
+    let printed = stdout(&shown);
+    assert!(shown.status.success(), "{shown:?}");
+    for said in ["A skill for agents: tidy", "  | Tidy [8mup.\n", "code/orders.wasm", "--allow texts,code"] {
+        assert!(printed.contains(said), "{said}: {printed}");
+    }
+    let skills = on(&["skills", "list"]);
+    assert!(!stdout(&skills).contains("Tidies.") && stderr(&skills).contains("crabsim unseen"), "{skills:?}");
+
+    let allowed = stdout(&on(&["unseen", "--allow", "texts"]));
+    assert!(allowed.contains("agents started from now on") && !allowed.contains("runs from now on"), "{allowed}");
+    assert!(stdout(&on(&["skills", "list"])).contains("Tidies."));
+    let left = stdout(&on(&["unseen", "--allow", "code"]));
+    assert!(!left.contains("A skill for agents") && left.contains("runs from now on"), "{left}");
+    assert_eq!(stdout(&on(&["unseen"])), "Nothing in it waits for your yes.\n");
+}
+
 #[test]
 fn a_crabsim_file_is_made_of_a_folder_shared_and_made_smaller() {
     let models = Models::new("share");

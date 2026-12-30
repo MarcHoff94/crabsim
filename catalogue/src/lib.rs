@@ -77,6 +77,7 @@ mod drawings;
 mod hall_finder;
 mod paint;
 mod switches;
+mod unseen;
 mod unsaved;
 mod validated;
 mod wrong_types;
@@ -95,7 +96,7 @@ pub use crate::jobs::{observation_seed, RunState, MAX_OBSERVATIONS};
 pub use crate::expectations::{expectation_results, ExpectationResults};
 pub use crate::findings::Finding;
 pub use crate::results::STATISTICS;
-pub use crate::run_files::{code_files, write_code_file, FILES_FOLDER};
+pub use crate::run_files::{code_files, is_kept, write_code_file, FILES_FOLDER};
 pub use crate::scenarios::{changed_value_words, scenario_words};
 pub use crate::libraries::{drafts_of as library_drafts, installed_root as installed_libraries, BUILT_IN_LIBRARY};
 pub use crate::defaults::{
@@ -520,24 +521,41 @@ impl Catalogue {
     /// The first message an agent is given on this folder (ADR 0035): crabsim's, with the user's
     /// `agents.md` from this folder's `agent/` or the user's crabsim folder's.
     pub fn first_message(&self) -> FirstMessage {
-        FirstMessage::find(self.folder.tree(), &self.home)
+        FirstMessage::find(self.texts_for_agents(), &self.home)
+    }
+
+    /// The first message an agent working with `profile` is given on this folder.
+    pub fn first_message_of(&self, profile: &Profile) -> FirstMessage {
+        profile.first_message(self.texts_for_agents(), &self.home)
+    }
+
+    /// The project's own texts for agents, `agent/` in what is given: a crabsim file's are those
+    /// the user said yes to, on the disk in its work folder (spec issue 478 F7).
+    fn texts_for_agents(&self) -> crabsim_model::TreeFolder {
+        self.folder.file().map_or_else(|| self.folder.tree().clone(), |file| unseen::texts_on_disk(file))
+    }
+
+    /// How many texts for agents its crabsim file brings that no agent gets before the user looked
+    /// at them and said yes (`list_unseen`).
+    pub fn texts_waiting(&self) -> usize {
+        self.folder.file().map_or(0, |file| unseen::texts_waiting(file))
     }
 
     /// The skills an agent on this folder can have (ADR 0035): crabsim's, replaced by the user's
     /// of the same name in their crabsim folder's `agent/skills/`, and those by this folder's.
     pub fn skills(&self) -> Vec<Skill> {
-        crate::defaults::skills(self.folder.tree(), &self.home)
+        crate::defaults::skills(self.texts_for_agents(), &self.home)
     }
 
     /// The agent profiles on this folder (ADR 0035): crabsim's first, replaced by the user's of the
     /// same name in their crabsim folder's `agent/profiles/`, and those by this folder's.
     pub fn profiles(&self) -> Vec<Profile> {
-        crate::profiles::profiles(self.folder.tree(), &self.home)
+        crate::profiles::profiles(self.texts_for_agents(), &self.home)
     }
 
     /// The profile named `name` on this folder, if there is one.
     pub fn profile(&self, name: &str) -> Option<Profile> {
-        crate::profiles::profile(self.folder.tree(), &self.home, name)
+        crate::profiles::profile(self.texts_for_agents(), &self.home, name)
     }
 
     /// Fetches Rust's archives with `fetch` from now on, for tests.

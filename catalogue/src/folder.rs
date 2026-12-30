@@ -97,6 +97,11 @@ impl ModelsFolder {
         self.file.is_some()
     }
 
+    /// The crabsim file's own path, if the project is in one.
+    pub fn crabsim_file(&self) -> Option<&Path> {
+        self.file.as_ref().map(|file| file.path())
+    }
+
     /// The crabsim file the project is in, if it is in one.
     pub(crate) fn file(&self) -> Option<&Arc<CrabsimFile>> {
         self.file.as_ref()
@@ -131,7 +136,7 @@ impl ModelsFolder {
     /// The drafts folder of the agent named `agent`, such as `claude-code`, which may not exist
     /// yet: `.crabsim/drafts/<agent>/`, the name made safe as a folder's.
     pub fn drafts_folder(&self, agent: &str) -> PathBuf {
-        self.crabsim_folder().join(DRAFTS_FOLDER).join(folder_name(agent))
+        drafts_folder_in(&self.crabsim_folder(), agent)
     }
 
     /// The draft `file` in the drafts folder of `agent`, which must exist: `file` must be
@@ -423,10 +428,10 @@ fn relative_path(path: &str) -> Result<PathBuf, OperationError> {
     Ok(relative)
 }
 
-/// The drafts folder of the agent named `agent` in the models folder `models`, as
+/// The drafts folder of the agent named `agent` in `crabsim`, a project's `crabsim_folder`, as
 /// `ModelsFolder::drafts_folder` gives it, for a front-end telling the agent where it is.
-pub fn drafts_folder_in(models: &Path, agent: &str) -> PathBuf {
-    models.join(CRABSIM_FOLDER).join(DRAFTS_FOLDER).join(folder_name(agent))
+pub fn drafts_folder_in(crabsim: &Path, agent: &str) -> PathBuf {
+    crabsim.join(DRAFTS_FOLDER).join(folder_name(agent))
 }
 
 /// An agent's name as a folder's: letters, digits, `.`, `-` and `_` kept, anything else a `-`, so

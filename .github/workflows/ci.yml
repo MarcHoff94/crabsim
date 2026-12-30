@@ -52,6 +52,8 @@ jobs:
         run: cargo test -p crabsim-catalogue --test saving -- --nocapture
       - name: A crabsim file holds everything, whatever stops it
         run: cargo test -p crabsim-catalogue --test crabsim_file
+      - name: What a crabsim file from someone else brings
+        run: cargo test -p crabsim-catalogue --test unseen
       - name: The crabsim file's lock and journals
         run: cargo test -p crabsim-catalogue --lib file
       - name: How long a save takes (to be removed once measured)

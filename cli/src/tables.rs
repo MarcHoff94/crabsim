@@ -162,7 +162,8 @@ fn files(results: &Value) -> String {
     for read in results["files_read"].as_array().into_iter().flatten() {
         let why_not = read["why_not"].as_str().map_or(String::new(), |why| format!(", but {why}"));
         let changed = if read["changed_since"] == true { ", which has changed since" } else { "" };
-        text += &format!("Its code read {}{why_not}{changed}\n", cell(&read["file"]));
+        let kept = if read["kept"] == true { " as the crabsim file kept it, not the file beside it" } else { "" };
+        text += &format!("Its code read {}{kept}{why_not}{changed}\n", cell(&read["file"]));
     }
     for written in results["files_written"].as_array().into_iter().flatten() {
         let file = cell(&written["file"]);
@@ -180,6 +181,42 @@ fn files(results: &Value) -> String {
         text += &format!("{more} more files are in the results store's files_read and files_written\n");
     }
     if text.is_empty() { text } else { format!("\n{text}") }
+}
+
+/// What `list_unseen` gives, each text whole, without anything a terminal would take as more than
+/// words, since it is someone else's.
+pub fn unseen(waiting: &Value) -> String {
+    let plain = |value: &Value| value.as_str().unwrap_or_default().chars().filter(|c| *c == '\n' || !c.is_control()).collect::<String>();
+    let mut text = String::new();
+    for waits in waiting["texts"].as_array().into_iter().flatten() {
+        let kind = match waits["kind"].as_str() {
+            Some("guidance") => "Guidance for agents",
+            Some("skill") => "A skill for agents",
+            Some("profile") => "An agent profile",
+            _ => "A file beside the texts for agents",
+        };
+        text += &format!("{kind}: {}\n", plain(&waits["name"]).replace('\n', " "));
+        for starts in waits["starts"].as_array().into_iter().flatten() {
+            text += &format!("  starts on this computer: {}\n", plain(starts).replace('\n', " "));
+        }
+        for file in waits["files"].as_array().into_iter().flatten() {
+            text += &format!("  {} ({} bytes)\n", plain(&file["file"]).replace('\n', " "), file["size"]);
+            match file["text"].is_string() {
+                true => text.extend(plain(&file["text"]).lines().map(|line| format!("  | {line}\n"))),
+                false => text += "  | not shown: it is no text, or a very long one\n",
+            }
+        }
+        text.push('\n');
+    }
+    let code = &waiting["code"];
+    if code.is_object() {
+        let files: Vec<String> = code["files"].as_array().into_iter().flatten().map(|file| plain(file).replace('\n', " ")).collect();
+        text += &format!("Code that may read and write CSV files in {}: {}\n\n", plain(&code["folder"]), files.join(", "));
+    }
+    match text.is_empty() {
+        true => "Nothing in it waits for your yes.\n".to_string(),
+        false => text + "Agents get the texts, and code uses the CSV files, only once you say yes with --allow texts,code\n",
+    }
 }
 
 /// Each expectation's verdict, as `run_results` gives them: what it reached, and why or what next.

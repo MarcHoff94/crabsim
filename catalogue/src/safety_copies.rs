@@ -3,8 +3,7 @@
 //! folder on this computer, each copy a crabsim file of its own, and the last [`KEPT`] stay. They
 //! are for a file that can't be read any more, whose refusal names the newest.
 
-use crate::crabsim_file::{broken, copy_rows, fill_new, range, work_folder, Database, FILE_EXTENSION};
-use crate::folder::CRABSIM_FOLDER;
+use crate::crabsim_file::{broken, copy_rows, fill_new, work_folder, Database, FILE_EXTENSION};
 use rusqlite::Connection;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,6 +17,11 @@ const KEPT: usize = 5;
 const APART: Duration = Duration::from_secs(600);
 
 const FOLDER: &str = "safety-copies";
+
+/// Of `files`, all but crabsim's own: the library drafts kept for undo, and what is kept of CSV
+/// files (`crabsim_file::CSV_KEPT`), which lie beside the file, may be large, and are kept again
+/// when code reads them.
+const NOT_CRABSIMS: &str = "path NOT LIKE '.crabsim/%'";
 
 /// A copy crabsim kept of a file's models, code, libraries and layouts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +89,7 @@ fn made(database: &Database, work: &Path) -> io::Result<()> {
 /// A short name for the files and their contents, by which two copies are the same. None for a file
 /// that holds nothing yet.
 fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
-    let mut statement = connection.prepare("SELECT f.path, c.hash FROM files f JOIN contents c ON c.id = f.content ORDER BY f.path")?;
+    let mut statement = connection.prepare(&format!("SELECT f.path, c.hash FROM files f JOIN contents c ON c.id = f.content WHERE {NOT_CRABSIMS} ORDER BY f.path"))?;
     let mut rows = statement.query([])?;
     let mut all = String::new();
     while let Some(row) = rows.next()? {
@@ -98,10 +102,9 @@ fn what_it_holds(connection: &Connection) -> rusqlite::Result<Option<String>> {
 }
 
 /// Copies the files of the tree with their contents, but nothing of their history: no version of
-/// one, nor the library drafts kept for undo.
+/// one, nor what crabsim keeps for itself.
 pub(crate) fn copy(from: &Connection, into: &Connection) -> rusqlite::Result<()> {
-    let (first, end) = range(CRABSIM_FOLDER);
-    let files = format!("FROM files WHERE NOT (path >= '{first}' AND path < '{end}')");
+    let files = format!("FROM files WHERE {NOT_CRABSIMS}");
     copy_rows(from, &format!("SELECT path, content, changed {files}"), into, "INSERT INTO files (path, content, changed) VALUES (?1, ?2, ?3)")?;
     copy_rows(from, &format!("SELECT id, hash, size, packed FROM contents WHERE id IN (SELECT content {files})"), into, "INSERT INTO contents (id, hash, size, packed) VALUES (?1, ?2, ?3, ?4)")
 }

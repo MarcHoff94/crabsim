@@ -2732,7 +2732,10 @@ dependencies = [
  "crabsim-code",
  "crabsim-model",
  "env_logger",
+ "flate2",
+ "rusqlite",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -2775,8 +2778,11 @@ dependencies = [
  "crabsim",
  "crabsim-catalogue",
  "env_logger",
+ "flate2",
  "rmcp",
+ "rusqlite",
  "serde_json",
+ "sha2 0.11.1",
  "tokio",
 ]
 

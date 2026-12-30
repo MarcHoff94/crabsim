@@ -37,7 +37,7 @@ use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
 use crate::agents::ChatAgent;
 use crabsim_chat::install::{Fetch, Home, Plan};
 use crabsim_chat::login::Terminal;
-use crabsim_chat::{AgentCommand, Chat, Operations, Setup, Waker};
+use crabsim_chat::{AgentCommand, Chat, Operations, Project, Setup, Waker};
 use crabsim_model::tables::{rows_json, Columns};
 use crabsim_model::{built_in_parent, own_name, Attribute, Attributes, AttributeTable, ClashChoice, LibraryRefused, MeetingChoice, Model, OwnResolved, OwnValue, RequestState, Type, UseLibrary, VersionsMeeting, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, ORDER_LIST};
 use serde_json::{json, Value};
@@ -3483,7 +3483,6 @@ impl Workspace {
             return false;
         }
         let Some(catalogue) = self.catalogue.as_ref() else { return false };
-        let models = crabsim_chat::link::plain(catalogue.folder().root());
         // crabsim's defaults to read and copy (ADR 0035). The chat works without them, as
         // `crabsim-mcp` writes them too.
         let _ = crabsim_catalogue::write_defaults(catalogue.folder());
@@ -3495,14 +3494,15 @@ impl Workspace {
             }
         };
         self.profile_refused = None;
-        // The profile's skills, copied where harnesses look for them in the models folder, as
-        // crabsim's copies, so the user's own folders there stay.
+        let project = Project::of(catalogue.folder());
+        // The profile's skills, copied where harnesses look for them in the agent's working
+        // directory, as crabsim's copies, so the user's own folders there stay.
         let skills = profile.chosen_skills(&catalogue.skills());
         for folder in crabsim_catalogue::HARNESS_SKILL_FOLDERS {
-            let _ = crabsim_catalogue::install_skills(&skills, &catalogue.folder().root().join(folder));
+            let _ = crabsim_catalogue::install_skills(&skills, &project.working_directory().join(folder));
         }
-        let first_message = profile.first_message(catalogue.folder().root(), catalogue.home()).in_full();
-        let setup = Setup { models, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message, profile: Some(profile) };
+        let first_message = catalogue.first_message_of(&profile).in_full();
+        let setup = Setup { project, mcp: self.agent.mcp.clone(), operations: Operations::crabsim(), first_message, profile: Some(profile) };
         self.chat = self.agent.start(setup, waker);
         self.chat.is_some()
     }

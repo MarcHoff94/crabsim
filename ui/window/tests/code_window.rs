@@ -269,13 +269,10 @@ mod through_the_catalogue {
         assert_eq!(text.lines().count(), 3_000, "every reading of 64 KB is joined");
         assert!(text.ends_with("line 3000 of a long file, written to be longer than one reading\n"));
         assert_eq!(workspace.code_path(&key), None, "it is in the crabsim file");
-        // Only its copy in the readable folder is on the disk, for the user's editor.
         assert!(workspace.code_for_editor(&key).is_err_and(|why| why.contains("Readable folder")));
         let readable = folder.0.join("readable");
         workspace.catalogue().unwrap().call("set_readable_folder", json!({ "folder": readable })).unwrap();
-        let copy = workspace.code_for_editor(&key).unwrap();
-        assert!(copy.ends_with("code/models/line/marry/src/lib.rs"), "{copy:?}");
-        assert_eq!(std::fs::read_to_string(copy).unwrap(), text);
+        assert!(workspace.code_for_editor(&key).is_err(), "crabsim writes over the copy there, so nobody is sent to edit it");
         let script = CodeKey { file: "src/run.bat".into(), ..key.clone() };
         assert!(workspace.code_for_editor(&script).is_err_and(|why| why.contains("only Rust and TOML")));
         let missing = CodeKey { file: "src/gone.rs".into(), ..key };

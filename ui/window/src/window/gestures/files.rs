@@ -500,6 +500,27 @@ fn each_save_is_written_to_the_readable_folder() {
     stage.until("the change there", |_| written().is_some_and(|model| model["instances"][1]["position"]["y"] == y));
 }
 
+/// `crabsim-ui --models <folder>`, as a shortcut from before crabsim files has it.
+#[test]
+fn a_start_on_a_models_folder_offers_to_make_a_crabsim_file_of_it() {
+    let (mut stage, outside) = Stage::start("on-a-folder");
+    let models = stage.folder.join("my-models");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("line.json"), LINE).unwrap();
+    stage.ui.files.begin_with = Some(models);
+    stage.until("the models", |stage| stage.says("line.json"));
+    let to = stage.folder.join("Line.crabsim");
+    outside.pick(&to);
+    stage.rest();
+    stage.click("Choose where it goes\u{2026}");
+    stage.until("the file", |stage| stage.says("Line is made"));
+    assert!(to.is_file());
+
+    let (mut stage, _) = Stage::start("on-no-folder");
+    stage.ui.files.begin_with = Some(stage.folder.join("gone"));
+    stage.until("why not", |stage| stage.says("The folder can't be read"));
+}
+
 #[test]
 fn a_crabsim_file_is_made_of_a_models_folder() {
     let (mut stage, outside) = Stage::start("from-folder");

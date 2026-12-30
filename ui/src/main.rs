@@ -88,7 +88,7 @@ struct Opts {
     /// opening one. A file a window has open already brings that window to the front.
     #[arg(conflicts_with = "models")]
     file: Option<PathBuf>,
-    /// The models folder earlier crabsims worked on, refused with how to make a crabsim file of it.
+    /// The models folder earlier crabsims worked on: the window begins by making a crabsim file of it.
     #[arg(long, hide = true)]
     models: Option<PathBuf>,
     /// The agent the chat hosts over the Agent Client Protocol, as a command started in the
@@ -249,12 +249,6 @@ fn main() {
         }
         None => None,
     };
-    if opts.models.is_some()
-        && let Err(why) = crabsim_catalogue::project_file(None, opts.models.as_deref())
-    {
-        eprintln!("{why}");
-        std::process::exit(2);
-    }
     let file = opts.file.map(|file| std::path::absolute(&file).unwrap_or(file));
     // Before anything is shown: the window that has the file is the one to work in.
     if file.as_deref().is_some_and(|file| crabsim_window::project_file::bring_forward(file, &crabsim_catalogue::default_home())) {
@@ -285,6 +279,7 @@ fn main() {
     window.files.old_folder = documents.as_ref().map(|documents| documents.join(OLD_MODELS_FOLDER)).filter(|folder| folder.is_dir());
     window.files.documents = documents;
     window.files.another = Some(Arc::new(open_another));
+    window.files.begin_with = opts.models.map(|folder| std::path::absolute(&folder).unwrap_or(folder));
     #[cfg(windows)]
     {
         window.files.picker = Some(Arc::new(file_dialog::ask));

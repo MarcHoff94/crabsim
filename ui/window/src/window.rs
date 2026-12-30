@@ -824,7 +824,7 @@ pub struct Ui {
     confirm_take: Option<(Claim, Editors)>,
     /// The object being dragged to a new place.
     moving: Option<Moving>,
-    /// A move refused because an agent holds the file or it changed outside crabsim, waiting for
+    /// A move refused because an agent holds the file, waiting for
     /// the user to make it anyway or put the object back, with why it was refused.
     confirm_move: Option<(Moved, Refusal)>,
     /// The moves not saved yet, oldest first, drawn where they were let go meanwhile.
@@ -873,7 +873,7 @@ pub struct Ui {
     performance_asked: bool,
     /// Whether the session was told to keep log lines while racing, as for an open log window.
     log_while_racing: bool,
-    /// A building action refused because an agent holds the file or it changed outside crabsim,
+    /// A building action refused because an agent holds the file,
     /// waiting for the user to make it anyway or leave it, with why it was refused.
     confirm_building: Option<(Building, Refusal)>,
     /// The name typed for a new model file, while the New model dialog is open.
@@ -2174,8 +2174,8 @@ fn pan_and_zoom(ui: &mut Ui, canvas: egui::Rect, mouse: &Mouse) {
 }
 
 /// Saves where the user dragged the objects to the model file. The view draws them there already.
-/// While an agent holds the file, or when it changed outside crabsim, it asks whether to move
-/// them anyway, and any other refusal puts them back and says why.
+/// While an agent holds the file it asks whether to move them
+/// anyway, and any other refusal puts them back and says why.
 fn save_move(ui: &mut Ui, moving: &Moving) {
     let (moves, back) = moving
         .all()
@@ -3602,8 +3602,7 @@ fn confirm_replacing(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
     answer.then_some(path)
 }
 
-/// The project's model files, each marked with how many problems it has, whether the one open was
-/// changed outside crabsim. Returns the model clicked, if any.
+/// The project's model files, each marked with how many problems it has. Returns the model clicked, if any.
 fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, asked: &mut Option<ModelsAsk>) -> Option<String> {
     let mut chosen = None;
     ui.horizontal(|row| {
@@ -10522,7 +10521,7 @@ fn code_window_title(area: &mut egui::Ui, window: &mut CodeWindow, building: Opt
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
                 row.add(egui::Label::new(egui::RichText::new(window.key.name()).strong().size(theme::TEXT_SIZE + 2.0)).selectable(false));
                 row.add(egui::Label::new(egui::RichText::new(window.key.place()).weak()).truncate().selectable(false))
-                    .on_hover_text(format!("{}, {} code. Read-only: an agent or your own editor changes it.", window.key.place(), window.key.whose()));
+                    .on_hover_text(format!("{}, {} code. Read-only: an agent changes it.", window.key.place(), window.key.whose()));
             });
         });
     });
@@ -10558,7 +10557,7 @@ fn code_window_title(area: &mut egui::Ui, window: &mut CodeWindow, building: Opt
                 ask = Some(CodeAsk::Build);
             }
         }
-        if row.button("Open in my editor").on_hover_text("Open the file in your editor at the line gone to. Settings › Code names the editor.").clicked() {
+        if row.button("Open in my editor").on_hover_text("Open the file in your editor at the line gone to, where it lies outside the crabsim file. Settings › Code names the editor.").clicked() {
             ask = Some(CodeAsk::Editor);
         }
     });

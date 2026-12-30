@@ -160,7 +160,7 @@ fn a_library_s_classes_are_linked_under_its_name_and_run_as_the_model_s_own() {
 }
 
 #[test]
-fn an_installed_root_is_looked_in_after_the_models_folder() {
+fn an_installed_root_is_looked_in_after_the_project() {
     let folder = Folder::new("installed");
     folder.library("home", conveyors(3));
     folder.library("home", robots());

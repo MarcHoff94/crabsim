@@ -2935,7 +2935,7 @@
       "type": "object",
       "properties": {
         "file": {
-          "description": "The `.crablib`, or a folder, by its path beside the crabsim file.",
+          "description": "The `.crablib`, or a folder, beside the crabsim file, by its path from there.",
           "type": "string"
         },
         "clashes": {

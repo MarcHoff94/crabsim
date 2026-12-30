@@ -18,8 +18,8 @@ use crate::{escape, Model, Problem, TreeFolder, PATH_SEPARATOR, VERSION_MARK};
 use std::path::{Path, PathBuf};
 
 /// The project's folder holding a copy of each library version a model uses (#339,
-/// question 2): `libraries/robots/v2/library.json`, beside `code/`, so a folder zipped or kept in
-/// git carries them.
+/// question 2): `libraries/robots/v2/library.json`, beside `code/`, so the crabsim file carries
+/// them.
 pub const LIBRARIES_FOLDER: &str = "libraries";
 
 /// Where a library version is looked for, in this order: the project's copies, then each installed

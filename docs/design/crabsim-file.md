@@ -99,7 +99,7 @@ The code is `catalogue/src/open_folder.rs`. `models_in_folder` lists the models 
 - **CSV files stay beside,** and the answer names them, with whatever else is left and why. A model with problems goes along as it is.
 - **A folder from before libraries** (one with `.crabsim` but without its mark `libraries-read-in`) has its shared code modules read in as libraries in the new file (`libraries::read_in`), which needs the file open once.
 - **A folder with a `.git`** is fine, since a readable folder that came through Git is opened this way.
-- **Where a models folder is named** in place of a crabsim file, by `--file` or the `--models` of before, the CLI, the MCP server and the window's program say so and give the command that makes a crabsim file of it (`project_file`).
+- **Where a models folder is named** in place of a crabsim file, by `--file` or the `--models` of before, the CLI and the MCP server say so and give the command that makes a crabsim file of it (`project_file`), and the window begins by asking which of its models one is made of.
 - **Strange folders** are refused with why: a database cut short, a name that leads out, a folder of source code.
 
 ## Library folders

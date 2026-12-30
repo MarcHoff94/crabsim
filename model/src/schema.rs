@@ -405,7 +405,7 @@ pub struct DiscardLibraryDraftFile {
 #[derive(JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportLibraryFile {
-    /// The `.crablib`, or a folder, by its path beside the crabsim file.
+    /// The `.crablib`, or a folder, beside the crabsim file, by its path from there.
     pub file: String,
     /// For each version the import brings that is installed already with other content, what to
     /// do, one choice for each.

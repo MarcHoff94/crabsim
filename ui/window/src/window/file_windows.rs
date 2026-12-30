@@ -35,6 +35,8 @@ pub struct Files {
     pub documents: Option<PathBuf>,
     /// The models folder an earlier crabsim made in Documents, if it is there.
     pub old_folder: Option<PathBuf>,
+    /// A models folder the window was started on: it begins by asking what to make of it.
+    pub begin_with: Option<PathBuf>,
     /// None where the operating system has no dialog: the window asks for a path then.
     pub picker: Option<Picker>,
     pub another: Option<Another>,
@@ -150,6 +152,7 @@ impl Files {
             home: crabsim_catalogue::default_home(),
             documents: None,
             old_folder: None,
+            begin_with: None,
             picker: None,
             another: None,
             recent: remembered.map(project_file::recent).unwrap_or_default(),
@@ -262,6 +265,9 @@ pub(super) fn came(ui: &mut Ui, session: &Session) {
     let came = std::mem::take(&mut *ui.files.came.lock().unwrap_or_else(PoisonError::into_inner));
     for then in came {
         then(ui, session);
+    }
+    if let Some(folder) = ui.files.begin_with.take() {
+        list_folder(ui, folder);
     }
 }
 
@@ -532,6 +538,7 @@ pub(super) fn began(ui: &mut Ui) {
     }
 }
 
+/// Reads the models in `folder`, then asks which of them a crabsim file is made of.
 fn list_folder(ui: &mut Ui, folder: PathBuf) {
     let at = folder.clone();
     away(ui, format!("Reading {}", name_of(&folder)), move || crabsim_catalogue::models_in_folder(&at), move |ui, _, found| match found {

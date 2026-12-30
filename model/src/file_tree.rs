@@ -28,7 +28,7 @@ pub struct Stamp {
     pub modified: Option<SystemTime>,
 }
 
-/// A tree of files, read by their paths inside it. What the model crate needs of a project or
+/// A tree of files, read by their paths inside it. What the model crate needs of a folder or
 /// a crabsim file, and nothing for writing: files with a history are saved in one place (ADR 0048).
 ///
 /// A loaded [`Model`](crate::Model) keeps the trees its libraries came from, to read their code

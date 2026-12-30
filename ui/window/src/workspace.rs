@@ -621,8 +621,9 @@ impl crabsim::ModelFiles for Noting {
 }
 
 impl Workspace {
-    /// The workspace on the project `settings` names, with no model open yet. A crabsim file another
-    /// window has, or that can't be opened, leaves the workspace empty, with a banner saying why.
+    /// For tests: the workspace on the project `settings` names, with no model open yet. A crabsim
+    /// file another window has, or that can't be opened, leaves the workspace empty, with a banner
+    /// saying why. The window itself opens one through `project_file::open`.
     pub fn open_with(settings: Settings) -> Workspace {
         let file = settings.file.clone();
         let mut workspace = Workspace::empty();
@@ -2302,25 +2303,16 @@ impl Workspace {
         (!inside).then_some(place)
     }
 
-    /// The file the user's editor opens for a source file: itself, such as an installed library's, or
-    /// for one in the crabsim file its copy in the readable folder, if the user chose one.
+    /// The file the user's editor opens for a source file, such as an installed library's. None for
+    /// one in the crabsim file: its copy in the readable folder isn't read back, so what someone
+    /// wrote there would be lost.
     pub fn code_for_editor(&self, key: &crate::code_window::CodeKey) -> Result<PathBuf, String> {
         // The system's own program for any other file might run it.
         if key.language() == crate::code_window::Language::Plain {
             return Err("only Rust and TOML files are opened in an editor".to_string());
         }
-        if let Some(path) = self.code_path(key) {
-            return Ok(path);
-        }
-        let place = self.code_at(key).map(|(folder, file)| folder.place_of(&file));
-        let (Some(place), Some(project)) = (place, self.crabsim_file()) else { return Err("the file's place isn't known: open its model first".to_string()) };
-        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
-        let readable = catalogue.call("get_readable_folder", json!({})).map_err(|error| error.message)?;
-        let Some(readable) = readable["folder"].as_str() else {
-            return Err("the code is inside the crabsim file, where no editor reaches it. Readable folder in the File menu writes it to a folder to read there".to_string());
-        };
-        let copy = place.strip_prefix(project).ok().map(|inside| Path::new(readable).join(inside)).filter(|copy| copy.is_file());
-        copy.ok_or_else(|| "this file isn't in the readable folder".to_string())
+        self.code_path(key)
+            .ok_or_else(|| "the code is inside the crabsim file, where no editor reaches it. Readable folder in the File menu writes it to a folder to read there".to_string())
     }
 
     /// The stamp of a source file, to notice it changing.

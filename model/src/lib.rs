@@ -541,7 +541,7 @@ pub struct Attributes {
     pub row_index: Option<String>,
     /// A Table's rows, or a List's values. None by default. Inherited as a whole.
     pub rows: Option<std::sync::Arc<[Option<OwnValue>]>>,
-    /// The CSV file that belongs to a Table's or List's rows, a `.csv` in the models folder or by its
+    /// The CSV file that belongs to a Table's or List's rows, a `.csv` beside the crabsim file or by its
     /// full path, noted when that file's rows replace the table's. None by default. Only a note:
     /// crabsim reads and writes a file when someone asks for it, never by this. Code that names no
     /// file means this one. Inherited with the rows: something with rows of its own has none from its
@@ -854,7 +854,7 @@ impl DistributionStrategy {
 /// against what the function declares when the model is built with its code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeCall {
-    /// `<module>.<function>`, the module being `code/<module>.wasm` in the models folder.
+    /// `<module>.<function>`, the module being `code/<module>.wasm` in the project.
     pub function: String,
     /// Each parameter's value by name, as the file gives it.
     pub with: serde_json::Map<String, serde_json::Value>,

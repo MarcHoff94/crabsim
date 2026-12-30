@@ -6,7 +6,7 @@ An agent plays a person who has never used crabsim, tries to reach a goal throug
 
 ## What is here
 
-- `round.sh` — prepares and leads a round on a cloud machine: `prepare` (installs, builds the window, copies what the round uses to `/opt/user-test`), `lock` (deletes the checkout, hides the project's shared folder, checks that no source is left), `start <task>`, `stop`, `unlock`. Run it from `/opt/user-test` after `prepare`, since `lock` deletes this copy.
+- `round.sh` — prepares and leads a round on a cloud machine: `prepare` (installs, builds the window and the command line, copies what the round uses to `/opt/user-test`), `lock` (deletes the checkout, hides the project's shared folder, checks that no source is left), `start <task>` (makes a crabsim file of the task's `models/`, or an empty one, and opens the window on it), `stop`, `unlock`. Run it from `/opt/user-test` after `prepare`, since `lock` deletes this copy.
 - `window.py` — operates the window for the simulated user, who writes `do/1.json` and reads `seen/1.png`. Keeps the record (`run.jsonl` and the bare pictures) and the limits: asked after 25 actions without progress, stopped after 30 or 150 in all.
 - `tests/` — `python3 -m unittest discover user-tests/tests`, about 20 seconds. They operate an xterm on a screen of their own. Not in CI, which has no screen.
 - The simulated user's definition is `.claude/agents/simulated-user.md`. The actions it describes and those `window.py` knows must stay the same.

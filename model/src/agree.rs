@@ -177,7 +177,7 @@ pub struct Request {
     /// PR A2).
     pub grant: Option<Grant>,
     /// Libraries the agent asks the user to import into crabsim, from a `.crablib` or a folder
-    /// in the models folder, with its choice for each clash, which accepting the request does
+    /// beside the crabsim file, with its choice for each clash, which accepting the request does
     /// (ADR 0040, spec issue 339, PR A3).
     pub import_library: Option<ImportLibrary>,
     /// The library whose draft, made for this model, the agent asks the user to throw away, the
@@ -225,7 +225,7 @@ impl UseLibrary {
     }
 }
 
-// Importing the libraries of a `.crablib`, or of a folder, in the models folder into crabsim's
+// Importing the libraries of a `.crablib`, or of a folder, beside the crabsim file into crabsim's
 // home (ADR 0040, spec issue 339, PR A3), with a choice for each version installed already with
 // other content. Plain comments, as `Publish`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]

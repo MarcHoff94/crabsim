@@ -29,7 +29,7 @@ fn opened(folder: &Path) -> Workspace {
 
 /// What the file has, whatever the workspace says.
 fn in_the_file(folder: &Path, path: &str) -> crabsim_model::Model {
-    crabsim_model::load(&for_tests::read_in(&folder, path)).unwrap()
+    crabsim_model::load(&for_tests::read_in(folder, path)).unwrap()
 }
 
 type Done = Result<String, Refusal>;

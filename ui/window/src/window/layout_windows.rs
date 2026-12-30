@@ -1,4 +1,4 @@
-//! Drawing the Layout panel (ADR 0046, spec issue 416, L3): the folder's layouts, the drawings of
+//! Drawing the Layout panel (ADR 0046, spec issue 416, L3): the project's layouts, the drawings of
 //! the one shown with their layers, strength and place, the dialogs adding a drawing and naming a
 //! layout, and the strip over the canvas while a layout shows alone or something is being placed.
 //! What they say and do is worked out in `crate::layouts`.

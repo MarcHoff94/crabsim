@@ -4,8 +4,8 @@
 //! changes or removes an agreed expectation, nor a scenario one is checked in (ADR 0043). The user answers a request
 //! with `answer_request`: accept it whole, ask for changes or decline it. Every operation that
 //! changes a model file asks here before it writes, comparing the file before and after, so no way
-//! round it, such as writing the whole file, adopting one written outside or deleting it, lets an
-//! agent move the goalposts.
+//! round it, such as writing the whole file or deleting it, lets an agent
+//! move the goalposts.
 
 use crate::error::{ErrorKind, OperationError};
 use crate::checks::Purpose;

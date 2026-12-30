@@ -189,7 +189,7 @@ pub(crate) fn keep_library_file(catalogue: &Catalogue, editing: &crate::editing:
         Ok((_, model)) => model,
         Err(error) => return Some(error.message),
     };
-    let others = [(key, Change { before: before, after, kind: Kind::Change, wording: wording.clone() })];
+    let others = [(key, Change { before, after, kind: Kind::Change, wording: wording.clone() })];
     crate::history::keep_together(catalogue, editing, path, Change { before: &model, after: &model, kind: Kind::Change, wording }, &others)
 }
 
@@ -240,7 +240,7 @@ pub(crate) fn save_without_draft(catalogue: &Catalogue, opened: &mut Opened<'_>,
     let relative = draft_folder(path, library);
     let texts = kept_texts(catalogue, &relative)?;
     set_aside(catalogue, &mut opened.files, &relative)?;
-    let others: Vec<(String, Change<'_>)> = texts.iter().map(|(key, before)| (key.clone(), Change { before: before, after: "", kind, wording: wording.clone() })).collect();
+    let others: Vec<(String, Change<'_>)> = texts.iter().map(|(key, before)| (key.clone(), Change { before, after: "", kind, wording: wording.clone() })).collect();
     opened.save(edited, (kind, wording), &others)
 }
 

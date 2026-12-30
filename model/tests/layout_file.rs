@@ -64,7 +64,7 @@ fn with(pointer: &str, value: Value) -> Value {
     file
 }
 
-/// An empty models folder of the test's own, gone with it.
+/// An empty project's folder of the test's own, gone with it.
 struct Folder(PathBuf);
 
 impl Folder {

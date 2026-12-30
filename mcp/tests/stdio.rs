@@ -535,8 +535,10 @@ fn the_tool_lists_size() {
 /// that they keep a layout from agents. Tables (spec issue 403, T11) raised it by 4,100: 3,950 for
 /// their five tools, which name a table, a row and a column the same way and say how only once, in
 /// get_rows, and the rest for a cell in the command language. Finding and sorting rows (spec issue
-/// 447, F4) raised it by 800, about 570 of them for `sort_rows`; Marcus agreed to about 1,000. Raise them only on purpose, saying why in the handoff.
-const WHOLE_LIST_BUDGET: usize = 93_050;
+/// 447, F4) raised it by 800, about 570 of them for `sort_rows`; Marcus agreed to about 1,000. It came
+/// down to what is there when `adopt_model` and `adopt_code` went (spec issue 478, F11), 1,800 less.
+/// Raise them only on purpose, saying why in the handoff.
+const WHOLE_LIST_BUDGET: usize = 91_250;
 const ONE_TOOL_BUDGET: usize = 10_000;
 
 /// Issue 58: the tool list doesn't grow back unnoticed.

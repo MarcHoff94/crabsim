@@ -2,7 +2,7 @@
 //! which place is open, if any, and how wide the panel is, kept per user in `window.json`, with no
 //! egui types, so it is tested without a window. `window.rs` draws them.
 //!
-//! The rail holds the places for finding things: the Study, the folder's Models, the Libraries
+//! The rail holds the places for finding things: the Study, the project's Models, the Libraries
 //! of classes, MU classes and code, with the macros, the Layout with its drawings, the model's History, and Settings at its foot. Clicking the
 //! open place's icon folds the panel, and the canvas takes the room.
 
@@ -37,7 +37,7 @@ impl Place {
     pub fn hint(self) -> &'static str {
         match self {
             Place::Study => "What the model must do, and where it stands.",
-            Place::Models => "The folder's model files. Click one to open it.",
+            Place::Models => "The project's model files. Click one to open it.",
             Place::Libraries => "This model's classes and code, crabsim's own and the libraries it uses. Drag a class onto the canvas.",
             Place::Layout => "The CAD drawings a model stands on. Add a DXF, switch its layers and put it in its place.",
             Place::History => "The open model's changes, newest first, with who made each.",

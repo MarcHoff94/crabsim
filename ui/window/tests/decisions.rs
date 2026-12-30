@@ -14,7 +14,7 @@ use crabsim_window::workspace::Workspace;
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// A models folder of its own, removed afterwards.
+/// A crabsim file of its own, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {

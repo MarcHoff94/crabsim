@@ -8,7 +8,7 @@ use crate::tables::{Opened, Rows, TableChange};
 use crate::workspace::{Refusal, Workspace};
 use std::time::Duration;
 
-/// How many of the models folder's files show before the list scrolls, as its height.
+/// How many of the files beside the crabsim file show before the list scrolls, as its height.
 const OFFERED_HEIGHT: f32 = 160.0;
 
 /// What is asked now, and what a file read gives the run that goes on.

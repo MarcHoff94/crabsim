@@ -1,4 +1,4 @@
-//! The Runs tab (spec issue 255, PR 3): the folder's runs, newest first, an experiment's variants
+//! The Runs tab (spec issue 255, PR 3): the project's runs, newest first, an experiment's variants
 //! grouped under it, and the experiment's table as the window shows it. No window.
 
 use crabsim_catalogue::{for_tests, Catalogue, Source};

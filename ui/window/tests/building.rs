@@ -25,7 +25,7 @@ const LINE: &str = r#"{"format_version":2,"classes":[
   {"from":"Station 1","to":"Out","exit":1,"entrance":1},
   {"from":"Station 4","to":"Out","exit":1,"entrance":2}]}"#;
 
-/// A models folder holding `line.json`, saved by crabsim, removed afterwards.
+/// A crabsim file holding `line.json`, saved by crabsim, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {

@@ -113,8 +113,8 @@ fn a_model_runs_with_libraries_and_code_that_lie_on_no_disk() {
     assert_eq!(length_of_pallet(&model), 1.2);
     assert_eq!(events(&model, &project), expected);
     let linked = &model.linked[0];
-    assert_eq!(linked.folder, Path::new("Seat line.crabsim/libraries/routing/v2"));
-    assert_eq!(linked.wasm(), Path::new("Seat line.crabsim/libraries/routing/v2/routing.wasm"));
+    assert_eq!(linked.files.place(), Path::new("Seat line.crabsim/libraries/routing/v2"));
+    assert_eq!(linked.files.place_of(&linked.wasm_file()), Path::new("Seat line.crabsim/libraries/routing/v2/routing.wasm"));
 
     let empty = InMemory::of(&[]);
     let home = InMemory::of(&[("v/routing/v2/library.json", text(&library(2, 1.4))), ("v/routing/v2/routing.wasm", routing())]);

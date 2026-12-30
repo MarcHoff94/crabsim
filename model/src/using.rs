@@ -26,7 +26,7 @@ pub const LIBRARIES_FOLDER: &str = "libraries";
 /// root, such as crabsim's home, then phase 4's code libraries in the project.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryPlaces {
-    /// The project the model is in, such as a models folder.
+    /// The project the model is in, such as a crabsim file.
     pub project: TreeFolder,
     /// Folders of installed libraries after the project's own, each holding
     /// `<name>/v<N>/library.json`.
@@ -163,8 +163,6 @@ pub struct LinkedLibrary {
     pub library: Library,
     /// The folder its version was read from, holding its code module.
     pub files: TreeFolder,
-    /// Where that folder is (`TreeFolder::place`), for a front-end working on a models folder.
-    pub folder: PathBuf,
     /// Who uses it: `None` for the model naming it in `libraries`, otherwise the library that
     /// builds on it, the first found, by its name in the model.
     pub needed_by: Option<String>,
@@ -356,11 +354,6 @@ impl LinkedLibrary {
     pub fn wasm_file(&self) -> String {
         let in_folder = format!("{}.wasm", self.library.name);
         if self.files.has_file(&in_folder) { in_folder } else { format!("v{}.wasm", self.library.version) }
-    }
-
-    /// Where `wasm_file` is, for a front-end working on a models folder.
-    pub fn wasm(&self) -> PathBuf {
-        self.files.place_of(&self.wasm_file())
     }
 }
 
@@ -862,7 +855,7 @@ impl Resolver<'_> {
         let (library, files) = self.places.read(name, version)?;
         let dependencies = library.libraries.clone();
         let at = self.linked.len();
-        self.linked.push(LinkedLibrary { library, folder: files.place(), files, needed_by: user.map(str::to_owned), name_in_model: in_model.clone(), builds_on: Vec::new() });
+        self.linked.push(LinkedLibrary { library, files, needed_by: user.map(str::to_owned), name_in_model: in_model.clone(), builds_on: Vec::new() });
         path.push(name.to_string());
         for (dependency, dependency_version) in dependencies {
             if let Some(dependency_in_model) = self.visit(&dependency, dependency_version, Some(&in_model), entry, path)? {

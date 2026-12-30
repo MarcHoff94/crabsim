@@ -1,5 +1,5 @@
 //! The chat docked in the window (ADR 0031, spec issue 174), driven through the workspace without
-//! Bevy: the agent starts only when the chat is first opened, in the models folder with
+//! Bevy: the agent starts only when the chat is first opened, in the project's work folder with
 //! `crabsim-mcp` on it, and its conversation goes through the workspace, here with a fake agent
 //! replaying `crabsim-chat`'s recorded sessions. The panel's own state and keys, with no window.
 
@@ -41,7 +41,7 @@ struct Started {
     fakes: Vec<FakeAgent>,
 }
 
-/// A workspace on a new models folder whose chat starts a fake agent replaying `name`.
+/// A workspace on a new crabsim file whose chat starts a fake agent replaying `name`.
 fn workspace(folder: &Folder, name: &'static str) -> (Workspace, Arc<Mutex<Started>>) {
     let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
     let started = Arc::new(Mutex::new(Started::default()));
@@ -70,7 +70,7 @@ fn until(workspace: &mut Workspace, done: impl Fn(&Chat) -> bool) {
     }
 }
 
-/// crabsim's own folder for the folder's crabsim file, where the chat's agent works.
+/// crabsim's own folder for the crabsim file, where the chat's agent works.
 fn work(folder: &Folder) -> PathBuf {
     for_tests::work(&folder.0.join("Line.crabsim"), &folder.0.join("home"))
 }

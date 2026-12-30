@@ -51,7 +51,7 @@ fn one(misfits: &[Misfit], part: HallPart, by: HowFar, (x, y): (f64, f64)) {
     assert!((is - should).abs() < 1e-6 && (found.at.x - x).abs() < 1e-6 && (found.at.y - y).abs() < 1e-6, "{found:?} isn't {by:?} at {x}, {y}");
 }
 
-/// A models folder of the test's own holding this layout as `hall 3`, gone with it.
+/// A project's folder of the test's own holding this layout as `hall 3`, gone with it.
 struct Folder(std::path::PathBuf);
 
 impl Folder {

@@ -57,7 +57,7 @@ const CODE_LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(1);
 /// Where the window saves a model's code log, beside the crabsim file.
 pub const LOGS_FOLDER: &str = "logs";
 
-/// The demo model, saved in a models folder made on a first start. Built in, so a downloaded
+/// The demo model, saved in a crabsim file made on a first start. Built in, so a downloaded
 /// program has it without the repository.
 pub(crate) const DEMO: &str = include_str!("../../../models/demo.json");
 
@@ -1920,7 +1920,7 @@ impl Workspace {
         catalogue.call("query_model", json!({ "path": path, "query": query })).map_err(|error| error.to_string().replace(" → ", " to "))
     }
 
-    /// The folder's runs for the Runs tab, newest first, each experiment's variants under it
+    /// The project's runs for the Runs tab, newest first, each experiment's variants under it
     /// (spec issue 255, PR 3).
     pub fn runs(&self) -> Result<Vec<crate::runs::RunRow>, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;

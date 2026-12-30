@@ -195,7 +195,7 @@ fn the_listing_names_each_modules_files_lib_rs_first_and_where_they_are() {
     assert_eq!(own.relative_path(None), None);
     assert_eq!(listed[1].key("src/lib.rs").relative_path(None).as_deref(), Some("code/routing/src/lib.rs"));
     assert_eq!(listed[2].key("src/lib.rs").relative_path(None).as_deref(), Some("code/lib/sorting/v2/src/lib.rs"));
-    // A library a model uses has its code in the models folder's copy of it.
+    // A library a model uses has its code in the project's copy of it.
     let root = std::env::temp_dir().join(format!("crabsim-ui-library-code-{}", std::process::id()));
     let version = root.join("libraries/sorting/v2");
     std::fs::create_dir_all(&version).unwrap();

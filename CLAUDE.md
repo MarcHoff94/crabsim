@@ -18,12 +18,12 @@ cargo run --release --bin crabsim -- --model models/demo.json --seed 7 --length 
 cargo run --release --bin crabsim -- --model models/demo.json --length 8:00:00 --deterministic
 cargo run --release --bin crabsim -- --model models/demo.json --scenario "With breakdowns"
 
-# Run an experiment of 5 observations, keep it in the models folder's results store, then list the runs
-cargo run --release --bin crabsim -- run --models my-models --model line.json --length 30d --observations 5
-cargo run --release --bin crabsim -- runs --models my-models
-
-# Make a crabsim file, which holds a project's models, history, code, libraries and results in one (ADR 0049); every command takes --file in place of --models
+# Make a crabsim file, which holds a project's models, history, code, libraries and results in one (ADR 0049), empty or of a folder of model files, which stays as it is, such as the repo's own
 cargo run --release --bin crabsim -- new "Seat line.crabsim"
+cargo run --release --bin crabsim -- new demo.crabsim --from models
+
+# Run an experiment of 5 observations, keep it in the crabsim file, then list the runs
+cargo run --release --bin crabsim -- run --file "Seat line.crabsim" --model line.json --length 30d --observations 5
 cargo run --release --bin crabsim -- runs --file "Seat line.crabsim"
 
 # Save a crabsim file when you say so rather than at once (off), then save what a window left waiting, or go back to the last save
@@ -31,8 +31,7 @@ cargo run --release --bin crabsim -- saving off --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- save --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- discard --yes --file "Seat line.crabsim"
 
-# Make a crabsim file of a models folder, which stays as it is, copy it whole, or share a copy without its undo history and with the results of the runs named
-cargo run --release --bin crabsim -- new "Seat line.crabsim" --from my-models
+# Copy a crabsim file whole, or share a copy without its undo history and with the results of the runs named
 cargo run --release --bin crabsim -- copy "Seat line 2.crabsim" --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- share "For Anna.crabsim" --run run-3 --file "Seat line.crabsim"
 
@@ -45,38 +44,38 @@ cargo run --release --bin crabsim -- readable-folder texts --file "Seat line.cra
 cargo run --release --bin crabsim -- unseen --file "Seat line.crabsim"
 cargo run --release --bin crabsim -- unseen --allow texts,code --file "Seat line.crabsim"
 
-# What a save costs in a models folder and in a crabsim file, by the model's size, and what saving by hand costs
+# What a save costs, by the model's size, and what saving by hand costs
 cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture --test-threads 1 how_long
 
 # What copying, sharing and shrinking a crabsim file of 340 MB costs, and a readable folder at each save (under a minute)
 cargo test --release -p crabsim-catalogue --test sharing -- --ignored --nocapture how_long
 
 # Where a model stands (its scenarios, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and check it in its scenarios, or those --scenario names
-cargo run --release --bin crabsim -- status --models my-models line.json
-cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
-cargo run --release --bin crabsim -- check --models my-models line.json --scenario "Without breakdowns"
+cargo run --release --bin crabsim -- status --file "Seat line.crabsim" line.json
+cargo run --release --bin crabsim -- answer --file "Seat line.crabsim" line.json r1 accept
+cargo run --release --bin crabsim -- check --file "Seat line.crabsim" line.json --scenario "Without breakdowns"
 
 # The form of one kind of line or value, with examples: expectation, entering_mu, distribution_rules, process_time_rules, failures, work_plan, time, on_change, scenario, types, hall, layout_rule or table
-cargo run --release --bin crabsim -- syntax --models my-models entering_mu
+cargo run --release --bin crabsim -- syntax --file "Seat line.crabsim" entering_mu
 
 # Why MU 4711 went where it went in run-3: the decision record, read by running its observation again
-cargo run --release --bin crabsim -- call --models my-models get_decisions '{"run": "run-3", "mu": 4711}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" get_decisions '{"run": "run-3", "mu": 4711}'
 
-# A picture of a model from above in its layout's hall, as the canvas draws it, written to .crabsim/images/ in the models folder
-cargo run --release --bin crabsim -- call --models my-models draw_model '{"path": "line.json"}'
+# A picture of a model from above in its layout's hall, as the canvas draws it, written to images/ in the file's work folder
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" draw_model '{"path": "line.json"}'
 
 # Libraries through a shared folder, named once per computer: name it, put a library there, look for newer versions, lock one
-cargo run --release --bin crabsim -- call --models my-models add_library_folder '{"folder": "/mnt/team/libraries"}'
-cargo run --release --bin crabsim -- call --models my-models put_in_library_folder '{"library": "robots"}'
-cargo run --release --bin crabsim -- call --models my-models check_libraries '{}'
-cargo run --release --bin crabsim -- call --models my-models lock_library '{"library": "robots", "locked": true}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" add_library_folder '{"folder": "/mnt/team/libraries"}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" put_in_library_folder '{"library": "robots"}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" check_libraries '{}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" lock_library '{"library": "robots", "locked": true}'
 
 # What looking for newer versions costs (under a minute)
 cargo test --release -p crabsim-catalogue --test library_folders -- --ignored --nocapture how_long
 
 # As an agent with a shell: list the operations, then call one as JSON, as that agent
 cargo run --release --bin crabsim -- operations
-cargo run --release --bin crabsim -- call --models my-models --agent claude-code get_status '{"path": "line.json"}'
+cargo run --release --bin crabsim -- call --file "Seat line.crabsim" --agent claude-code get_status '{"path": "line.json"}'
 
 # Write models/model-file.schema.json again after changing the model file format
 cargo test -p crabsim-model --test schema -- --ignored write_the_schema_file
@@ -105,7 +104,7 @@ cargo bench --bench reference
 cargo bench --bench tables
 cargo bench -p crabsim-code --bench tables
 
-# Build the MCP server, then run it as `crabsim-mcp --models <folder>` or `--file <file>` from a harness, over stdio.
+# Build the MCP server, then run it as `crabsim-mcp --file <file>` from a harness, over stdio.
 # Rebuild it after pulling: nothing else does, and a running one locks its .exe on Windows
 cargo build --release -p crabsim-mcp
 
@@ -122,21 +121,21 @@ cargo run -p crabsim-chat --bin crabsim-measure -- chat.acp
 cargo test -p crabsim-chat
 
 # Run the UI with the chat's agent given as a command rather than the one chosen from the ACP registry, recording its session
-cargo run -p crabsim-ui --profile ui -- --models models --agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0" --chat-log chat.acp
+cargo run -p crabsim-ui --profile ui -- demo.crabsim --agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0" --chat-log chat.acp
 
 # Build the example code module for WebAssembly, then run its model with the module in code/ beside it
 cargo build --release --target wasm32-unknown-unknown --manifest-path code-examples/routing/Cargo.toml
 cargo run --release --bin crabsim -- --model <folder>/every-nth.json --length 1d --code-log code.log
 
 # Debug a model's user code: stop just before a hook (here the third call at Fork), then c, s, b, o, t, q at the prompt
-cargo run --release --bin crabsim -- debug --models my-models every-nth.json --break object=Fork,call=3
+cargo run --release --bin crabsim -- debug --file "Seat line.crabsim" every-nth.json --break object=Fork,call=3
 
 # Debug at a line of a module built with debug information (a model's own code is built so by crabsim): stop before line 12 of src/lib.rs runs, showing the lines, stack and variables (s steps, i steps into)
-cargo run --release --bin crabsim -- debug --models my-models every-nth.json --break lib.rs:12
+cargo run --release --bin crabsim -- debug --file "Seat line.crabsim" every-nth.json --break lib.rs:12
 
-# Allow and install the Rust that builds agents' code modules (about 190 MB), for good or for one models folder
+# Allow and install the Rust that builds agents' code modules (about 190 MB), for good or for one crabsim file
 cargo run --release --bin crabsim -- allow rust
-cargo run --release --bin crabsim -- allow rust --models my-models
+cargo run --release --bin crabsim -- allow rust --file "Seat line.crabsim"
 
 # Run the user code host's tests, which build the example and test modules for WebAssembly
 cargo test -p crabsim-code
@@ -144,10 +143,9 @@ cargo test -p crabsim-code
 # Measure what a call of user code costs, against the demo without code
 cargo bench -p crabsim-code --bench calls
 
-# Run the UI (a Bevy application, ADR 0006) on a crabsim file, with its start screen, or on a models folder, optimised without LTO so it rebuilds quickly
+# Run the UI (a Bevy application, ADR 0006) on a crabsim file or with its start screen, optimised without LTO so it rebuilds quickly
 cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 cargo run -p crabsim-ui --profile ui
-cargo run -p crabsim-ui --profile ui -- --models models
 
 # Run the window's tests, the ones that open it and use it too, without Bevy or a screen; optimised (--profile ui) its speed is judged as well
 CARGO_PROFILE_DEV_DEBUG=0 cargo test -p crabsim-window

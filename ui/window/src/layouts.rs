@@ -1,4 +1,4 @@
-//! The Layout panel (ADR 0046, spec issue 416, L3): the folder's layouts, which one is shown, under
+//! The Layout panel (ADR 0046, spec issue 416, L3): the project's layouts, which one is shown, under
 //! the open model or alone, its drawings as they are set, and adding one. What the user sets shows
 //! at once and is saved when the gesture ends, through the catalogue's operations; files are read
 //! away from the drawing thread (`read`, `drawing_files`). Plain Rust with no egui or Bevy types.

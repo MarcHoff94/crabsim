@@ -10,7 +10,7 @@ use crate::observe::{self, Observes};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// The folder of a models folder that holds its code modules.
+/// The folder of a project that holds its code modules.
 pub const CODE_FOLDER: &str = "code";
 
 /// The folder in `code/` holding each model's own code (spec issue 156, PR 3b): a model file at
@@ -18,7 +18,7 @@ pub const CODE_FOLDER: &str = "code";
 /// sources in `<module>/`, as the shared modules sit in `code/` itself.
 pub const MODELS_CODE: &str = "models";
 
-/// A model file's own code folder, relative to the models folder: `code/models/` and its path
+/// A model file's own code folder, by its path in the project: `code/models/` and its path
 /// without `.json`, with `/` between its parts.
 pub fn model_code_folder(model: &str) -> String {
     let model = model.replace('\\', "/");
@@ -30,12 +30,12 @@ pub fn model_code_folder(model: &str) -> String {
 /// version 2 is `code/lib/sorting/v2.wasm`, its sources frozen in `code/lib/sorting/v2/`.
 pub const LIBRARIES: &str = "lib";
 
-/// A library's folder, relative to the models folder.
+/// A library's folder, by its path in the project.
 pub fn library_folder(library: &str) -> String {
     format!("{CODE_FOLDER}/{LIBRARIES}/{library}")
 }
 
-/// A library version's module, relative to the models folder.
+/// A library version's module, by its path in the project.
 pub fn library_wasm(library: &str, version: u32) -> String {
     format!("{}/v{version}.wasm", library_folder(library))
 }

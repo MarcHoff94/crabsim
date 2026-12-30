@@ -1,5 +1,5 @@
 //! The code window (spec issue 339, F2; ADR 0040): one floating window per source file of the
-//! user code in the models folder, read-only, with line numbers, folding, go to line, Open in my
+//! user code in the project, read-only, with line numbers, folding, go to line, Open in my
 //! editor, Build and the build's errors at their lines. Editing stays with agents and the user's
 //! own editor. Plain Rust, tested without a window: the window reads the file through `get_code`,
 //! builds through `build_code`, highlights and draws what this works out.
@@ -45,7 +45,7 @@ impl CodeKey {
         }
     }
 
-    /// The file's path relative to the models folder, given the open model's path for its own
+    /// The file's path relative to the project, given the open model's path for its own
     /// code.
     pub fn relative_path(&self, model: Option<&str>) -> Option<String> {
         let folder = match (self.own, self.version) {

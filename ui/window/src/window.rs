@@ -754,7 +754,7 @@ fn selected_names(view: &ViewState) -> Vec<String> {
 /// in it is what the program draws with Bevy or keeps its other windows by.
 pub struct Ui {
     pub view: ViewState,
-    /// The folder's layouts and the drawings the canvas shows (`layout_windows`).
+    /// The project's layouts and the drawings the canvas shows (`layout_windows`).
     pub layouts: crate::layouts::Layouts,
     /// The objects that don't fit in the hall of the open model's layout.
     pub out_of_place: crate::hall::OutOfPlace,
@@ -783,7 +783,7 @@ pub struct Ui {
     /// Going on to a later time that would take long animated, waiting for the user to choose
     /// racing there or animating anyway, with how long animating would take.
     long_trip: Option<(SimTime, Duration)>,
-    /// The models folder and the model open.
+    /// The project and the model open.
     workspace: Workspace,
     /// What has been typed into the seed field.
     seed_text: String,
@@ -973,7 +973,7 @@ pub struct Ui {
     pub cursor: Option<u32>,
     /// A command line that removes something, waiting for the user to confirm it.
     confirm_line: Option<(Building, Vec<String>)>,
-    /// The macros in the models folder, and the macros file's size and time when they were read.
+    /// The macros in the project, and the macros file's size and time when they were read.
     macros: Vec<Macro>,
     macros_stamp: Option<Option<crabsim_model::Stamp>>,
     /// When the file was last looked at, in wall time since the window opened.
@@ -1620,7 +1620,7 @@ fn read_behind<T: Send + 'static>(ui: &mut Ui, work: impl FnOnce(&Workspace) -> 
     });
 }
 
-/// Reads something of the folder's layouts away from the drawing thread.
+/// Reads something of the project's layouts away from the drawing thread.
 fn read_layouts_behind(ui: &mut Ui, next: crate::layouts::Next) {
     ui.workspace.read_results_behind(move |catalogue| {
         let read = crate::layouts::read(catalogue, &next);
@@ -3602,7 +3602,7 @@ fn confirm_replacing(ctx: &egui::Context, ui: &mut Ui) -> Option<String> {
     answer.then_some(path)
 }
 
-/// The folder's model files, each marked with how many problems it has, whether the one open was
+/// The project's model files, each marked with how many problems it has, whether the one open was
 /// changed outside crabsim. Returns the model clicked, if any.
 fn models_panel(ui: &mut egui::Ui, workspace: &mut Workspace, building: bool, asked: &mut Option<ModelsAsk>) -> Option<String> {
     let mut chosen = None;
@@ -8999,13 +8999,10 @@ fn attributes_section(
                 let refused_here = |attribute: &str| attribute == view.attribute || attribute.strip_prefix("on_change.").is_some() && view.attribute == "on_change";
                 if let Some(refused) = refused.as_deref_mut().filter(|refused| refused_here(&refused.attribute)) {
                     ui.colored_label(c32(pal().problem), refused.why.to_string());
-                    match (&refused.why, &refused.again) {
-                        (Refusal::NotEditor(_), Some(change)) => {
-                            if ui.small_button("Change anyway").on_hover_text("Make this one change while the agent keeps its right").clicked() {
-                                asked = Some((change.clone(), true));
-                            }
-                        }
-                        _ => {}
+                    if let (Refusal::NotEditor(_), Some(change)) = (&refused.why, &refused.again)
+                        && ui.small_button("Change anyway").on_hover_text("Make this one change while the agent keeps its right").clicked()
+                    {
+                        asked = Some((change.clone(), true));
                     }
                     if !std::mem::replace(&mut refused.shown, true) {
                         let shown = egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), applying..=ui.min_rect().bottom());
@@ -11569,7 +11566,7 @@ fn distribution_fields(ui: &mut egui::Ui, choice: &mut crate::attributes::Distri
 }
 
 /// A call of code's fields (ADR 0029, spec issue 156, PR 4b): its function, chosen from those the
-/// models folder's modules declare, or none, a field per parameter it declares with its type, and
+/// project's modules declare, or none, a field per parameter it declares with its type, and
 /// for a hook on entry or exit the trigger points it is called at. Returns whether to apply it
 /// now, as when a field is left or a choice made.
 fn hook_fields(ui: &mut egui::Ui, hook: &mut crate::attributes::HookForm, salt: &str) -> bool {

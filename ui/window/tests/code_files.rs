@@ -1,5 +1,5 @@
 //! CSV files that a model's code reads and writes, in the window (ADR 0047, spec issue 447, F5): a
-//! run on the canvas reads those of the models folder and has its own written beside the drawing
+//! run on the canvas reads those beside the crabsim file and has its own written beside the drawing
 //! thread, a stored run lists its files, and a check a file outdates says which. No window.
 
 mod common;

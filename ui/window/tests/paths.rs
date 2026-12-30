@@ -1,4 +1,4 @@
-//! The Paths tab and Validate, against a real catalogue on a temporary models folder, with no
+//! The Paths tab and Validate, against a real catalogue on a temporary crabsim file, with no
 //! window: routes found through `query_model`, weights and strategies worked out as the canvas
 //! draws them, and what Validate lists. See spec issue 96.
 

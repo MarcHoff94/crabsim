@@ -10,7 +10,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// A models folder holding `cross-line.json`, the example, removed afterwards.
+/// A crabsim file holding `cross-line.json`, the example, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {

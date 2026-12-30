@@ -310,7 +310,7 @@ fn an_enum_that_cant_be_one_is_a_problem() {
     assert_found(&file, "/enums", "");
 }
 
-/// A models folder, removed afterwards.
+/// A project's folder, removed afterwards.
 struct Folder(std::path::PathBuf);
 
 impl Folder {

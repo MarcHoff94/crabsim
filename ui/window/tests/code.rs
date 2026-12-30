@@ -280,7 +280,7 @@ mod fields {
     }
 
     #[test]
-    fn the_log_is_saved_to_a_file_in_the_models_folder() {
+    fn the_log_is_saved_to_a_file_beside_the_crabsim_file() {
         let folder = Folder::new("log");
         let mut workspace = Workspace::open_with(for_tests::settings(&folder.0, Source::Ui));
         assert!(workspace.open_model("split.json"));

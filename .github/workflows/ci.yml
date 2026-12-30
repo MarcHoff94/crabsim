@@ -36,8 +36,8 @@ jobs:
       - name: cargo test -p crabsim --features check-reports
         run: cargo test -p crabsim --features check-reports --no-fail-fast
 
-  # Swapping a file another program has open works differently on Windows, where crabsim is used
-  # (ADR 0048), so the tests of saving run there too.
+  # Files that are open and locked work differently on Windows, where crabsim is used (ADR 0049),
+  # so the tests of saving run there too.
   saving-on-windows:
     name: Saving on Windows
     runs-on: windows-latest
@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: A step saves every file or none
         run: cargo test -p crabsim-catalogue --lib saving
-      - name: Files other programs have open
+      - name: A change that can't be undone says so
         run: cargo test -p crabsim-catalogue --test saving -- --nocapture
       - name: A crabsim file holds everything, whatever stops it
         run: cargo test -p crabsim-catalogue --test crabsim_file

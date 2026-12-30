@@ -1,4 +1,4 @@
-//! The workspace: a models folder opened through the catalogue as the user, its model list, a
+//! The workspace: a crabsim file opened through the catalogue as the user, its model list, a
 //! model opened and laid out, a model with problems, a second window refused, and the seed. Plus
 //! the end time and the seed as the view state offers them. No window, as in the other UI tests.
 

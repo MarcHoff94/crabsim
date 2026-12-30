@@ -2,7 +2,7 @@
 //! whether it is folded to its row of tabs or maximized over the canvas, and its height, kept per
 //! user in `window.json`, with no egui types, so it is tested without a window. `window.rs` draws it.
 //!
-//! The dock is where the user works on a model: what the model must do, its results, the folder's
+//! The dock is where the user works on a model: what the model must do, its results, the project's
 //! runs and the log of its code. A click on the open tab folds the dock, a click on another opens
 //! that one, and a double-click on a tab maximizes the dock over the canvas or restores it.
 

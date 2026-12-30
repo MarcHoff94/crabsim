@@ -1169,7 +1169,7 @@ impl Reader {
     fn import_library(&mut self, pointer: &str, value: &Value, name: Option<&str>) -> Option<crate::ImportLibrary> {
         let fields = self.object(value, pointer, name, "an import_library entry", &IMPORT_LIBRARY)?;
         let Some(file) = fields.get("file").and_then(|value| self.text(value, &format!("{pointer}/file"), name)) else {
-            self.problem(pointer.to_string(), name, "an import_library entry has `file`, a `.crablib` or a folder in the models folder");
+            self.problem(pointer.to_string(), name, "an import_library entry has `file`, a `.crablib` or a folder beside the crabsim file");
             return None;
         };
         let mut clashes = Vec::new();

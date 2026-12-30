@@ -182,7 +182,7 @@ fn an_agent_installed_from_the_picker_starts_and_is_kept_for_the_user_next_time(
         assert_eq!(Home::new(&home.0).agents().chosen, Some(Chosen::Registry("fake".to_string())));
         assert!(workspace.chat_agent().update().is_none(), "the registry's version is the one installed");
     }
-    // The next window, on any models folder, starts it straight away.
+    // The next window, on any crabsim file, starts it straight away.
     let other = Folder::new("install-next");
     let (mut workspace, launched) = workspace(&other, &home, &fetch, "first-turn.acp");
     assert!(workspace.open_chat(no_waker()));

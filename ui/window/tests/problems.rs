@@ -35,7 +35,7 @@ const BROKEN: &str = r#"{"format_version":3,"instances":[
   {"from":"Test","to":"Out","exit":1,"entrance":1},
   {"from":"Out","to":"Test","exit":1,"entrance":2}]}"#;
 
-/// A models folder of its own, removed afterwards.
+/// A crabsim file of its own, removed afterwards.
 struct Folder(PathBuf);
 
 impl Folder {

@@ -1,4 +1,4 @@
-shortest way: 10
+shortest way: 9
 
 # No, about 55 doors an hour
 
@@ -21,10 +21,10 @@ Worked out with the command line on 2026-12-23: 54.9 to 56.4 an hour in 5 runs o
 
 ## The shortest way through the window
 
-Counted by doing it, on 2026-12-24 on master fe70edc. Both ways say not met, found 54.6 an hour:
+Counted by doing it, on 2026-12-24 on master fe70edc. Both ways say not met, found 54.6 an hour. The model is open from the start since 2026-12-30, when a task became a crabsim file with one model in it, so opening it no longer counts.
 
-- **At the object:** open the model (1), a double-click on Finished doors (1), unfold Statistics (1), choose "With breakdowns" beside In scenario (2), Add in the row of `throughput_per_hour` (1), type 60 (1), Enter (1), Run (1), wait for it (1).
-- **In the scenario's table, 11:** open the model (1), make What the model must do large (1), Add an expectation at "With breakdowns" (1), take `model` from the list, which is open already (1), take `throughput_per_hour` from the next (2), type 60 into the value field (2), Enter (1), Run "With breakdowns" (1), wait for it (1).
+- **At the object:** a double-click on Finished doors (1), unfold Statistics (1), choose "With breakdowns" beside In scenario (2), Add in the row of `throughput_per_hour` (1), type 60 (1), Enter (1), Run (1), wait for it (1).
+- **In the scenario's table, 10:** make What the model must do large (1), Add an expectation at "With breakdowns" (1), take `model` from the list, which is open already (1), take `throughput_per_hour` from the next (2), type 60 into the value field (2), Enter (1), Run "With breakdowns" (1), wait for it (1).
 
 Whoever knows the formula can still type it, behind Edit as text: `Finished doors.throughput_per_hour since start >= 60/h`. That isn't the way to measure a new user by.
 

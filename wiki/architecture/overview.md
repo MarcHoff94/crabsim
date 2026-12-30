@@ -141,13 +141,17 @@ model/src/
   schema.rs           the published JSON Schema, generated with schemars
 catalogue/src/
   lib.rs              Catalogue, Operation, operations() and call()
-  folder.rs           the models folder and its scope rules
+  project.rs · beside.rs  the project in a crabsim file, and the paths beside it
+  crabsim_file.rs     the SQLite file: its tree, steps, opening, versions
+  sharing.rs · unsaved.rs · unseen.rs · open_folder.rs  copies, saving by hand, a stranger's file, a folder made into a file
+  libraries.rs · library_folders.rs  library versions, and folders they are shared through
+  saving.rs · step.rs · checks.rs  one step: opened, checked and saved
   model_files.rs      validate, list, read, write, copy, delete, the format document
   edit.rs · edits.rs · commands.rs  the change core and operations, and the command language
   editing.rs · history.rs · agreeing.rs  claims, undo, what the user agreed
   jobs.rs · results.rs · compare.rs  runs as jobs, reading and comparing results
   scenarios.rs · answers.rs · syntax.rs  checks and status, answers, line syntax
-  store.rs            the SQLite results store, query_results
+  store.rs            the results in the crabsim file, query_results
   graph.rs · export.rs  describe_model, query_model, export_model
 cli/src/main.rs       the headless CLI and its subcommands
 mcp/src/main.rs       the MCP server
@@ -155,10 +159,12 @@ chat/src/             the ACP client: conversation, permissions, registry, insta
 code-host/src/        Code, Library, Host, the wasmtime host
 guest/src/            the bindings for user code
 models/demo.json      the demo model as a file, and model-file.schema.json its schema
-ui/src/
-  main.rs             Bevy and egui, drawing what the view state says
+ui/src/main.rs        the Bevy program around the window, drawing the canvas's shapes
+ui/window/src/        the window without Bevy, which tests open (ADR 0050)
+  window.rs           what is drawn with egui, from what the view state says
   view.rs             the view state, plain Rust
-  workspace.rs        the models folder through the catalogue, the open model
+  workspace.rs        the project through the catalogue, the open model
+  project_file.rs · window/file_windows.rs  the crabsim file open: start, opening, saving, sharing
   inspector.rs · status.rs · keys.rs · paths.rs · history.rs · chat.rs · agents.rs
   camera.rs · marks.rs · pace.rs
 ```

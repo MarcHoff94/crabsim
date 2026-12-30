@@ -17,3 +17,7 @@ We decided it with the owner on 2026-12-08, in the design round on agents workin
 - An agent in a shell that crabsim doesn't recognise still acts as the user. The MCP instructions and the chat's note tell it to give `--agent`.
 - The name crabsim's chat sets is the agent's name as the MCP server receives it from the harness, so the two meet without the agent typing anything.
 - `--as-user` is the user's word that a person is typing. An agent could give it too: this is a guard against mistakes, not against an agent set on acting as the user, as ADR 0011's controls are.
+
+## Amended on 2026-12-30 (ADR 0049)
+
+The process a CLI command joins is the one MCP process of its name on the same crabsim file, given with `--file`, rather than on the same models folder. Nothing else changes.

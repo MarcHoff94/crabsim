@@ -40,6 +40,7 @@ What we knew before deciding:
 
 - **ADR 0017:** a history that can't be written still never fails a saved change, but crabsim now says that the step can't be undone.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
-- Once a project is a crabsim file, this module saves a step as one transaction instead of swapping files.
+- This module saves a step as one transaction in the crabsim file, instead of swapping files. A step is there whole or not at all, also when crabsim is stopped in the middle, which the considered option of repairing a step was about.
+- `adopt_model` is gone, and with it the one operation that saved a value of the wrong type: nothing but crabsim changes a model. A models folder made into a crabsim file may still bring such a value, and an agent can mend it.

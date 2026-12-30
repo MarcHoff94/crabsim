@@ -27,6 +27,9 @@ We decided it on 2026-11-13 in a design round (spec issue 107), after building i
 
 - A change whose step can't be kept in the history stays saved, as above, and crabsim now says so: the step can't be undone.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
-- The undo history moves into the crabsim file. Its limits stay.
+- The undo history lies in the crabsim file rather than in `.crabsim/history.sqlite`, and a change and its entry are one transaction. Each text is kept once, compressed, whether a file or the history names it.
+- Its limits stay, but the 50 MB count compressed bytes, so the history reaches further back.
+- Nothing is adopted any more, since nothing changes a model from outside. Histories that came from a models folder still show such entries.
+- A copy shared with someone else leaves the history out, and "Make smaller" can delete it.

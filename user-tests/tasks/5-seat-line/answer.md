@@ -1,4 +1,4 @@
-shortest way: 8
+shortest way: 7
 
 # Yes, about 50 seats an hour, and the breakdowns hold it back, not one machine
 
@@ -25,10 +25,10 @@ shortest way: 8
 
 ## The shortest way through the window
 
-Counted by doing it, on 2026-12-23, two ways of the same length, the first done again on 2026-12-24:
+Counted by doing it, on 2026-12-23, two ways of the same length, the first done again on 2026-12-24. The model is open from the start since 2026-12-30, when a task became a crabsim file with one model in it, so opening it no longer counts.
 
-- **By the check:** open the model (1), Run "With breakdowns" (1), wait for it, about 35 seconds (4), make What the model must do large (1), Open results at "With breakdowns" (1). The 49.91 stands in the expectation's row before that already. The results show 49.91 seats an hour, 49.74 to 50.08, and F04A at 86.1%, with the next four within 1.3 points.
-- **By playing it:** open the model (1), Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 49.2 ± 1.1 seats an hour and F04A, too close to call.
+- **By the check:** Run "With breakdowns" (1), wait for it, about 35 seconds (4), make What the model must do large (1), Open results at "With breakdowns" (1). The 49.91 stands in the expectation's row before that already. The results show 49.91 seats an hour, 49.74 to 50.08, and F04A at 86.1%, with the next four within 1.3 points.
+- **By playing it:** Go to 20d behind the clock (5), the Results tab (1), wait for it (1). It shows 49.2 ± 1.1 seats an hour and F04A, too close to call.
 
 ## Seen in the first round
 

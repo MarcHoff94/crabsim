@@ -17,6 +17,8 @@ Every simulation run started through the operation catalogue writes its results 
 - **The store holds what a run needs to be reproduced:** the canonical model text and its SHA-256, the seed, length, warm-up, number of observations and crabsim's version. The Init state and everything after it follow from those, so they aren't stored.
 - **Results stay readable in any SQLite tool,** such as DB Browser for SQLite or the `sqlite3` shell, before crabsim's own results views exist.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
-- Results move from `.crabsim/results.sqlite` into the crabsim file, still SQLite with the same tables.
+- Results lie in the crabsim file rather than in `.crabsim/results.sqlite`, still SQLite with the same tables. `query_results` reads those alone: the project's files and their history, in the same database, are refused by name.
+- The database's `user_version` is the crabsim file's now. A change to the results' tables raises it, and an older crabsim refuses the whole file, naming the version it needs.
+- The lock files in `.crabsim/processes/` lie in the file's work folder in crabsim's home.

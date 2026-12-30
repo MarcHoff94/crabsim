@@ -19,6 +19,8 @@ Only one editor can change a model file at a time. The user can take the editor 
 - **The cost:** each change loads, checks and saves the whole file, measured on the 6,006-object benchmark model when it's built. Nothing touches a simulation run or the per-event path.
 - **An agent waiting for the right polls** `claim_model`, as it polls `run_status`. Notifying it instead is an open question for later.
 
-## Amended on 2026-12-29 (ADR 0049), not built yet
+## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
 - What is changed through operations is a crabsim file, not a models folder. The models in it stay readable text, and a readable folder can be kept beside it for Git.
+- **No other program can change a model any more,** so the consequence above about changes from outside is gone, and with it `adopt_model`, `adopt_code`, `crabsim adopt` and the refusal `changed_outside`. A harness's own file tools reach no model either, so nothing has to be denied to them.
+- One window has a crabsim file open. Opening it again brings that window to the front, and someone on another computer looks at it or works on a copy.

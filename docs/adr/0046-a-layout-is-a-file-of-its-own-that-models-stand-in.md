@@ -52,3 +52,7 @@ What we knew before deciding:
 ## Amended on 2026-12-29 (ADR 0049), built on 2026-12-30
 
 - Layouts and their drawings lie in the crabsim file, under the same paths, `layouts/` and `layouts/drawings/`.
+
+## Amended on 2026-12-30 (ADR 0051), not built yet
+
+A run reads the hall's outline and pillars, and where objects stand, in a model with a driving area, since vehicles drive around them. Changing them makes such a model's checks outdated. Models without one are as decided here.

@@ -37,3 +37,7 @@ We decided it with the owner on 2026-12-10 and 2026-12-11, in the design round o
 ## Amended on 2026-12-23, in the design round on types (ADR 0044)
 
 Objects get attributes of the user's own too, declared on a class as MU attributes are, and both take their types from crabsim's one list, in which text is called `String`.
+
+## Amended on 2026-12-30 (ADR 0051), not built yet
+
+A vehicle pool's vehicles pick up and set down MUs at any object, without an Assembly or Disassembly station. Loads, capacities and nesting stay as decided here.

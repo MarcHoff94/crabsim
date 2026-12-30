@@ -15,3 +15,7 @@ A conveyor-driven conveyor, such as a belt or roller conveyor, has no accelerati
 - **A restart delay on a conveyor** (an MU that stood waiting a fixed time before it moves again) is noted for later, as a constant like the gap, if a model of zero-pressure accumulation at high rates needs it. Nothing is built for it now.
 - **Exact jerk-limited trips** for a lone MU could be added later as a closed form, without changing how MUs follow each other.
 - ADR 0022 and the glossary's Drive entry are amended to match.
+
+## Amended on 2026-12-30 (ADR 0051), not built yet
+
+MU-driven is no longer a kind of conveyor. Vehicles, MUs whose class has driving values, drive on tracks and in driving areas. The trapezoidal trip and the start and stop time stay as decided here. New are values by load, hard braking after a reaction time, and corners driven at a curve speed or by turning on the spot.

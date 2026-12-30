@@ -21,7 +21,7 @@ One SQLite database with `application_id` `crab` (0x63726162) and the format's v
 - **The CSV files code read** lie under `.crabsim/csv/`, each as it was last read (below).
 - **What `query_results` may read** is the results. The project's files and their history are refused there by name (`NOT_RESULTS`).
 
-Whoever changes a table, the results' among them, raises `FILE_VERSION`. Files with this version lie on people's computers, so a change without one breaks them.
+Whoever changes a table, the results' among them, raises `FILE_VERSION` and names in `NEEDS` the first crabsim that reads it. Files with this version lie on people's computers, so a change without one breaks them.
 
 ## Outside it
 

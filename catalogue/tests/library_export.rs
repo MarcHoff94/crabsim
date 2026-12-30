@@ -184,7 +184,8 @@ fn a_folder_imports_too_and_a_newer_format_is_refused() {
     let imported = ok(&user, "import_library", json!({ "file": alone }));
     assert_eq!(outcomes(&imported), ["robots 1: added"]);
 
-    // An unpacked .crablib from another crabsim warns, and one of a newer format is refused.
+    // An unpacked .crablib from an older crabsim is as good as one's own, one from a newer crabsim
+    // warns, and one of a newer format is refused.
     let unpacked = TempFolder::new("folder-unpacked");
     unpacked.write("conveyors/v1/library.json", &conveyors(1, "Belts").to_string());
     let manifest = |crabsim: &str, library_format: u64| {
@@ -193,7 +194,12 @@ fn a_folder_imports_too_and_a_newer_format_is_refused() {
     };
     unpacked.write("crablib.json", &manifest("0.0.1", 1).to_string());
     let older = ok(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
-    assert!(older["warnings"][0].as_str().unwrap().contains("was exported by crabsim 0.0.1"), "{older}");
+    assert!(older["warnings"].as_array().is_none_or(Vec::is_empty), "{older}");
+    for (crabsim, format) in [("0.10.0", 1), ("nightly", 1)] {
+        unpacked.write("crablib.json", &manifest(crabsim, format).to_string());
+        let newer = ok(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
+        assert!(newer["warnings"][0].as_str().unwrap().contains(&format!("was exported by crabsim {crabsim}")), "{newer}");
+    }
     unpacked.write("crablib.json", &manifest("9.0.0", 3).to_string());
     let newer = refused(&user, "import_library", json!({ "file": unpacked.path.display().to_string() }));
     assert!(message(&newer).contains("library file format version 3, and this crabsim reads 2: update crabsim"), "{newer}");

@@ -47,8 +47,12 @@ const APPLICATION_ID: i32 = 0x6372_6162;
 const FILE_VERSION: i64 = 1;
 const _: () = assert!(TABLES_VERSION == 18, "the results' tables are in crabsim files too: raise FILE_VERSION with them");
 
-/// The first crabsim that reads this format, which an older one names when it refuses the file.
-const NEEDS: &str = env!("CARGO_PKG_VERSION");
+/// The first crabsim that reads this format, which an older one names when it refuses the file. Not
+/// the version being built: raising `FILE_VERSION` asks for one here.
+const NEEDS: &str = match FILE_VERSION {
+    1 => "0.1.0",
+    _ => panic!("say which crabsim is the first to read this version of the file"),
+};
 
 /// The tree. A path is one file whatever its capitals, as on Windows, so a file goes from any
 /// computer to any other.

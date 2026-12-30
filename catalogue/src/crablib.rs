@@ -286,7 +286,14 @@ fn unpack(file: &Path, folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuses a `.crablib` of a newer format or code interface, and warns of another crabsim.
+/// Whether crabsim `theirs` came after `ours`. One whose version can't be read counts as newer.
+fn is_newer(theirs: &str, ours: &str) -> bool {
+    let numbers = |version: &str| version.split('.').map(|part| part.parse::<u64>().ok()).collect::<Option<Vec<u64>>>();
+    numbers(theirs).is_none_or(|theirs| Some(theirs) > numbers(ours))
+}
+
+/// Refuses a `.crablib` of a newer format or code interface, and warns of a newer crabsim, which may
+/// do what this one doesn't yet. What an older one made is read as any older library is.
 fn checked(manifest: &Manifest, shown: &str) -> Result<Vec<String>, OperationError> {
     let newer = |what: &str, theirs: String, ours: String| OperationError::invalid_input(format!("{shown} was exported by crabsim {} with {what} {theirs}, and this crabsim reads {ours}: update crabsim to import it", manifest.crabsim));
     if manifest.crablib > CRABLIB_FORMAT {
@@ -304,7 +311,7 @@ fn checked(manifest: &Manifest, shown: &str) -> Result<Vec<String>, OperationErr
         return Err(newer("code interface version", manifest.code_interface.clone(), ours));
     }
     let mut warnings = Vec::new();
-    if manifest.crabsim != env!("CARGO_PKG_VERSION") {
+    if is_newer(&manifest.crabsim, env!("CARGO_PKG_VERSION")) {
         warnings.push(format!("{shown} was exported by crabsim {}, and this is crabsim {}: its classes and code may work differently here", manifest.crabsim, env!("CARGO_PKG_VERSION")));
     }
     Ok(warnings)

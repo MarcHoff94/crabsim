@@ -498,8 +498,8 @@ impl Catalogue {
         &self.home
     }
 
-    /// The folder the model at `path`'s draft of `library` is in, there or not, for a front-end
-    /// that watches it for changes.
+    /// Where the model at `path`'s draft of `library` is, there or not, to compare and to name: in
+    /// a crabsim file it is no folder on the disk.
     pub fn draft_folder(&self, path: &str, library: &str) -> PathBuf {
         self.folder.tree().place_of(&libraries::draft_folder(path, library))
     }
@@ -915,6 +915,13 @@ fn hold_folder(folder: &ModelsFolder) -> Result<std::fs::File, OperationError> {
 /// file open on this computer: where another front-end leaves word for that window.
 pub fn window_on(file: &std::path::Path, home: &std::path::Path) -> Option<PathBuf> {
     let work = crabsim_file::work_folder(home, &std::fs::canonicalize(file).ok()?);
+    // Whoever asks holds the lock for a moment too: a yes counts once it lasts.
+    for _ in 0..5 {
+        if !window_holds(&work) {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     window_holds(&work).then_some(work)
 }
 

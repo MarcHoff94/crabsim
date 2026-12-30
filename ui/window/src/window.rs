@@ -5962,16 +5962,26 @@ fn top_bar(
             // The search field, in what is left, from the left.
             row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |row| {
                 let width = (row.available_width() - 12.0).clamp(0.0, 340.0);
-                if width >= 120.0 {
-                    // Drawn as a field, its words at the left and the key that opens it at the right.
+                if width >= SEARCH_LEAST {
+                    // Drawn as a field, its words at the left and the key that opens it at the right,
+                    // as much of them as there is room for.
                     let (rect, search) = row.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
                     let visuals = row.style().interact(&search);
                     let painter = row.painter();
                     painter.rect(rect, visuals.corner_radius, row.visuals().extreme_bg_color, visuals.bg_stroke, egui::StrokeKind::Inside);
                     let weak = row.visuals().weak_text_color();
                     let font = egui::FontId::proportional(theme::TEXT_SIZE);
-                    painter.text(rect.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, "Search or type a command", font.clone(), weak);
-                    painter.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::monospace(theme::TEXT_SIZE - 2.0), weak);
+                    let laid = |words: &str, font| painter.layout_no_wrap(words.to_string(), font, weak);
+                    let (whole, short) = (laid("Search or type a command", font.clone()), laid("Search", font));
+                    let key = laid("Ctrl K", egui::FontId::monospace(theme::TEXT_SIZE - 2.0));
+                    let room = width - 20.0;
+                    let with_key = |words: &egui::Galley| words.size().x + 12.0 + key.size().x <= room;
+                    let (words, key_shown) = if with_key(&whole) { (whole, true) } else { (short.clone(), with_key(&short)) };
+                    let at = |galley: &egui::Galley, x: f32| egui::pos2(x, rect.center().y - galley.size().y / 2.0);
+                    painter.galley(at(&words, rect.left() + 10.0), words, weak);
+                    if key_shown {
+                        painter.galley(at(&key, rect.right() - 10.0 - key.size().x), key, weak);
+                    }
                     let search = search.on_hover_text("Find an object, class, command or result, or type : for a command line.");
                     if search.clicked() {
                         asked.palette = true;
@@ -5986,6 +5996,10 @@ fn top_bar(
     }
     request
 }
+
+/// The least the search field takes in the top bar, in pixels: its one word. With less there is none,
+/// and its key still opens it.
+const SEARCH_LEAST: f32 = 70.0;
 
 /// The longest a scenario's name gets in the top bar, in pixels.
 const PLAY_WIDTH: f32 = 190.0;

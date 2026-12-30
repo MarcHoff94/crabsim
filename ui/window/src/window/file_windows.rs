@@ -333,7 +333,8 @@ fn ask_place(ui: &mut Ui, target: Target) {
     let Some(picker) = ui.files.picker.clone() else {
         let begun = pick.folder.clone().map(|folder| match pick.kind {
             PickKind::Save => folder.join(&pick.name).with_added_extension(crabsim_catalogue::FILE_EXTENSION),
-            PickKind::Open | PickKind::Folder => folder,
+            // Ending in a separator, so that a name can be typed on.
+            PickKind::Open | PickKind::Folder => folder.join(""),
         });
         ui.files.dialog = Some(Dialog::Path { target, pick, typed: begun.map(|path| plain(&path)).unwrap_or_default() });
         return;
@@ -349,6 +350,8 @@ fn ask_place(ui: &mut Ui, target: Target) {
 fn chose(ui: &mut Ui, _session: &Session, target: Target, path: PathBuf) {
     let home = ui.files.home.clone();
     match target {
+        // A name may be typed without its ending.
+        Target::Open if !path.is_file() => open(ui, with_ending(&path)),
         Target::Open => open(ui, path),
         Target::New => make(ui, with_ending(&path), false),
         Target::Rescue { copy, of } => {
@@ -780,7 +783,8 @@ fn start_column(column: &mut egui::Ui, ui: &Ui, asked: &mut Option<Ask>) {
     let doing = ui.files.doing.as_ref().map(|(doing, _)| doing.clone());
     column.add_enabled_ui(doing.is_none(), |column| {
         column.horizontal(|row| {
-            let large = |words: &str| egui::Button::new(egui::RichText::new(words).strong()).min_size(egui::vec2(170.0, 40.0));
+            let width = (START_WIDTH - 2.0 * row.spacing().item_spacing.x) / 3.0;
+            let large = |words: &str| egui::Button::new(egui::RichText::new(words).strong()).min_size(egui::vec2(width, 40.0));
             if row.add(large("New\u{2026}")).on_hover_text("Make a crabsim file for a new project (Ctrl N)").clicked() {
                 *asked = Some(Ask::New);
             }
@@ -923,7 +927,7 @@ pub(super) fn menu(row: &mut egui::Ui, files: &Files, workspace: &Workspace, ask
     });
     if let Some(unsaved) = files.saving.unsaved.as_ref().filter(|_| !looking) {
         let save = egui::Button::new(egui::RichText::new("Save").strong().color(c32(pal().note))).min_size(egui::vec2(0.0, 30.0));
-        if row.add(save).on_hover_text(format!("{} wait to be saved (Ctrl S)", unsaved.count())).clicked() {
+        if row.add(save).on_hover_text(format!("Not saved yet: {} (Ctrl S)", unsaved.count())).clicked() {
             *asked = Some(Ask::Save);
         }
     }
@@ -1127,11 +1131,11 @@ fn draw(modal: &mut egui::Ui, dialog: &mut Dialog, ui: &Ui, waiting: bool, then:
             modal.heading("Keep what was never saved?");
             prose(modal, &format!("This file holds {} that nobody saved, from when crabsim ended without asking or the file was copied while someone worked on it.", unsaved.count()));
             modal.add_space(8.0);
-            *then = answers(modal, &["Keep them", "Throw them away"]).map(|answer| if answer == 0 { Then::Keep } else { Then::Discard });
+            *then = answers(modal, &["Keep", "Throw away"]).map(|answer| if answer == 0 { Then::Keep } else { Then::Discard });
         }
         Dialog::Closing(unsaved) => {
             modal.heading(format!("Save {} before closing?", ui.workspace.crabsim_file().map(name_of).unwrap_or_default()));
-            prose(modal, &format!("{} wait to be saved. Without saving they are gone.", unsaved.count()));
+            prose(modal, &format!("Not saved yet: {}. \u{201c}Don't save\u{201d} throws that away.", unsaved.count()));
             modal.add_space(8.0);
             *then = answers(modal, &["Save", "Don't save", "Cancel"]).map(|answer| match answer {
                 0 => Then::SaveAndClose,
@@ -1315,7 +1319,7 @@ fn size_dialog(modal: &mut egui::Ui, size: Option<&Size>, (old, history): (&mut 
     });
     let deletes = *old || *history;
     if let Some(unsaved) = unsaved {
-        prose_in(modal, &format!("{} wait to be saved first.", unsaved.count()), c32(pal().note));
+        prose_in(modal, &format!("Not saved yet: {}. Save that first.", unsaved.count()), c32(pal().note));
     } else if deletes {
         prose_in(modal, "What is deleted is gone for good.", c32(pal().note));
     }

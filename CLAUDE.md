@@ -135,7 +135,9 @@ cargo test -p crabsim-code
 # Measure what a call of user code costs, against the demo without code
 cargo bench -p crabsim-code --bench calls
 
-# Run the UI (a Bevy application, ADR 0006) on a models folder, optimised without LTO so it rebuilds quickly
+# Run the UI (a Bevy application, ADR 0006) on a crabsim file, with its start screen, or on a models folder, optimised without LTO so it rebuilds quickly
+cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
+cargo run -p crabsim-ui --profile ui
 cargo run -p crabsim-ui --profile ui -- --models models
 
 # Run the window's tests, the ones that open it and use it too, without Bevy or a screen; optimised (--profile ui) its speed is judged as well

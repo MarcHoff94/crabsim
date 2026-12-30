@@ -217,7 +217,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - Interventions act at shown time, after the rest of its instant (sent first), discard the computed future and go in an intervention log; Pause and a stop by hand reach the run through `schedule_event`
 - Checkpoint = clone of the run + log position; going back restores the nearest earlier one and replays with recording off; every 100,000 events within 256 MB, thinning the older half, Init's always kept
 - `Picture`: what the user knows at shown time, fed every output in order; contents, states, interruptions, MUs being received, conveyor motion, each MU in work with its completion time; statistics and waiting predecessors only from a full state; each MU's latest 20 decisions while it is in the run (`decisions_of`), a live session recording the decision record
-- UI (`ui/`, `ui/window/CLAUDE.md` has every detail): Bevy + egui; `--models <folder>`, else `crabsim-models` in Documents made with the demo; reaches the folder only through the catalogue as `Source::Ui` holding `.crabsim/user.lock`; Models and Libraries panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
+- UI (`ui/`, `ui/window/CLAUDE.md` has every detail): Bevy + egui; started on a crabsim file, else a start screen (New, Open, recent files, demo), one window a file, or on `--models <folder>`; reaches the project only through the catalogue as `Source::Ui` holding `user.lock`; opening, saving and sharing run off the drawing thread (`file_windows.rs`); Models and Libraries panels; runs the model clicked in a live session (60x to start), 2D flat meshes, conveyors as bands, cross conveyors with sides, MUs at their footprint when zoomed in and slow
 - Top bar: Play (the model as it is or one of its scenarios, chosen before Init), Init, Start, Halt, Reset (Keep changes), step back/forward, Go to, Animate, speed, time mode, seed, end time, measuring period; intervention marks under it
 - Object windows per instance (`inspector.rs`) and a docked Inspector summary; attributes edited via the change operations (`set_instance_values`) before Init or after Reset; building with no run in progress (drag classes, connect handles, move, rename, remove, make class, paths, attach), "Change anyway" while an agent holds the file
 - Keyboard (`keys.rs`): vim-like motions and run keys, `:` command line (`run_commands`), macros, `u`/Ctrl+R undo/redo (`history.rs`)
@@ -270,7 +270,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 - `--length` takes a time in any form crabsim reads (`300s`, `5min`, `8h`, `30d`, `90`, `1:30`, `8:00:00`, `30d 12:00:00`); defaults: seed 0, length `1d`; `--deterministic` runs without failures; `--code-log` for user code's lines
 - Experiments: `crabsim run --models <folder> --model line.json --length 30d --observations 10`, then `runs`, `results <run>`, `query "<sql>"`; also `status`, `answer`, `check`, `edit`, `history`, `undo`, `editors`, `compare`, `describe`, `validate`, `graph`, `export`; `crabsim operations` and `crabsim call --models <folder> [--agent <name>] <op> '<json>'`
 - MCP server: `cargo build --release -p crabsim-mcp`, run as `crabsim-mcp --models <folder>` over stdio; rebuild after pulling
-- UI: `cargo run -p crabsim-ui --profile ui -- --models models` (first build several minutes); without `--models`, `crabsim-models` in Documents; `--agent` and `--chat-log` for the chat
+- UI: `cargo run -p crabsim-ui --profile ui -- --models models` (first build several minutes); `-- "Seat line.crabsim"` for a crabsim file, nothing for the start screen; `--agent` and `--chat-log` for the chat
 - In code: `crabsim_model::load(text)?.to_description().build(seed)` or `demo::model().build(seed)`, `init`, `advance_to`, `state`; `set_recording(Recording::ALL)` for occurrences
 - Benchmark: `cargo bench --bench reference` (about five minutes; demo, 6,006 objects, buffered, conveyor and cross lines, crowded buffer; `-- --scenario <name> --reps <n>`)
 - `RUST_LOG=info` logs every event (about 42,000 a simulated day for the demo)
@@ -354,7 +354,7 @@ Discrete-event material-flow simulator in Rust, built for speed. Engine library 
 #### Facts
 - CLI (`cli/src/main.rs`): `--model <FILE>` (required without a subcommand), `--seed <N>` (default 0), `--length <TIME>` (default `1d`, any time form), `--deterministic`, `--code-log <FILE>`; subcommands take `--models <FOLDER>`, `call` and changing ones `--agent <NAME>`
 - MCP server: `--models <FOLDER>` (required), `--edit-timeout <TIME>` (default `10:00`)
-- UI: `--models <FOLDER>` (default `crabsim-models` in Documents), `--agent "<COMMAND>"`, `--mcp <FILE>`, `--chat-log <FILE>`
+- UI: `[FILE]`, a crabsim file (without one, a start screen), or `--models <FOLDER>`, `--agent "<COMMAND>"`, `--mcp <FILE>`, `--chat-log <FILE>`
 - `RUST_LOG` controls `env_logger`; per-event `info` logging is slow
 - Profiles: `dev` (deps optimised), `release` (thin LTO, 1 codegen unit, `panic = unwind` for `LiveSession`), `ui` (release without LTO)
 - Rust version pinned in `rust-toolchain.toml`

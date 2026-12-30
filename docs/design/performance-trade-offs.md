@@ -55,6 +55,13 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### The window does everything about a crabsim file off its drawing thread (2026-12-30, ADR 0049, spec issue 478 F8)
+- **Chosen:** opening, making, saving, throwing away, sharing, copying, the size and making smaller each run on a thread, and the window goes on drawing with a line saying what goes on. Over calling them in a frame, where they take 0.3 to 5 s on a file of 340 MB. What it costs is that their answers come some frames later, and one meant for a project no longer open is dropped.
+- **What waits to be saved** is asked again only when the file's stamp changed, at most every 300 ms, on a thread too. The mark in the title can lag by that much.
+- **A second file is a second process,** over several projects in one window: its own memory, about that of a first window, for a window that never waits for another's work and can't lose it.
+- **Measured** in the cloud container (4 cores), optimised, the slowest frame of each on 2,080 objects in a crabsim file: a move 23.3 ms (24.1 ms in a models folder), Save 2.7 ms, the size 3.6 ms, Share a copy 1.6 ms, nothing going on 1.1 ms. `the_window_goes_on_drawing_on_a_large_file` prints them.
+- **Decided by** the frontend's specialist, by the owner's rule that the window runs smoothly.
+
 ### Copies, the size and the readable folder of a crabsim file (2026-12-30, ADR 0049, spec issue 478 F5)
 - **Chosen:** whatever reads or writes the whole file does so only when the user asks. A save costs one look for a file more, and with a readable folder it wakes a thread that writes what changed, for which nobody waits.
 - **Measured** (`how_long_copies_take`, `catalogue/tests/sharing.rs`, release, cloud container, one round) on a file of 339 MB: a model of 14,000 Stations, a drawing of 60 MB, which packs to under 30 MB, and 60 runs with 2.1 million figures.

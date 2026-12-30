@@ -55,7 +55,7 @@ impl Stage {
             others.lock().unwrap().push(file.to_path_buf());
             Ok(())
         }));
-        let mut stage = Stage { folder, ctx: egui::Context::default(), ui, session, at: pos2(800.0, 30.0), down: false, time: 0.0, drawn: Vec::new(), took: Vec::new() };
+        let mut stage = Stage { folder, ctx: egui::Context::default(), ui, session, size: vec2(1600.0, 1000.0), at: pos2(800.0, 30.0), down: false, time: 0.0, drawn: Vec::new(), took: Vec::new() };
         stage.settle();
         (stage, outside)
     }
@@ -254,7 +254,7 @@ fn a_second_file_opens_in_another_window() {
     let second = stage.make("Second.crabsim", &[("other.json", OTHER)]);
     outside.pick(&second);
     stage.file_menu("Open\u{2026}");
-    assert_eq!(*outside.others.lock().unwrap(), [second.clone()]);
+    assert_eq!(*outside.others.lock().unwrap(), std::slice::from_ref(&second));
     assert_eq!(stage.title(), "Line - crabsim", "this window keeps its file");
     // The same file again stays here, and one dropped on the window opens as one chosen.
     outside.pick(stage.line());
@@ -329,7 +329,7 @@ fn closing_asks_about_what_was_never_saved() {
     let saved = stage.x_and_y("line.json", "Press");
     stage.move_down("Press");
     assert!(!stage.close_window());
-    assert!(stage.says("Save Line before closing?") && stage.says("1 change wait"), "{:?}", stage.words());
+    assert!(stage.says("Save Line before closing?") && stage.says("Not saved yet: 1 change."), "{:?}", stage.words());
     stage.click("Cancel");
     assert!(!may_close(&mut stage.ui, &stage.session, false), "it stays open");
     assert!(!stage.close_window());
@@ -361,7 +361,7 @@ fn saving_as_the_window_closes_keeps_the_change() {
 
 #[test]
 fn what_a_crash_left_unsaved_is_asked_about_at_the_next_opening() {
-    for (name, answer) in [("keep", "Keep them"), ("throw", "Throw them away")] {
+    for (name, answer) in [("keep", "Keep"), ("throw", "Throw away")] {
         let (mut stage, _) = Stage::on_a_file(&format!("crash-{name}"), &[("line.json", LINE)]);
         stage.save_by_hand();
         let saved = stage.x_and_y("line.json", "Press");
@@ -464,10 +464,10 @@ fn old_runs_and_the_history_are_deleted_to_make_the_file_smaller() {
     stage.file_menu("Size\u{2026}");
     stage.until("the parts", |stage| stage.says("Undo history"));
     // What waits to be saved is saved first.
-    stage.until("that", |stage| stage.says("1 change wait to be saved first."));
+    stage.until("that", |stage| stage.says("Not saved yet: 1 change."));
     stage.rest();
     stage.click("Save");
-    stage.until("the runs", |stage| stage.says("Delete 2 old runs") && !stage.says("to be saved first"));
+    stage.until("the runs", |stage| stage.says("Delete 2 old runs") && !stage.says("Not saved yet"));
     stage.settle();
     stage.click("Delete 2 old runs");
     stage.click("Delete the undo history");
@@ -568,8 +568,9 @@ fn a_path_is_typed_where_there_is_no_dialog() {
     stage.ui.files.picker = None;
     stage.click("Open\u{2026}");
     stage.settle();
-    let begun = stage.folder.join("documents").display().to_string();
-    stage.change(&begun, &file.display().to_string());
+    let begun = stage.folder.join("documents").join("").display().to_string();
+    // Without its ending, as people name a file.
+    stage.change(&begun, &file.with_extension("").display().to_string());
     stage.key(Pressed::Enter, "");
     stage.until("the file", |stage| stage.ui.workspace.opened() == Some("line.json"));
 }
@@ -613,4 +614,27 @@ fn the_list_of_files_is_shared_by_windows() {
     let (stage, _) = Stage::on_a_file("shared-list", &[("line.json", LINE)]);
     let kept = crate::project_file::recent(&stage.folder.join("home/window.json"));
     assert_eq!(kept, [Recent { file: stage.line(), model: Some("line.json".into()) }]);
+}
+
+#[test]
+fn the_search_field_stays_clear_of_what_stands_beside_it() {
+    let (mut stage, _) = Stage::on_a_file("narrow", &[("a-line-with-a-name.json", LINE)]);
+    stage.save_by_hand();
+    stage.move_down("Press");
+    let mut shown = Vec::new();
+    for width in (900..=1700).step_by(20) {
+        stage.size.x = width as f32;
+        stage.frame(vec![], stage.mouse());
+        stage.frame(vec![], stage.mouse());
+        let in_the_bar = |words: &str| stage.drawn.iter().find(|(text, at)| text.starts_with(words) && at.center().y < 45.0).map(|(text, at)| (text.clone(), *at));
+        let Some((words, search)) = in_the_bar("Search") else { continue };
+        let play = in_the_bar("Play").expect("the scenario to play").1;
+        assert!(search.right() < play.left(), "{words} at {width} pixels: {search:?}, {play:?}");
+        if let Some((_, key)) = in_the_bar("Ctrl K") {
+            assert!(search.right() < key.left() && key.right() < play.left(), "{words} at {width} pixels: {search:?}, {key:?}");
+        }
+        shown.push(words);
+    }
+    shown.dedup();
+    assert_eq!(shown, ["Search", "Search or type a command"]);
 }

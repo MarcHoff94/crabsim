@@ -6,7 +6,7 @@
 mod common;
 
 use common::TempFolder;
-use crabsim_catalogue::{make_file, safety_copies, Catalogue, ErrorKind, Looking, OperationError, Settings, Source};
+use crabsim_catalogue::{make_file, safety_copies, window_on, Catalogue, ErrorKind, Looking, OperationError, Settings, Source};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -396,6 +396,23 @@ fn someone_else_looks_at_an_open_file_and_changes_nothing() {
 }
 
 #[cfg(unix)]
+#[test]
+fn a_window_on_a_file_is_found_while_it_is_open() {
+    let project = Project::new("window-on");
+    let (file, home) = (project.file(), project.home("home"));
+    assert_eq!(window_on(&file, &home), None);
+    assert_eq!(window_on(&project.folder.join("none.crabsim"), &home), None);
+    let window = project.try_as(Source::Ui, "home").unwrap();
+    let work = window_on(&file, &home).expect("a window has it");
+    assert_eq!(work, window.0.folder().crabsim_folder());
+    let round_about = project.folder.path.join("home/../Seat line.crabsim");
+    assert_eq!(window_on(&round_about, &home), Some(work), "the same file, named another way");
+    assert_eq!(window_on(&file, &project.home("another home")), None, "somebody else's window");
+    drop(window);
+    let _cli = project.user();
+    assert_eq!(window_on(&file, &home), None, "the command line is no window");
+}
+
 #[test]
 fn a_file_that_cant_be_written_is_looked_at() {
     use std::os::unix::fs::PermissionsExt;

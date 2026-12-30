@@ -2314,6 +2314,10 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let mut file_asked = if dialog_open { None } else { file_windows::keys(&ctx) };
     let keyboard_free = !dialog_open && !left_a_field && ctx.memory(|memory| memory.focused().is_none());
     let key_request = if keyboard_free {
+        // Esc closes an open menu and does nothing else: the menu itself would never see it.
+        if egui::Popup::is_any_open(&ctx) && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            egui::Popup::close_all(&ctx);
+        }
         let typed = read_keys(&ctx);
         // egui has already read Tab and the arrows as moves of the keyboard to another widget,
         // which happen as the widgets are drawn: they're the canvas's keys, so that's called off.

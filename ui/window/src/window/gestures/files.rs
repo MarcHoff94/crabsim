@@ -638,3 +638,23 @@ fn the_search_field_stays_clear_of_what_stands_beside_it() {
     shown.dedup();
     assert_eq!(shown, ["Search", "Search or type a command"]);
 }
+
+#[test]
+fn escape_closes_a_menu_and_nothing_else() {
+    let (mut stage, _) = Stage::on_a_file("escape", &[("line.json", LINE)]);
+    let press = stage.object("Press");
+    stage.click_at(press);
+    let selected = stage.ui.view.selected();
+    assert!(selected.is_some());
+    for (menu, entry) in [("line.json  \u{25be}", "Validate"), ("File", "Share a copy")] {
+        stage.click(menu);
+        stage.rest();
+        assert!(stage.says(entry), "{menu}: {:?}", stage.words());
+        stage.key(Pressed::Escape, "");
+        stage.rest();
+        assert!(!stage.says(entry), "{menu} is closed");
+        assert_eq!(stage.ui.view.selected(), selected, "the object stays selected");
+    }
+    stage.key(Pressed::Escape, "");
+    assert!(stage.ui.view.selected().is_none(), "with no menu open it is the canvas's key");
+}

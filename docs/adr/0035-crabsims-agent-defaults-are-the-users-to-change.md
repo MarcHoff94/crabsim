@@ -42,3 +42,14 @@ The user adds other MCP servers for agents on a page in Settings, rather than on
 - **Texts from someone else wait for the user's yes,** since they tell an agent what to do and a profile may name programs to start. Until then agents get none of them and are told that some wait. Changed texts ask again.
 - **crabsim's defaults** and the skills for the chat's agent are written into the file's work folder in crabsim's home. `crabsim skills install` copies skills beside the crabsim file, for a harness the user starts there.
 - **The user's MCP servers** are the same for every crabsim file, and no file holds them.
+
+## Amended on 2026-12-30, in the design round on skills and agents
+
+The user names one folder with the skills and agents of the harnesses they use, the **agent folder**, and crabsim passes them on. Specified in [spec issue 501](https://github.com/MarcHoff94/crabsim/issues/501), not built yet.
+
+- **crabsim designs no format for agents.** Harnesses such as Claude Code, Codex and Copilot have their own agent files, each in its own place and form. The folder looks like a project folder of theirs, crabsim passes the files on unchanged, and an agent file reaches only the harness it was written for. The recommendation had been one crabsim agent file, picked in the chat and called as a helper. The owner rejected it: "different harnesses already have agents, skills etc. we just have to give the users the possibility to provide a folder where those files live and thats it".
+- **One folder, set once per computer,** takes the place of the skills and profiles in the `agent/` of crabsim's home. Several at once, a team's beside a private one, can come later. Everything in it counts, without installing or versions, unlike a library folder.
+- **Only skills, agent files and crabsim's profiles are read from it,** none of a harness's other settings, which could start programs or change what an agent may do.
+- **Agent profiles stay, and aren't developed further.** They are for what a harness's own files can't say: which agent the chat starts and which of crabsim's operations it has.
+- **A file that names a program to start asks once,** since others may write in a shared folder. Skills and instructions don't ask.
+- **crabsim's skills still aren't given over MCP** to a harness without skills. It was proposed again and left as decided on 2026-12-09: the harnesses looked at all have skills, and a sentence in a tool's description costs every agent context.

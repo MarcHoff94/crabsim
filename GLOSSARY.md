@@ -803,6 +803,14 @@ A saved comparison recipe in the results store (chosen runs, a reference run, fi
 **Skill**:
 Written instructions that teach an agent one kind of task with crabsim's operations, such as finding the bottleneck of a model. crabsim ships some as defaults the user can replace or turn off, in the open `SKILL.md` format, loaded by the agent only when needed (ADR 0035).
 
+**Agent folder** (ADR 0035):
+A folder the user names once per computer, holding the skills and agent files of the harnesses they use, laid out as a project folder of those harnesses, and crabsim's agent profiles. crabsim passes them on unchanged. A crabsim file never names it, and holds a skill, agent file or profile only once the user puts it in.
+_Avoid_: Library folder (libraries), work folder, `agent/` (where a crabsim file and crabsim's home keep texts for agents)
+
+**Agent file**:
+A file in a harness's own format that describes an agent that harness can hand work to, such as `.claude/agents/reviewer.md`. crabsim passes it on to that harness alone and never translates it.
+_Avoid_: Agent profile (crabsim's own, for its chat), subagent
+
 **First message**:
 What crabsim tells an agent before anything else: what crabsim is, how to pilot it, where to learn it, and that its job is to pin down what the system must do and may not do as requests. It is added to the agent's own prompt, never replacing it, and is the MCP server's instructions. crabsim's is a default the user can add to or replace (ADR 0035).
 _Avoid_: System prompt (the agent's own, which crabsim never replaces), note

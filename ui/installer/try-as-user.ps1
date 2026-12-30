@@ -63,18 +63,38 @@ function Window([string]$title) {
     Picture "failed"
     throw "No window `"$title`" came, only: $((Windows).MainWindowTitle -join ', ')"
 }
+# Where a spot of the window's inside is on the screen.
+function Spot($process, [int]$x, [int]$y) {
+    $spot = New-Object Hand+Point
+    $spot.X, $spot.Y = $x, $y
+    [Hand]::ClientToScreen($process.MainWindowHandle, [ref]$spot) | Out-Null
+    $spot
+}
+# Waits until the window shows something, which takes a while without a graphics card.
+function Wait-Drawn($process) {
+    $began = Get-Date
+    $pixel = New-Object System.Drawing.Bitmap 1, 1
+    do {
+        Start-Sleep -Milliseconds 200
+        $spot = Spot $process 20 20
+        [System.Drawing.Graphics]::FromImage($pixel).CopyFromScreen($spot.X, $spot.Y, 0, 0, $pixel.Size)
+        $colour = $pixel.GetPixel(0, 0)
+        $seconds = [math]::Round(((Get-Date) - $began).TotalSeconds, 1)
+    } while ($colour.R + $colour.G + $colour.B -eq 0 -and $seconds -lt 60)
+    Write-Host "It showed something after another $seconds s"
+    Start-Sleep 2
+}
 function Close-Window($process) {
     $process.CloseMainWindow() | Out-Null
     Check "the window closes when asked" ($process.WaitForExit(20000))
 }
 function Click($process, [int]$x, [int]$y) {
     [Hand]::SetForegroundWindow($process.MainWindowHandle) | Out-Null
-    $corner = New-Object Hand+Point
-    [Hand]::ClientToScreen($process.MainWindowHandle, [ref]$corner) | Out-Null
-    [Hand]::SetCursorPos($corner.X + $x - 3, $corner.Y + $y) | Out-Null
-    Start-Sleep -Milliseconds 300
-    [Hand]::SetCursorPos($corner.X + $x, $corner.Y + $y) | Out-Null
-    Start-Sleep -Milliseconds 300
+    foreach ($aside in 3, 0) {
+        $spot = Spot $process ($x - $aside) $y
+        [Hand]::SetCursorPos($spot.X, $spot.Y) | Out-Null
+        Start-Sleep -Milliseconds 300
+    }
     [Hand]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 100
     [Hand]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
@@ -98,7 +118,7 @@ Check "the programs have crabsim's version" ((Get-Item "$app\crabsim-ui.exe").Ve
 "--- Starting without a file"
 Start-Process "$app\crabsim-ui.exe"
 $window = Window "crabsim"
-Start-Sleep 5
+Wait-Drawn $window
 Picture "1-start-screen"
 Close-Window $window
 
@@ -107,7 +127,7 @@ New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
 Copy-Item "$app\example.crabsim" $file
 Invoke-Item $file
 $window = Window "Seat line - crabsim"
-Start-Sleep 5
+Wait-Drawn $window
 Picture "2-a-file-opened"
 Invoke-Item $file
 Start-Sleep 5
@@ -116,12 +136,18 @@ Check "a second double-click opens no second window" ((Windows).Count -eq 1)
 Close-Window $window
 
 "--- Updating from the window"
+# As if a day went by since crabsim looked for a newer one, when it was first started.
+$kept = "$env:LOCALAPPDATA\crabsim\window.json"
+$remembered = Get-Content -Raw $kept | ConvertFrom-Json
+Check "crabsim looked for a newer one when it started" ($remembered.updates.asked -gt 0)
+$remembered.updates.asked = 0
+[IO.File]::WriteAllText($kept, ($remembered | ConvertTo-Json -Depth 20))
 $version = ($next.Name -split '-')[1]
 $asset = @{ name = $next.Name; browser_download_url = "file:///$($next.FullName.Replace('\', '/'))"; size = $next.Length; digest = "sha256:$((Hash $next.FullName).ToLower())" }
 @{ tag_name = "v$version"; html_url = "https://github.com/MarcHoff94/crabsim/releases"; assets = @($asset) } | ConvertTo-Json -Depth 4 | ForEach-Object { [IO.File]::WriteAllText("$Folder\latest.json", $_) }
 Start-Process "$app\crabsim-ui.exe" "--updates `"file:///$($Folder.Replace('\', '/'))/latest.json`" `"$file`""
 $window = Window "Seat line - crabsim"
-Start-Sleep 5
+Wait-Drawn $window
 Picture "3-a-newer-one"
 Click $window 300 72 # Download
 Start-Sleep 5
@@ -142,7 +168,7 @@ while (-not (Windows) -and ((Get-Date) - $began).TotalSeconds -lt 120) {
     }
 }
 $window = Window "Seat line - crabsim"
-Start-Sleep 5
+Wait-Drawn $window
 Picture "6-opened-again"
 Check "the newer one is installed" ((Version-Installed) -eq $version)
 

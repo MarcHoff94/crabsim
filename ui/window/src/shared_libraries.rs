@@ -4,9 +4,9 @@
 //! is tested without a window; `window.rs` draws the dialogs and `Workspace` does what they ask.
 
 use crate::libraries::shown_library;
-use crabsim_catalogue::BUILT_IN_LIBRARY;
+use crabsim_catalogue::{Catalogue, BUILT_IN_LIBRARY};
 use crabsim_model::{is_library_name, ClashAnswer, ClashChoice, MeetingChoice, VersionsMeeting, VERSION_MARK};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// A library installed in crabsim or copied into the models folder.
@@ -71,6 +71,8 @@ pub struct ModulePublishing {
     pub newest: BTreeMap<String, u32>,
     /// The newest version of each library that a request waiting for an answer would publish.
     pub proposed: BTreeMap<String, u32>,
+    /// Why it wasn't published under a name, with that name.
+    pub refused: Option<(String, String)>,
 }
 
 impl ModulePublishing {
@@ -106,9 +108,34 @@ impl ModulePublishing {
 pub fn published_words(answered: &Value) -> Option<String> {
     let published = &answered["published"];
     let (library, version) = (published["library"].as_str()?, published["version"].as_u64()?);
-    let where_to = if published["from_draft"] == true { ", and this model uses it" } else { ". Add library\u{2026} puts it in a model" };
+    let shared = published["folder"].as_str().map_or_else(String::new, |folder| format!(" and lies in {folder}"));
+    let where_to = match published["was"].as_str() {
+        Some(was) => format!(", and this model uses it in place of {was}"),
+        None if published["from_draft"] == true => ", and this model uses it".to_string(),
+        None => ". Add library\u{2026} puts it in a model".to_string(),
+    };
     let unbuilt = if published["built"] == false { ". Its code isn't built yet, as Rust isn't installed" } else { "" };
-    Some(format!("{library} v{version} is published{where_to}{unbuilt}"))
+    let builders: Vec<&str> = published["still_brought_by"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let brought = match (builders.as_slice(), published["was"].as_str()) {
+        ([], _) | (_, None) => String::new(),
+        (some, Some(was)) => format!(". {} still build{} on {was}, so what comes from there isn't of the classes of {library}", some.join(" and "), if some.len() == 1 { "s" } else { "" }),
+    };
+    Some(format!("{library} v{version} is published{shared}{where_to}{unbuilt}{brought}"))
+}
+
+/// Installs the libraries of a `.crablib` or a folder into crabsim, `clashes` answering for each
+/// version installed already with other files. With one unanswered nothing is imported.
+pub fn import(catalogue: &Catalogue, file: &str, clashes: &[ClashChoice]) -> Result<ImportOutcome, String> {
+    let imported = catalogue.call("import_library", json!({ "file": file.trim(), "clashes": clashes })).map_err(|error| error.message)?;
+    Ok(ImportOutcome::from_json(&imported))
+}
+
+/// Writes an installed version, with every version it builds on, as one `.crablib`, saying so.
+pub fn export(catalogue: &Catalogue, library: &str, version: u32, file: &str) -> Result<String, String> {
+    let written = catalogue.call("export_library", json!({ "library": library, "version": version, "file": file.trim() })).map_err(|error| error.message)?;
+    let with: Vec<String> = written["libraries"].as_array().into_iter().flatten().skip(1).map(|item| format!("{} v{}", item["library"].as_str().unwrap_or_default(), item["version"])).collect();
+    let with = if with.is_empty() { String::new() } else { format!(", with {}", with.join(", ")) };
+    Ok(format!("{library} v{version} is written to {}{with}.", written["file"].as_str().unwrap_or_default()))
 }
 
 /// One choice of a question, with what choosing it does.
@@ -286,6 +313,8 @@ pub enum RequestChoices {
 pub struct AcceptedWith {
     pub versions: Option<BTreeMap<String, MeetingChoice>>,
     pub clashes: Option<Vec<ClashChoice>>,
+    /// The name of a new library of the user's own that the draft is published as instead.
+    pub publish_as: Option<String>,
 }
 
 impl RequestChoices {

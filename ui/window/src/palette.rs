@@ -60,6 +60,8 @@ pub enum Action {
 pub enum Opening {
     Settings,
     Layout,
+    /// Settings, which lists them.
+    LibraryFolders,
     /// The window for a new MCP server, from Settings.
     NewMcpServer,
     Paths,
@@ -129,6 +131,7 @@ pub fn commands() -> Vec<Entry> {
         Entry::command("Chat", "t9", Command::Tab(9)),
         Entry { kind: Kind::Command, title: "Layout and drawings".to_string(), detail: "a DXF under the model".to_string(), key: None, action: Action::Open(Opening::Layout) },
         Entry { kind: Kind::Command, title: "Settings and agents".to_string(), detail: "the gear at the rail's foot".to_string(), key: None, action: Action::Open(Opening::Settings) },
+        Entry { kind: Kind::Command, title: "Library folders".to_string(), detail: "libraries shared with others".to_string(), key: None, action: Action::Open(Opening::LibraryFolders) },
         Entry { kind: Kind::Command, title: "Add an MCP server".to_string(), detail: "more tools for the chat's agents".to_string(), key: None, action: Action::Open(Opening::NewMcpServer) },
         Entry { kind: Kind::Command, title: "Paths settings".to_string(), detail: "routes, weights and strategies".to_string(), key: None, action: Action::Open(Opening::Paths) },
         Entry { kind: Kind::Command, title: "Performance".to_string(), detail: "what the model's code cost".to_string(), key: None, action: Action::Open(Opening::Performance) },

@@ -246,6 +246,10 @@ pub enum Refusal {
     NoModel,
     /// The model file's history holds nothing to undo, or nothing to redo.
     Nothing(String),
+    /// Someone locked the library, so nothing is published to it (ADR 0049).
+    Locked(String),
+    /// Someone else published the library's next version meanwhile.
+    PublishedMeanwhile(String),
 }
 
 /// Why a change to a draft was refused.
@@ -299,6 +303,7 @@ fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
     match error.kind {
         ErrorKind::NotEditor => Refusal::NotEditor(error.message.clone()),
         ErrorKind::ChangedOutside => Refusal::ChangedOutside(error.message.clone()),
+        ErrorKind::Locked => Refusal::Locked(error.message.clone()),
         ErrorKind::OnlyLooking => Refusal::Invalid("this file is only open to look at, so nothing in it can be changed. Work on a copy of it instead".into()),
         ErrorKind::InvalidModel if !error.problems.is_empty() => Refusal::Invalid(would_be_problems(&error.problems)),
         // The window's font has no arrow, so a connection's name reads "In to Mill" there.
@@ -309,7 +314,7 @@ fn refusal_of(error: crabsim_catalogue::OperationError) -> Refusal {
 impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Refusal::NotEditor(message) | Refusal::ChangedOutside(message) | Refusal::Invalid(message) | Refusal::Nothing(message) => write!(f, "{message}"),
+            Refusal::NotEditor(message) | Refusal::ChangedOutside(message) | Refusal::Invalid(message) | Refusal::Nothing(message) | Refusal::Locked(message) | Refusal::PublishedMeanwhile(message) => write!(f, "{message}"),
             Refusal::NoModel => write!(f, "no model file is open"),
         }
     }
@@ -323,6 +328,8 @@ pub struct LibrariesChanged {
     pub moved: Vec<(String, String)>,
     /// The libraries whose draft was thrown away.
     pub discarded: Vec<String>,
+    /// The libraries whose draft became a library of its own, by its name before and after.
+    pub renamed: Vec<(String, String)>,
     /// What to say of a version published last.
     pub published: Option<String>,
 }
@@ -494,10 +501,10 @@ pub struct Workspace {
 #[derive(Debug, Clone)]
 pub struct CardAnswer {
     pub at: usize,
-    path: String,
-    request: String,
+    pub path: String,
+    pub request: String,
     answer: crabsim_chat::Answer,
-    comment: Option<String>,
+    pub comment: Option<String>,
 }
 
 /// What came of a question asked away from the drawing thread.
@@ -710,6 +717,7 @@ impl Workspace {
         self.cant_be_undone |= desk.cant_be_undone;
         self.libraries_changed.moved.extend(desk.libraries_changed.moved);
         self.libraries_changed.discarded.extend(desk.libraries_changed.discarded);
+        self.libraries_changed.renamed.extend(desk.libraries_changed.renamed);
         self.libraries_changed.published = desk.libraries_changed.published.or(self.libraries_changed.published.take());
     }
 
@@ -986,6 +994,7 @@ impl Workspace {
         if let Some(library) = published["library"].as_str() {
             let in_model = |path: &Value| path.as_str().map(|path| format!("{library}{}{path}", crabsim_model::PATH_SEPARATOR));
             self.libraries_changed.moved.extend(published["moved"].as_array().into_iter().flatten().filter_map(|moved| Some((in_model(&moved["from"])?, in_model(&moved["to"])?))));
+            self.libraries_changed.renamed.extend(published["was"].as_str().map(|was| (was.to_string(), library.to_string())));
         }
         self.libraries_changed.discarded.extend(answered["draft_discarded"].as_str().map(str::to_string));
         self.libraries_changed.published = crate::shared_libraries::published_words(answered).or(self.libraries_changed.published.take());
@@ -1139,7 +1148,14 @@ impl Workspace {
         if let Some(clashes) = &with.clashes {
             input["clashes"] = json!(clashes);
         }
-        let answered = catalogue.call("answer_request", input).map_err(|error| Refusal::Invalid(error.to_string().replace(" → ", " to ")))?;
+        if let Some(name) = &with.publish_as {
+            input["publish_as"] = json!(name);
+        }
+        let answered = catalogue.call("answer_request", input).map_err(|error| match error.kind {
+            ErrorKind::Locked => Refusal::Locked(error.message),
+            ErrorKind::Conflict => Refusal::PublishedMeanwhile(error.message),
+            _ => Refusal::Invalid(error.to_string().replace(" → ", " to ")),
+        })?;
         self.note_libraries(&answered);
         self.note_undo(&answered);
         self.tell_the_chat();
@@ -2789,18 +2805,14 @@ impl Workspace {
     /// Writes an installed version, with every version it builds on, as one `.crablib`.
     pub fn export_library(&self, library: &str, version: u32, file: &str) -> Result<String, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
-        let written = catalogue.call("export_library", json!({ "library": library, "version": version, "file": file.trim() })).map_err(|error| error.message)?;
-        let with: Vec<String> = written["libraries"].as_array().into_iter().flatten().skip(1).map(|item| format!("{} v{}", item["library"].as_str().unwrap_or_default(), item["version"])).collect();
-        let with = if with.is_empty() { String::new() } else { format!(", with {}", with.join(", ")) };
-        Ok(format!("{library} v{version} is written to {}{with}.", written["file"].as_str().unwrap_or_default()))
+        crate::shared_libraries::export(catalogue, library, version, file)
     }
 
     /// Installs the libraries of a `.crablib` or a folder into crabsim, `clashes` answering for
     /// each version installed already with other files. With one unanswered nothing is imported.
     pub fn import_library(&self, file: &str, clashes: &[ClashChoice]) -> Result<ImportOutcome, String> {
         let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
-        let imported = catalogue.call("import_library", json!({ "file": file.trim(), "clashes": clashes })).map_err(|error| error.message)?;
-        Ok(ImportOutcome::from_json(&imported))
+        crate::shared_libraries::import(catalogue, file, clashes)
     }
 
     /// The `.crablib` files at the top of the models folder, which the import dialog offers.
@@ -2857,6 +2869,24 @@ impl Workspace {
         self.publish(format!("Publish my changes to {library} as version {version}"), json!({ "library": library }), take_over)
     }
 
+    /// Publishes the model's draft of `library` as `name`, a new library of its own, which the model
+    /// then uses in `library`'s place (ADR 0049). One step of undo, which leaves the new library.
+    pub fn publish_as_own(&mut self, library: &str, name: &str, take_over: bool) -> Result<(), Refusal> {
+        self.publish(format!("Publish my changes to {library} as {name}, a library of my own"), json!({ "from": library, "library": name }), take_over)
+    }
+
+    /// The library whose draft the waiting request `request` asks to publish, if it asks that.
+    pub fn asks_to_publish(&self, request: &str) -> Option<String> {
+        let publish = self.latest().requests.iter().find(|waiting| waiting.id == request)?.publish.as_ref()?;
+        publish.module.is_none().then(|| publish.from.clone().unwrap_or_else(|| publish.library.clone()))
+    }
+
+    /// Every library's name that is taken here, for a new one.
+    pub fn library_names(&self) -> BTreeSet<String> {
+        let installed = self.installed_libraries().unwrap_or_default();
+        installed.into_iter().map(|installed| installed.library).chain(self.latest().libraries.iter().map(|(library, _)| library.clone())).collect()
+    }
+
     /// What publishing the module `module` of the open model's own code as a library starts
     /// from. It lists the installed libraries, so not once a frame.
     pub fn module_publishing(&self, module: &str) -> ModulePublishing {
@@ -2867,6 +2897,7 @@ impl Workspace {
             *version = publish.version.max(*version);
         }
         ModulePublishing {
+            refused: None,
             module: module.to_string(),
             name: module.to_string(),
             newest: installed.into_iter().filter_map(|listed| Some((listed.library, *listed.versions.first()?))).collect(),
@@ -2899,8 +2930,10 @@ impl Workspace {
             // It isn't left waiting for an answer nobody means to give.
             let _ = self.change("withdraw_request", json!({ "id": request }), take_over);
         }
+        let without = |why: String| why.replace(". The request stays waiting", "");
         accepted.map_err(|refusal| match refusal {
-            Refusal::Invalid(why) => Refusal::Invalid(why.replace(". The request stays waiting", "")),
+            Refusal::Invalid(why) => Refusal::Invalid(without(why)),
+            Refusal::Locked(why) => Refusal::Locked(without(why)),
             other => other,
         })
     }
@@ -2951,15 +2984,8 @@ impl Workspace {
     /// The newest version installed of each library the model itself names, through `get_library`.
     pub fn newest_libraries(&self) -> std::collections::HashMap<String, u32> {
         let (Some(path), Some(catalogue)) = (self.opened.as_deref(), self.catalogue.as_ref()) else { return Default::default() };
-        self.model
-            .libraries
-            .iter()
-            .filter_map(|(name, _)| {
-                let library = catalogue.call("get_library", json!({ "path": path, "library": name })).ok()?;
-                let newest = library["installed"].as_array()?.iter().filter_map(Value::as_u64).max()?;
-                Some((name.clone(), newest as u32))
-            })
-            .collect()
+        let named: Vec<String> = self.model.libraries.iter().map(|(library, _)| library.clone()).collect();
+        crate::libraries::newest(catalogue, path, &named)
     }
 
     /// The library a class comes from, as the window says it, such as "robots v2"; none for the
@@ -3861,7 +3887,7 @@ impl Workspace {
     pub fn answer_card(&mut self, at: usize, answer: crabsim_chat::Answer, comment: Option<&str>) -> Result<(), String> {
         self.finish_saving();
         let answered = self.card_answer(at, answer, comment)?;
-        let done = self.save_card_answer(&answered);
+        let done = self.save_card_answer(&answered).map_err(|refusal| refusal.to_string());
         self.card_answered(&answered, done)
     }
 
@@ -3875,13 +3901,16 @@ impl Workspace {
     }
 
     /// Answers the request in its model file.
-    pub fn save_card_answer(&mut self, answered: &CardAnswer) -> Result<(), String> {
-        let catalogue = self.catalogue.as_ref().ok_or("no project is open")?;
+    pub fn save_card_answer(&mut self, answered: &CardAnswer) -> Result<(), Refusal> {
+        let catalogue = self.catalogue.as_ref().ok_or(Refusal::NoModel)?;
         let mut input = json!({ "path": answered.path, "request": answered.request, "answer": answered.answer.name() });
         if let Some(comment) = &answered.comment {
             input["comment"] = json!(comment);
         }
-        let done = catalogue.call("answer_request", input).map_err(|error| error.message)?;
+        let done = catalogue.call("answer_request", input).map_err(|error| match error.kind {
+            ErrorKind::Locked => Refusal::Locked(error.message),
+            _ => Refusal::Invalid(error.message),
+        })?;
         self.note_undo(&done);
         if self.opened.as_ref() == Some(&answered.path) {
             self.note_libraries(&done);

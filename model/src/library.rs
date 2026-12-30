@@ -9,7 +9,7 @@
 //! library names a class of one it builds on the same way, `conveyors/Pallet`. What a class of
 //! another library is, and the lines naming one, are checked where a model uses both (PR M3).
 
-use crate::{Class, Model, Problem};
+use crate::{Class, Model, Problem, TreeFolder};
 use std::collections::HashMap;
 
 /// The library file format version this crabsim writes. Version 2 writes its classes' values as a
@@ -59,6 +59,89 @@ pub struct Library {
 /// Whether a text is a library's id: 32 lowercase hexadecimal digits.
 pub fn is_library_id(text: &str) -> bool {
     text.len() == 32 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The hash of what the version of library `name` in `folder` is, however it was built, in
+/// lowercase hexadecimal digits: every file by its path and content but its built module and the
+/// `Cargo.toml` and `Cargo.lock` crabsim writes at a build, and what an operating system or a program
+/// leaves in a folder someone looks into (`is_left_behind`). A module without sources is all there is
+/// of its code, so it counts. Lines end as crabsim writes them, whatever Git made of a models folder on
+/// Windows. Ids are worked out from it ([`library_id`]), so it never changes. `None` while a file can't
+/// be read: a hash without it would be another version's.
+pub fn version_hash(folder: &TreeFolder, name: &str) -> Option<String> {
+    let mut but = vec![format!("{name}/Cargo.toml"), format!("{name}/Cargo.lock")];
+    if folder.has_folder(&format!("{name}/src")) {
+        but.push(format!("{name}.wasm"));
+    }
+    let files = folder.all_files().into_iter().filter(|file| !but.contains(file) && !is_left_behind(file));
+    let read: std::io::Result<Vec<(String, Vec<u8>)>> = files
+        .map(|file| {
+            let bytes = folder.read(&file)?;
+            let bytes = if file.ends_with(".wasm") { bytes } else { with_plain_line_ends(bytes) };
+            Ok((file, bytes))
+        })
+        .collect();
+    Some(hash_of(read.ok()?.into_iter()))
+}
+
+/// Whether `file` is none of the library's: hidden, as `.DS_Store` and Git's own, or `Thumbs.db` or
+/// `desktop.ini`, which Windows and OneDrive make, or an editor's copy, `lib.rs~`.
+fn is_left_behind(file: &str) -> bool {
+    file.split('/').any(|part| part.starts_with('.') || part.starts_with("~$") || part.ends_with('~') || part.eq_ignore_ascii_case("thumbs.db") || part.eq_ignore_ascii_case("desktop.ini"))
+}
+
+/// `bytes` with each `\r\n` as `\n`.
+fn with_plain_line_ends(bytes: Vec<u8>) -> Vec<u8> {
+    let follows = |place: usize| bytes.get(place + 1) == Some(&b'\n');
+    bytes.iter().enumerate().filter(|(place, byte)| !(**byte == b'\r' && follows(*place))).map(|(_, byte)| *byte).collect()
+}
+
+/// The hash of every file in `folder` but what a build left and those in `but`, by path and content.
+pub fn hash_of_files(folder: &TreeFolder, but: &[String]) -> String {
+    hash_of(folder.all_files().into_iter().filter(|name| !but.contains(name)).map(|name| {
+        let bytes = folder.read(&name).unwrap_or_default();
+        (name, bytes)
+    }))
+}
+
+fn hash_of(files: impl Iterator<Item = (String, Vec<u8>)>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (name, bytes) in files {
+        hasher.update(name.as_bytes());
+        hasher.update([0]);
+        hasher.update(bytes);
+        hasher.update([0]);
+    }
+    hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The versions of a library in `versions`, a folder holding each as `v<N>/library.json`, in order.
+pub fn versions_in(versions: &TreeFolder) -> Vec<u32> {
+    let whole = versions.folders().into_iter().filter(|version| versions.has_file(&format!("{version}/{LIBRARY_FILE}")));
+    let mut found: Vec<u32> = whole.filter_map(|version| version.strip_prefix('v')?.parse().ok()).collect();
+    found.sort_unstable();
+    found
+}
+
+/// The id of library `name` (ADR 0049), whose versions `versions` holds as `versions_in` reads them:
+/// the one its newest version that has one states, or for a library from before ids the first half of
+/// its version 1's hash, which every computer works out alike. `None` when neither is there, or can be
+/// read.
+pub fn library_id(versions: &TreeFolder, name: &str) -> Option<String> {
+    let there = versions_in(versions);
+    let stated = there.iter().rev().find_map(|version| stated_id(&versions.folder(&format!("v{version}"))));
+    stated.or_else(|| Some(version_hash(&versions.folder("v1"), name).filter(|_| there.contains(&1))?[..32].to_string()))
+}
+
+/// The id the `library.json` in `folder` states, if it does.
+pub fn stated_id(folder: &TreeFolder) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Stated {
+        id: Option<String>,
+    }
+    let stated: Stated = serde_json::from_str(&folder.read_text(LIBRARY_FILE).ok()?).ok()?;
+    stated.id.filter(|id| is_library_id(id))
 }
 
 /// A class moved to another folder or renamed since a library's version before.

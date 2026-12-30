@@ -12,7 +12,7 @@
 //! crabsim's home after them. A version found nowhere but as
 //! phase 4's code library, `code/lib/<name>/v<N>.wasm`, is read as a library holding only code.
 
-use crate::library::{load_library, Library, Move, LIBRARY_FILE};
+use crate::library::{library_id, load_library, versions_in, Library, Move, LIBRARY_FILE};
 use crate::shapes::Shapes;
 use crate::{escape, Model, Problem, TreeFolder, PATH_SEPARATOR, VERSION_MARK};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,19 @@ pub struct LibraryPlaces {
     /// a `library.json` of the version it started from (ADR 0040): read in place of that version,
     /// before any other place.
     pub drafts: Vec<(String, TreeFolder)>,
+}
+
+/// The libraries the model file `text` names in `libraries`, each with the version it uses, without
+/// reading the rest of it: for whoever asks many files. None for a text that names none that way.
+pub fn libraries_named(text: &str) -> Vec<(String, u32)> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        libraries: serde_json::Map<String, serde_json::Value>,
+    }
+    let Ok(named) = serde_json::from_str::<Named>(text) else { return Vec::new() };
+    let version = |entry: &serde_json::Value| u32::try_from(entry.as_u64().or_else(|| entry.get("version")?.as_u64())?).ok();
+    named.libraries.iter().filter_map(|(library, entry)| Some((library.clone(), version(entry)?))).collect()
 }
 
 impl LibraryPlaces {
@@ -76,10 +89,31 @@ impl LibraryPlaces {
 
     /// The folder holding a version's `library.json`, the project's copy first.
     pub fn find(&self, name: &str, version: u32) -> Option<TreeFolder> {
-        std::iter::once(self.project.folder(LIBRARIES_FOLDER))
-            .chain(self.installed.iter().cloned())
-            .map(|root| root.folder(&format!("{name}/v{version}")))
-            .find(|folder| folder.has_file(LIBRARY_FILE))
+        let whole = |versions: &TreeFolder| Some(versions.folder(&format!("v{version}"))).filter(|folder| folder.has_file(LIBRARY_FILE));
+        whole(&self.copies(name)).or_else(|| self.installed_as(name).iter().find_map(whole))
+    }
+
+    /// The project's copies of library `name`, each `v<N>/library.json` in it.
+    pub fn copies(&self, name: &str) -> TreeFolder {
+        self.project.folder(&format!("{LIBRARIES_FOLDER}/{name}"))
+    }
+
+    /// The folders of `name`'s installed versions, in order, but those of another library than the
+    /// project's of that name, told apart by their ids (ADR 0049): it is never taken for it.
+    pub fn installed_as(&self, name: &str) -> Vec<TreeFolder> {
+        self.installed_apart(name).0
+    }
+
+    /// Where another library than the project's is installed under its name, `name`.
+    pub fn another_installed(&self, name: &str) -> Option<TreeFolder> {
+        self.installed_apart(name).1.into_iter().next()
+    }
+
+    fn installed_apart(&self, name: &str) -> (Vec<TreeFolder>, Vec<TreeFolder>) {
+        let there: Vec<TreeFolder> = self.installed.iter().map(|root| root.folder(name)).filter(|versions| !versions_in(versions).is_empty()).collect();
+        let ours = if there.is_empty() { None } else { library_id(&self.copies(name), name) };
+        // One whose id nobody can tell counts as the same, as before there were ids.
+        there.into_iter().partition(|versions| ours.is_none() || library_id(versions, name).is_none_or(|id| Some(id) == ours))
     }
 
     /// Reads a version: its `library.json`, or else phase 4's code library of that name and
@@ -111,7 +145,8 @@ impl LibraryPlaces {
             let library = Library { name: name.to_string(), version, code: vec![name.to_string()], ..Library::default() };
             return Ok((library, phase_4));
         }
-        Err(format!("library `{name}` version {version} isn't installed: crabsim looked in {}", self.looked_in()))
+        let another = self.another_installed(name).map_or_else(String::new, |other| format!(". Another library called `{name}`, in {}, is never taken for it", other.place().display()));
+        Err(format!("library `{name}` version {version} isn't installed: crabsim looked in {}{another}", self.looked_in()))
     }
 
     fn looked_in(&self) -> String {
@@ -569,6 +604,44 @@ impl Model {
         let before = self.clone();
         self.libraries.push((name.to_string(), version));
         self.relink_or_restore(answers, places, before)
+    }
+
+    /// Uses library `to` at `version`, found in `places`, in place of the library `from` that the
+    /// model names, which `to` was made from under a name of its own (ADR 0049): every name of
+    /// `from`'s classes and enums and every call of its code module becomes `to`'s. A library that
+    /// builds on `from` still brings it (`builders_on`), and what that makes is `from`'s, which no line
+    /// of the model means any more. Refused, the model unchanged, if the model keeps other versions of
+    /// `from` beside it, uses `to` already, can't read either, or versions of a library would then
+    /// meet, as where only `from`'s entry said which to use.
+    pub fn use_in_place_of(&mut self, from: &str, to: &str, version: u32, places: &LibraryPlaces) -> Result<(), LibraryRefused> {
+        let refused = |why: String| Err(LibraryRefused::Problem(why));
+        let Some(place) = self.libraries.iter().position(|(library, _)| library == from) else { return refused(format!("the model doesn't use the library `{from}`")) };
+        if self.linked.iter().any(|linked| linked.library.name == to) || self.library_version(to).is_some() {
+            return refused(format!("the model uses a library `{to}` already"));
+        }
+        if !self.version_choices.kept_of(from).is_empty() {
+            return refused(format!("the model keeps other versions of `{from}` beside the one it uses, and only one of them can become `{to}`"));
+        }
+        let before = self.clone();
+        let library = self.linked.iter().find(|linked| linked.name_in_model == from).map(|linked| linked.library.clone());
+        let Some(library) = library else { return refused(format!("the library `{from}` can't be read")) };
+        for path in library.classes.iter().map(|class| &class.name) {
+            self.rename_class(&format!("{from}{PATH_SEPARATOR}{path}"), &format!("{to}{PATH_SEPARATOR}{path}"));
+        }
+        for own in &library.enums {
+            self.rename_enum(&format!("{from}{PATH_SEPARATOR}{}", own.name), &format!("{to}{PATH_SEPARATOR}{}", own.name));
+        }
+        self.rename_module(from, to);
+        self.libraries[place] = (to.to_string(), version);
+        for (entry, _) in self.version_choices.uses.iter_mut().filter(|(entry, _)| entry == from) {
+            *entry = to.to_string();
+        }
+        self.relink_or_restore(&[], places, before)
+    }
+
+    /// The libraries the model uses that build on the library `name`, by their names in it.
+    pub fn builders_on(&self, name: &str) -> Vec<&str> {
+        self.linked.iter().filter(|linked| linked.library.libraries.iter().any(|(on, _)| on == name)).map(|linked| linked.name_in_model.as_str()).collect()
     }
 
     /// Answers where versions of libraries meet, as `meetings` gives them, writing each choice in

@@ -34,6 +34,7 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::code_files::entries());
     entries.extend(crate::libraries::entries());
     entries.extend(crate::library_drafts::entries());
+    entries.extend(crate::library_folders::entries());
     entries.extend(crate::switches::entries());
     entries.extend(crate::unseen::entries());
     entries.extend(crate::unsaved::entries());

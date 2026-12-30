@@ -390,6 +390,9 @@ fn request(model: &Model, request: &crate::Request) -> Value {
         if let Some(module) = &publish.module {
             entry.insert("module".into(), json!(module));
         }
+        if let Some(from) = &publish.from {
+            entry.insert("from".into(), json!(from));
+        }
         entry.insert("library".into(), json!(publish.library));
         entry.insert("version".into(), json!(publish.version));
         fields.insert("publish".into(), Value::Object(entry));

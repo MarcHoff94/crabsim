@@ -560,21 +560,24 @@ pub struct AnswerRequestInput {
     /// To accept a request with `import_library` with other choices than it proposes for its
     /// clashes: all of them, as import_library's `clashes`.
     pub clashes: Option<Vec<crabsim_model::ClashChoice>>,
+    /// To accept a request publishing the model's draft of a library as a new library of your own
+    /// instead, under this name, such as when the library is locked: the model uses it in that one's place.
+    pub publish_as: Option<String>,
     /// The hash of the file as you read it: the answer is refused as a conflict if the file
     /// changed since.
     pub expected_hash: Option<String>,
 }
 
-/// Puts the user's own `versions` and `clashes` in the waiting request in place of those it
+/// Puts the user's own `versions`, `clashes` and `publish_as` in the waiting request in place of those it
 /// proposes, before it is accepted (ADR 0040), so the file records what was accepted. What the user
 /// chose otherwise is said in the request's thread, as a change to a draft is, so its agent hears
 /// of it with the answer.
 fn choose(model: &mut Model, input: &AnswerRequestInput, at: &str) -> Result<(), OperationError> {
-    if input.versions.is_none() && input.clashes.is_none() {
+    if input.versions.is_none() && input.clashes.is_none() && input.publish_as.is_none() {
         return Ok(());
     }
     if input.answer != Answer::Accept {
-        return Err(OperationError::invalid_input("`versions` and `clashes` go with `accept`: they are the choices you accept the request with"));
+        return Err(OperationError::invalid_input("`versions`, `clashes` and `publish_as` go with `accept`: they are the choices you accept the request with"));
     }
     let Some(request) = model.requests.iter_mut().find(|request| request.id == input.request && request.state == RequestState::Waiting) else { return Ok(()) };
     let mut said = Vec::new();
@@ -605,6 +608,22 @@ fn choose(model: &mut Model, input: &AnswerRequestInput, at: &str) -> Result<(),
             said.extend(chosen(&format!("`{}`", clash.choice.name()), &format!("for `{}` version {}", clash.library, clash.version), proposed));
         }
         import.clashes = clashes.clone();
+    }
+    if let Some(name) = &input.publish_as {
+        let Some(publish) = request.publish.as_mut().filter(|publish| publish.module.is_none()) else {
+            return Err(OperationError::invalid_input(format!("`{}` doesn't ask to publish a draft, so `publish_as` has nothing to name", input.request)));
+        };
+        if !crabsim_model::is_library_name(name) {
+            return Err(OperationError::invalid_input(format!("`{name}` isn't a library's name: lowercase letters, digits and `_`, starting with a letter")));
+        }
+        let from = publish.from.clone().unwrap_or_else(|| publish.library.clone());
+        if *name == from {
+            return Err(OperationError::invalid_input(format!("`{name}` is the library the draft is of: a library of your own needs another name")));
+        }
+        if publish.library != *name {
+            said.push(format!("published the draft of `{from}` as `{name}`, a library of its own"));
+        }
+        *publish = crabsim_model::Publish { module: None, from: Some(from), library: name.clone(), version: 1 };
     }
     if !said.is_empty() {
         request.thread.push(Said { at: at.to_string(), by: USER.to_string(), answer: None, comment: Some(said.join("; ")) });
@@ -674,7 +693,7 @@ pub struct Granted {
 
 impl Operation for AnswerRequest {
     const NAME: &'static str = "answer_request";
-    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. Accepting one with `discard_library_draft` throws the model's draft of that library away, as discard_library_draft does, a change too. `versions` and `clashes` accept either with your own choices, which the request's thread tells its agent.";
+    const DESCRIPTION: &'static str = "For the user: answers a waiting request (ADR 0030). `accept` takes it whole: its scenarios become the model's (ADR 0043) and its drafts agreed expectations with the same ids, replacing or removing those they name, even past a warning that a line can't be met. `ask_for_changes` keeps `comment` in the request's thread, and the agent that wrote it revises the same request, which waits again. `decline` needs a reason in `comment`: the request stays, declined, as the record, so no agent proposes it again without knowing. An answer goes through an agent's claim, which the agent keeps, and isn't a change to the model: a check of a scenario it leaves as it is stays current, and the agent's next change isn't refused for it. Accepting a request with `use_library` copies that library version into the models folder and makes the model use it, upgrading by the moves its versions recorded: that is a change, which the agent reads again; so is accepting one publishing the model's draft of a library, which moves the model to the new version. Accepting one with `grant` lets the agent holding the model's claim edit that library in the model's draft of it while it holds the claim. Accepting one with `import_library` installs its libraries into crabsim, as import_library does with its `clashes`. Accepting one with `discard_library_draft` throws the model's draft of that library away, as discard_library_draft does, a change too. `versions` and `clashes` accept either with your own choices, and `publish_as` publishes the draft as a new library of your own, which the request's thread tells its agent.";
     const EFFECT: Effect = Effect::Destructive;
     const CHANGES_MODELS: bool = true;
     const AUDIENCE: crate::Audience = crate::Audience::User;
@@ -792,7 +811,7 @@ impl Operation for AnswerRequest {
         };
         let wording = crate::edit::shortened(&wording, 1);
         // The draft thrown away, or published, goes with the same step.
-        let from_draft = published.as_ref().filter(|published| published.from_draft).map(|published| published.library.clone());
+        let from_draft = published.as_ref().filter(|published| published.from_draft).map(|published| published.was.as_ref().unwrap_or(&published.library).clone());
         // Using a library, publishing the model's draft of one, which moves the model to the new
         // version, or throwing one away rewrites the model, so it is a change the agent reads
         // (ADR 0040).
@@ -813,7 +832,7 @@ impl Operation for AnswerRequest {
         };
         let cant_be_undone = saved.inspect_err(|_| {
             if let Some(published) = &published {
-                crate::libraries::take_back(catalogue, &published.library, published.version);
+                crate::libraries::take_back(catalogue, published);
             }
         })?;
         let agreed_now: Vec<String> = model.expectations.iter().map(|expectation| expectation.id.clone()).collect();

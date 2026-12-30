@@ -192,10 +192,15 @@ impl Attributes {
 }
 
 impl Model {
-    /// Renames the code module `from` to `to` in every call the classes and instances make.
+    /// Renames the code module `from` to `to` in every call the model's hooks, classes and instances
+    /// make.
     pub(crate) fn rename_module(&mut self, from: &str, to: &str) {
         if from == to {
             return;
+        }
+        let hooks = &mut self.hooks;
+        for hook in [&mut hooks.before_init, &mut hooks.after_init, &mut hooks.before_reset, &mut hooks.after_reset].into_iter().flatten() {
+            rename_call(hook, from, to);
         }
         for class in &mut self.classes {
             class.attributes.rename_module(from, to);

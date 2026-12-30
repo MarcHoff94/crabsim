@@ -7,6 +7,7 @@
 //! window; `window.rs` draws the rows and does what is asked of them.
 
 use crate::code_window::{CodeKey, Listed};
+use crabsim_catalogue::Catalogue;
 use crabsim_model::{built_in_parent, folder_of, own_name, Model, BUILT_IN_CLASSES, BUILT_IN_MU_CLASS, PATH_SEPARATOR, VERSION_MARK};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -422,4 +423,14 @@ pub fn family(model: &Model, class: &str) -> (Option<String>, Vec<String>) {
     let built_in = BUILT_IN_CLASSES.into_iter().filter(|other| built_in_parent(other) == Some(class)).map(str::to_string);
     let derived = built_in.chain(derived).collect();
     (parent, derived)
+}
+
+/// The newest version installed of each of the libraries `named` by the model at `path`.
+pub fn newest(catalogue: &Catalogue, path: &str, named: &[String]) -> HashMap<String, u32> {
+    let of = |library: &String| {
+        let read = catalogue.call("get_library", serde_json::json!({ "path": path, "library": library })).ok()?;
+        let newest = read["installed"].as_array()?.iter().filter_map(serde_json::Value::as_u64).max()?;
+        Some((library.clone(), newest as u32))
+    };
+    named.iter().filter_map(of).collect()
 }

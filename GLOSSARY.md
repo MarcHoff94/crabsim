@@ -449,9 +449,16 @@ _Avoid_: Requirement (a request's lines are what a model must do)
 **Installed library**:
 A library in crabsim's home, usable from every models folder of the user's, though a model's Libraries panel and its agent show only the libraries the model uses, and Add library… lists them all. An agent can list the installed libraries only while the user allows it in Settings.
 
-**Library folder** (decided, not built yet, ADR 0049):
-A folder set once per PC, such as one on the company drive, in which libraries lie as library files, one for each version. crabsim looks there for newer versions and publishes there. A crabsim file never names it.
+**Library folder**:
+A folder set once per PC, such as one on the company drive, in which libraries lie as library files, one for each version (ADR 0049). crabsim looks there for newer versions of the libraries a project uses, and publishes the next version of a library lying there into it. A crabsim file never names it.
 _Avoid_: Library path
+
+**Library id**:
+What tells a library from another of the same name (ADR 0049), the same in every version and on every computer. crabsim gives it, and never takes two libraries of one name but different ids for each other. People see it only in that crabsim says so.
+
+**Locked library**:
+A library with a mark beside it, naming who locked it and when, to which crabsim publishes nothing until someone unlocks it. A draft of it can become a library of one's own, under another name.
+_Avoid_: Read-only library, frozen library
 
 **crabsim's home**:
 crabsim's own folder for the user, outside every models folder (`CRABSIM_HOME`, else `crabsim` in the local data folder), holding the Rust that builds code, the user's own agent files and the installed libraries.

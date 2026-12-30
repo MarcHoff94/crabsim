@@ -395,7 +395,6 @@ fn someone_else_looks_at_an_open_file_and_changes_nothing() {
     theirs.move_out(32.0);
 }
 
-#[cfg(unix)]
 #[test]
 fn a_window_on_a_file_is_found_while_it_is_open() {
     let project = Project::new("window-on");
@@ -413,6 +412,7 @@ fn a_window_on_a_file_is_found_while_it_is_open() {
     assert_eq!(window_on(&file, &home), None, "the command line is no window");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_written_is_looked_at() {
     use std::os::unix::fs::PermissionsExt;

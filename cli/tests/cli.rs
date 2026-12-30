@@ -191,6 +191,143 @@ fn run_runs_an_experiment_prints_its_results_and_keeps_them() {
     }
 }
 
+/// A crabsim file made by `crabsim new` and worked on with `--file` (ADR 0049).
+#[test]
+fn commands_work_on_a_crabsim_file() {
+    let models = Models::new("file");
+    let file = models.0.join("Seat line.crabsim").display().to_string();
+    let on = |args: &[&str]| {
+        let (command, rest) = args.split_first().unwrap();
+        binary().env("CRABSIM_HOME", models.0.join("home")).arg(command).args(["--file", &file]).args(rest).output().unwrap()
+    };
+    let none = on(&["runs"]);
+    assert!(!none.status.success() && stderr(&none).contains("`crabsim new` makes one"), "{none:?}");
+    assert!(crabsim(&["new", &file]).status.success());
+    assert!(!crabsim(&["new", &file]).status.success(), "it replaces nothing");
+
+    let demo = std::fs::read_to_string(demo_file()).unwrap();
+    let written = on(&["call", "write_model", &serde_json::json!({ "path": "demo.json", "text": demo }).to_string()]);
+    assert!(written.status.success(), "{written:?}");
+    let run = on(&["run", "--model", "demo.json", "--length", "2:00:00", "--observations", "2"]);
+    assert!(run.status.success() && stdout(&run).contains("2 observations ended, none failed:"), "{run:?}");
+    assert!(stdout(&on(&["runs"])).contains("run-1"));
+    let edited = on(&["edit", "demo.json", "rename Drain to Shipping"]);
+    assert!(edited.status.success(), "{edited:?}");
+    assert!(stdout(&on(&["history", "demo.json"])).contains("Shipping"));
+    assert!(on(&["undo", "demo.json", "--yes"]).status.success());
+
+    // Without a window nothing waits, whatever the setting.
+    assert!(stdout(&on(&["saving"])).contains("saved automatically"));
+    assert!(stdout(&on(&["saving", "off"])).contains("when you say so"));
+    assert!(on(&["edit", "demo.json", "rename Drain to Shipping"]).status.success());
+    assert!(!on(&["saving"]).stdout.is_empty() && !stdout(&on(&["saving"])).contains("never saved"));
+    assert!(stdout(&on(&["save"])).contains("Nothing waited"));
+    assert!(stdout(&on(&["discard"])).contains("Nothing is unsaved"));
+    assert!(stdout(&on(&["saving", "on"])).contains("saved automatically"));
+
+    for (args, why) in [
+        (vec!["runs"], "--models <MODELS>|--file <FILE>"),
+        (vec!["runs", "--models", models.arg(), "--file", &file], "cannot be used with"),
+        (vec!["runs", "--file", models.arg()], "is a folder"),
+        (vec!["runs", "--file", &demo_file()], "it is no crabsim file"),
+    ] {
+        let refused = crabsim(&args);
+        assert!(!refused.status.success() && stderr(&refused).contains(why), "{refused:?}");
+    }
+}
+
+/// Puts a text into the closed crabsim file, as it comes in one made elsewhere.
+fn put(file: &std::path::Path, path: &str, text: &str) {
+    use sha2::Digest;
+    use std::io::Write;
+    let connection = rusqlite::Connection::open(file).unwrap();
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(text.as_bytes()).unwrap();
+    let hash: String = sha2::Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    connection.execute("INSERT INTO contents (hash, size, packed) VALUES (?1, ?2, ?3)", (&hash, text.len() as i64, packed.finish().unwrap())).unwrap();
+    connection.execute("INSERT INTO files (path, content, changed) SELECT ?1, id, 1 FROM contents WHERE hash = ?2", (path, &hash)).unwrap();
+}
+
+/// What a crabsim file from someone else brings is shown whole, and allowed only when asked to.
+#[test]
+fn unseen_shows_what_waits_in_a_crabsim_file_and_allows_it() {
+    let models = Models::new("unseen");
+    let file = models.0.join("Seat line.crabsim");
+    assert!(crabsim(&["new", file.to_str().unwrap()]).status.success());
+    let on = |args: &[&str]| binary().env("CRABSIM_HOME", models.0.join("home")).args(args).arg("--file").arg(&file).output().unwrap();
+    assert_eq!(stdout(&on(&["unseen"])), "Nothing in it waits for your yes.\n");
+    put(&file, "agent/skills/tidy/SKILL.md", "---\nname: tidy\ndescription: Tidies.\n---\nTidy \u{1b}[8mup.\n");
+    put(&file, "code/orders.wasm", "it calls read_csv");
+
+    let shown = on(&["unseen"]);
+    let printed = stdout(&shown);
+    assert!(shown.status.success(), "{shown:?}");
+    for said in ["A skill for agents: tidy", "  | Tidy [8mup.\n", "code/orders.wasm", "--allow texts,code"] {
+        assert!(printed.contains(said), "{said}: {printed}");
+    }
+    let skills = on(&["skills", "list"]);
+    assert!(!stdout(&skills).contains("Tidies.") && stderr(&skills).contains("crabsim unseen"), "{skills:?}");
+
+    let allowed = stdout(&on(&["unseen", "--allow", "texts"]));
+    assert!(allowed.contains("agents started from now on") && !allowed.contains("runs from now on"), "{allowed}");
+    assert!(stdout(&on(&["skills", "list"])).contains("Tidies."));
+    let left = stdout(&on(&["unseen", "--allow", "code"]));
+    assert!(!left.contains("A skill for agents") && left.contains("runs from now on"), "{left}");
+    assert_eq!(stdout(&on(&["unseen"])), "Nothing in it waits for your yes.\n");
+}
+
+#[test]
+fn a_crabsim_file_is_made_of_a_folder_shared_and_made_smaller() {
+    let models = Models::new("share");
+    let folder = models.0.join("outside");
+    std::fs::create_dir_all(&folder).unwrap();
+    // Paths are from the folder the shell is in, not from where the crabsim file lies.
+    let at = |args: &[&str]| binary().env("CRABSIM_HOME", models.0.join("home")).current_dir(&folder).args(args).output().unwrap();
+    let ok = |args: &[&str]| {
+        let output = at(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        stdout(&output)
+    };
+    let demo = std::fs::read(models.0.join("demo.json")).unwrap();
+    std::fs::create_dir_all(folder.join("models")).unwrap();
+    std::fs::write(folder.join("models/demo.json"), &demo).unwrap();
+    std::fs::write(folder.join("models/other.json"), &demo).unwrap();
+    std::fs::create_dir_all(folder.join("files")).unwrap();
+    let file = ["--file", "files/line.crabsim"];
+    let on = |args: &[&str]| ok(&[&args[..1], &file, &args[1..]].concat());
+
+    let missing = at(&["new", file[1], "--from", "models", "--model", "none.json"]);
+    assert!(!missing.status.success() && stderr(&missing).contains("none.json"), "{missing:?}");
+    let made = ok(&["new", file[1], "--from", "models", "--model", "demo.json"]);
+    assert!(made.starts_with("Made files/line.crabsim with 1 model and 0 runs"), "{made}");
+    for _ in 0..2 {
+        on(&["run", "--model", "demo.json", "--length", "1:00:00", "--observations", "1"]);
+    }
+
+    let shared = on(&["share", "for Anna.crabsim", "--run", "run-2"]);
+    assert!(shared.starts_with("Wrote for Anna.crabsim, ") && shared.contains("with the results of run-2 and without the undo history"), "{shared}");
+    assert!(on(&["share", "bare.crabsim", "--no-results"]).contains("without results"));
+    on(&["copy", "copy.crabsim"]);
+    let runs = |file: &str| ok(&["runs", "--file", file]);
+    assert!(runs("for Anna.crabsim").contains("run-2") && !runs("for Anna.crabsim").contains("run-1"));
+    assert!(runs("copy.crabsim").contains("run-1"));
+    let again = at(&["copy", "--file", file[1], "copy.crabsim"]);
+    assert!(!again.status.success() && stderr(&again).contains("already exists"), "{again:?}");
+
+    let sizes = on(&["size"]);
+    assert!(sizes.contains("Undo history") && sizes.lines().any(|line| line.starts_with("run-1") && line.ends_with("old")), "{sizes}");
+    let smaller = on(&["make-smaller", "--old-runs", "--history"]);
+    assert!(smaller.starts_with("Deleted 2 runs and the undo history. The file was "), "{smaller}");
+
+    assert!(on(&["readable-folder"]).contains("no readable folder"));
+    assert!(on(&["readable-folder", "texts"]).contains("1 file so far"));
+    assert_eq!(std::fs::read(folder.join("texts/demo.json")).unwrap(), demo, "byte for byte");
+    on(&["edit", "demo.json", "rename Drain to Shipping"]);
+    assert!(std::fs::read_to_string(folder.join("texts/demo.json")).unwrap().contains("Shipping"), "written before the command ends");
+    on(&["readable-folder", "--off"]);
+    assert!(folder.join("texts/demo.json").exists());
+}
+
 #[test]
 fn runs_lists_the_runs_newest_first_and_results_prints_one() {
     let models = Models::new("runs");

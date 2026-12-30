@@ -2,6 +2,7 @@
 //! the figures asked for, each with its 95% interval and its difference from the base, paired
 //! observation by observation, and whether each variant meets the agreed lines.
 
+use crate::store::FINISHED;
 use crate::compare::Difference;
 use crate::error::OperationError;
 use crate::jobs::{run_number, RunInput, RunState, RunStatus};
@@ -169,7 +170,7 @@ impl Operation for ExperimentTable {
             columns.push((object.to_string(), statistic.to_string()));
         }
 
-        let mut values = connection.prepare("SELECT observation, value FROM statistics WHERE run = ?1 AND object = ?2 AND statistic = ?3 AND built_in_class != 'MU'")?;
+        let mut values = connection.prepare(&format!("SELECT observation, value FROM statistics WHERE run = ?1 AND object = ?2 AND statistic = ?3 AND built_in_class != 'MU' AND {FINISHED}"))?;
         let mut of = |run: &str, object: &str, statistic: &str| -> rusqlite::Result<BTreeMap<u32, f64>> {
             values.query_map(params![run, object, statistic], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, f64>(1)?)))?.collect()
         };

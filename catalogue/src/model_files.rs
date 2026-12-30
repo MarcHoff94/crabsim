@@ -35,6 +35,8 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::libraries::entries());
     entries.extend(crate::library_drafts::entries());
     entries.extend(crate::switches::entries());
+    entries.extend(crate::unseen::entries());
+    entries.extend(crate::unsaved::entries());
     entries.extend(crate::mcp_servers::entries());
     entries.extend(crate::crablib::entries());
     entries.extend(crate::bottleneck::entries());
@@ -52,6 +54,8 @@ pub(crate) fn entries() -> Vec<Entry> {
     entries.extend(crate::draw::entries());
     entries.extend(crate::drawings::entries());
     entries.extend(crate::store::entries());
+    entries.extend(crate::sharing::entries());
+    entries.extend(crate::readable_folder::entries());
     entries
 }
 
@@ -300,7 +304,7 @@ pub(crate) fn each_json_file(catalogue: &Catalogue, start: &str, mut each: impl 
 /// that isn't JSON any more, such as one part way through being written by hand, counts when it
 /// names `format_version` at all, so it is listed with its problems rather than vanishing. Other
 /// JSON, such as a JSON Schema or settings, isn't listed.
-fn is_model_text(text: &str) -> bool {
+pub(crate) fn is_model_text(text: &str) -> bool {
     match serde_json::from_str::<serde_json::Value>(text) {
         Ok(json) => json.get("format_version").is_some(),
         Err(_) => text.contains("\"format_version\""),
@@ -617,7 +621,7 @@ impl Operation for CopyModel {
         // A copy of a file crabsim saved is crabsim's own too, one of a file changed outside isn't.
         let changed_outside = !opened.editing.recorded(&crate::editing::key_of(catalogue, &input.from)?, &text);
         let copy = crate::editing::key_of(catalogue, &input.to)?;
-        opened.made(&text, changed_outside);
+        opened.made(&text, changed_outside)?;
         crate::answers::keep_as_given(&mut opened.editing, &copy, &crate::libraries::load_what_can_be_read(catalogue, None, &text).0);
         Ok(CopyModelOutput { path: input.to, changed_outside, code_copied, drafts_copied })
     }

@@ -6,6 +6,7 @@
 //! blocked and what is downstream mostly starved, so its direct neighbours' shares come with it as
 //! evidence. It is likely, not certain: changing it and comparing runs settles it.
 
+use crate::store::FINISHED;
 use crate::error::OperationError;
 use crate::jobs::run_number;
 use crate::results::shown;
@@ -189,11 +190,11 @@ pub(crate) fn likely_in(catalogue: &Catalogue, connection: &rusqlite::Connection
         // Each object's mean share of every state over the observations that have it, in the order
         // the figures were written: model order.
         let mut objects: Vec<Shares> = Vec::new();
-        let mut statement = connection.prepare(
+        let mut statement = connection.prepare(&format!(
             "SELECT object, built_in_class, statistic, avg(value) FROM statistics
-             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share') AND built_in_class != 'MU'
-             GROUP BY object, statistic ORDER BY min(rowid)",
-        )?;
+             WHERE run = ?1 AND statistic IN ('working_share', 'working_full_share', 'blocked_share', 'idle_share', 'failed_share', 'paused_share', 'loading_share', 'unloading_share') AND built_in_class != 'MU' AND {FINISHED}
+             GROUP BY object, statistic ORDER BY min(rowid)"
+        ))?;
         let rows = statement.query_map([id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, f64>(3)?)))?;
         let mut index: HashMap<String, usize> = HashMap::new();
         // Only a Station with capacity or a Conveyor has its full share stored: for the rest it is all working.

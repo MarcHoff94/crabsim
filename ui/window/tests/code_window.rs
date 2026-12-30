@@ -1,7 +1,7 @@
 //! The code window's logic (spec issue 339, F2): lines, folds, go to line, build problems at their
 //! lines, the editor command and the listing, without a window.
 
-use crabsim_window::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_on_disk, plain_path, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
+use crabsim_window::code_window::{code_contrast, contrast, readable, editor_command, folds, line_ranges, parse_line, path_in, plain_path, read_editor, sections_by_line, write_editor, Built, CodeKey, CodeWindow, CodeWindows, Fold, Language, Listed};
 use serde_json::json;
 use std::path::Path;
 
@@ -200,9 +200,9 @@ fn the_listing_names_each_modules_files_lib_rs_first_and_where_they_are() {
     let version = root.join("libraries/sorting/v2");
     std::fs::create_dir_all(&version).unwrap();
     let sorting = listed[2].key("src/lib.rs");
-    assert_eq!(path_on_disk(&root, &sorting, None), Some(root.join("code/lib/sorting/v2/src/lib.rs")), "a code library of phase 4 until it is read in");
+    assert_eq!(path_in(&(&root).into(), &sorting, None).as_deref(), Some("code/lib/sorting/v2/src/lib.rs"), "a code library of phase 4 until it is read in");
     std::fs::write(version.join("library.json"), "{}").unwrap();
-    assert_eq!(path_on_disk(&root, &sorting, None), Some(version.join("sorting/src/lib.rs")));
+    assert_eq!(path_in(&(&root).into(), &sorting, None).as_deref(), Some("libraries/sorting/v2/sorting/src/lib.rs"));
     std::fs::remove_dir_all(&root).unwrap();
     assert!(own.buildable() && !listed[1].key("src/lib.rs").buildable());
     assert_eq!((own.name(), own.place().as_str()), ("lib.rs", "seat_marriage/src/lib.rs"));

@@ -3,10 +3,13 @@
 //! survive restarts and can be queried with SQL (ADR 0010). WAL mode lets a CLI and an MCP server
 //! use it at once.
 
+use crate::crabsim_file::Database;
 use crate::error::OperationError;
+use crate::unsaved::When;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,7 +20,7 @@ use std::time::{Duration, Instant};
 pub const STORE_FILE: &str = "results.sqlite";
 
 /// The tables' version, kept in SQLite's `user_version`. A change to the tables raises it.
-const TABLES_VERSION: i64 = 18;
+pub(crate) const TABLES_VERSION: i64 = 18;
 
 /// The most rows `query_results` returns.
 pub const QUERY_ROW_LIMIT: usize = 1_000;
@@ -25,11 +28,11 @@ pub const QUERY_ROW_LIMIT: usize = 1_000;
 /// How long `query_results` may take.
 pub const QUERY_TIME_LIMIT: Duration = Duration::from_secs(5);
 
-const TABLES: &str = "
-CREATE TABLE IF NOT EXISTS runs (
-    number INTEGER PRIMARY KEY AUTOINCREMENT,
-    id TEXT GENERATED ALWAYS AS ('run-' || number) VIRTUAL UNIQUE,
-    model_path TEXT NOT NULL,
+/// A run's columns after its number and id, for the table of those the user last saved too
+/// (`unsaved.rs`).
+macro_rules! run_columns {
+    () => {
+        "model_path TEXT NOT NULL,
     model_text TEXT NOT NULL,
     model_hash TEXT NOT NULL,
     seed TEXT NOT NULL,
@@ -55,7 +58,19 @@ CREATE TABLE IF NOT EXISTS runs (
     quick INTEGER NOT NULL DEFAULT 0,
     scenario TEXT,
     scenario_text TEXT,
-    base_hash TEXT
+    base_hash TEXT"
+    };
+}
+pub(crate) use run_columns;
+
+pub(crate) const TABLES: &str = concat!(
+    "
+CREATE TABLE IF NOT EXISTS runs (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT GENERATED ALWAYS AS ('run-' || number) VIRTUAL UNIQUE,
+    ",
+    run_columns!(),
+    "
 );
 CREATE TABLE IF NOT EXISTS observations (
     run TEXT NOT NULL,
@@ -189,7 +204,8 @@ CREATE TABLE IF NOT EXISTS files_written (
     error TEXT
 );
 CREATE INDEX IF NOT EXISTS files_written_by_run ON files_written (run);
-";
+"
+);
 
 /// The file in the models folder's `.crabsim` describing the results store's tables, columns and
 /// statistics for `query_results` (issue 58), which once took up most of its description.
@@ -214,9 +230,68 @@ pub(crate) fn entries() -> Vec<Entry> {
 pub struct Store {
     connection: Connection,
     path: PathBuf,
+    /// It is in a crabsim file, beside the project's files, which a query may not read.
+    in_file: bool,
+    /// In a crabsim file kept by the user, whether a run waits to be saved.
+    when: Option<When>,
+}
+
+/// Where a results store is, for a thread that opens it itself.
+#[derive(Debug, Clone)]
+pub(crate) enum StoreAt {
+    /// In a models folder's `.crabsim`.
+    Folder(PathBuf),
+    File(Database, Option<When>),
+}
+
+impl StoreAt {
+    pub(crate) fn open(&self) -> Result<Store, OperationError> {
+        match self {
+            StoreAt::Folder(crabsim_folder) => Store::open(crabsim_folder),
+            StoreAt::File(database, when) => Store::in_file(database, when.clone()),
+        }
+    }
+}
+
+/// The condition a query of `run`'s (`?1`) figures ends in: only those of the observations all of
+/// whose figures are there, since a large one's are written a piece at a time.
+pub(crate) const FINISHED: &str = "observation IN (SELECT number FROM observations WHERE run = ?1)";
+
+/// The tables holding what a run gave, beside its row in `runs`, each by its `run`. What files held
+/// is in `file_contents`, by the hashes in `files_read`.
+pub(crate) const OF_A_RUN: [&str; 13] = [
+    "observations",
+    "statistics",
+    "histograms",
+    "failure_profiles",
+    "expectation_values",
+    "violations",
+    "code_modules",
+    "run_libraries",
+    "performance",
+    "log_lines",
+    "findings",
+    "files_read",
+    "files_written",
+];
+
+/// Removes the figures of `run`'s observation numbered `of`, or of all it didn't finish.
+pub(crate) fn forget_figures(connection: &Connection, run: &str, of: Option<u32>) -> rusqlite::Result<()> {
+    for table in ["statistics", "histograms", "failure_profiles", "log_lines"] {
+        match of {
+            Some(k) => connection.execute(&format!("DELETE FROM {table} WHERE run = ?1 AND observation = ?2"), rusqlite::params![run, k])?,
+            None => connection.execute(&format!("DELETE FROM {table} WHERE run = ?1 AND NOT ({FINISHED})"), [run])?,
+        };
+    }
+    Ok(())
 }
 
 impl Store {
+    /// The store in a crabsim file, whose tables are there.
+    pub(crate) fn in_file(database: &Database, when: Option<When>) -> Result<Store, OperationError> {
+        Ok(Store { connection: database.connect()?, path: database.path().to_path_buf(), in_file: true, when })
+    }
+
     /// Opens the store in `crabsim_folder`, creating the folder, the file and its tables if they
     /// don't exist yet.
     pub fn open(crabsim_folder: &Path) -> Result<Store, OperationError> {
@@ -304,7 +379,18 @@ impl Store {
         }
         transaction.pragma_update(None, "user_version", TABLES_VERSION)?;
         transaction.commit()?;
-        Ok(Store { connection, path })
+        Ok(Store { connection, path, in_file: false, when: None })
+    }
+
+    /// Changes what runs there are by `work`, all of it or none.
+    pub(crate) fn change<T>(&self, work: impl FnOnce(&Connection) -> Result<T, OperationError>) -> Result<T, OperationError> {
+        let transaction = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        if self.in_file {
+            crate::unsaved::before_change(&transaction, self.when.as_ref())?;
+        }
+        let done = work(&transaction)?;
+        transaction.commit()?;
+        Ok(done)
     }
 
     /// Marks interrupted every run still queued or running whose process has ended, keeping the
@@ -322,6 +408,15 @@ impl Store {
                 Some(id) => id != own && !crate::process::is_alive(crabsim_folder, id),
             };
             if ended {
+                // An observation it was still writing has figures, but isn't among the finished.
+                let runs = self
+                    .connection
+                    .prepare("SELECT id FROM runs WHERE state IN ('queued', 'running') AND process IS ?1")?
+                    .query_map([&process], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for run in runs {
+                    forget_figures(&self.connection, &run, None)?;
+                }
                 self.connection.execute(
                     "UPDATE runs SET state = 'interrupted', finished = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                      WHERE state IN ('queued', 'running') AND process IS ?1",
@@ -360,6 +455,12 @@ impl Store {
         let mut connection = Connection::open_with_flags(&self.path, flags)?;
         connection.busy_timeout(Duration::from_secs(2))?;
         connection.pragma_update(None, "query_only", "ON")?;
+        if self.in_file {
+            connection.authorizer(Some(|asked: AuthContext<'_>| match asked.action {
+                AuthAction::Read { table_name, .. } if crate::crabsim_file::NOT_RESULTS.iter().any(|table| table_name.eq_ignore_ascii_case(table)) => Authorization::Deny,
+                _ => Authorization::Allow,
+            }))?;
+        }
         // No other databases, so a query can't read files outside the models folder.
         connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)?;
         let deadline = Instant::now() + QUERY_TIME_LIMIT;

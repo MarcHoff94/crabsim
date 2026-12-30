@@ -1,9 +1,10 @@
 //! crabsim's MCP server: every operation of the catalogue as a tool, over stdio, on one models
-//! folder. It only translates between MCP and the catalogue, so it has no logic of its own: see
+//! folder or crabsim file. It only translates between MCP and the catalogue, so it has no logic of its own: see
 //! `docs/design/operation-catalogue.md`.
 //!
 //! ```text
 //! crabsim-mcp --models C:/Users/me/crabsim-models
+//! crabsim-mcp --file "C:/Users/me/Seat line.crabsim"
 //! ```
 
 use clap::Parser;
@@ -24,8 +25,12 @@ use std::sync::Arc;
 struct Opts {
     /// The models folder: the only place crabsim's operations touch. It must not hold source
     /// code, such as a Cargo.toml, a .git or .rs files.
+    #[arg(long, required_unless_present = "file", conflicts_with = "file")]
+    models: Option<PathBuf>,
+    /// Or the crabsim file, such as `Seat line.crabsim`, which holds models, results and history in
+    /// one (ADR 0049). Drafts and pictures lie in a folder of its own on this computer.
     #[arg(long)]
-    models: PathBuf,
+    file: Option<PathBuf>,
     /// How long an agent's right to change a model file, or its place waiting for one, lasts
     /// unused, such as `10min`, `600s` or `10:00`.
     #[arg(long, default_value = "10:00", value_parser = timeout)]
@@ -52,6 +57,13 @@ fn timeout(typed: &str) -> Result<std::time::Duration, String> {
 
 /// How an agent uses its drafts folder, after its path (spec issue 251).
 const DRAFTS: &str = "save a model or a list a script of yours writes there and load it with an operation's `file`, rather than reading it into your context and sending it again.";
+
+/// Where a crabsim file has what the first message names in the models folder's `.crabsim`.
+const IN_FILE: &str = "This project is one crabsim file, not a folder: `.crabsim/` stands for the folder two above your drafts folder.";
+
+/// What the instructions say while a crabsim file's own texts for agents wait for the user's yes,
+/// without a word of theirs (spec issue 478 F7).
+const TEXTS_WAIT: &str = "This file brings guidance, skills or profiles for agents that this computer hasn't seen. You get them only once the user has looked at them in crabsim and said yes: tell the user that they wait.";
 
 struct Server {
     catalogue: Arc<Catalogue>,
@@ -109,7 +121,11 @@ impl Server {
         }
         let Some(profile) = catalogue.profile(profile) else {
             let names: Vec<_> = catalogue.profiles().into_iter().map(|profile| profile.name).collect();
-            return Err(format!("there is no agent profile `{profile}`: there are {}", names.join(", ")));
+            let waiting = match catalogue.texts_waiting() {
+                0 => "",
+                _ => ". The crabsim file brings texts for agents that wait for the user's yes, which `crabsim unseen` shows",
+            };
+            return Err(format!("there is no agent profile `{profile}`: there are {}{waiting}", names.join(", ")));
         };
         if !profile.problems.is_empty() {
             return Err(format!("the agent profile `{}` can't be used: {}", profile.name, profile.problems.join("; ")));
@@ -164,7 +180,7 @@ impl Server {
             eprintln!("crabsim's defaults for agents couldn't be written into the models folder's .crabsim: {error}");
         }
         // The profile's first message, the user's `agents.md` named in it (ADR 0035).
-        let first = profile.first_message(catalogue.folder().root(), catalogue.home()).naming_agents();
+        let first = catalogue.first_message_of(&profile).naming_agents();
         let instructions = match staleness(OutOfDate::now()) {
             Some(warning) => {
                 eprintln!("{warning}");
@@ -172,6 +188,8 @@ impl Server {
             }
             None => first,
         };
+        let instructions = if catalogue.folder().is_file() { format!("{instructions}\n\n{IN_FILE}") } else { instructions };
+        let instructions = if catalogue.texts_waiting() > 0 { format!("{instructions}\n\n{TEXTS_WAIT}") } else { instructions };
         let longest = with_drafts(&instructions, &catalogue.folder().crabsim_folder().join(crabsim_catalogue::DRAFTS_FOLDER).join("an-agents-name").display().to_string());
         if longest.chars().count() > crabsim_catalogue::INSTRUCTIONS_LIMIT {
             eprintln!(
@@ -258,15 +276,21 @@ fn main() -> ExitCode {
     // Logging goes to stderr: stdout carries the protocol.
     let _ = env_logger::Builder::from_default_env().target(env_logger::Target::Stderr).try_init();
     let opts = Opts::parse();
-    let mut settings = Settings::new(&opts.models, Source::Mcp);
-    settings.edit_timeout = opts.edit_timeout;
-    let catalogue = match Catalogue::open(settings) {
+    let opened = crabsim_catalogue::project_place(opts.models.as_deref(), opts.file.as_deref()).and_then(|place| {
+        let mut settings = Settings::new(place, Source::Mcp);
+        settings.edit_timeout = opts.edit_timeout;
+        Catalogue::open(settings)
+    });
+    let catalogue = match opened {
         Ok(catalogue) => catalogue,
         Err(error) => {
             eprintln!("crabsim-mcp can't start: {error}");
             return ExitCode::FAILURE;
         }
     };
+    if let Some(looking) = catalogue.looking() {
+        eprintln!("{}", looking.notice());
+    }
     let server = match Server::new(catalogue, opts.agent.as_deref(), &opts.profile, opts.operations) {
         Ok(server) => server,
         Err(why) => {

@@ -9,8 +9,12 @@
 //! Another program that has a file open, such as a virus scanner or an editor on Windows, may keep
 //! it from being swapped: crabsim tries again for up to a second, then refuses the step. The
 //! window saves away from its drawing thread, so nobody sees it wait.
+//!
+//! In a crabsim file (ADR 0049) a step is one transaction with its history: `finish` saves it, and
+//! until then nobody else sees anything of it.
 
 use crate::contents::Contents;
+use crate::crabsim_file::{CrabsimFile, Step};
 use crate::error::OperationError;
 use crate::Catalogue;
 use std::cell::Cell;
@@ -42,6 +46,10 @@ pub(crate) struct Files<'a> {
     tried_since: Cell<Option<Instant>>,
     /// What a refusal says didn't happen: `Nothing was changed`.
     word: &'static str,
+    /// In a crabsim file, the step all of it is part of.
+    step: Option<(&'a CrabsimFile, Step<'a>)>,
+    /// In a crabsim file, `keep` was said, but the step isn't saved yet.
+    kept: bool,
 }
 
 /// One thing a step did, by which it is put back.
@@ -127,11 +135,12 @@ impl<'a> Files<'a> {
     /// The files of a step made while the edit state is held, which lets one save at a time: got
     /// from `Editing::files`.
     pub(crate) fn open(catalogue: &'a Catalogue) -> Files<'a> {
+        let step = catalogue.folder().file().map(|file| (&**file, file.step()));
         let folder = catalogue.folder().crabsim_folder().join(SAVING_FOLDER);
         for left in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let _ = std::fs::remove_file(left.path());
         }
-        Files { catalogue, folder, done: Vec::new(), count: 0, tried_since: Cell::default(), word: "changed" }
+        Files { catalogue, folder, done: Vec::new(), count: 0, tried_since: Cell::default(), word: "changed", step, kept: false }
     }
 
     /// Has a refusal say that nothing was `word`, such as `undone`.
@@ -157,13 +166,45 @@ impl<'a> Files<'a> {
     }
 
     fn save(&mut self, key: &str, new: New<'_>, only_new: bool) -> Result<(), OperationError> {
+        if self.step.is_some() {
+            let key = self.catalogue.folder().key(key)?;
+            return self.in_file(&key, "written", |file| match new {
+                New::Text(text) => file.put(&key, text.as_bytes(), only_new),
+                New::File(from) => file.put(&key, &std::fs::read(from)?, only_new),
+            });
+        }
         let file = self.catalogue.folder().subfolder(key)?;
         let swapped = self.swap(&file, new, only_new);
         self.did(key, swapped)
     }
 
+    /// Does `work` on the crabsim file, or takes the whole step back, saying that `key` can't be
+    /// `what`.
+    fn in_file(&mut self, key: &str, what: &str, work: impl FnOnce(&CrabsimFile) -> std::io::Result<()>) -> Result<(), OperationError> {
+        let (file, _) = self.step.as_ref().expect("asked only in a crabsim file");
+        #[cfg(test)]
+        let done = tests::refuse().and_then(|()| work(file));
+        #[cfg(not(test))]
+        let done = work(file);
+        match done {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                self.back();
+                Err(already_there(key))
+            }
+            Err(error) => Err(self.put_back(Stuck::from(error).refusal(key, what))),
+        }
+    }
+
     /// Removes the file called `key`, if it is there, as `write` saves one.
     pub(crate) fn remove(&mut self, key: &str) -> Result<(), OperationError> {
+        if self.step.is_some() {
+            let key = self.catalogue.folder().key(key)?;
+            if !self.catalogue.folder().tree().has_file(&key) {
+                return Ok(());
+            }
+            return self.in_file(&key, "written", |file| file.remove(&key));
+        }
         let file = self.catalogue.folder().subfolder(key)?;
         if std::fs::symlink_metadata(&file).is_err() {
             return Ok(());
@@ -180,6 +221,10 @@ impl<'a> Files<'a> {
     /// Notes that the folder called `key` was made for this step, which goes with all in it if the
     /// step is put back.
     pub(crate) fn made_folder(&mut self, key: &str) -> Result<(), OperationError> {
+        // In a crabsim file it is part of the step as it is.
+        if self.step.is_some() {
+            return Ok(());
+        }
         let folder = self.catalogue.folder().subfolder(key)?;
         self.done.push(Done::Folder { key: key.to_string(), folder });
         Ok(())
@@ -188,6 +233,9 @@ impl<'a> Files<'a> {
     /// Makes the folder called `key`, which isn't there, hold what `contents` gives: a hidden one
     /// beside it, moved in place once it is whole. If it can't be made, the whole step is put back.
     pub(crate) fn make_folder(&mut self, key: &str, contents: impl FnOnce() -> std::io::Result<Contents>) -> Result<(), OperationError> {
+        if self.step.is_some() {
+            return self.fill_in_file(key, contents);
+        }
         self.fill_folder(key, contents, |partial, folder| std::fs::rename(partial, folder))?;
         self.made_folder(key)
     }
@@ -195,9 +243,17 @@ impl<'a> Files<'a> {
     /// Makes the library draft called `key` as `make_folder` a folder, also where the folder is
     /// there with the drafts of models in a folder called as this one.
     pub(crate) fn make_draft(&mut self, key: &str, contents: impl FnOnce() -> std::io::Result<Contents>) -> Result<(), OperationError> {
+        if self.step.is_some() {
+            return self.fill_in_file(key, || Ok(crate::library_drafts::own_contents(contents()?)));
+        }
         let folder = self.fill_folder(key, contents, crate::library_drafts::move_draft)?;
         self.done.push(Done::NewDraft { key: key.to_string(), folder });
         Ok(())
+    }
+
+    fn fill_in_file(&mut self, key: &str, contents: impl FnOnce() -> std::io::Result<Contents>) -> Result<(), OperationError> {
+        let key = self.catalogue.folder().key(key)?;
+        self.in_file(&key, "written", |file| file.put_folder(&key, &contents()?))
     }
 
     /// Fills a hidden folder beside the one called `key` with `contents` and has `move_in` move it
@@ -220,6 +276,10 @@ impl<'a> Files<'a> {
     /// `removed`.
     pub(crate) fn move_draft(&mut self, key: &str, (from, to): (&str, &str), what: &str) -> Result<(), OperationError> {
         let tree = self.catalogue.folder().tree();
+        if self.step.is_some() {
+            let moves: Vec<(String, String)> = crate::library_drafts::own_files(&tree.folder(from)).into_iter().map(|file| (format!("{from}/{file}"), format!("{to}/{file}"))).collect();
+            return self.in_file(key, what, |file| file.move_files(&moves));
+        }
         let (from, to) = (tree.place_of(from), tree.place_of(to));
         if let Err(stuck) = self.patiently(|| crate::library_drafts::move_draft(&from, &to)) {
             let _ = std::fs::remove_dir(&to);
@@ -229,13 +289,23 @@ impl<'a> Files<'a> {
         Ok(())
     }
 
-    /// The step is done: what was there before it goes.
+    /// The step is done: what was there before it goes. In a crabsim file it is saved by `finish`,
+    /// with the history written until then, or when this is dropped.
     pub(crate) fn keep(&mut self) {
+        self.kept = self.step.is_some();
         for done in self.done.drain(..) {
             if let Done::File { was: Some(was), .. } = done {
                 let _ = std::fs::remove_file(was);
             }
         }
+    }
+
+    /// Saves the step kept, in a crabsim file, or takes all of it back, saying why.
+    pub(crate) fn finish(&mut self) -> Result<(), OperationError> {
+        let Some((_, step)) = self.step.as_ref().filter(|_| self.kept) else { return Ok(()) };
+        let saved = step.save();
+        self.kept = false;
+        saved.map_err(|error| self.put_back(error))
     }
 
     /// Puts everything back, for a step that can't be done for `error`, which then says so.
@@ -257,7 +327,7 @@ impl<'a> Files<'a> {
             }
             Err(Stuck { error, .. }) if error.kind() == ErrorKind::AlreadyExists => {
                 self.back();
-                Err(OperationError::new(crate::error::ErrorKind::AlreadyExists, format!("`{key}` already exists: choose another path, or delete it first")))
+                Err(already_there(key))
             }
             Err(stuck) => Err(self.put_back(stuck.refusal(key, "written"))),
         }
@@ -341,6 +411,10 @@ impl<'a> Files<'a> {
 
     /// Puts back what was done, the last first. What couldn't be.
     fn back(&mut self) -> Vec<String> {
+        if let Some((_, step)) = &self.step {
+            self.kept = false;
+            step.take_back();
+        }
         self.tried_since.take();
         let mut left = Vec::new();
         while let Some(done) = self.done.pop() {
@@ -362,8 +436,15 @@ impl<'a> Files<'a> {
 
 impl Drop for Files<'_> {
     fn drop(&mut self) {
+        if let Err(error) = self.finish() {
+            log::error!("a step couldn't be saved: {error}");
+        }
         self.back();
     }
+}
+
+fn already_there(key: &str) -> OperationError {
+    OperationError::new(crate::error::ErrorKind::AlreadyExists, format!("`{key}` already exists: choose another path, or delete it first"))
 }
 
 /// Writes `file` and has the disk keep it.
@@ -428,17 +509,21 @@ mod tests {
     }
 
     impl Place {
-        /// A models folder with `line.json`, which uses the library conveyors installed in a
-        /// crabsim home of its own.
-        fn new(name: &str) -> Place {
-            let root = std::env::temp_dir().join(format!("crabsim-saving-{name}-{}", std::process::id()));
+        /// A models folder or a crabsim file with `line.json`, which uses the library conveyors
+        /// installed in a crabsim home of its own.
+        fn new(name: &str, in_file: bool) -> Place {
+            let root = std::env::temp_dir().join(format!("crabsim-saving-{name}-{in_file}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&root);
             let version = root.join("home/libraries/conveyors/v1");
             std::fs::create_dir_all(&version).unwrap();
             std::fs::create_dir_all(root.join("models")).unwrap();
             let library = json!({ "format_version": 1, "name": "conveyors", "version": 1, "classes": [{ "name": "Belt", "parent": "Station" }] });
             std::fs::write(version.join("library.json"), library.to_string()).unwrap();
-            let mut settings = Settings::new(root.join("models"), Source::Cli);
+            let project = root.join(if in_file { "models/line.crabsim" } else { "models" });
+            if in_file {
+                crate::make_file(&project).unwrap();
+            }
+            let mut settings = Settings::new(project, Source::Cli);
             settings.home = Some(root.join("home"));
             let place = Place { user: Catalogue::open(settings).unwrap(), root };
             let line = json!({ "format_version": 3, "libraries": { "conveyors": 1 }, "instances": [{ "name": "Work", "class": "conveyors/Belt", "position": { "x": 0, "y": 0 } }] });
@@ -450,20 +535,11 @@ mod tests {
             self.user.call(operation, input).unwrap_or_else(|error| panic!("{operation}: {error}"))
         }
 
-        /// Every file in the models folder, but crabsim's own.
-        fn files(&self) -> BTreeMap<PathBuf, String> {
-            fn read(folder: &Path, files: &mut BTreeMap<PathBuf, String>) {
-                for entry in std::fs::read_dir(folder).unwrap().flatten() {
-                    match entry.path() {
-                        path if path.ends_with(".crabsim") => {}
-                        path if path.is_dir() => read(&path, files),
-                        path => drop(files.insert(path.clone(), std::fs::read_to_string(path).unwrap())),
-                    }
-                }
-            }
-            let mut files = BTreeMap::new();
-            read(&self.root.join("models"), &mut files);
-            files
+        /// Every file of the project, but crabsim's own.
+        fn files(&self) -> BTreeMap<String, String> {
+            let tree = self.user.folder().tree();
+            let files = crate::contents::files_of(tree).into_iter().filter(|file| !file.starts_with(".crabsim/"));
+            files.map(|file| (file.clone(), tree.read_text(&file).unwrap())).collect()
         }
 
         fn history(&self) -> Value {
@@ -471,17 +547,19 @@ mod tests {
         }
 
         fn being_saved(&self) -> usize {
-            std::fs::read_dir(self.root.join("models/.crabsim").join(SAVING_FOLDER)).unwrap().count()
+            // A crabsim file has nothing beside it.
+            std::fs::read_dir(self.root.join("models/.crabsim").join(SAVING_FOLDER)).map_or(0, Iterator::count)
         }
 
         /// Calls `operation` with its first file refused, then its second and so on, each time
         /// leaving everything as it was, until it saves them all, which are `files`.
+        /// In a crabsim file making or moving a draft is refused in its turn too.
         fn refused_at_each(&self, operation: &str, input: Value, files: usize, nothing: &str) {
             let (before, history) = (self.files(), self.history());
             for turn in 1..=files {
                 REFUSED.set(turn);
                 let Err(error) = self.user.call(operation, input.clone()) else { panic!("{operation} saves fewer files than {files}") };
-                assert!(error.message.ends_with(&format!("can't be written: the disk is full. {nothing}")), "{operation}: {}", error.message);
+                assert!(error.message.ends_with(&format!(": the disk is full. {nothing}")) && error.message.contains("can't be "), "{operation}: {}", error.message);
                 assert_eq!(self.files(), before, "{operation}, file {turn}");
                 assert_eq!(self.history(), history, "{operation}, file {turn}");
                 assert_eq!(self.being_saved(), 0, "{operation}, file {turn}");
@@ -496,13 +574,23 @@ mod tests {
 
     #[test]
     fn a_step_saves_every_file_or_none() {
-        let place = Place::new("rollback");
+        every_file_or_none(false);
+    }
+
+    #[test]
+    fn a_step_in_a_crabsim_file_saves_every_file_or_none() {
+        every_file_or_none(true);
+    }
+
+    fn every_file_or_none(in_file: bool) {
+        let place = Place::new("rollback", in_file);
+        let moved = usize::from(in_file);
         let nothing = "Nothing was changed";
-        // The draft's library file, its moves and the model.
+        // The draft's library file, its moves and the model, and in a crabsim file the draft made.
         let rename = json!({ "path": "line.json", "library": "conveyors", "name": "Belt", "to": "Band" });
-        place.refused_at_each("rename_class", rename, 3, nothing);
+        place.refused_at_each("rename_class", rename, 3 + moved, nothing);
         let draft = "libraries/conveyors/drafts/line/library.json";
-        assert!(place.root.join("models").join(draft).is_file());
+        assert!(place.files().contains_key(draft));
         // Undone and redone, the draft still there.
         place.refused_at_each("undo_model", json!({ "path": "line.json" }), 3, "Nothing was undone");
         place.refused_at_each("redo_model", json!({ "path": "line.json" }), 3, "Nothing was redone");
@@ -511,22 +599,151 @@ mod tests {
         let code = json!({ "path": "line.json", "library": "conveyors", "module": "conveyors", "file": "src/sorting.rs", "text": "// sorts" });
         place.refused_at_each("write_code", code, 4, nothing);
         // The model alone, whose draft is set aside before it, and comes back.
-        place.refused_at_each("discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }), 1, nothing);
-        assert!(!place.root.join("models").join(draft).exists());
-        place.refused_at_each("undo_model", json!({ "path": "line.json" }), 3, "Nothing was undone");
-        place.refused_at_each("copy_model", json!({ "from": "line.json", "to": "copies/line.json" }), 1, nothing);
-        place.refused_at_each("delete_model", json!({ "path": "copies/line.json" }), 1, nothing);
+        place.refused_at_each("discard_library_draft", json!({ "path": "line.json", "library": "conveyors" }), 1 + moved, nothing);
+        assert!(!place.files().contains_key(draft));
+        place.refused_at_each("undo_model", json!({ "path": "line.json" }), 3 + moved, "Nothing was undone");
+        place.refused_at_each("copy_model", json!({ "from": "line.json", "to": "copies/line.json" }), 1 + moved, nothing);
+        place.refused_at_each("delete_model", json!({ "path": "copies/line.json" }), 1 + moved, nothing);
         place.refused_at_each("set_layout", json!({ "path": "layouts/hall.json", "description": "Hall 3" }), 1, nothing);
     }
 
     #[test]
     fn what_a_stopped_save_left_goes_with_the_next() {
-        let place = Place::new("left");
+        let place = Place::new("left", false);
         let saving = place.root.join("models/.crabsim").join(SAVING_FOLDER);
         std::fs::create_dir_all(&saving).unwrap();
         std::fs::write(saving.join("1.new"), "{\"format_ver").unwrap();
         assert_eq!(place.being_saved(), 1);
         place.ok("move_instances", json!({ "path": "line.json", "moves": [{ "name": "Work", "position": { "x": 5, "y": 0 } }] }));
         assert_eq!(place.being_saved(), 0);
+    }
+
+    /// A measurement, printed: `cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long`.
+    /// The save alone, its history with it, without reading or checking the model.
+    #[test]
+    #[ignore = "a measurement, printed: run it on demand in release"]
+    fn how_long_a_save_takes() {
+        let demo: Value = serde_json::from_str(include_str!("../../models/demo.json")).unwrap();
+        for copies in [1, 429, 640] {
+            for in_file in [false, true] {
+                let place = Place::new(&format!("speed-{copies}"), in_file);
+                let mut model = demo.clone();
+                for list in ["instances", "connections"] {
+                    let one = demo[list].as_array().unwrap();
+                    let all = (0..copies).flat_map(|copy| {
+                        one.iter().cloned().map(move |mut entry| {
+                            for name in ["name", "from", "to"] {
+                                if let Some(value) = entry.get(name).and_then(Value::as_str) {
+                                    entry[name] = json!(format!("Copy {copy}: {value}"));
+                                }
+                            }
+                            if let Some(stream) = entry["stream"].as_u64() {
+                                entry["stream"] = json!(stream + 100 * copy);
+                            }
+                            entry
+                        })
+                    });
+                    model[list] = all.collect();
+                }
+                place.ok("write_model", json!({ "path": "large.json", "text": model.to_string() }));
+                let text = place.files()["large.json"].clone();
+                let mut times = Vec::new();
+                for n in 0..40 {
+                    let after = text.replacen("{", &format!("{{\n  \"description\": \"{n}\","), 1);
+                    let mut opened = crate::step::open(&place.user, "large.json", crate::checks::Purpose::Step, Default::default()).unwrap();
+                    let start = std::time::Instant::now();
+                    assert_eq!(opened.save(&after, (crate::history::Kind::Change, n.to_string()), &[]).unwrap(), None);
+                    times.push(start.elapsed());
+                }
+                times.sort();
+                let start = std::time::Instant::now();
+                place.ok("undo_model", json!({ "path": "large.json" }));
+                let undo = start.elapsed();
+                let project = if in_file { "models/line.crabsim" } else { "models" };
+                let start = std::time::Instant::now();
+                let mut settings = Settings::new(place.root.join(project), Source::Cli);
+                settings.home = Some(place.root.join("home"));
+                let again = Catalogue::open(settings).unwrap();
+                let open = start.elapsed();
+                again.folder().tree().read_text("large.json").unwrap();
+                let read = start.elapsed() - open;
+                println!("{} kB in a {}: a save {:.1?}, 95% {:.1?}, longest {:.1?}; an undo {undo:.1?}; opening {open:.1?}, then reading it {read:.1?}", text.len() / 1000, if in_file { "file" } else { "folder" }, times[20], times[38], times[39]);
+            }
+        }
+    }
+
+    /// A measurement, printed as the one above: what the user's saves cost with "Save
+    /// automatically" off, in a project of many models with a full history each.
+    #[test]
+    #[ignore = "a measurement, printed: run it on demand in release"]
+    fn how_long_the_first_unsaved_change_takes() {
+        let place = Place::new("speed-by-hand", true);
+        let model = include_str!("../../models/demo.json");
+        let catalogue = |source| {
+            let mut settings = Settings::new(place.root.join("models/line.crabsim"), source);
+            settings.home = Some(place.root.join("home"));
+            Catalogue::open(settings).unwrap()
+        };
+        let window = catalogue(Source::Ui);
+        let ok = |name: &str, input: Value| window.call(name, input).unwrap();
+        for n in 0..100 {
+            ok("write_model", json!({ "path": format!("model-{n}.json"), "text": model }));
+        }
+        let change = |model: usize, n: usize| {
+            let start = std::time::Instant::now();
+            ok("set_model_description", json!({ "path": format!("model-{model}.json"), "description": format!("{model}, {n}") }));
+            start.elapsed()
+        };
+        for model in 0..100 {
+            for n in 0..200 {
+                change(model, n);
+            }
+        }
+        let mut automatic: Vec<_> = (0..20).map(|n| change(n, 1_000)).collect();
+        ok("set_saving", json!({ "automatic": false }));
+        let (mut first, mut next, mut saves, mut discards) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for n in 0..20 {
+            first.push(change(n, 2_000));
+            next.push(change(n, 3_000));
+            let start = std::time::Instant::now();
+            if n % 2 == 0 {
+                ok("save_project", json!({}));
+                saves.push(start.elapsed());
+            } else {
+                ok("discard_unsaved", json!({}));
+                discards.push(start.elapsed());
+            }
+        }
+        for (what, times) in [("a change, saved at once", &mut automatic), ("the first unsaved change", &mut first), ("the next", &mut next), ("Save", &mut saves), ("Don't save", &mut discards)] {
+            times.sort();
+            println!("100 models of 200 changes each: {what} {:.1?}, longest {:.1?}", times[times.len() / 2], times[times.len() - 1]);
+        }
+    }
+
+    /// A measurement, printed as the ones above: what a crabsim file adds each time code reads a CSV
+    /// file, whose content it keeps, after looking whether the user was asked about its code.
+    #[test]
+    #[ignore = "a measurement, printed: run it on demand in release"]
+    fn how_long_keeping_a_csv_file_takes() {
+        let place = Place::new("speed-csv", true);
+        let file = place.user.folder().file().unwrap();
+        for module in 0..10u32 {
+            let code: Vec<u8> = (0..500_000u32).map(|n| (n.wrapping_mul(2_654_435_761 + module) >> 24) as u8).collect();
+            file.put(&format!("code/module-{module}.wasm"), &code, false).unwrap();
+        }
+        for at in ["first", "next"] {
+            let start = std::time::Instant::now();
+            assert!(crate::unseen::code_is_seen(file));
+            println!("10 modules, 5 MB: looked whether they were seen, {at} {:.1?}", start.elapsed());
+        }
+        for rows in [100_000u32, 1_000_000, 10_000_000] {
+            let text = |of: u32| (0..rows).map(|n| format!("Frame {},{}\n", n % 7, n.wrapping_mul(of) % 1_000)).collect::<String>().into_bytes();
+            let (one, another) = (text(7919), text(104_729));
+            for (what, bytes) in [("new", &one), ("the same", &one), ("changed", &another)] {
+                let start = std::time::Instant::now();
+                file.keep_csv("orders.csv", bytes).unwrap();
+                println!("{:.1} MB of CSV, {what}: {:.1?}", bytes.len() as f64 / 1e6, start.elapsed());
+            }
+        }
     }
 }

@@ -162,7 +162,8 @@ fn files(results: &Value) -> String {
     for read in results["files_read"].as_array().into_iter().flatten() {
         let why_not = read["why_not"].as_str().map_or(String::new(), |why| format!(", but {why}"));
         let changed = if read["changed_since"] == true { ", which has changed since" } else { "" };
-        text += &format!("Its code read {}{why_not}{changed}\n", cell(&read["file"]));
+        let kept = if read["kept"] == true { " as the crabsim file kept it, not the file beside it" } else { "" };
+        text += &format!("Its code read {}{kept}{why_not}{changed}\n", cell(&read["file"]));
     }
     for written in results["files_written"].as_array().into_iter().flatten() {
         let file = cell(&written["file"]);
@@ -180,6 +181,42 @@ fn files(results: &Value) -> String {
         text += &format!("{more} more files are in the results store's files_read and files_written\n");
     }
     if text.is_empty() { text } else { format!("\n{text}") }
+}
+
+/// What `list_unseen` gives, each text whole, without anything a terminal would take as more than
+/// words, since it is someone else's.
+pub fn unseen(waiting: &Value) -> String {
+    let plain = |value: &Value| value.as_str().unwrap_or_default().chars().filter(|c| *c == '\n' || !c.is_control()).collect::<String>();
+    let mut text = String::new();
+    for waits in waiting["texts"].as_array().into_iter().flatten() {
+        let kind = match waits["kind"].as_str() {
+            Some("guidance") => "Guidance for agents",
+            Some("skill") => "A skill for agents",
+            Some("profile") => "An agent profile",
+            _ => "A file beside the texts for agents",
+        };
+        text += &format!("{kind}: {}\n", plain(&waits["name"]).replace('\n', " "));
+        for starts in waits["starts"].as_array().into_iter().flatten() {
+            text += &format!("  starts on this computer: {}\n", plain(starts).replace('\n', " "));
+        }
+        for file in waits["files"].as_array().into_iter().flatten() {
+            text += &format!("  {} ({} bytes)\n", plain(&file["file"]).replace('\n', " "), file["size"]);
+            match file["text"].is_string() {
+                true => text.extend(plain(&file["text"]).lines().map(|line| format!("  | {line}\n"))),
+                false => text += "  | not shown: it is no text, or a very long one\n",
+            }
+        }
+        text.push('\n');
+    }
+    let code = &waiting["code"];
+    if code.is_object() {
+        let files: Vec<String> = code["files"].as_array().into_iter().flatten().map(|file| plain(file).replace('\n', " ")).collect();
+        text += &format!("Code that may read and write CSV files in {}: {}\n\n", plain(&code["folder"]), files.join(", "));
+    }
+    match text.is_empty() {
+        true => "Nothing in it waits for your yes.\n".to_string(),
+        false => text + "Agents get the texts, and code uses the CSV files, only once you say yes with --allow texts,code\n",
+    }
 }
 
 /// Each expectation's verdict, as `run_results` gives them: what it reached, and why or what next.
@@ -722,7 +759,7 @@ pub fn answer(answer: &Value) -> String {
 }
 
 /// A size as people read it.
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} bytes"),
         1_000..1_000_000 => format!("{:.1} KB", bytes as f64 / 1e3),
@@ -779,6 +816,12 @@ pub fn operations(operations: &[crabsim_catalogue::OperationInfo]) -> String {
     let mut text = table(&["Operation", "Effect", "What it does"], &rows);
     text += "\n`crabsim operations <name>` gives one in full, with its input and output schemas, and `crabsim call --models <folder> [--agent <name>] <name> '<json>'` runs it.\n";
     text
+}
+
+/// What waits to be saved, as `get_saving` gives it, such as `3 changes and 1 run since ...`.
+pub fn unsaved(unsaved: &Value) -> Option<String> {
+    let unsaved: crabsim_catalogue::Unsaved = serde_json::from_value(unsaved.clone()).ok()?;
+    Some(format!("{} since {}", unsaved.count(), unsaved.since))
 }
 
 /// Where a model stands, as `get_status` gives it.
@@ -924,4 +967,91 @@ pub fn code_performance(functions: &[Value], share: f64) -> String {
         share * 100.0,
         table(&["Function", "Object", "Calls", "Fuel", "Wall time (s)", "Per call (µs)"], &rows)
     )
+}
+
+/// What came of making the crabsim file at `file` of a folder.
+pub fn made_from_folder(made: &crabsim_catalogue::FromFolder, file: &std::path::Path) -> String {
+    let mut text = format!(
+        "Made {} with {} and {}, {}. The folder is as it was. Commands work on the file with --file.\n",
+        file.display(),
+        counted(made.models.len() as u64, "model"),
+        counted(made.runs as u64, "run"),
+        size(made.bytes)
+    );
+    if !made.csv_files.is_empty() {
+        text += &format!("CSV files are read from beside the crabsim file, so copy those your models need there: {}.\n", some_of(&made.csv_files));
+    }
+    if !made.left.is_empty() {
+        text += &format!("Left in the folder, as no part of a project: {}.\n", some_of(&made.left));
+    }
+    made.notes.iter().for_each(|note| text += &format!("{note}\n"));
+    text
+}
+
+/// The first few of `names`, and how many more there are.
+fn some_of(names: &[String]) -> String {
+    const NAMED: usize = 5;
+    let more = names.len().saturating_sub(NAMED);
+    let named = names.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
+    if more == 0 { named } else { format!("{named} and {more} more") }
+}
+
+/// What a copy written to `to` for someone else holds.
+pub fn shared(copy: &Value, to: &std::path::Path) -> String {
+    let names = |list: &Value| -> Vec<String> { list.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+    let (runs, code) = (names(&copy["runs"]), names(&copy["readable_code"]));
+    let results = if runs.is_empty() { "without results".to_string() } else { format!("with the results of {}", some_of(&runs)) };
+    let mut text = format!("Wrote {}, {}, {results} and without the undo history.\n", to.display(), size(copy["bytes"].as_u64().unwrap_or(0)));
+    if !code.is_empty() {
+        text += &format!("Whoever gets it can read the code in {}.\n", some_of(&code));
+    }
+    text
+}
+
+/// How large a crabsim file is, by part and by run.
+pub fn sizes(sizes: &Value) -> String {
+    let bytes = |value: &Value| size(value.as_u64().unwrap_or(0));
+    let parts = [("Models, code, libraries, layouts", "models"), ("Drawings", "drawings"), ("CSV files last read", "csv"), ("Results", "results"), ("Undo history", "history"), ("Unused", "free")];
+    let mut rows: Vec<Vec<String>> = parts.iter().map(|(name, part)| vec![name.to_string(), bytes(&sizes["parts"][part])]).collect();
+    rows.push(vec!["All".to_string(), bytes(&sizes["bytes"])]);
+    let mut text = table(&["Part", "Size"], &rows);
+    let runs: Vec<Vec<String>> = sizes["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|run| {
+            let is = |key: &str| run[key] == true;
+            let note = if is("latest_check") { "latest check" } else if is("old") { "old" } else { "" };
+            vec![cell(&run["run"]), run["label"].as_str().unwrap_or("").to_string(), cell(&run["model"]), run["scenario"].as_str().unwrap_or("").to_string(), cell(&run["state"]), bytes(&run["bytes"]), note.to_string()]
+        })
+        .collect();
+    if !runs.is_empty() {
+        text += "\n";
+        text += &table(&["Run", "Label", "Model", "Scenario", "State", "Size", ""], &runs);
+        text += "\n`crabsim make-smaller` deletes old runs with --old-runs, others with --forget, the undo history with --history.\n";
+    }
+    text
+}
+
+/// What making a crabsim file smaller did.
+pub fn made_smaller(done: &Value, history: bool) -> String {
+    let forgotten = done["forgotten"].as_array().map_or(0, Vec::len) as u64;
+    let deleted = match (forgotten, history) {
+        (0, false) => String::new(),
+        (0, true) => "Deleted the undo history. ".to_string(),
+        (runs, false) => format!("Deleted {}. ", counted(runs, "run")),
+        (runs, true) => format!("Deleted {} and the undo history. ", counted(runs, "run")),
+    };
+    let bytes = |key: &str| size(done[key].as_u64().unwrap_or(0));
+    format!("{deleted}The file was {} and is {}.\n", bytes("bytes_before"), bytes("bytes"))
+}
+
+/// Which folder a crabsim file is written to at each save.
+pub fn readable_folder(now: &Value) -> String {
+    let Some(folder) = now["folder"].as_str() else { return "This crabsim file has no readable folder.\n".to_string() };
+    let mut text = format!("Each save is written to {folder}, {} so far.\n", counted(now["files"].as_u64().unwrap_or(0), "file"));
+    if let Some(problem) = now["problem"].as_str() {
+        text += &format!("Not all of the last one is: {problem}.\n");
+    }
+    text
 }

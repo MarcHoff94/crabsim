@@ -45,6 +45,7 @@ pub mod paths;
 pub mod rail;
 pub mod performance;
 pub mod playing;
+pub mod project_file;
 pub mod run_tables;
 pub mod runs;
 pub mod saving;

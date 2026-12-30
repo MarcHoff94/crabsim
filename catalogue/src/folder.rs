@@ -9,12 +9,18 @@
 //! claims and locks, lies in `crabsim_folder`, which is always on the disk.
 
 use crate::contents::Contents;
+use crate::crabsim_file::CrabsimFile;
 use crate::error::{ErrorKind, OperationError};
+use crate::store::StoreAt;
 use crabsim_model::TreeFolder;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// crabsim's own folder inside the models folder, holding the results store.
 pub const CRABSIM_FOLDER: &str = ".crabsim";
+
+/// Git's own folder, or in a worktree its file.
+pub(crate) const GIT_FOLDER: &str = ".git";
 
 /// The folder inside `.crabsim` holding each agent's drafts (spec issue 251): a folder per agent,
 /// named as its claims show it, from which `write_model`, the change operations and `run_commands` load a
@@ -35,6 +41,8 @@ pub struct ModelsFolder {
     root: PathBuf,
     /// Its files.
     tree: TreeFolder,
+    /// The crabsim file they are in (ADR 0049), or none for a folder on the disk.
+    file: Option<Arc<CrabsimFile>>,
 }
 
 impl ModelsFolder {
@@ -43,12 +51,16 @@ impl ModelsFolder {
     /// crabsim's operations can't be pointed at a source tree, such as crabsim's own repository,
     /// by mistake.
     pub fn open(folder: &Path) -> Result<ModelsFolder, OperationError> {
+        ModelsFolder::opened(folder, false)
+    }
+
+    fn opened(folder: &Path, may_be_a_clone: bool) -> Result<ModelsFolder, OperationError> {
         let root = std::fs::canonicalize(folder)
             .map_err(|error| OperationError::not_found(format!("the models folder {} can't be opened: {error}", folder.display())))?;
         if !root.is_dir() {
             return Err(OperationError::invalid_input(format!("the models folder {} isn't a folder", folder.display())));
         }
-        if let Some(found) = source_code_in(&root) {
+        if let Some(found) = source_code_in(&root, may_be_a_clone) {
             return Err(OperationError::invalid_input(format!(
                 "{} looks like source code, not a models folder: it holds {}. Choose a folder of models without code",
                 folder.display(),
@@ -58,13 +70,49 @@ impl ModelsFolder {
         Ok(ModelsFolder::at(root))
     }
 
+    /// `open`, for a folder that is only read, to make a crabsim file of it: one may be a clone, with
+    /// Git's own folder in it.
+    pub(crate) fn to_read(folder: &Path) -> Result<ModelsFolder, OperationError> {
+        ModelsFolder::opened(folder, true)
+    }
+
     /// The folder a single model file is in, for a run of it alone: whatever else lies there.
     pub(crate) fn beside(folder: &Path) -> std::io::Result<ModelsFolder> {
         std::fs::canonicalize(folder).map(ModelsFolder::at)
     }
 
     fn at(root: PathBuf) -> ModelsFolder {
-        ModelsFolder { tree: TreeFolder::from(&root), root }
+        ModelsFolder { tree: TreeFolder::from(&root), root, file: None }
+    }
+
+    /// The project in a crabsim file: its `root` is the folder the file lies in, where CSV files,
+    /// exports and libraries sent as files lie beside it.
+    pub(crate) fn in_file(file: Arc<CrabsimFile>) -> Result<ModelsFolder, OperationError> {
+        let root = file.path().parent().ok_or_else(|| OperationError::not_found("the crabsim file lies in no folder"))?.to_path_buf();
+        Ok(ModelsFolder { tree: TreeFolder::new(file.tree()), root, file: Some(file) })
+    }
+
+    /// Whether it is a crabsim file rather than a folder (ADR 0049).
+    pub fn is_file(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// The crabsim file's own path, if the project is in one.
+    pub fn crabsim_file(&self) -> Option<&Path> {
+        self.file.as_ref().map(|file| file.path())
+    }
+
+    /// The crabsim file the project is in, if it is in one.
+    pub(crate) fn file(&self) -> Option<&Arc<CrabsimFile>> {
+        self.file.as_ref()
+    }
+
+    /// Where the results store is.
+    pub(crate) fn store_at(&self) -> StoreAt {
+        match &self.file {
+            Some(file) => StoreAt::File(file.database().clone(), file.when().cloned()),
+            None => StoreAt::Folder(self.crabsim_folder()),
+        }
     }
 
     /// Its files, read by their paths inside.
@@ -72,20 +120,23 @@ impl ModelsFolder {
         &self.tree
     }
 
-    /// The folder, canonical.
+    /// The folder, canonical: of a crabsim file, the one it lies in.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// crabsim's own folder inside it.
+    /// crabsim's own folder inside it: for a crabsim file, its work folder in crabsim's home.
     pub fn crabsim_folder(&self) -> PathBuf {
-        self.root.join(CRABSIM_FOLDER)
+        match &self.file {
+            Some(file) => file.work().to_path_buf(),
+            None => self.root.join(CRABSIM_FOLDER),
+        }
     }
 
     /// The drafts folder of the agent named `agent`, such as `claude-code`, which may not exist
     /// yet: `.crabsim/drafts/<agent>/`, the name made safe as a folder's.
     pub fn drafts_folder(&self, agent: &str) -> PathBuf {
-        drafts_folder_in(&self.root, agent)
+        drafts_folder_in(&self.crabsim_folder(), agent)
     }
 
     /// The draft `file` in the drafts folder of `agent`, which must exist: `file` must be
@@ -131,11 +182,10 @@ impl ModelsFolder {
         if !relative.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("json")) {
             return Err(OperationError::invalid_input(format!("`{path}` isn't a model file: model files end in .json")));
         }
-        let full = self.inside(path, &relative)?;
+        let full = self.in_tree(path, &relative)?;
         // As given and after following links, as `.crabsim` is.
-        let real = self.nearest_real(path, &full)?;
         let first = |path: &Path| path.components().next().is_some_and(|first| is_libraries_folder(first.as_os_str()));
-        if first(&relative) || real.strip_prefix(&self.root).is_ok_and(first) {
+        if first(&relative) || (self.file.is_none() && self.nearest_real(path, &full)?.strip_prefix(&self.root).is_ok_and(first)) {
             return Err(in_libraries(path));
         }
         Ok(full)
@@ -143,24 +193,38 @@ impl ModelsFolder {
 
     /// `model_file`, as its path in `tree`.
     pub(crate) fn model_key(&self, path: &str) -> Result<String, OperationError> {
-        self.model_file(path).map(|file| self.name_of(&file))
+        self.model_file(path).map(|file| self.kept_as(&file))
     }
 
     /// `subfolder`, as its path in `tree`: that of any file or folder an operation names, or of the
     /// whole folder for an empty path.
     pub(crate) fn key(&self, path: &str) -> Result<String, OperationError> {
-        self.subfolder(path).map(|file| self.name_of(&file))
+        self.subfolder(path).map(|file| self.kept_as(&file))
+    }
+
+    /// `name_of`, by the capitals a crabsim file keeps it with, where they make no other file.
+    fn kept_as(&self, full: &Path) -> String {
+        let name = self.name_of(full);
+        match &self.file {
+            Some(file) => file.kept_as(&name).unwrap_or(name),
+            None => name,
+        }
     }
 
     /// The path in `tree` of what lies at `place` (`TreeFolder::place`), if that is in this folder
     /// rather than in crabsim's home.
     pub(crate) fn key_at(&self, place: &Path) -> Option<String> {
-        place.starts_with(&self.root).then(|| self.name_of(place))
+        let root = self.tree.place();
+        place.strip_prefix(&root).is_ok().then(|| self.name_of(place))
     }
 
     /// Every file ending in `.json` in the folder called `start`, a path in `tree`, and those in it,
     /// but where no model file may be.
     pub(crate) fn json_files(&self, start: &str) -> Result<Vec<String>, OperationError> {
+        if let Some(file) = &self.file {
+            let all = file.all_in(start).map_err(|error| OperationError::run_error(format!("a folder can't be listed: {error}")))?;
+            return Ok(all.into_iter().filter(|path| self.model_file(path).is_ok()).collect());
+        }
         let mut found = Vec::new();
         let mut folders = vec![self.tree.place_of(start)];
         while let Some(folder) = folders.pop() {
@@ -184,15 +248,22 @@ impl ModelsFolder {
     /// Writes the file called `key`, whole or not at all, outside any step: a built module, or a
     /// file of crabsim's own.
     pub(crate) fn write(&self, key: &str, bytes: &[u8]) -> std::io::Result<()> {
-        crate::contents::write_file(&self.tree.place_of(key), bytes)
+        match &self.file {
+            Some(file) => file.put(key, bytes, false),
+            None => crate::contents::write_file(&self.tree.place_of(key), bytes),
+        }
     }
 
     /// Makes the folder called `key`, which isn't there, hold `contents`, whole or not at all.
     pub(crate) fn make_folder(&self, key: &str, contents: &Contents) -> std::io::Result<()> {
-        crate::contents::make_folder(&self.tree.place_of(key), contents)
+        match &self.file {
+            Some(file) => file.put_folder(key, contents),
+            None => crate::contents::make_folder(&self.tree.place_of(key), contents),
+        }
     }
 
-    /// Moves the file or folder called `from` to `to`, where there is none.
+    /// Moves the file or folder called `from` to `to`, where there is none, in a models folder:
+    /// only reading in phase 4's code does, which no crabsim file has.
     pub(crate) fn move_to(&self, from: &str, to: &str) -> std::io::Result<()> {
         let to = self.tree.place_of(to);
         std::fs::create_dir_all(to.parent().unwrap_or(&self.root))?;
@@ -202,6 +273,9 @@ impl ModelsFolder {
     /// Removes the file or folder called `key` with all in it, and the folder it was in if nothing
     /// else is there.
     pub(crate) fn remove(&self, key: &str) -> std::io::Result<()> {
+        if let Some(file) = &self.file {
+            return file.remove(key);
+        }
         let place = self.tree.place_of(key);
         if place.is_dir() { std::fs::remove_dir_all(&place)? } else { std::fs::remove_file(&place)? }
         if let Some(parent) = place.parent().filter(|parent| *parent != self.root) {
@@ -213,7 +287,10 @@ impl ModelsFolder {
     /// Where the crate in `sources`, of the project or of crabsim's home, lies on the disk, for
     /// Rust's compiler, which works on files alone.
     pub(crate) fn crate_on_disk(&self, sources: &TreeFolder) -> std::io::Result<PathBuf> {
-        Ok(sources.place())
+        match (&self.file, self.key_at(&sources.place())) {
+            (Some(file), Some(key)) => file.unpack(&key),
+            _ => Ok(sources.place()),
+        }
     }
 
     /// The CSV file at `path` inside the folder, to read a table's rows from or write them to (ADR 0044): relative,
@@ -250,7 +327,7 @@ impl ModelsFolder {
     /// The subfolder at `path` inside the folder, or the folder itself for an empty path.
     pub fn subfolder(&self, path: &str) -> Result<PathBuf, OperationError> {
         let relative = relative_path(path)?;
-        self.inside(path, &relative)
+        self.in_tree(path, &relative)
     }
 
     /// The export file at `path` inside `exports`, which may not exist yet. `path` must be
@@ -296,6 +373,15 @@ impl ModelsFolder {
         }
     }
 
+    /// `relative` as a place in `tree`. No link leads out of a crabsim file.
+    fn in_tree(&self, path: &str, relative: &Path) -> Result<PathBuf, OperationError> {
+        match &self.file {
+            Some(_) if relative.components().next().is_some_and(|first| is_exports_folder(first.as_os_str())) => Err(outside(path)),
+            Some(file) => Ok(file.path().join(relative)),
+            None => self.inside(path, relative),
+        }
+    }
+
     /// `relative` joined to the folder, checked to stay inside it once links are followed.
     fn inside(&self, path: &str, relative: &Path) -> Result<PathBuf, OperationError> {
         // As given, so a path into `exports` is refused before it exists too, and after
@@ -313,9 +399,9 @@ impl ModelsFolder {
     }
 
     /// `full`, a path inside the folder, as an operation names it: relative, with `/` between
-    /// parts.
+    /// parts. One outside it, such as in a crabsim file's work folder, whole.
     pub fn name_of(&self, full: &Path) -> String {
-        let relative = full.strip_prefix(&self.root).unwrap_or(full);
+        let Ok(relative) = full.strip_prefix(self.tree.place()).or_else(|_| full.strip_prefix(&self.root)) else { return full.display().to_string() };
         relative.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/")
     }
 }
@@ -342,10 +428,10 @@ fn relative_path(path: &str) -> Result<PathBuf, OperationError> {
     Ok(relative)
 }
 
-/// The drafts folder of the agent named `agent` in the models folder `models`, as
+/// The drafts folder of the agent named `agent` in `crabsim`, a project's `crabsim_folder`, as
 /// `ModelsFolder::drafts_folder` gives it, for a front-end telling the agent where it is.
-pub fn drafts_folder_in(models: &Path, agent: &str) -> PathBuf {
-    models.join(CRABSIM_FOLDER).join(DRAFTS_FOLDER).join(folder_name(agent))
+pub fn drafts_folder_in(crabsim: &Path, agent: &str) -> PathBuf {
+    crabsim.join(DRAFTS_FOLDER).join(folder_name(agent))
 }
 
 /// An agent's name as a folder's: letters, digits, `.`, `-` and `_` kept, anything else a `-`, so
@@ -387,8 +473,8 @@ fn outside(path: &str) -> OperationError {
 /// The first sign of source code in `folder`: a `Cargo.toml`, a `.git` or a `.rs` file at any
 /// depth, but in its `code/` folder, where code modules' sources belong, and its `libraries/`,
 /// where library versions keep theirs (ADR 0040). Links aren't followed, so
-/// a link can't make the search loop.
-fn source_code_in(folder: &Path) -> Option<PathBuf> {
+/// a link can't make the search loop. The `.git` of one that `may_be_a_clone` is none.
+fn source_code_in(folder: &Path, may_be_a_clone: bool) -> Option<PathBuf> {
     let root = folder.to_path_buf();
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -396,7 +482,10 @@ fn source_code_in(folder: &Path) -> Option<PathBuf> {
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == "cargo.toml" || name == ".git" || name.ends_with(".rs") {
+            if may_be_a_clone && folder == root && name == GIT_FOLDER {
+                continue;
+            }
+            if name == "cargo.toml" || name == GIT_FOLDER || name.ends_with(".rs") {
                 return Some(path);
             }
             // A code module's sources may sit beside it in `code/` (spec issue 156), which

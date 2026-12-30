@@ -55,6 +55,88 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 - **For F4:** the texts as they are miss the 50 ms on GitHub's fast disk and just keep it on the owner's PC (median 48, 95% 53 ms). Kept once and compressed they are faster than today, but only crabsim can read them in the file. The trial's 50 MB of history holds about 15 steps of that model as it is and about 160 compressed.
 - **Decided by** the owner (2026-12-29): kept once and compressed, so the build goes on with F2.
 
+### The window does everything about a crabsim file off its drawing thread (2026-12-30, ADR 0049, spec issue 478 F8)
+- **Chosen:** opening, making, saving, throwing away, sharing, copying, the size and making smaller each run on a thread, and the window goes on drawing with a line saying what goes on. Over calling them in a frame, where they take 0.3 to 5 s on a file of 340 MB. What it costs is that their answers come some frames later, and one meant for a project no longer open is dropped.
+- **What waits to be saved** is asked again only when the file's stamp changed, at most every 300 ms, on a thread too. The mark in the title can lag by that much.
+- **A second file is a second process,** over several projects in one window: its own memory, about that of a first window, for a window that never waits for another's work and can't lose it.
+- **Measured** in the cloud container (4 cores), optimised, the slowest frame of each on 2,080 objects in a crabsim file: a move 23.3 ms (24.1 ms in a models folder), Save 2.7 ms, the size 3.6 ms, Share a copy 1.6 ms, nothing going on 1.1 ms. `the_window_goes_on_drawing_on_a_large_file` prints them.
+- **Decided by** the frontend's specialist, by the owner's rule that the window runs smoothly.
+
+### Copies, the size and the readable folder of a crabsim file (2026-12-30, ADR 0049, spec issue 478 F5)
+- **Chosen:** whatever reads or writes the whole file does so only when the user asks. A save costs one look for a file more, and with a readable folder it wakes a thread that writes what changed, for which nobody waits.
+- **Measured** (`how_long_copies_take`, `catalogue/tests/sharing.rs`, release, cloud container, one round) on a file of 339 MB: a model of 14,000 Stations, a drawing of 60 MB, which packs to under 30 MB, and 60 runs with 2.1 million figures.
+
+| | Time |
+|---|---|
+| `get_size` | 0.36 s, then 0.25 s |
+| `save_copy`, 325 MB | 0.7 s |
+| `share_copy` without results, 30 MB | 0.2 s |
+| `share_copy` with half the runs, 187 MB | 3.2 s |
+| `make_smaller`, half the runs deleted | 4.6 s |
+| `make_smaller`, nothing to delete, 181 MB | 0.6 s |
+| Choosing a readable folder, all of it written | 0.29 s |
+| A folder of the same texts and drawing made into a file | 0.7 s |
+
+- **A change of that model** took 423 ms at the median with and without a readable folder, nearly all of it checking the model. The folder was up to date 2 ms after the last of 21.
+- **None of these belongs on the window's drawing thread.** While `make_smaller` writes the file anew, every save waits, 0.6 s here, so it is refused while a run goes.
+- **Turned down:** having SQLite give unused pages back little by little (`auto_vacuum`), which costs every save extra pages for something asked for once in a while. Copying only the changed part of a file, as nothing in it says what a copy already has. Writing the readable folder within the save, which a slow or missing drive would hold up.
+- **Decided by** Claude, within ADR 0049.
+
+### A crabsim file keeps what code read of CSV files (2026-12-30, ADR 0049, spec issue 478 F7)
+- **Chosen:** each time a run's code reads a CSV file, its content is compared by hash with the one kept, and kept if it is another, packed before the file is held for writing. Before that crabsim looks whether all of the file's code was seen on this computer. An experiment reads a file once for all its observations, so nothing changes on the per-event path, and a models folder does none of it.
+- **Measured** (`how_long_keeping_a_csv_file_takes`, `catalogue/src/saving.rs`, release, cloud container):
+
+| CSV file | Not kept yet | The same as kept | Changed |
+|---|---|---|---|
+| 1.2 MB (100,000 rows) | 7.5 ms | 0.8 ms | 7.7 ms |
+| 12 MB | 74 ms | 10 ms | 71 ms |
+| 119 MB | 0.72 s | 0.11 s | 0.71 s |
+
+  Each program's first look at a file kept earlier also unpacks and hashes it once, since the hash a stranger's file states isn't trusted. That is not measured apart. Whether code was seen took 0.1 to 0.5 ms the first time for 10 modules of 5 MB in all, just written and so still in memory, and 0.03 ms after.
+- **Size:** the file grows by each CSV file's compressed content, once. Safety copies leave it out.
+- **Decided by** the owner (ADR 0049: the content last read is kept). How is Claude's choice.
+
+### The first unsaved change copies a few of the project's rows (2026-12-30, ADR 0049, spec issue 478 F6)
+- **Chosen:** with "Save automatically" off, the first change after a save copies the rows of the tree, and the first change to each file those of its undo history, without the contents, so that "Don't save" goes back exactly. Every other change costs a few lookups. With the setting on, a change costs one look for the setting's file.
+- **Measured** (`how_long_the_first_unsaved_change_takes`, `catalogue/src/saving.rs`, release) in a project of 100 small models with 200 changes each, 20,000 steps of history, medians of whole operations with reading and checking the model:
+
+| | Saved at once | First unsaved change | The next | Save | "Don't save" |
+|---|---|---|---|---|---|
+| Cloud container | 2.4 ms | 2.7 ms | 2.3 ms | 0.7 ms | 2.2 ms |
+| GitHub's Windows machine, `D:`, which is like a PC's own disk | 2.9 ms | 3.6 ms | 2.7 ms | 1.0 ms | 3.4 ms |
+| The same, copying every file's history at once | 2.3 ms | 20 ms | 2.6 ms | 15 ms | 74 ms |
+| That on the Windows machine, while another measurement ran | 5.6 ms | 64 ms | 6.4 ms | 35 ms | 252 ms |
+
+- **Turned down:** copying every file's history at once, which was simpler and missed the 50 ms of a save on Windows. Going back through the undo history, which ends at the undo limit.
+- **"Don't save" with many results** also deletes the figures of the runs that go, which takes as long as forgetting them.
+- **Decided by** Claude, within ADR 0049.
+
+### A crabsim file saves a step as one transaction (2026-12-30, ADR 0049, spec issue 478 F4)
+- **Chosen:** texts kept once by their SHA-256 and compressed with zlib's fastest level, the log moved into the file after each save, a run's figures 2,000 at a time with 3 ms between, and programs that wait for one another asking every millisecond. Nothing changes on the per-event path.
+- **One save** with its history (`how_long_a_save_takes`, `catalogue/src/saving.rs`, release, cloud container, 40 saves each), without reading and checking the model, which cost the same in both:
+
+| Copies of the demo | In a folder: median, 95%, longest | In a crabsim file |
+|---|---|---|
+| 6 kB | 0.5, 0.7, 0.9 ms | 0.6, 0.7, 0.7 ms |
+| 2.3 MB (6,006 objects) | 11, 13, 17 ms | 7, 8, 12 ms |
+| 3.4 MB | 17, 19, 24 ms | 11, 13, 16 ms |
+
+  **On Windows** (GitHub's machine), the limit being 50 ms:
+
+| Copies of the demo | In a folder: median, 95%, longest | In a crabsim file |
+|---|---|---|
+| 6 kB, on `D:`, which is like a PC's own disk | 0.8, 1.0, 1.0 ms | 0.8, 0.9, 0.9 ms |
+| 2.3 MB | 27, 38, 43 ms | 7, 7, 11 ms |
+| 3.4 MB | 47, 54, 71 ms | 10, 18, 18 ms |
+| 3.4 MB on `C:`, a slow disk over the network | 115, 190, 249 ms | 39, 53, 89 ms |
+
+  In the cloud container a step of undo on 3.4 MB took 5.6 ms in the folder and 4.5 ms in the file, opening the project 7 and 9 ms, and reading that model the first time 0.5 and 2.2 ms, as it is unpacked.
+- **Memory:** the contents read or written last are kept unpacked, up to 32 MB in each program (`REMEMBERED`), so an operation doesn't unpack a large model each time.
+- **A safety copy** is made on a thread of its own as the file opens. A program that ends sooner waits for it.
+- **One observation is stored at a time** in a program (`Shared::storing`). With each thread storing its own, another's piece filled the 3 ms left for a save, and on GitHub's slow Windows disk a save once waited 7.6 s. The longest save beside a run of 12 observations of 3,000 objects, with an agent and queries (cloud container, unoptimised, 6 rounds each): 16 to 130 ms before, 14 to 24 ms after. The file has one writer, so storing them side by side gained nothing.
+- **An observation counts once its row in `observations` is there,** which goes in last, so every read of figures asks for it (`FINISHED`): a lookup in a small table, not measured apart.
+- **Decided by** Claude, after the owner's choice in the trial above.
+
 ### Model files are written beside and swapped in, and flushed first (2026-12-29, ADR 0048, spec issue 475 PR S1)
 - **Chosen:** each file of a step is written in `.crabsim/saving/`, flushed to the disk and renamed over the old one, which a hard link keeps until the whole step is saved. Chosen over writing in place, which could leave a file cut short. Nothing changes on the per-event path or in a run.
 - **Cost,** `the_change_operations_on_6006_objects_and_a_line_built_in_five_calls` (`catalogue/tests/edits.rs`, release, cloud container), `master` against this change, medians of four alternating rounds: on 6,006 objects (2.3 MB) an agent's change of one value 355 → 353 ms, the user's 217 → 216 ms, a whole write 234 → 232 ms, all within the noise. An undo, which loads nothing, 5.5 → 6.0 ms. The demo built in five calls 6.6 → 7.7 ms, about 0.2 ms a save. A computer's own disk may take longer to flush than the container's, a few milliseconds a file; not measured.

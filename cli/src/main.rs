@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 #[derive(Parser, Debug)]
 #[command(
     name = "crabsim",
-    about = "Runs a crabsim model file headless and prints its statistics, or, with a models folder, runs experiments and reads their results",
+    about = "Runs a crabsim model file headless and prints its statistics, or, with a models folder or a crabsim file, runs experiments and reads their results",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
     after_help = "Example: crabsim --model models/demo.json --length 30d\n\nAgents with a shell use every operation through `crabsim operations` and `crabsim call --agent <name>`. The process: agree expectations and the scenarios they are checked in with the user, build without breakdowns, check, add breakdowns, check again: see `crabsim call --help`."
@@ -70,8 +70,128 @@ struct SingleRun {
     deterministic: bool,
 }
 
+/// What a command works on.
+#[derive(Args, Debug)]
+#[group(required = true, multiple = false)]
+struct Project {
+    /// The models folder. It must not hold source code.
+    #[arg(long)]
+    models: Option<PathBuf>,
+    /// Or the crabsim file, such as `Seat line.crabsim`, which holds models, results and history
+    /// in one. `crabsim new` makes one.
+    #[arg(long)]
+    file: Option<PathBuf>,
+}
+
+impl Project {
+    fn place(&self) -> Result<PathBuf, OperationError> {
+        crabsim_catalogue::project_place(self.models.as_deref(), self.file.as_deref())
+    }
+
+    fn word(&self) -> &'static str {
+        if self.file.is_some() { "this crabsim file" } else { "this models folder" }
+    }
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Makes a new crabsim file, which holds models, their history, code, libraries and results in
+    /// one: empty, or of a folder with --from, which stays as it is. Commands work on it with --file.
+    New {
+        /// The file, such as `Seat line.crabsim`.
+        file: PathBuf,
+        /// The folder to make it of: a models folder, or the readable folder of a crabsim file.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// Only this model of the folder, by its path in it, with what it needs; again for more.
+        /// Every one if left out.
+        #[arg(long = "model", requires = "from")]
+        models: Vec<String>,
+    },
+    /// Writes a copy of a whole crabsim file, with its results and undo history, under another name.
+    Copy {
+        #[command(flatten)]
+        project: Project,
+        /// The copy, such as `Seat line 2.crabsim`, where nothing is yet.
+        to: PathBuf,
+    },
+    /// Writes a copy of a crabsim file for someone else, without the undo history and with the
+    /// results of the latest check of each scenario, or of the runs named. They can read its code.
+    Share {
+        #[command(flatten)]
+        project: Project,
+        /// The copy, such as `For Anna.crabsim`, where nothing is yet.
+        to: PathBuf,
+        /// A run whose results go along instead, such as run-3; again for more. `crabsim size` lists
+        /// them.
+        #[arg(long = "run")]
+        runs: Vec<String>,
+        /// No results go along.
+        #[arg(long, conflicts_with = "runs")]
+        no_results: bool,
+    },
+    /// Says how large a crabsim file is, by part, and lists its runs with their sizes.
+    Size {
+        #[command(flatten)]
+        project: Project,
+    },
+    /// Makes a crabsim file smaller: deletes the runs named and, if asked, the undo history, for
+    /// good, then gives the room nothing uses any more back to the disk.
+    MakeSmaller {
+        #[command(flatten)]
+        project: Project,
+        /// A run to delete with its results, such as run-3; again for more.
+        #[arg(long = "forget")]
+        runs: Vec<String>,
+        /// Deletes every old run: ended, without a label, and not the latest check of its scenario.
+        #[arg(long)]
+        old_runs: bool,
+        /// Deletes the undo history: nothing done so far can be undone any more.
+        #[arg(long)]
+        history: bool,
+    },
+    /// Has each save of a crabsim file write its models, code, library sources and layouts to a
+    /// folder as plain files, so Git shows what changed, or says which folder that is. crabsim never
+    /// reads changes made there back, and writes over them.
+    ReadableFolder {
+        #[command(flatten)]
+        project: Project,
+        /// The folder, made if it isn't there. Without it, the one chosen is shown.
+        folder: Option<PathBuf>,
+        /// Stops writing one, and leaves what is there.
+        #[arg(long, conflicts_with = "folder")]
+        off: bool,
+        /// Writes over files that are there already with other content.
+        #[arg(long, requires = "folder")]
+        replace: bool,
+    },
+    /// Says whether crabsim files are saved automatically and what waits in this one to be saved,
+    /// or turns that on or off, for all of them. Off, changes and runs wait for you to save them
+    /// while crabsim's window has the file open.
+    Saving {
+        #[command(flatten)]
+        project: Project,
+        automatic: Option<OnOff>,
+    },
+    /// Saves the changes and runs that wait in a crabsim file.
+    Save {
+        #[command(flatten)]
+        project: Project,
+    },
+    /// Throws away every change and run since a crabsim file was last saved, for good. Says what
+    /// would go, and does it with --yes.
+    Discard {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Lists every operation of the catalogue, the same as agents get over MCP: its name, effect
     /// and what it does. Give an operation's name for all of it as JSON, with its input and
     /// output schemas, or --json for every one in full.
@@ -85,14 +205,14 @@ enum Command {
         #[arg(long)]
         agent: Option<String>,
     },
-    /// Runs one operation on a models folder with a JSON input and prints its output as JSON,
+    /// Runs one operation on a models folder or a crabsim file with a JSON input and prints its output as JSON,
     /// or the error as JSON, failing. With --agent the call is that agent's, with its claims,
     /// changes and refusals, as over MCP; without it, the user's. A run it starts runs to its
     /// end before the command returns, since a run lives in the process that started it.
     #[command(after_help = crabsim_catalogue::AGREE_AND_CHECK)]
     Call {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The agent making the call, such as `claude-code`: the same name is the same agent
         /// from one command to the next.
         #[arg(long)]
@@ -106,8 +226,8 @@ enum Command {
     /// Says where a model stands: its scenarios, its requests with their drafts and what was said,
     /// each agreed expectation's verdict in each scenario and what to do next.
     Status {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
     },
@@ -115,8 +235,8 @@ enum Command {
     /// only yours to change; `ask-for-changes`, saying which in --comment, which its agent works
     /// into the same request; or `decline` it, saying why in --comment.
     Answer {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// The request's id, such as r1.
@@ -130,8 +250,8 @@ enum Command {
     /// Checks a model in its scenarios, every one or those named, and waits for them. Then prints
     /// where the model stands, failing unless every scenario checked is met.
     Check {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// A scenario's name, such as "With breakdowns"; again for more. Every one if left out.
@@ -143,8 +263,8 @@ enum Command {
     /// or the lines, call stack and variables, then takes commands, one letter and Enter each:
     /// c continue, s step, i step into, b breakpoints, o objects, t try, q quit, ? help.
     Debug {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`; or give --run.
         path: Option<String>,
         /// A stored run to reproduce, such as `run-3`, instead of the model file.
@@ -170,9 +290,8 @@ enum Command {
     /// Runs an experiment on a model file in a models folder, waits for it, prints its results
     /// and keeps them in the folder's results store.
     Run {
-        /// The models folder. It must not hold source code.
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, as a path inside the models folder, such as `line.json`.
         #[arg(long)]
         model: String,
@@ -206,8 +325,8 @@ enum Command {
     /// Lists the vocabulary of figures, which expectations and the results store name, with
     /// their meanings, units and scopes.
     Figures {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// Only one built-in class's figures, such as Station, or `model`, `MU` or `layout`.
         #[arg(long)]
         of: Option<String>,
@@ -216,20 +335,20 @@ enum Command {
     /// entering_mu, distribution_rules, process_time_rules, failures, work_plan, time,
     /// on_change, scenario, types, hall, layout_rule or table.
     Syntax {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The kind, such as entering_mu.
         kind: String,
     },
     /// Lists the runs in a models folder's results store, newest first, by people and agents.
     Runs {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
     },
     /// Prints a run's results: by default every Drain and the most blocked and failed objects.
     Results {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The run's id, such as `run-3`.
         run: String,
         /// An instance to show instead of the summary. Give it more than once for more.
@@ -244,8 +363,8 @@ enum Command {
     },
     /// Queries the results store with one read-only SQL SELECT.
     Query {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// Such as "SELECT id, label, state FROM runs".
         sql: String,
     },
@@ -253,8 +372,8 @@ enum Command {
     /// window's : line, such as "set Mill 1.process_time 0:45; connect Mill 1 > Out", saving it
     /// even with problems, which it counts (`crabsim validate` lists them).
     Edit {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// The commands, separated by ;, or `-` to read them from stdin, one a line.
@@ -269,8 +388,8 @@ enum Command {
     },
     /// Shows every attribute of an instance or class, its value and where it comes from.
     Attributes {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// The instance's name, or the class's with --class.
@@ -282,23 +401,38 @@ enum Command {
     /// Checks a model file: every problem, which stops it running, and every warning, what can
     /// run but is probably a mistake. Fails if it has problems.
     Validate {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
     },
     /// Allows crabsim to install the Rust that builds code modules (Rust 1.99.1, about 190 MB,
     /// from static.rust-lang.org, checked by SHA-256), then installs it, showing its progress:
-    /// for one models folder with --models, or for good without it or with --for-good.
+    /// for one models folder or crabsim file, or for good without it or with --for-good.
     Allow {
         /// What to allow: `rust`.
         #[arg(value_parser = ["rust"])]
         what: String,
+        /// Only for this models folder.
         #[arg(long)]
         models: Option<PathBuf>,
-        /// For every models folder.
+        /// Only for this crabsim file.
+        #[arg(long, conflicts_with = "models")]
+        file: Option<PathBuf>,
+        /// For every models folder and crabsim file.
         #[arg(long)]
         for_good: bool,
+    },
+    /// Shows what a crabsim file brings that this computer hasn't seen: texts for agents, which no
+    /// agent gets, and code that may use CSV files beside the file, which it may not, before you say
+    /// yes with --allow. This computer remembers it, and asks again about what changes (ADR 0049).
+    Unseen {
+        /// The crabsim file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Says yes to the `texts` or the `code` shown, or to both, separated by a comma.
+        #[arg(long, value_delimiter = ',', value_parser = ["texts", "code"])]
+        allow: Vec<String>,
     },
     /// Lists the skills an agent on a models folder can have, or copies them where a harness
     /// started there looks for them (ADR 0035): crabsim's, replaced by your own of the same name in
@@ -308,8 +442,8 @@ enum Command {
         /// `list` or `install`.
         #[arg(value_parser = ["list", "install"])]
         action: String,
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The harness's skill folder to copy into, inside the models folder, such as
         /// `.claude/skills`; both `.claude/skills` and `.agents/skills` if left out.
         #[arg(long)]
@@ -318,15 +452,15 @@ enum Command {
     /// Accepts a model file changed outside crabsim, such as by a text editor or git, as it is,
     /// so crabsim may change it again.
     Adopt {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
     },
     /// Lists a model file's change history, newest first: who changed what, and when.
     History {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// The most changes to list, 50 if left out.
@@ -335,8 +469,8 @@ enum Command {
     },
     /// Undoes the latest change to a model file, which is then exactly as it was before it.
     Undo {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// How many steps. A step is one change, or everything one command made.
@@ -353,8 +487,8 @@ enum Command {
     },
     /// Brings back the change to a model file that was last undone.
     Redo {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The model file, such as `line.json`.
         path: String,
         /// How many steps.
@@ -367,8 +501,8 @@ enum Command {
     /// Compares two runs, such as a model and a variant: each figure's difference b minus a with
     /// its 95% interval, paired where the runs drew the same random numbers.
     Compare {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         /// The base run, such as `run-3`.
         a: String,
         /// The run compared with it.
@@ -412,8 +546,8 @@ enum Command {
 /// run ran.
 #[derive(Args, Debug)]
 struct WhichModel {
-    #[arg(long)]
-    models: PathBuf,
+    #[command(flatten)]
+    project: Project,
     /// The model file, such as `line.json`. Or give --run.
     #[arg(long)]
     model: Option<String>,
@@ -526,26 +660,26 @@ enum EditorsAction {
     /// Shows who holds a model file, or every file someone holds: each agent's claim with its
     /// goal and what it's doing, and the blocked agents.
     Show {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         path: Option<String>,
     },
     /// Ends an agent's claim on a model file at once.
     Revoke {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         path: String,
     },
     /// Blocks an agent session from changing models in the folder until unblocked.
     Block {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         agent: String,
     },
     /// Lets a blocked agent claim and change models again.
     Unblock {
-        #[arg(long)]
-        models: PathBuf,
+        #[command(flatten)]
+        project: Project,
         agent: String,
     },
 }
@@ -602,14 +736,69 @@ fn main() -> ExitCode {
     }
     let outcome = match opts.command {
         None => return single_run(&opts.single),
+        Some(Command::New { file, from: None, .. }) => crabsim_catalogue::make_file(&file).map(|()| {
+            println!("Made {}. Commands work on it with --file.", file.display());
+            true
+        }),
+        Some(Command::New { file, from: Some(folder), models }) => {
+            let chosen = (!models.is_empty()).then_some(models.as_slice());
+            crabsim_catalogue::make_file_from_folder(&folder, chosen, &file, &crabsim_catalogue::default_home()).map(|made| {
+                print!("{}", tables::made_from_folder(&made, &file));
+                true
+            })
+        }
+        Some(Command::Copy { project, to }) => catalogue(&project).and_then(|catalogue| {
+            let copy = catalogue.call("save_copy", json!({ "to": from_here(&to) }))?;
+            println!("Wrote {}, {}.", to.display(), tables::size(copy["bytes"].as_u64().unwrap_or(0)));
+            Ok(true)
+        }),
+        Some(Command::Share { project, to, runs, no_results }) => catalogue(&project).and_then(|catalogue| {
+            let mut input = json!({ "to": from_here(&to) });
+            if no_results || !runs.is_empty() {
+                input["runs"] = json!(runs);
+            }
+            let copy = catalogue.call("share_copy", input)?;
+            print!("{}", tables::shared(&copy, &to));
+            Ok(true)
+        }),
+        Some(Command::Size { project }) => catalogue(&project).and_then(|catalogue| {
+            print!("{}", tables::sizes(&catalogue.call("get_size", json!({}))?));
+            Ok(true)
+        }),
+        Some(Command::MakeSmaller { project, mut runs, old_runs, history }) => catalogue(&project).and_then(|catalogue| {
+            if old_runs {
+                let size = catalogue.call("get_size", json!({}))?;
+                let old = size["runs"].as_array().into_iter().flatten().filter(|run| run["old"] == true);
+                runs.extend(old.filter_map(|run| run["run"].as_str().map(str::to_string)));
+            }
+            let done = catalogue.call("make_smaller", json!({ "runs": runs, "history": history }))?;
+            print!("{}", tables::made_smaller(&done, history));
+            Ok(true)
+        }),
+        Some(Command::ReadableFolder { project, folder, off, replace }) => catalogue(&project).and_then(|catalogue| {
+            let now = match folder {
+                Some(folder) => catalogue.call("set_readable_folder", json!({ "folder": from_here(&folder), "replace": replace }))?,
+                None if off => catalogue.call("set_readable_folder", json!({}))?,
+                None => catalogue.call("get_readable_folder", json!({}))?,
+            };
+            print!("{}", tables::readable_folder(&now));
+            Ok(now.get("problem").is_none())
+        }),
+        Some(Command::Saving { project, automatic }) => opened(&project, acting_agent()).and_then(|catalogue| saving(&catalogue, automatic)),
+        Some(Command::Save { project }) => opened(&project, acting_agent()).and_then(|catalogue| {
+            let saved = catalogue.call("save_project", json!({}))?;
+            println!("{}", tables::unsaved(&saved["saved"]).map_or("Nothing waited to be saved.".to_string(), |what| format!("Saved {what}.")));
+            Ok(true)
+        }),
+        Some(Command::Discard { project, yes }) => opened(&project, acting_agent()).and_then(|catalogue| discard(&catalogue, yes)),
         Some(Command::Operations { name, json, agent }) => return operations(name.as_deref(), json, agent.is_some()),
-        Some(Command::Call { models, agent, operation, input }) => return call(&models, agent.or_else(acting_agent), &operation, input.as_deref(), out_of_date.as_ref()),
-        Some(Command::Status { models, path }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Call { project, agent, operation, input }) => return call(&project, agent.or_else(acting_agent), &operation, input.as_deref(), out_of_date.as_ref()),
+        Some(Command::Status { project, path }) => catalogue(&project).and_then(|catalogue| {
             let status = catalogue.call("get_status", json!({ "path": path, "full": true }))?;
             print!("{}", tables::status(&status));
             Ok(true)
         }),
-        Some(Command::Answer { models, path, request, answer, comment }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Answer { project, path, request, answer, comment }) => catalogue(&project).and_then(|catalogue| {
             let mut input = json!({ "path": path, "request": request, "answer": answer.name() });
             if let Some(comment) = comment {
                 input["comment"] = json!(comment);
@@ -642,7 +831,7 @@ fn main() -> ExitCode {
             println!("{said}");
             Ok(true)
         }),
-        Some(Command::Check { models, path, scenarios }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Check { project, path, scenarios }) => catalogue(&project).and_then(|catalogue| {
             let checked = catalogue.call("run_scenarios", json!({ "path": path, "names": scenarios }))?;
             let started = checked["started"].as_array().cloned().unwrap_or_default();
             let mut names = Vec::new();
@@ -662,7 +851,7 @@ fn main() -> ExitCode {
             let unmet = |scenario: &&Value| names.contains(&scenario["name"]) && scenario["verdict"].as_str().is_some_and(|verdict| verdict != "met");
             Ok(!status["scenarios"].as_array().into_iter().flatten().any(|scenario| unmet(&scenario)))
         }),
-        Some(Command::Debug { models, path, run, observation, seed, deterministic, to, breakpoints }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Debug { project, path, run, observation, seed, deterministic, to, breakpoints }) => catalogue(&project).and_then(|catalogue| {
             let mut input = which(path, run);
             if let Some(observation) = observation {
                 input["observation"] = json!(observation);
@@ -681,7 +870,7 @@ fn main() -> ExitCode {
             }
             debug::run(&catalogue, input, std::io::stdin().lock(), &mut std::io::stdout())
         }),
-        Some(Command::Run { models, model, seed, scenario, length, warm_up, observations, label, deterministic }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Run { project, model, seed, scenario, length, warm_up, observations, label, deterministic }) => catalogue(&project).and_then(|catalogue| {
             let mut input = json!({ "model": model, "seed": seed });
             if let Some(scenario) = scenario {
                 input["scenario"] = json!(scenario);
@@ -700,18 +889,18 @@ fn main() -> ExitCode {
             }
             run(&catalogue, input)
         }),
-        Some(Command::Runs { models }) => catalogue(&models).and_then(|catalogue| runs(&catalogue)),
-        Some(Command::Figures { models, of }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Runs { project }) => catalogue(&project).and_then(|catalogue| runs(&catalogue)),
+        Some(Command::Figures { project, of }) => catalogue(&project).and_then(|catalogue| {
             let figures = catalogue.call("list_figures", json!({ "of": of }))?;
             print!("{}", tables::figures(&figures));
             Ok(true)
         }),
-        Some(Command::Syntax { models, kind }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Syntax { project, kind }) => catalogue(&project).and_then(|catalogue| {
             let syntax = catalogue.call("syntax", json!({ "kind": kind }))?;
             print!("{}", tables::syntax(&syntax));
             Ok(true)
         }),
-        Some(Command::Results { models, run, objects, classes, values }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Results { project, run, objects, classes, values }) => catalogue(&project).and_then(|catalogue| {
             let mut input = json!({ "run": run, "values": values, "min_max": true, "figures": "all" });
             if !objects.is_empty() {
                 input["objects"] = json!(objects);
@@ -723,12 +912,12 @@ fn main() -> ExitCode {
             print!("{}", tables::results(&results));
             Ok(true)
         }),
-        Some(Command::Query { models, sql }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Query { project, sql }) => catalogue(&project).and_then(|catalogue| {
             let result = catalogue.call("query_results", json!({ "sql": sql }))?;
             print!("{}", tables::query(&result));
             Ok(true)
         }),
-        Some(Command::Edit { models, path, commands, expected_hash, take_over }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Edit { project, path, commands, expected_hash, take_over }) => catalogue(&project).and_then(|catalogue| {
             let commands = if commands == "-" {
                 let mut text = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|error| OperationError::invalid_input(format!("the commands can't be read from stdin: {error}")))?;
@@ -745,25 +934,29 @@ fn main() -> ExitCode {
             print!("{}", tables::ran(&ran));
             Ok(true)
         }),
-        Some(Command::Attributes { models, path, name, class }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Attributes { project, path, name, class }) => catalogue(&project).and_then(|catalogue| {
             let target = if class { json!({ "class": name }) } else { json!({ "instance": name }) };
             let got = catalogue.call("get_attributes", json!({ "path": path, "target": target, "all": true }))?;
             print!("{}", tables::attributes(&name, &got));
             Ok(true)
         }),
-        Some(Command::Validate { models, path }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Validate { project, path }) => catalogue(&project).and_then(|catalogue| {
             let validated = catalogue.call("validate_model", json!({ "path": path }))?;
             print!("{}", tables::validated(&validated));
             Ok(validated["valid"] == true)
         }),
-        Some(Command::Allow { what: _, models, for_good }) => allow_rust(models.as_deref(), for_good),
-        Some(Command::Skills { action, models, into }) => catalogue(&models).and_then(|catalogue| skills(&catalogue, &action, into.as_deref())),
-        Some(Command::Adopt { models, path }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Allow { what: _, models, file, for_good }) => {
+            let project = (models.is_some() || file.is_some()).then_some(Project { models, file });
+            allow_rust(project.as_ref(), for_good)
+        }
+        Some(Command::Unseen { file, allow }) => catalogue(&Project { models: None, file: Some(file) }).and_then(|catalogue| unseen(&catalogue, &allow)),
+        Some(Command::Skills { action, project, into }) => catalogue(&project).and_then(|catalogue| skills(&catalogue, &action, into.as_deref())),
+        Some(Command::Adopt { project, path }) => catalogue(&project).and_then(|catalogue| {
             let adopted = catalogue.call("adopt_model", json!({ "path": path }))?;
             print!("{}", tables::adopted(&adopted));
             Ok(true)
         }),
-        Some(Command::History { models, path, limit }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::History { project, path, limit }) => catalogue(&project).and_then(|catalogue| {
             let mut input = json!({ "path": path });
             if let Some(limit) = limit {
                 input["limit"] = json!(limit);
@@ -771,7 +964,7 @@ fn main() -> ExitCode {
             print!("{}", tables::history(&catalogue.call("get_history", input)?));
             Ok(true)
         }),
-        Some(Command::Undo { models, path, steps, yes, take_over }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Undo { project, path, steps, yes, take_over }) => catalogue(&project).and_then(|catalogue| {
             // An agent's change and a change from outside are only undone when asked for by name.
             if !yes {
                 let history = catalogue.call("get_history", json!({ "path": path, "limit": 200 }))?;
@@ -785,13 +978,13 @@ fn main() -> ExitCode {
             print!("{}", tables::stepped(&undone, "undone", "Undone"));
             Ok(true)
         }),
-        Some(Command::Redo { models, path, steps, take_over }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Redo { project, path, steps, take_over }) => catalogue(&project).and_then(|catalogue| {
             catalogue.set_take_over(take_over);
             let redone = catalogue.call("redo_model", json!({ "path": path, "steps": steps })).map_err(take_over_hint)?;
             print!("{}", tables::stepped(&redone, "redone", "Redone"));
             Ok(true)
         }),
-        Some(Command::Compare { models, a, b, objects, classes }) => catalogue(&models).and_then(|catalogue| {
+        Some(Command::Compare { project, a, b, objects, classes }) => catalogue(&project).and_then(|catalogue| {
             let mut input = json!({ "a": a, "b": b });
             if !objects.is_empty() {
                 input["objects"] = json!(objects);
@@ -804,13 +997,13 @@ fn main() -> ExitCode {
             Ok(true)
         }),
         Some(Command::Editors { action }) => editors(action),
-        Some(Command::Describe { on }) => catalogue(&on.models).and_then(|catalogue| {
+        Some(Command::Describe { on }) => catalogue(&on.project).and_then(|catalogue| {
             let described = catalogue.call("describe_model", which(on.model, on.run))?;
             print!("{}", tables::described(&described));
             Ok(true)
         }),
         Some(Command::Graph { kind }) => graph(kind),
-        Some(Command::Export { on, format }) => catalogue(&on.models).and_then(|catalogue| {
+        Some(Command::Export { on, format }) => catalogue(&on.project).and_then(|catalogue| {
             let mut input = which(on.model, on.run);
             input["format"] = json!(format);
             let exported = catalogue.call("export_model", input)?;
@@ -844,24 +1037,24 @@ fn as_user_hint(message: String) -> String {
 /// `edit --take-over`.
 fn editors(action: EditorsAction) -> Result<bool, OperationError> {
     match action {
-        EditorsAction::Show { models, path } => {
+        EditorsAction::Show { project, path } => {
             let input = path.as_ref().map_or_else(|| json!({}), |path| json!({ "path": path }));
-            let catalogue = catalogue(&models)?;
+            let catalogue = catalogue(&project)?;
             let editors = catalogue.call("get_editors", input)?;
             print!("{}", tables::editors(&editors));
         }
-        EditorsAction::Revoke { models, path } => {
-            let catalogue = catalogue(&models)?;
+        EditorsAction::Revoke { project, path } => {
+            let catalogue = catalogue(&project)?;
             let revoked = catalogue.call("revoke_claim", json!({ "path": path }))?;
             println!("{}'s claim on {path} ended", revoked["revoked"].as_str().unwrap_or("the agent"));
         }
-        EditorsAction::Block { models, agent } => {
-            let catalogue = catalogue(&models)?;
+        EditorsAction::Block { project, agent } => {
+            let catalogue = catalogue(&project)?;
             catalogue.call("block_agent", json!({ "agent": agent }))?;
             println!("{agent} is blocked from changing models in this folder");
         }
-        EditorsAction::Unblock { models, agent } => {
-            let catalogue = catalogue(&models)?;
+        EditorsAction::Unblock { project, agent } => {
+            let catalogue = catalogue(&project)?;
             catalogue.call("unblock_agent", json!({ "agent": agent }))?;
             println!("{agent} may claim and change models again");
         }
@@ -934,7 +1127,7 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     };
     // Options not given are left out, as the operation's schema wants, rather than null.
     let query: serde_json::Map<String, Value> = query.as_object().expect("a query is an object").iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect();
-    let catalogue = catalogue(&on.models)?;
+    let catalogue = catalogue(&on.project)?;
     let mut input = which(on.model, on.run);
     input["query"] = Value::Object(query);
     let answer = catalogue.call("query_model", input)?;
@@ -942,9 +1135,38 @@ fn graph(kind: GraphKind) -> Result<bool, OperationError> {
     Ok(true)
 }
 
+/// Shows what a crabsim file brings that this computer hasn't seen, and says yes to what `allow` names
+/// of exactly that.
+fn unseen(catalogue: &Catalogue, allow: &[String]) -> Result<bool, OperationError> {
+    let waiting = catalogue.call("list_unseen", json!({}))?;
+    print!("{}", tables::unseen(&waiting));
+    let allowed = |what: &str| allow.iter().any(|allowed| allowed == what);
+    let mut input = json!({});
+    if allowed("texts") {
+        input["texts"] = waiting["texts"].as_array().into_iter().flatten().map(|text| text["hash"].clone()).collect();
+    }
+    if allowed("code") && waiting["code"].is_object() {
+        input["code"] = waiting["code"]["hash"].clone();
+    }
+    if input["texts"].as_array().is_some_and(|texts| !texts.is_empty()) || input["code"].is_string() {
+        let (texts, code) = (input["texts"].as_array().is_some_and(|texts| !texts.is_empty()), input["code"].is_string());
+        catalogue.call("allow_unseen", input)?;
+        if texts {
+            println!("Allowed: agents started from now on get these texts.");
+        }
+        if code {
+            println!("Allowed: runs from now on use the CSV files.");
+        }
+    }
+    Ok(true)
+}
+
 /// Lists the skills an agent on the folder can have, or installs them into harnesses' folders.
 fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -> Result<bool, OperationError> {
     let skills = catalogue.skills();
+    if catalogue.texts_waiting() > 0 {
+        eprintln!("The crabsim file brings texts for agents this computer hasn't seen, left out here: `crabsim unseen` shows them");
+    }
     if action == "list" {
         for skill in &skills {
             let from = match skill.origin {
@@ -977,11 +1199,11 @@ fn skills(catalogue: &Catalogue, action: &str, into: Option<&std::path::Path>) -
 }
 
 /// Allows the Rust that builds code modules, for a models folder or for good, and installs it.
-fn allow_rust(models: Option<&std::path::Path>, for_good: bool) -> Result<bool, OperationError> {
+fn allow_rust(project: Option<&Project>, for_good: bool) -> Result<bool, OperationError> {
     use crabsim_catalogue::rust;
-    let home = match models {
-        Some(models) => {
-            let catalogue = catalogue(models)?;
+    let home = match project {
+        Some(project) => {
+            let catalogue = catalogue(project)?;
             catalogue.call("allow_rust", json!({ "for_good": for_good }))?;
             catalogue.home().to_path_buf()
         }
@@ -991,7 +1213,10 @@ fn allow_rust(models: Option<&std::path::Path>, for_good: bool) -> Result<bool, 
             home
         }
     };
-    let whom = if for_good || models.is_none() { "every models folder" } else { "this models folder" };
+    let whom = match project {
+        Some(project) if !for_good => project.word(),
+        _ => "every models folder and crabsim file",
+    };
     println!("Allowed Rust {} for {whom}.", rust::RUST_VERSION);
     if let Some(toolchain) = rust::Toolchain::installed(&home) {
         toolchain.sync_guest().map_err(OperationError::run_error)?;
@@ -1014,10 +1239,63 @@ fn allow_rust(models: Option<&std::path::Path>, for_good: bool) -> Result<bool, 
     Ok(true)
 }
 
-/// The catalogue on `models` as the user, or in an agent's shell as that agent (ADR 0033).
-fn catalogue(models: &std::path::Path) -> Result<Catalogue, OperationError> {
-    let agent = acting_agent();
-    let mut settings = Settings::new(models, if agent.is_some() { Source::CliAgent } else { Source::Cli });
+/// The catalogue on `project` as the user, or in an agent's shell as that agent (ADR 0033).
+fn catalogue(project: &Project) -> Result<Catalogue, OperationError> {
+    let catalogue = opened(project, acting_agent())?;
+    if let Some(looking) = catalogue.looking() {
+        eprintln!("{}", looking.notice());
+    }
+    if let Some(problem) = catalogue.take_readable_folder_problem() {
+        eprintln!("{problem}");
+    }
+    if let Some(left) = catalogue.left_unsaved() {
+        eprintln!("this crabsim file holds {} since {} that were never saved: `crabsim save` keeps them, `crabsim discard` goes back to the last save", left.count(), left.since);
+    }
+    Ok(catalogue)
+}
+
+/// `path` as the person typed it, from the folder their shell is in, whole.
+fn from_here(path: &std::path::Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Says how crabsim files are saved and what waits, after turning saving automatically on or off.
+fn saving(catalogue: &Catalogue, automatic: Option<OnOff>) -> Result<bool, OperationError> {
+    if let Some(automatic) = automatic {
+        let saved = catalogue.call("set_saving", json!({ "automatic": automatic == OnOff::On }))?;
+        if let Some(what) = tables::unsaved(&saved["saved"]) {
+            println!("Saved {what}.");
+        }
+    }
+    let saving = catalogue.call("get_saving", json!({}))?;
+    match saving["automatic"] == true {
+        true => println!("Crabsim files are saved automatically."),
+        false => println!("Crabsim files are saved when you say so, while crabsim's window has them open."),
+    }
+    if let Some(what) = tables::unsaved(&saving["unsaved"]) {
+        println!("This one holds {what} that were never saved.");
+    }
+    Ok(true)
+}
+
+/// Goes back to the last save, or without `yes` says what would go.
+fn discard(catalogue: &Catalogue, yes: bool) -> Result<bool, OperationError> {
+    let Some(what) = tables::unsaved(&catalogue.call("get_saving", json!({}))?["unsaved"]) else {
+        println!("Nothing is unsaved.");
+        return Ok(true);
+    };
+    if !yes {
+        println!("This would throw away {what}, for good: say so with --yes.");
+        return Ok(false);
+    }
+    let discarded = catalogue.call("discard_unsaved", json!({}))?;
+    println!("Threw away {}.", tables::unsaved(&discarded["discarded"]).unwrap_or(what));
+    Ok(true)
+}
+
+/// The catalogue on `project` as the user, or as `agent`.
+fn opened(project: &Project, agent: Option<String>) -> Result<Catalogue, OperationError> {
+    let mut settings = Settings::new(project.place()?, if agent.is_some() { Source::CliAgent } else { Source::Cli });
     settings.agent = agent;
     Catalogue::open(settings)
 }
@@ -1056,7 +1334,7 @@ fn staleness(out_of_date: &OutOfDate) -> String {
 
 /// Runs one operation and prints its output or error as JSON. As an agent, an out-of-date build
 /// also says so in the JSON, as `out_of_date`, since an agent may not read stderr.
-fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input: Option<&str>, out_of_date: Option<&OutOfDate>) -> ExitCode {
+fn call(project: &Project, agent: Option<String>, operation: &str, input: Option<&str>, out_of_date: Option<&OutOfDate>) -> ExitCode {
     let as_agent = agent.is_some();
     let warned = |mut json: Value| {
         if as_agent
@@ -1086,9 +1364,7 @@ fn call(models: &std::path::Path, agent: Option<String>, operation: &str, input:
         Ok(input) => input,
         Err(error) => return fail(OperationError::invalid_input(format!("the input isn't JSON: {error}. Give an object, such as '{{\"path\": \"line.json\"}}'"))),
     };
-    let mut settings = Settings::new(models, if agent.is_some() { Source::CliAgent } else { Source::Cli });
-    settings.agent = agent;
-    let catalogue = match Catalogue::open(settings) {
+    let catalogue = match opened(project, agent) {
         Ok(catalogue) => catalogue,
         Err(error) => return fail(error),
     };

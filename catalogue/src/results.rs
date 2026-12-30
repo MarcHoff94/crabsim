@@ -2,6 +2,7 @@
 //! 95% confidence interval, minimum and maximum over the observations. Also labelling and
 //! forgetting runs.
 
+use crate::store::FINISHED;
 use crate::error::OperationError;
 use crate::jobs::{run_number, RunState};
 use crate::{entry, Catalogue, Effect, Entry, Operation};
@@ -438,9 +439,9 @@ impl Operation for RunResults {
         }
 
         // Their figures, in model order: the order they were written in.
-        let mut rows = connection.prepare(
-            "SELECT object, class, built_in_class, observation, statistic, value FROM statistics WHERE run = ?1 AND object = ?2 AND built_in_class != 'MU' ORDER BY rowid",
-        )?;
+        let mut rows = connection.prepare(&format!(
+            "SELECT object, class, built_in_class, observation, statistic, value FROM statistics WHERE run = ?1 AND object = ?2 AND built_in_class != 'MU' AND {FINISHED} ORDER BY rowid"
+        ))?;
         let order = model_order(&model_text);
         let mut names: Vec<&String> = why.keys().collect();
         names.sort_by_key(|name| order.get(name.as_str()).copied().unwrap_or(usize::MAX));
@@ -481,7 +482,7 @@ impl Operation for RunResults {
                 }
             }
             let histogram = if (built_in == "Buffer" || built_in == "Conveyor") && why[name].contains(&Why::Chosen) {
-                let mut bars = connection.prepare("SELECT observation, from_mus, to_mus, time_s FROM histograms WHERE run = ?1 AND object = ?2")?;
+                let mut bars = connection.prepare(&format!("SELECT observation, from_mus, to_mus, time_s FROM histograms WHERE run = ?1 AND object = ?2 AND {FINISHED}"))?;
                 let rows = bars
                     .query_map(params![id, name], |row| Ok((row.get::<_, u32>(0)?, row.get::<_, i64>(1)? as u64, row.get::<_, Option<i64>>(2)?.map(|to| to as u64), row.get::<_, f64>(3)?)))?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -567,10 +568,10 @@ pub(crate) fn choose_objects(
         chosen.extend(drains(connection, id)?.into_iter().map(|name| (name, Why::Drain)));
         for (statistic, floor, why) in [("working_share", 0.0, Why::Busiest), ("blocked_share", BLOCKED_FLOOR, Why::MostBlocked)] {
             let top = connection
-                .prepare(
-                    "SELECT object FROM statistics WHERE run = ?1 AND statistic = ?2 AND built_in_class != 'MU' GROUP BY object HAVING avg(value) > ?3
-                     ORDER BY avg(value) DESC, min(rowid) LIMIT ?4",
-                )?
+                .prepare(&format!(
+                    "SELECT object FROM statistics WHERE run = ?1 AND statistic = ?2 AND built_in_class != 'MU' AND {FINISHED} GROUP BY object HAVING avg(value) > ?3
+                     ORDER BY avg(value) DESC, min(rowid) LIMIT ?4"
+                ))?
                 .query_map(params![id, statistic, floor, SUMMARY_TOP as i64], |row| row.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             chosen.extend(top.into_iter().map(|name| (name, why)));
@@ -615,7 +616,7 @@ fn drains(connection: &rusqlite::Connection, id: &str) -> Result<Vec<String>, Op
 /// by chance. With fewer than two observations there are no intervals, and so none.
 fn clearly_most_failed(connection: &rusqlite::Connection, run: &str) -> Result<Vec<String>, OperationError> {
     let mut values: Vec<(String, Vec<f64>)> = Vec::new();
-    let mut rows = connection.prepare("SELECT object, value FROM statistics WHERE run = ?1 AND statistic = 'failed_share' AND built_in_class != 'MU' ORDER BY rowid")?;
+    let mut rows = connection.prepare(&format!("SELECT object, value FROM statistics WHERE run = ?1 AND statistic = 'failed_share' AND built_in_class != 'MU' AND {FINISHED} ORDER BY rowid"))?;
     for row in rows.query_map([run], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))? {
         let (object, value) = row?;
         match values.iter_mut().find(|(name, _)| *name == object) {
@@ -688,7 +689,12 @@ impl Operation for LabelRun {
     fn run(catalogue: &Catalogue, input: LabelRunInput) -> Result<LabelRunOutput, OperationError> {
         let number = run_number(&input.run)?;
         refuse_users_run(catalogue, number, &input.run, "relabel")?;
-        let changed = catalogue.store()?.connection().execute("UPDATE runs SET label = ?2 WHERE number = ?1", params![number, input.label])?;
+        let changed = catalogue.store()?.change(|connection| {
+            if catalogue.folder().is_file() {
+                crate::unsaved::before_label(connection, number)?;
+            }
+            Ok(connection.execute("UPDATE runs SET label = ?2 WHERE number = ?1", params![number, input.label])?)
+        })?;
         if changed == 0 {
             return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
         }
@@ -740,7 +746,7 @@ impl Operation for ForgetRun {
         if catalogue.jobs_status(&input.run).is_some_and(|state| matches!(state, RunState::Queued | RunState::Running)) {
             return Err(OperationError::invalid_input(format!("`{}` is still running: cancel it first", input.run)));
         }
-        let mut store = catalogue.swept_store()?;
+        let store = catalogue.swept_store()?;
         let state: Option<String> = store.connection().query_row("SELECT state FROM runs WHERE number = ?1", [number], |row| row.get(0)).optional()?;
         if state.as_deref().is_some_and(|state| state == "queued" || state == "running") {
             return Err(OperationError::invalid_input(format!(
@@ -748,24 +754,35 @@ impl Operation for ForgetRun {
                 input.run
             )));
         }
-        let transaction = store.connection_mut().transaction()?;
-        let deleted = transaction.execute("DELETE FROM runs WHERE number = ?1", [number])?;
-        if deleted == 0 {
-            return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
-        }
-        transaction.execute("DELETE FROM observations WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM statistics WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM histograms WHERE run = ?1", [&input.run])?;
-        transaction.execute("DELETE FROM failure_profiles WHERE run = ?1", [&input.run])?;
-        for table in ["expectation_values", "violations", "code_modules", "run_libraries", "performance", "log_lines", "findings"] {
-            transaction.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [&input.run])?;
-        }
-        crate::run_files::forget(&transaction, &input.run)?;
-        transaction.commit()?;
+        let gone = store.change(|connection| {
+            if !connection.prepare("SELECT 1 FROM runs WHERE number = ?1")?.exists([number])? {
+                return Err(OperationError::not_found(format!("there is no run `{}` in the results store", input.run)));
+            }
+            Ok(match catalogue.folder().is_file() {
+                true => crate::unsaved::forget_run(connection, number)?,
+                false => {
+                    forget_figures(connection, &input.run)?;
+                    connection.execute("DELETE FROM runs WHERE number = ?1", [number])?;
+                    true
+                }
+            })
+        })?;
         drop(store);
-        crate::run_files::remove_folder(catalogue.folder(), &input.run);
+        if gone {
+            crate::run_files::remove_folder(catalogue.folder(), &input.run);
+        }
         Ok(ForgetRunOutput { forgotten: input.run })
     }
+}
+
+/// Removes all that is kept of `run` but its row.
+pub(crate) fn forget_figures(connection: &rusqlite::Connection, run: &str) -> rusqlite::Result<()> {
+    // With what no other run read, which the lists of what each read say.
+    crate::run_files::forget(connection, run)?;
+    for table in crate::store::OF_A_RUN {
+        connection.execute(&format!("DELETE FROM {table} WHERE run = ?1"), [run])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

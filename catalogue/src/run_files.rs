@@ -5,12 +5,16 @@
 //! - **Reading.** `code_files` names and reads the folder's files, one for a whole experiment
 //!   (`SharedFiles`), so all its runs see the same. What a run read goes into the results store, the
 //!   content once for each different one, and `read_by` gives it back for running an observation again.
+//!   Beside a crabsim file (ADR 0049) the file keeps what was last read of each, which is read where
+//!   the CSV file is missing, or while code from someone else may not use the folder (`unseen.rs`):
+//!   such a content has no time of its own, which is how it is told apart (`is_kept`).
 //! - **Writing.** Each observation's files go into `.crabsim/files/<run>/<observation>/`, and with
 //!   `always` the experiment's first run's first observation writes the file itself.
 //! - **What has changed since.** `changed_since` compares the files a stored run read with those there
 //!   are now by size and time, and by hash only where one differs, which makes a scenario's check
 //!   outdated. `changed_modules` does the same for the code modules it ran (issue 464).
 
+use crate::crabsim_file::CSV_KEPT;
 use crate::error::OperationError;
 use crate::folder::ModelsFolder;
 use crate::Catalogue;
@@ -45,14 +49,33 @@ struct InFolder(ModelsFolder);
 /// The files code of the models in `folder` may read, for a run of them outside the catalogue's own:
 /// each read once, until a Reset. A folder of models, or the one a single model file is in.
 pub fn code_files(folder: &Path) -> std::io::Result<Arc<CodeFiles>> {
-    Ok(CodeFiles::new(Arc::new(InFolder(ModelsFolder::beside(folder)?))))
+    Ok(ModelsFolder::beside(folder)?.code_files())
+}
+
+impl ModelsFolder {
+    /// The files code of the project's models may read, for a run of them outside the catalogue's
+    /// own, such as the window's: each read once, until a Reset.
+    pub fn code_files(&self) -> Arc<CodeFiles> {
+        CodeFiles::new(self.files_for_code())
+    }
+
+    /// Where those are found and read, for a window that looks at what its run is given
+    /// (`is_kept`).
+    pub fn files_for_code(&self) -> Arc<dyn ModelFiles> {
+        Arc::new(InFolder(self.clone()))
+    }
+
+    /// Writes a file that code wrote where it named it, as a run in the window does. Whole or not at
+    /// all, and why not as text to pass on.
+    pub fn write_code_file(&self, written: &WrittenFile) -> Result<(), String> {
+        write_named(self, &written.file, &written.text)
+    }
 }
 
 /// Writes a file that code wrote where it named it, in `folder`, as a run in the window and a single
 /// run do. Whole or not at all, and why not as text to pass on.
 pub fn write_code_file(folder: &Path, written: &WrittenFile) -> Result<(), String> {
-    let folder = ModelsFolder::beside(folder).map_err(|error| error.to_string())?;
-    write_named(&folder, &written.file, &written.text)
+    ModelsFolder::beside(folder).map_err(|error| error.to_string())?.write_code_file(written)
 }
 
 impl ModelFiles for InFolder {
@@ -61,6 +84,39 @@ impl ModelFiles for InFolder {
     }
 
     fn read(&self, file: &str) -> Result<Option<FileFound>, String> {
+        let Some(project) = self.0.file() else { return self.read_on_disk(file) };
+        let allowed = crate::unseen::code_is_seen(project);
+        if allowed && let Some(found) = self.read_on_disk(file)? {
+            if let Err(error) = project.keep_csv(file, &found.bytes) {
+                log::warn!("the crabsim file couldn't keep what code read of {file}: {error}");
+            }
+            return Ok(Some(found));
+        }
+        match project.read(&format!("{CSV_KEPT}/{file}")) {
+            Ok(bytes) if bytes.len() as u64 > READ_BYTES_LIMIT => Err(too_long()),
+            Ok(bytes) => Ok(Some(FileFound { bytes: bytes.into(), modified: None })),
+            Err(error) if is_missing(&error) && allowed => Ok(None),
+            Err(error) if is_missing(&error) => Err(NOT_ALLOWED.to_string()),
+            Err(error) => Err(format!("the crabsim file can't give what it kept of it: {error}")),
+        }
+    }
+}
+
+/// Why code of a crabsim file from someone else uses no CSV file beside it.
+const NOT_ALLOWED: &str = "this crabsim file's code hasn't been seen on this computer, so it uses no CSV files beside it before the user allows that";
+
+fn too_long() -> String {
+    format!("it has more than {} MB, the most code may read of a file", READ_BYTES_LIMIT / 1_000_000)
+}
+
+/// Whether what code read is what the crabsim file kept of a CSV file, not the file beside it, for
+/// a window to say so of its own run (`SimulationRun::files_read`).
+pub fn is_kept(content: &FileContent) -> bool {
+    matches!(&content.found, Ok(Some(found)) if found.modified.is_none())
+}
+
+impl InFolder {
+    fn read_on_disk(&self, file: &str) -> Result<Option<FileFound>, String> {
         let opened = match std::fs::File::open(self.0.root().join(file)) {
             Ok(opened) => opened,
             Err(error) if is_missing(&error) => return Ok(None),
@@ -71,7 +127,6 @@ impl ModelFiles for InFolder {
         if !about.is_file() {
             return Err("it isn't a file".to_string());
         }
-        let too_long = || format!("it has more than {} MB, the most code may read of a file", READ_BYTES_LIMIT / 1_000_000);
         if about.len() > READ_BYTES_LIMIT {
             return Err(too_long());
         }
@@ -80,7 +135,7 @@ impl ModelFiles for InFolder {
         if bytes.len() as u64 > READ_BYTES_LIMIT {
             return Err(too_long());
         }
-        Ok(Some(FileFound { bytes: bytes.into(), modified: about.modified().ok() }))
+        Ok(Some(FileFound { bytes: bytes.into(), modified: Some(about.modified().unwrap_or(UNIX_EPOCH)) }))
     }
 }
 
@@ -91,6 +146,9 @@ fn is_missing(error: &std::io::Error) -> bool {
 /// Writes `text` into the file code calls `name`, looked at once more: links may have changed since.
 fn write_named(folder: &ModelsFolder, name: &str, text: &str) -> Result<(), String> {
     let place = folder.code_file(name)?;
+    if folder.file().is_some_and(|project| !crate::unseen::code_is_seen(project)) {
+        return Err(NOT_ALLOWED.to_string());
+    }
     write_whole(&folder.root().join(place), text).map_err(|error| format!("it can't be written, which a program that has it open, such as Excel, may prevent: {error}"))
 }
 
@@ -142,7 +200,7 @@ pub(crate) struct Put {
 
 impl SharedFiles {
     pub(crate) fn new(folder: &ModelsFolder) -> Arc<SharedFiles> {
-        Arc::new(SharedFiles { files: CodeFiles::new(Arc::new(InFolder(folder.clone()))), folder: folder.clone(), hashes: Mutex::default() })
+        Arc::new(SharedFiles { files: folder.code_files(), folder: folder.clone(), hashes: Mutex::default() })
     }
 
     fn hash(&self, file: &Arc<str>, found: &FileFound) -> Arc<str> {
@@ -334,6 +392,17 @@ impl Stored {
         let path = folder.root().join(&self.file);
         let about = std::fs::metadata(&path);
         let missing = about.as_ref().is_err_and(is_missing);
+        if let Some(project) = folder.file() {
+            let allowed = crate::unseen::code_is_seen(project);
+            if missing || !allowed {
+                // A run now would read what the crabsim file kept.
+                return match (&self.hash, project.kept_csv_hash(&self.file).ok().flatten()) {
+                    (Some(was), Some(now)) => *was != now,
+                    (None, None) => self.error.is_some() && allowed,
+                    _ => true,
+                };
+            }
+        }
         let (Some(hash), Some(size)) = (&self.hash, self.size) else {
             // It wasn't there, or couldn't be read, which only trying again shows.
             return if self.error.is_none() { !missing } else { missing || matches!(InFolder(folder.clone()).read(&self.file), Ok(Some(_))) };
@@ -396,6 +465,10 @@ pub struct FileReadResult {
     /// Why it couldn't be read, or that it wasn't there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why_not: Option<String>,
+    /// The run read what the crabsim file kept of it from an earlier run, not the file beside it,
+    /// which wasn't there or which the user hadn't allowed its code to use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
     /// It isn't as the run read it any more: running it again would read other rows.
     pub changed_since: bool,
 }
@@ -439,6 +512,7 @@ pub(crate) fn of_run(connection: &Connection, folder: &ModelsFolder, run: &str) 
         .into_iter()
         .map(|file| FileReadResult {
             changed_since: file.has_changed(folder),
+            kept: file.hash.is_some() && file.modified.is_none(),
             why_not: file.error.clone().or_else(|| file.hash.is_none().then(|| "it wasn't there".to_string())),
             file: file.file,
         })

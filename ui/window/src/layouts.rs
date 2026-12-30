@@ -3,18 +3,18 @@
 //! at once and is saved when the gesture ends, through the catalogue's operations; files are read
 //! away from the drawing thread (`read`, `drawing_files`). Plain Rust with no egui or Bevy types.
 
-use crate::drawing_files::{Contents, DrawingFiles, Ready, Standing};
+use crate::drawing_files::{At, Contents, DrawingFiles, Ready, Standing};
 use crate::finding::{self, Finding, Question, Shows};
 use crate::hall::{self, Held, Item, NewPillars};
 use crate::view::{Point, Rect};
 use crabsim_catalogue::Catalogue;
-use crabsim_model::layout::{drawing_file_problem, drawing_path, layout_name_problem, layout_path, LengthUnit, Point as PlanPoint, Scale, DRAWINGS_FOLDER};
-use crabsim_model::{load_layout, Drawing, Hall, Layout, LayoutUse, LAYOUTS_FOLDER};
+use crabsim_model::layout::{drawing_file_problem, layout_name_problem, LengthUnit, Point as PlanPoint, Scale, DRAWINGS_FOLDER};
+use crabsim_model::{load_layout, Drawing, Hall, Layout, LayoutUse, Stamp, TreeFolder, LAYOUTS_FOLDER};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// How often the list is read again while it shows: a model may come to stand in a layout.
 const READ_AGAIN: Duration = Duration::from_secs(10);
@@ -66,9 +66,10 @@ pub fn read(catalogue: &Catalogue, next: &Next) -> Answered {
         Next::List => Answered::List(catalogue.call("get_layouts", json!({})).map(|read| listed(&read)).map_err(|error| error.to_string())),
         // Its file alone: `get_layouts` also reads every model, for which of them stand in it.
         Next::One(name) => {
-            let read = catalogue.folder().model_file(&path_of(name)).map_err(|error| error.to_string()).and_then(|file| {
-                let text = std::fs::read_to_string(file).map_err(|error| match error.kind() {
-                    std::io::ErrorKind::NotFound => format!("There is no layout `{name}` in this folder."),
+            let folder = catalogue.folder();
+            let read = folder.model_file(&path_of(name)).map_err(|error| error.to_string()).and_then(|file| {
+                let text = folder.tree().read_text(&folder.name_of(&file)).map_err(|error| match error.kind() {
+                    std::io::ErrorKind::NotFound => format!("There is no layout `{name}` in this project."),
                     _ => format!("The layout `{name}` can't be read: {error}."),
                 })?;
                 load_layout(&text).map_err(|problems| {
@@ -97,9 +98,14 @@ fn listed(read: &Value) -> Listed {
     Listed { rows: read["layouts"].as_array().into_iter().flatten().map(row).collect(), files: words(&read["files"]) }
 }
 
-/// Where the layout `name` is in a models folder, as operations name it.
+/// Where the layout `name` is in a project, as operations name it.
 pub fn path_of(name: &str) -> String {
     format!("{LAYOUTS_FOLDER}/{name}.json")
+}
+
+/// Where the drawing `file` is in the project `root`.
+fn drawing_at(root: &TreeFolder, file: &str) -> At {
+    At { folder: root.clone(), file: format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}/{file}") }
 }
 
 /// Names of layouts, files and layers are one whatever their capitals.
@@ -140,17 +146,11 @@ struct Loaded {
     shown: Layout,
     /// As it is once every change asked for is saved.
     asked: Layout,
-    stamp: Stamp,
+    stamp: Option<Stamp>,
     /// Changes asked for that aren't saved or refused yet.
     unsaved: usize,
     /// How many changes were asked for, so that a file read before the last isn't taken in.
     edits: u64,
-}
-
-type Stamp = Option<(u64, Option<SystemTime>)>;
-
-fn stamp_of(path: &Path) -> Stamp {
-    std::fs::metadata(path).ok().map(|metadata| (metadata.len(), metadata.modified().ok()))
 }
 
 /// Where a drawing's origin lies on the canvas, how far it is turned, and how many metres one of
@@ -256,14 +256,14 @@ pub struct Naming {
 /// The Layout panel's state.
 #[derive(Default)]
 pub struct Layouts {
-    /// The models folder.
-    root: Option<PathBuf>,
+    /// The project's files.
+    root: Option<TreeFolder>,
     listed: Option<Result<Listed, String>>,
     list_read: Option<Instant>,
     list_asked: bool,
     loaded: HashMap<String, Loaded>,
     /// The layouts being read, each with how many edits it had when it was asked for.
-    asked: HashMap<String, (u64, Stamp)>,
+    asked: HashMap<String, (u64, Option<Stamp>)>,
     looked: Option<Instant>,
     /// Where the open model stands, as its file has it.
     model: Option<LayoutUse>,
@@ -303,10 +303,10 @@ pub struct Layouts {
 }
 
 impl Layouts {
-    /// Another models folder, or another model in it: `use_` is the layout it stands in.
-    pub fn stand(&mut self, root: Option<&Path>, use_: Option<&LayoutUse>) {
-        if self.root.as_deref() != root {
-            *self = Layouts { root: root.map(Path::to_path_buf), revision: self.revision + 1, ..Layouts::default() };
+    /// Another project, or another model in it: `use_` is the layout it stands in.
+    pub fn stand(&mut self, root: Option<&TreeFolder>, use_: Option<&LayoutUse>) {
+        if self.root.as_ref() != root {
+            *self = Layouts { root: root.cloned(), revision: self.revision + 1, ..Layouts::default() };
         }
         if self.model.as_ref() != use_ {
             if self.model.as_ref().map(|model| &model.name) != use_.map(|use_| &use_.name) {
@@ -331,6 +331,12 @@ impl Layouts {
     pub fn another_model(&mut self) {
         self.show_alone(None);
         self.model_moved = None;
+    }
+
+    /// Goes on from `before`, the layouts of the project the window had, so that what is drawn of
+    /// them is told apart.
+    pub(crate) fn go_on_from(&mut self, before: &Layouts) {
+        self.revision = before.revision + 1;
     }
 
     /// Changes whenever what the canvas shows may have.
@@ -403,9 +409,9 @@ impl Layouts {
         let Some(root) = &self.root else { return Vec::new() };
         let mut watched = Vec::new();
         for name in self.kept() {
-            watched.push(layout_path(root, &name));
+            watched.push(root.place_of(&path_of(&name)));
             let drawings = self.loaded(&name).into_iter().flat_map(|loaded| &loaded.shown.drawings);
-            watched.extend(drawings.map(|drawing| drawing_path(root, &drawing.file)));
+            watched.extend(drawings.map(|drawing| drawing_at(root, &drawing.file).place()));
         }
         watched
     }
@@ -428,7 +434,7 @@ impl Layouts {
             if loaded.is_some_and(|loaded| loaded.unsaved > 0 || !look) {
                 continue;
             }
-            let stamp = stamp_of(&layout_path(&root, &name));
+            let stamp = root.stamp(&path_of(&name));
             if loaded.is_none_or(|loaded| loaded.stamp != stamp) {
                 self.asked.insert(known, (loaded.map_or(0, |loaded| loaded.edits), stamp));
                 return Some(Next::One(name));
@@ -483,20 +489,20 @@ impl Layouts {
     /// Has the drawings shown read, and takes in those that were. `waker` wakes the window for one.
     pub fn read_drawings(&mut self, waker: Option<&crabsim_chat::Waker>) {
         let Some(root) = self.root.clone() else { return };
-        let mut wanted: Vec<(PathBuf, Option<f64>)> = Vec::new();
-        let mut want = |path: PathBuf, metres: Option<f64>| match wanted.iter_mut().find(|(there, _)| *there == path) {
+        let mut wanted: Vec<(At, Option<f64>)> = Vec::new();
+        let mut want = |path: At, metres: Option<f64>| match wanted.iter_mut().find(|(there, _)| *there == path) {
             // The largest unit asks for the finest curves.
             Some((_, largest)) => *largest = largest.map_or(metres, |there| Some(metres.map_or(there, |metres| metres.max(there)))),
             None => wanted.push((path, metres)),
         };
         for loaded in self.loaded.values() {
             for drawing in &loaded.shown.drawings {
-                let path = drawing_path(&root, &drawing.file);
-                let unit = drawing.unit.or(self.files.ready(&path).and_then(|ready| ready.contents.unit));
+                let path = drawing_at(&root, &drawing.file);
+                let unit = drawing.unit.or(self.files.ready(&path.place()).and_then(|ready| ready.contents.unit));
                 want(path, unit.map(|unit| unit.metres() * drawing.scale.times()));
             }
         }
-        if let Some(path) = self.adding_path() {
+        if let Some(path) = self.adding_at() {
             want(path, None);
         }
         self.files.want(&wanted, waker);
@@ -524,7 +530,7 @@ impl Layouts {
             let use_ = self.use_of(&name);
             let pointed = self.finding.as_ref().filter(|_| shows).and_then(|finding| Some((finding.file.as_str(), finding.pointed.as_deref()?)));
             for drawing in &loaded.shown.drawings {
-                let file = drawing_path(root, &drawing.file);
+                let file = drawing_at(root, &drawing.file).place();
                 let Some(ready) = self.files.ready(&file) else { continue };
                 let Some(place) = placement(drawing, &ready.contents, use_) else { continue };
                 let off: HashSet<String> = drawing.layers_off.iter().map(|layer| layer.to_lowercase()).collect();
@@ -569,7 +575,7 @@ impl Layouts {
         let loaded = self.loaded(name)?;
         let mut around: Option<Rect> = None;
         for drawing in loaded.shown.drawings.iter().filter(|drawing| file.is_none_or(|file| same(file, &drawing.file))) {
-            let Some(ready) = self.files.ready(&drawing_path(root, &drawing.file)) else { continue };
+            let Some(ready) = self.files.ready(&drawing_at(root, &drawing.file).place()) else { continue };
             let Some(bounds) = ready.contents.bounds else { continue };
             for (x, y) in [(bounds.min[0], bounds.min[1]), (bounds.max[0], bounds.min[1]), (bounds.min[0], bounds.max[1]), (bounds.max[0], bounds.max[1])] {
                 let Some(at) = drawing.in_layout(PlanPoint { x, y }, ready.contents.unit) else { continue };
@@ -603,7 +609,7 @@ impl Layouts {
 
     /// How a drawing's file stands.
     pub fn standing(&self, file: &str) -> Option<Standing<'_>> {
-        self.files.standing(&drawing_path(self.root.as_ref()?, file))
+        self.files.standing(&drawing_at(self.root.as_ref()?, file).place())
     }
 
     /// Whether a drawing that is to show is still being read for the first time.
@@ -998,7 +1004,7 @@ impl Layouts {
         self.settled(change);
         self.list_read = None;
         if let (Some((from, file)), Some(root)) = (&change.copies, self.root.clone()) {
-            self.files.copied(from, &drawing_path(&root, file));
+            self.files.copied(from, &drawing_at(&root, file));
             self.adding = None;
             self.show_whole = Some((change.layout.clone(), Whole::Drawing(file.clone())));
         }
@@ -1107,7 +1113,7 @@ impl Layouts {
         // Windows' "Copy as path" puts quotes around it.
         let typed = typed.trim().trim_matches('"').trim();
         let path = PathBuf::from(typed);
-        let source = match self.root.as_ref().map(|root| root.join(LAYOUTS_FOLDER).join(DRAWINGS_FOLDER)) {
+        let source = match self.root.as_ref().map(|root| root.place_of(&format!("{LAYOUTS_FOLDER}/{DRAWINGS_FOLDER}"))) {
             Some(there) if path.parent() == Some(&there) => Source::There(path.file_name().unwrap_or_default().to_string_lossy().into_owned()),
             _ => Source::File(path.clone()),
         };
@@ -1135,9 +1141,13 @@ impl Layouts {
     }
 
     fn adding_path(&self) -> Option<PathBuf> {
+        Some(self.adding_at()?.place())
+    }
+
+    fn adding_at(&self) -> Option<At> {
         match self.adding.as_ref()?.source.as_ref()? {
-            Source::File(path) => Some(path.clone()),
-            Source::There(name) => Some(drawing_path(self.root.as_ref()?, name)),
+            Source::File(path) => Some(At::on_disk(path)),
+            Source::There(name) => Some(drawing_at(self.root.as_ref()?, name)),
         }
     }
 

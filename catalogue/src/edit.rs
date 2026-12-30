@@ -891,10 +891,11 @@ impl Draft {
     /// A request's import_library entry: a `.crablib` or folder in the models folder that can be
     /// imported, with every clash answered.
     fn import_library(&self, import: ImportLibraryInput) -> Result<Value, Refusal> {
-        let source = crate::crablib::in_models_folder(&self.folder.place(), &import.file)?;
+        let (beside, scratch) = crate::crablib::around(&self.folder);
+        let source = crate::crablib::in_models_folder(&beside, &import.file)?;
         let installed = self.places.installed.first().map(crabsim_model::TreeFolder::place).unwrap_or_default();
         let clashes = import.clashes.unwrap_or_default();
-        let bundle = crate::crablib::open(&source, &self.folder.place_of(crate::folder::CRABSIM_FOLDER), &self.places).map_err(|error| error.message)?;
+        let bundle = crate::crablib::open(&source, &scratch, &self.places).map_err(|error| error.message)?;
         let planned = crate::crablib::plan(&bundle, &installed, &self.places, &clashes).map_err(|error| error.message)?;
         if let Some(said) = crate::crablib::unanswered(&planned, "answer each in the entry's `clashes`") {
             return Err(said);
@@ -2602,7 +2603,7 @@ impl Catalogue {
             return Err(OperationError::invalid_input("call_together needs at least one call"));
         }
         // As `call` refuses a change operation from the CLI while a window holds the folder.
-        if self.source() == crate::Source::Cli && crate::ui_holds(&self.folder) {
+        if self.source() == crate::Source::Cli && crate::window_holds(&self.folder.crabsim_folder()) {
             return Err(OperationError::new(
                 ErrorKind::FolderInUse,
                 "a crabsim window has this models folder open, so call_together is refused here: change models and who edits them in the window. Reading and running work here",

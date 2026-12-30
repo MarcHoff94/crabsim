@@ -4,7 +4,7 @@
 //! results store and the chat's recording.
 
 use crabsim_catalogue::{Catalogue, ErrorKind, Settings, Source};
-use crabsim_chat::{Chat, Conversation, Entry, FakeAgent, Operations, Phase, Recording, SERVERS_CHANGED, Setup};
+use crabsim_chat::{Chat, Conversation, Entry, FakeAgent, Operations, Phase, Recording, SERVERS_CHANGED, Project, Setup};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ fn names(server: &Value) -> Vec<&str> {
 fn setup(place: &Place, catalogue: &Catalogue, profile: &str) -> Setup {
     let profile = catalogue.profile(profile).unwrap();
     assert!(profile.problems.is_empty(), "{:?}", profile.problems);
-    Setup { models: place.models(), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: String::new(), profile: Some(profile) }
+    Setup { project: Project::Folder(place.models()), mcp: PathBuf::from("crabsim-mcp"), operations: Operations::crabsim(), first_message: String::new(), profile: Some(profile) }
 }
 
 /// The conversation up to its session, and the `session/new` crabsim sent.

@@ -34,7 +34,8 @@ Its subcommands (`run`, `runs`, `results`, `status`, `check`, `call` and the res
 
 | Flag | Default | Effect |
 |---|---|---|
-| `--models <FOLDER>` | `crabsim-models` in Documents | The models folder, made with the demo in it the first time |
+| `[FILE]` | none | The crabsim file to open; without one, a start screen offers new, open and recent files. A file a window has already comes to the front |
+| `--models <FOLDER>` | none | A models folder to work on instead |
 | `--agent "<COMMAND>"` | the agent chosen in the chat | The agent the chat hosts over ACP, as a command started in the models folder |
 | `--mcp <FILE>` | the one built beside the window | The `crabsim-mcp` the chat's agent starts |
 | `--chat-log <FILE>` | none | Records the chat's session, which the chat's tests can replay |

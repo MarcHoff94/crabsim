@@ -259,8 +259,11 @@ pub fn install_skills(skills: &[Skill], into: &Path) -> std::io::Result<Installe
 }
 
 /// A path as people write it, without the `\\?\` canonicalising puts before it on Windows.
-fn plain(path: &Path) -> String {
+pub(crate) fn plain(path: &Path) -> String {
     let shown = path.display().to_string();
+    if let Some(on_server) = shown.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{on_server}");
+    }
     shown.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(shown)
 }
 

@@ -54,15 +54,16 @@ Run the tests:
 cargo test
 ```
 
-Open the window, then click `demo.json` in the list on the left and press Start. The first build takes several minutes. It works on a models folder, `crabsim-models` in your Documents, made the first time with the demo model in it:
+Open the window, click "Open the demo" and press Start. The first build takes several minutes. A project is one crabsim file, such as `Seat line.crabsim`, with its models, results and undo history, which the start screen makes or opens:
 
 ```powershell
 cargo run -p crabsim-ui --profile ui
 ```
 
-To work on another models folder, such as the repo's own `models`, name it:
+To open a crabsim file at once, or to work on a models folder, such as the repo's own `models`, name it:
 
 ```powershell
+cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
 cargo run -p crabsim-ui --profile ui -- --models models
 ```
 

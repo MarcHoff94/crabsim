@@ -8,6 +8,7 @@
 //! which is how a step finds it.
 
 use crate::edit::{carry_into_model, start_of, Change, Start};
+use crate::contents::Contents;
 use crate::error::OperationError;
 use crate::libraries::{draft_folder, draft_moves, drafts_of, known_versions, Moved, DRAFTS_FOLDER, DRAFT_MOVES};
 use crate::checks::Purpose;
@@ -26,7 +27,7 @@ pub(crate) fn entries() -> Vec<Entry> {
 }
 
 /// The folder in `.crabsim` the drafts thrown away or published are kept in, for undo.
-const DISCARDED_FOLDER: &str = "discarded-drafts";
+pub(crate) const DISCARDED_FOLDER: &str = "discarded-drafts";
 
 /// What a draft's folder there is called, before its number.
 const DISCARDED: &str = "draft-";
@@ -146,6 +147,22 @@ pub(crate) fn text_without_draft(catalogue: &Catalogue, path: &str, text: &str, 
 fn own_entries(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
     let entries: Vec<PathBuf> = std::fs::read_dir(folder)?.map(|entry| Ok(entry?.path())).collect::<std::io::Result<_>>()?;
     Ok(entries.into_iter().filter(|entry| !entry.is_dir() || !holds_a_draft(&entry.into())).collect())
+}
+
+/// `own_entries` of a draft's `folder` in a crabsim file, as every file in them, by its path there.
+pub(crate) fn own_files(folder: &TreeFolder) -> Vec<String> {
+    let others: Vec<String> = folder.folders().into_iter().filter(|inner| holds_a_draft(&folder.folder(inner))).map(|inner| format!("{inner}/")).collect();
+    let mut files = crate::contents::files_of(folder);
+    files.retain(|file| !others.iter().any(|other| file.starts_with(other)));
+    files
+}
+
+/// Of a draft folder's `contents`, those that `own_files` names.
+pub(crate) fn own_contents(mut contents: Contents) -> Contents {
+    let inner = |file: &str| file.split_once('/').map(|(inner, _)| format!("{inner}/"));
+    let others: Vec<String> = contents.iter().filter(|(file, _)| file.ends_with(&format!("/{LIBRARY_FILE}"))).filter_map(|(file, _)| inner(file)).collect();
+    contents.retain(|(file, _)| !others.iter().any(|other| file.starts_with(other)));
+    contents
 }
 
 /// Whether a model's draft is anywhere in `folder`.

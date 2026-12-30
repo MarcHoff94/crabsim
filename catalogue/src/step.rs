@@ -44,17 +44,20 @@ pub(crate) struct Opened<'c> {
     pub editing: Editing,
     /// The file's text, `None` if it isn't there.
     before: Option<String>,
-    /// The draft opening it made again after one that went.
-    draft_again: Option<DraftAgain>,
+    /// What the step changes in the model's library drafts, steps of the model's history.
+    pub library_files: Vec<LibraryFile>,
 }
 
-/// A library draft made again after one that was thrown away or published: a step of its own in
-/// the model's history, so undoing goes back past it to that one.
-pub(crate) struct DraftAgain {
+/// The `library.json` of a library draft changed by a step of one of its other files, or made again
+/// after a draft that was thrown away or published: a step of its own in the model's history, so
+/// undoing goes back past it.
+pub(crate) struct LibraryFile {
     pub model: String,
-    pub library: String,
-    /// The text of its `library.json`, by its key.
-    pub file: (String, String),
+    pub key: String,
+    /// Empty where there was none.
+    pub before: String,
+    pub after: String,
+    pub wording: String,
 }
 
 /// Opens the file at `path`, a model or a layout, there or not. Refused while someone else has it,
@@ -84,7 +87,7 @@ pub(crate) fn make<'c>(catalogue: &'c Catalogue, path: &str) -> Result<Opened<'c
 pub(crate) fn open_code<'c>(catalogue: &'c Catalogue, code: &CodeFile, adopting: bool, expected_hash: Option<&str>) -> Result<Opened<'c>, OperationError> {
     let mut editing = catalogue.editing()?;
     let mut files = Files::open(catalogue);
-    let draft_again = code.may_change(catalogue, &mut editing, &mut files)?;
+    let library_files = code.may_change(catalogue, &mut editing, &mut files)?.into_iter().collect();
     let before = crate::saving::read(catalogue.folder(), &code.key)?;
     if let Some(text) = &before
         && !adopting
@@ -102,12 +105,12 @@ pub(crate) fn open_code<'c>(catalogue: &'c Catalogue, code: &CodeFile, adopting:
             return Err(OperationError::new(ErrorKind::Conflict, format!("`{}` isn't the version with the hash {expected} any more: it {what}. Read it again with get_code", code.key)));
         }
     }
-    Ok(Opened { catalogue, path: code.key.clone(), key: code.key.clone(), purpose: Purpose::Code, code: true, carries_claim: false, files, editing, before, draft_again })
+    Ok(Opened { catalogue, path: code.key.clone(), key: code.key.clone(), purpose: Purpose::Code, code: true, carries_claim: false, files, editing, before, library_files })
 }
 
 fn opened<'c>(catalogue: &'c Catalogue, path: &str, purpose: Purpose, editing: Editing, before: Option<String>) -> Result<Opened<'c>, OperationError> {
     let key = crate::editing::key_of(catalogue, path)?;
-    Ok(Opened { catalogue, path: path.to_string(), key, purpose, code: false, carries_claim: false, files: Files::open(catalogue), editing, before, draft_again: None })
+    Ok(Opened { catalogue, path: path.to_string(), key, purpose, code: false, carries_claim: false, files: Files::open(catalogue), editing, before, library_files: Vec::new() })
 }
 
 fn missing(path: &str) -> OperationError {
@@ -156,26 +159,35 @@ impl<'c> Opened<'c> {
         if let Some(before) = self.before.as_deref().filter(|_| self.carries_claim) {
             self.editing.carry_claim(&crate::edit::hash(before), &crate::edit::hash(after));
         }
-        let first = self.keep_draft_again();
-        Ok(first.or(self.keep(Change { before: Before::Text(self.before.as_deref().unwrap_or_default()), after, kind, wording }, others)))
+        let first = self.keep_library_files();
+        let why = first.or(self.keep(Change { before: Before::Text(self.before.as_deref().unwrap_or_default()), after, kind, wording }, others));
+        self.files.finish()?;
+        Ok(why)
     }
 
     /// Takes the file as it is for crabsim's own, one step of the history worded as `wording` if
     /// crabsim had saved it otherwise. Why it can't be undone, if the history couldn't be written.
     pub(crate) fn adopt(&mut self, wording: &str) -> Result<Option<String>, OperationError> {
         let Some(text) = self.before.clone() else { return Err(missing(&self.path)) };
+        if self.editing.in_file() {
+            self.files.keep();
+            self.files.finish()?;
+            return Ok(None);
+        }
         let saved = self.saved_hash();
         self.files.keep();
-        let first = self.keep_draft_again();
+        let first = self.keep_library_files();
         self.record(&text);
-        Ok(first.or(match &saved {
+        let why = first.or(match &saved {
             Some(saved) if self.code && *saved == crate::edit::hash(&text) => None,
             Some(saved) => self.keep(Change { before: Before::Head(saved), after: &text, kind: Kind::Adopted, wording: wording.to_string() }, &[]),
             None => {
                 self.forget_history();
                 None
             }
-        }))
+        });
+        self.files.finish()?;
+        Ok(why)
     }
 
     /// The hash of the file as crabsim last saved it.
@@ -191,9 +203,11 @@ impl<'c> Opened<'c> {
         let current = self.before.as_deref().ok_or_else(|| missing(&self.path))?;
         let checks = Checker { catalogue: self.catalogue, path: &self.path, purpose: self.purpose, for_user: false };
         let files = InStep { catalogue: self.catalogue, files: RefCell::new(&mut self.files), brought_back: RefCell::default() };
-        let stepped = self.catalogue.with_history(|history| history.step(way, &self.key, steps, agent.as_deref(), current, |text| checks.step(current, text), &files))?;
+        let stepped = self.catalogue.change_history(|history| history.step(way, &self.key, steps, agent.as_deref(), current, |text| checks.step(current, text), &files), |error| files.files.borrow_mut().put_back(error))?;
         let brought_back = files.brought_back.into_inner();
         self.files.keep();
+        self.files.finish()?;
+        let stepped = stepped?;
         self.record(&stepped.text);
         for draft in brought_back {
             crate::libraries::record_sources(&mut self.editing, &self.catalogue.folder().tree().folder(&draft), &draft);
@@ -215,18 +229,20 @@ impl<'c> Opened<'c> {
                 crate::history::forget_at(self.catalogue, &format!("{folder}/{file}"));
             }
         }
+        self.files.finish()?;
         Ok(drafts)
     }
 
     /// The new file holding `text`, created among the step's files, is made with all that goes
     /// with it: crabsim's own, unless it is `changed_outside`.
-    pub(crate) fn made(&mut self, text: &str, changed_outside: bool) {
+    pub(crate) fn made(&mut self, text: &str, changed_outside: bool) -> Result<(), OperationError> {
         self.files.keep();
         // So an outside change can't slip in through a copy.
         if !changed_outside {
             self.record(text);
         }
         self.forget_history();
+        self.files.finish()
     }
 
     fn record(&mut self, text: &str) {
@@ -250,9 +266,12 @@ impl<'c> Opened<'c> {
         }
     }
 
-    fn keep_draft_again(&mut self) -> Option<String> {
-        let DraftAgain { model, library, file: (key, text) } = self.draft_again.take()?;
-        crate::library_drafts::keep_library_file(self.catalogue, &self.editing, &model, key, ("", &text), format!("draft library {library} again"))
+    /// Why they can't be undone, if they couldn't all be kept.
+    fn keep_library_files(&mut self) -> Option<String> {
+        let kept = std::mem::take(&mut self.library_files).into_iter().map(|LibraryFile { model, key, before, after, wording }| {
+            crate::library_drafts::keep_library_file(self.catalogue, &self.editing, &model, key, (&before, &after), wording)
+        });
+        kept.reduce(Option::or).flatten()
     }
 
     fn forget_history(&self) {
@@ -299,9 +318,5 @@ impl crate::history::Files for InStep<'_, '_> {
             }
         }
         if text.is_empty() { files.remove(key) } else { files.write(key, text) }
-    }
-
-    fn put_back(&self, error: OperationError) -> OperationError {
-        self.files.borrow_mut().put_back(error)
     }
 }

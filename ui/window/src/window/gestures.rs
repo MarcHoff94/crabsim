@@ -7,6 +7,9 @@ use crabsim_catalogue::{Catalogue, Settings, Source};
 use egui::{pos2, vec2, Event, Key as Pressed, Modifiers, PointerButton, Pos2};
 use serde_json::{json, Value};
 
+/// Those about crabsim files.
+mod files;
+
 /// How long a gesture may wait for what goes on behind the window.
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -16,6 +19,8 @@ struct Stage {
     ctx: egui::Context,
     ui: Ui,
     session: Session,
+    /// The window's size.
+    size: egui::Vec2,
     /// Where the pointer is, and whether the left button is down.
     at: Pos2,
     down: bool,
@@ -43,7 +48,7 @@ impl Stage {
         settings.home = Some(folder.join("home"));
         let (mut ui, session) = Ui::open(Workspace::open_with(settings), None);
         ui.set_waker(Arc::new(|| {}));
-        let mut stage = Stage { folder, ctx: egui::Context::default(), ui, session, at: pos2(800.0, 30.0), down: false, time: 0.0, drawn: Vec::new(), took: Vec::new() };
+        let mut stage = Stage { folder, ctx: egui::Context::default(), ui, session, size: vec2(1600.0, 1000.0), at: pos2(800.0, 30.0), down: false, time: 0.0, drawn: Vec::new(), took: Vec::new() };
         let wall = stage.ui.clock.elapsed();
         open_model(&mut stage.ui, &stage.session, models[0].0, wall);
         stage.settle();
@@ -60,7 +65,7 @@ impl Stage {
         events.insert(0, Event::PointerMoved(self.at));
         self.time += 1.0 / 60.0;
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))),
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, self.size)),
             time: Some(self.time),
             events,
             ..Default::default()
@@ -96,7 +101,7 @@ impl Stage {
     fn settle(&mut self) {
         let until = std::time::Instant::now() + PATIENCE;
         self.rest();
-        while self.ui.workspace.saving() && !asked_about_a_change(&self.ui) {
+        while (self.ui.workspace.saving() || self.ui.files.busy()) && !asked_about_a_change(&self.ui) {
             assert!(std::time::Instant::now() < until, "a change is still being saved");
             std::thread::sleep(Duration::from_millis(1));
             self.rest();

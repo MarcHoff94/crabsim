@@ -653,6 +653,18 @@ pub(crate) fn keep_in_folder(catalogue: &Catalogue, model: &Model) -> Result<(),
     Ok(())
 }
 
+/// The library versions the model at `path` with this `text` uses, whether or not it has problems,
+/// found in `places`. Read through the model crate, so a version kept or used in place of another
+/// counts.
+pub(crate) fn versions_used(places: &LibraryPlaces, path: &str, text: &str) -> Vec<(String, u32)> {
+    versions_in(&crabsim_model::load_with_libraries_what_can_be_read(text, &with_drafts(places.clone(), Some(path))).0)
+}
+
+fn versions_in(model: &Model) -> Vec<(String, u32)> {
+    let linked = model.linked.iter().map(|linked| (linked.library.name.clone(), linked.library.version));
+    linked.chain(model.named_library_versions()).collect()
+}
+
 /// The library versions named by model files in the folder and by stored runs, each once, as
 /// `(name, version)`: those the models folder keeps a copy of.
 pub(crate) fn named_versions(catalogue: &Catalogue) -> Result<Vec<(String, u32)>, OperationError> {
@@ -664,13 +676,7 @@ pub(crate) fn named_versions(catalogue: &Catalogue) -> Result<Vec<(String, u32)>
     };
     for path in crate::model_files::model_paths(catalogue, "")? {
         let Ok(text) = catalogue.folder().tree().read_text(&path) else { continue };
-        // Read through the model crate, so a version kept or used in place of another counts, and
-        // a model with problems still names what it names.
-        let (model, _) = load_what_can_be_read(catalogue, Some(&path), &text);
-        for linked in &model.linked {
-            add(&linked.library.name, linked.library.version);
-        }
-        for (name, version) in model.named_library_versions() {
+        for (name, version) in versions_in(&load_what_can_be_read(catalogue, Some(&path), &text).0) {
             add(&name, version);
         }
     }

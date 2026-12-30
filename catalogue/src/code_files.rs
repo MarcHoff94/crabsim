@@ -8,7 +8,7 @@ use crate::contents::{contents_of, Contents};
 use crate::error::{ErrorKind, OperationError};
 use crate::history::Kind;
 use crate::saving::Files;
-use crate::step::{DraftAgain, Opened};
+use crate::step::{LibraryFile, Opened};
 use crate::{entry, rust, Catalogue, Effect, Entry, Operation};
 use crabsim_model::{model_code_folder, TreeFolder};
 use schemars::JsonSchema;
@@ -101,7 +101,7 @@ impl CodeFile {
     /// Whether the caller may change it: the model's claim decides, and for a draft's the grant
     /// too (ADR 0040), the draft being made from the version the model uses if it has none, as part
     /// of a step saving `files`. That draft, if it was made again after one that went.
-    pub(crate) fn may_change(&self, catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>) -> Result<Option<DraftAgain>, OperationError> {
+    pub(crate) fn may_change(&self, catalogue: &Catalogue, editing: &mut crate::editing::Editing, files: &mut Files<'_>) -> Result<Option<LibraryFile>, OperationError> {
         let model_key = crate::editing::key_of(catalogue, &self.model)?;
         match &self.draft {
             Some(library) => {
@@ -109,7 +109,7 @@ impl CodeFile {
                 let (relative, made) = crate::libraries::make_draft(catalogue, editing, files, &self.model, library)?;
                 if made && crate::library_drafts::follows_one_gone(catalogue, &relative) {
                     let file = crate::library_drafts::kept_texts(catalogue, &relative)?.into_iter().next();
-                    return Ok(file.map(|file| DraftAgain { model: self.model.clone(), library: library.clone(), file }));
+                    return Ok(file.map(|(key, after)| LibraryFile { model: self.model.clone(), key, before: String::new(), after, wording: format!("draft library {library} again") }));
                 }
                 Ok(None)
             }
@@ -169,18 +169,15 @@ fn save(catalogue: &Catalogue, code: CodeFile, mut opened: Opened<'_>, text: &st
     // A draft's library lists its code module (ADR 0040), a step of the model's history as every
     // change to the draft's `library.json` is, or the steps before it couldn't be undone. Undone,
     // it leaves the sources there, so the next write lists the module again.
-    let listed = match &code.draft {
-        Some(library) => crate::libraries::note_module(catalogue, files, &code.folder, &code.module)?.map(|texts| (library, texts)),
-        None => None,
-    };
-    let mut cant_be_undone = opened.save(text, (kind, wording), &[])?;
+    if let Some(library) = &code.draft
+        && let Some((before, after)) = crate::libraries::note_module(catalogue, files, &code.folder, &code.module)?
+    {
+        let key = format!("{}/{}", code.folder, crabsim_model::LIBRARY_FILE);
+        opened.library_files.push(LibraryFile { model: code.model.clone(), key, before, after, wording: format!("add the code module of library {library}") });
+    }
+    let cant_be_undone = opened.save(text, (kind, wording), &[])?;
     if let Some((key, start)) = started {
         opened.editing.record_at(key, &start);
-    }
-    if let Some((library, (before, after))) = listed {
-        let key = format!("{}/{}", code.folder, crabsim_model::LIBRARY_FILE);
-        let kept = crate::library_drafts::keep_library_file(catalogue, &opened.editing, &code.model, key, (&before, &after), format!("add the code module of library {library}"));
-        cant_be_undone = cant_be_undone.or(kept);
     }
     Ok(CodeWritten { file: code.key, file_hash: crate::edit::hash(text), new_module, cant_be_undone })
 }

@@ -6,6 +6,7 @@
 //! and the header's mode, settings and context. JSON is read leniently, as the prototype did, so
 //! a field an agent leaves out or adds changes nothing else.
 
+use crate::link::plain;
 use crate::login::{Login, LoginCard, LoginKind, LoginState, TerminalLogin};
 use crate::permissions::{self, option_of, AgentOption, Choice, Decision, Operations, Whose};
 use crate::requests::{self, Answer, RequestCard, Standing};
@@ -13,7 +14,7 @@ use crate::words;
 use crabsim_catalogue::McpServer;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The protocol version crabsim speaks.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -26,12 +27,67 @@ const AUTH_REQUIRED: i64 = -32000;
 /// `crabsim-mcp`'s instructions, the same for agents inside and outside crabsim.
 pub const NOTE: &str = "[crabsim] You are in the chat inside crabsim's window, beside the model the user has open. The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations. The user sees every tool call you make, and answers crabsim's permission prompts in this chat. Your requests show as cards in this chat, where the user answers them: when one waits for the user's answer, say so in a line and end your turn, rather than calling wait_for_answer. crabsim then sends you the answer in a message of its own starting with [crabsim]. The user can send messages while you work, which reach you inside your turn: answer each one in your next message to the user, even when it needs nothing done.";
 
+/// The part of `NOTE` that a crabsim file's project has otherwise (`Project::note`).
+const NOTE_ON_FOLDER: &str = "The crabsim MCP server is connected on the models folder, which is your working directory: change models only through its operations.";
+
+/// What the agent works on (ADR 0049).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Project {
+    /// A models folder, where the agent works.
+    Folder(PathBuf),
+    /// A crabsim file. The agent works in crabsim's folder for it on this computer, never where the
+    /// file lies: that may be the user's downloads, whose files an agent would take for the
+    /// project's own, with instructions and settings for it among them.
+    File { file: PathBuf, work: PathBuf },
+}
+
+impl Project {
+    /// The project a catalogue is open on.
+    pub fn of(folder: &crabsim_catalogue::ModelsFolder) -> Project {
+        match folder.crabsim_file() {
+            Some(file) => Project::File { file: plain(file), work: plain(&folder.crabsim_folder()) },
+            None => Project::Folder(plain(folder.root())),
+        }
+    }
+
+    /// Where the agent runs, and by which it lists its earlier conversations.
+    pub fn working_directory(&self) -> &Path {
+        match self {
+            Project::Folder(folder) => folder,
+            Project::File { work, .. } => work,
+        }
+    }
+
+    /// Where the agent named `name` has its drafts.
+    fn drafts(&self, name: &str) -> PathBuf {
+        let crabsim = match self {
+            Project::Folder(folder) => folder.join(crabsim_catalogue::CRABSIM_FOLDER),
+            Project::File { work, .. } => work.clone(),
+        };
+        crabsim_catalogue::drafts_folder_in(&crabsim, name)
+    }
+
+    /// The arguments that open it, of `crabsim-mcp` and of the CLI's commands alike.
+    fn arguments(&self) -> [String; 2] {
+        match self {
+            Project::Folder(folder) => ["--models".to_string(), folder.display().to_string()],
+            Project::File { file, .. } => ["--file".to_string(), file.display().to_string()],
+        }
+    }
+
+    /// `NOTE` for this project.
+    pub fn note(&self) -> String {
+        let Project::File { file, .. } = self else { return NOTE.to_string() };
+        let file = file.display();
+        NOTE.replace(NOTE_ON_FOLDER, &format!("The crabsim MCP server is connected on the user's project, the crabsim file {file}: change models only through its operations. Your working directory is crabsim's folder for that file on this computer, which `.crabsim/` stands for. CSV files for code and tables lie beside the crabsim file. The `crabsim` CLI takes `--file \"{file}\"`."))
+    }
+}
+
 /// How the conversation is set up.
 #[derive(Debug, Clone)]
 pub struct Setup {
-    /// The models folder: the agent's working directory.
-    pub models: PathBuf,
-    /// The `crabsim-mcp` the agent starts, with the models folder, under its own identity.
+    pub project: Project,
+    /// The `crabsim-mcp` the agent starts, on the project, under its own identity.
     pub mcp: PathBuf,
     pub operations: Operations,
     /// The first message, with the user's `agents.md` in full (ADR 0035,
@@ -623,6 +679,7 @@ impl Conversation {
     /// A conversation, with its note at the top and the agent's initialisation queued.
     pub fn new(setup: Setup) -> Conversation {
         let mut conversation = Conversation {
+            entries: vec![Entry::Note(setup.project.note())],
             setup,
             servers: Vec::new(),
             servers_changed: false,
@@ -634,7 +691,6 @@ impl Conversation {
             phase: Phase::Starting,
             session: None,
             header: Header::default(),
-            entries: vec![Entry::Note(NOTE.to_string())],
             tools: HashMap::new(),
             prompts: HashSet::new(),
             prompted: HashMap::new(),
@@ -909,13 +965,13 @@ impl Conversation {
         self.learn_agent(name);
     }
 
-    /// crabsim's note as the agent is sent it with the user's first message: `NOTE`, for an agent
+    /// crabsim's note as the agent is sent it with the user's first message: the project's (`Project::note`), for an agent
     /// crabsim started where its drafts folder is (spec issue 251), and the first message when the
     /// agent's system prompt doesn't take it (ADR 0035).
     pub fn note(&self) -> String {
-        let mut note = NOTE.to_string();
+        let mut note = self.setup.project.note();
         if let Some(name) = &self.agent_name {
-            note += &format!(" Your drafts folder is {}. The `crabsim` CLI in your shell acts as you.", crabsim_catalogue::drafts_folder_in(&self.setup.models, name).display());
+            note += &format!(" Your drafts folder is {}. The `crabsim` CLI in your shell acts as you.", self.setup.project.drafts(name).display());
         }
         if !self.header.appends && !self.setup.first_message.is_empty() {
             note += "\n\n";
@@ -955,8 +1011,7 @@ impl Conversation {
 
     /// The `crabsim-mcp` the agent starts, as `session/new` gives it, on the profile chosen.
     pub fn mcp_server(&self) -> Value {
-        let models = self.setup.models.display().to_string();
-        let mut args = vec![json!("--models"), json!(models)];
+        let mut args: Vec<Value> = self.setup.project.arguments().into_iter().map(Value::String).collect();
         if let Some(name) = &self.agent_name {
             args.extend([json!("--agent"), json!(name)]);
         }
@@ -1030,19 +1085,22 @@ impl Conversation {
         message.to_string()
     }
 
-    /// The models folder, the agent's working directory.
-    pub fn models(&self) -> &std::path::Path {
-        &self.setup.models
+    /// What the agent works on.
+    pub fn project(&self) -> &Project {
+        &self.setup.project
+    }
+
+    fn working_directory(&self) -> String {
+        self.setup.project.working_directory().display().to_string()
     }
 
     // Logins (spec issue 174, PR 3).
 
-    /// Asks the agent for a session in the models folder, with `crabsim-mcp` on it.
+    /// Asks the agent for a session in the project's working directory, with `crabsim-mcp` on it.
     fn open_session(&mut self) {
         self.start_servers();
-        let models = self.setup.models.display().to_string();
         let servers = self.mcp_servers();
-        let params = self.session_params(json!({ "cwd": models, "mcpServers": servers }));
+        let params = self.session_params(json!({ "cwd": self.working_directory(), "mcpServers": servers }));
         self.request("session/new", params, Asked::NewSession);
         self.phase = Phase::Starting;
     }
@@ -1730,7 +1788,7 @@ impl Conversation {
         if !self.lists_earlier() {
             return;
         }
-        let mut params = json!({ "cwd": self.setup.models.display().to_string() });
+        let mut params = json!({ "cwd": self.working_directory() });
         if more {
             let Some(cursor) = self.cursor.clone() else { return };
             params["cursor"] = json!(cursor);
@@ -1780,8 +1838,7 @@ impl Conversation {
         self.opening = true;
         self.header.title = Some(earlier.name());
         self.start_servers();
-        let models = self.setup.models.display().to_string();
-        let params = self.session_params(json!({ "sessionId": earlier.id, "cwd": models, "mcpServers": self.mcp_servers() }));
+        let params = self.session_params(json!({ "sessionId": earlier.id, "cwd": self.working_directory(), "mcpServers": self.mcp_servers() }));
         if self.offers.load {
             self.request("session/load", params, Asked::Load { earlier });
         } else {
@@ -1801,7 +1858,7 @@ impl Conversation {
 
     /// Forgets what the conversation showed, for another.
     fn reset(&mut self) {
-        self.entries = vec![Entry::Note(NOTE.to_string())];
+        self.entries = vec![Entry::Note(self.setup.project.note())];
         self.tools.clear();
         self.prompts.clear();
         self.prompted.clear();
@@ -1834,7 +1891,8 @@ impl Conversation {
             self.replayed_attached = Attached::default();
         }
         self.replayed = message;
-        let text = text.strip_prefix(NOTE).unwrap_or(&text).trim();
+        // As it was sent, with the drafts folder and the first message, or without.
+        let text = [self.note(), self.setup.project.note()].iter().find_map(|note| text.strip_prefix(note)).unwrap_or(&text).trim();
         if text.is_empty() || text.starts_with("[crabsim] You are in the chat inside crabsim's window") {
             return;
         }

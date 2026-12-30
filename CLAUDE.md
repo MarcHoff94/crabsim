@@ -22,6 +22,35 @@ cargo run --release --bin crabsim -- --model models/demo.json --scenario "With b
 cargo run --release --bin crabsim -- run --models my-models --model line.json --length 30d --observations 5
 cargo run --release --bin crabsim -- runs --models my-models
 
+# Make a crabsim file, which holds a project's models, history, code, libraries and results in one (ADR 0049); every command takes --file in place of --models
+cargo run --release --bin crabsim -- new "Seat line.crabsim"
+cargo run --release --bin crabsim -- runs --file "Seat line.crabsim"
+
+# Save a crabsim file when you say so rather than at once (off), then save what a window left waiting, or go back to the last save
+cargo run --release --bin crabsim -- saving off --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- save --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- discard --yes --file "Seat line.crabsim"
+
+# Make a crabsim file of a models folder, which stays as it is, copy it whole, or share a copy without its undo history and with the results of the runs named
+cargo run --release --bin crabsim -- new "Seat line.crabsim" --from my-models
+cargo run --release --bin crabsim -- copy "Seat line 2.crabsim" --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- share "For Anna.crabsim" --run run-3 --file "Seat line.crabsim"
+
+# What takes the room in a crabsim file, give room back, and have each save written to a folder as plain files for Git
+cargo run --release --bin crabsim -- size --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- make-smaller --old-runs --history --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- readable-folder texts --file "Seat line.crabsim"
+
+# See the texts for agents, and the code that uses CSV files, which a crabsim file from someone else brings, then allow them
+cargo run --release --bin crabsim -- unseen --file "Seat line.crabsim"
+cargo run --release --bin crabsim -- unseen --allow texts,code --file "Seat line.crabsim"
+
+# What a save costs in a models folder and in a crabsim file, by the model's size, and what saving by hand costs
+cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture --test-threads 1 how_long
+
+# What copying, sharing and shrinking a crabsim file of 340 MB costs, and a readable folder at each save (under a minute)
+cargo test --release -p crabsim-catalogue --test sharing -- --ignored --nocapture how_long
+
 # Where a model stands (its scenarios, requests, verdicts and next step), answer what an agent proposed (accept, ask-for-changes or decline, with --comment), and check it in its scenarios, or those --scenario names
 cargo run --release --bin crabsim -- status --models my-models line.json
 cargo run --release --bin crabsim -- answer --models my-models line.json r1 accept
@@ -67,7 +96,7 @@ cargo bench --bench reference
 cargo bench --bench tables
 cargo bench -p crabsim-code --bench tables
 
-# Build the MCP server, then run it as `crabsim-mcp --models <folder>` from a harness, over stdio.
+# Build the MCP server, then run it as `crabsim-mcp --models <folder>` or `--file <file>` from a harness, over stdio.
 # Rebuild it after pulling: nothing else does, and a running one locks its .exe on Windows
 cargo build --release -p crabsim-mcp
 
@@ -106,7 +135,9 @@ cargo test -p crabsim-code
 # Measure what a call of user code costs, against the demo without code
 cargo bench -p crabsim-code --bench calls
 
-# Run the UI (a Bevy application, ADR 0006) on a models folder, optimised without LTO so it rebuilds quickly
+# Run the UI (a Bevy application, ADR 0006) on a crabsim file, with its start screen, or on a models folder, optimised without LTO so it rebuilds quickly
+cargo run -p crabsim-ui --profile ui -- "Seat line.crabsim"
+cargo run -p crabsim-ui --profile ui
 cargo run -p crabsim-ui --profile ui -- --models models
 
 # Run the window's tests, the ones that open it and use it too, without Bevy or a screen; optimised (--profile ui) its speed is judged as well

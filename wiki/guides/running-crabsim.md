@@ -53,7 +53,7 @@ Then point a harness at `target/release/crabsim-mcp` with `--models <folder>`, o
 cargo run -p crabsim-ui --profile ui -- --models models
 ```
 
-Without `--models` it opens `crabsim-models` in the user's Documents, made with the demo on the first start. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
+With a crabsim file in place of `--models models`, such as `"Seat line.crabsim"`, it opens that. With neither it shows a start screen: new, open, the files last open, and the demo. Its chat starts the agent chosen from the ACP registry, or one given with `--agent "<command>"`, and `--chat-log <file>` records the session. The `ui` profile is optimised without LTO, so it rebuilds in seconds. The first build compiles Bevy and takes several minutes. See [Live Session & UI](../architecture/live-session-and-ui.md) for what it shows.
 
 ## In your own code
 

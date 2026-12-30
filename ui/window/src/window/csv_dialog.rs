@@ -147,7 +147,7 @@ pub fn csv_dialog(ctx: &egui::Context, ui: &mut Ui, session: &Session, wall: Dur
                 }
             });
         }
-        let field = modal.add(egui::TextEdit::singleline(&mut form.file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).hint_text("a name in the models folder, or a full path"));
+        let field = modal.add(egui::TextEdit::singleline(&mut form.file).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).hint_text("a name in the project's folder, or a full path"));
         if std::mem::take(&mut ui.csv.begins) {
             field.request_focus();
         }

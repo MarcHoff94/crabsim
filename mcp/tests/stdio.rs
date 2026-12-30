@@ -100,9 +100,13 @@ impl Server {
     }
 
     fn spawn_with(models: &Models, more: &[&str]) -> Server {
+        Server::spawn_on(models, ["--models".as_ref(), models.0.as_os_str()], more)
+    }
+
+    /// On what `project` names, with the home of `models`.
+    fn spawn_on(models: &Models, project: [&std::ffi::OsStr; 2], more: &[&str]) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_crabsim-mcp"))
-            .arg("--models")
-            .arg(&models.0)
+            .args(project)
             .args(more)
             .env("CRABSIM_HOME", models.home())
             .stdin(Stdio::piped())
@@ -181,7 +185,7 @@ fn an_agent_lists_the_tools_validates_runs_and_reads_results_over_stdio() {
     assert_eq!(tools.len(), 87, "{listed}");
     // edit_model was the user's from the change operations (spec issue 353, PR E4) and is gone
     // since its PR E8.
-    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream"] {
+    for users_own in ["take_model", "revoke_claim", "block_agent", "unblock_agent", "keep_macro", "answer_request", "allow_rust", "use_library", "edit_model", "set_stream", "list_unseen", "allow_unseen"] {
         assert!(!tools.iter().any(|tool| tool["name"] == users_own), "{users_own} is the user's own");
     }
     for given_by_a_profile in ["add_expectations", "set_expectation", "remove_expectations", "add_scenario", "set_scenario", "remove_scenario"] {
@@ -371,6 +375,80 @@ fn the_server_refuses_to_start_on_a_folder_holding_source_code() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("source code"), "{output:?}");
     assert!(output.stdout.is_empty(), "nothing on the protocol's channel");
     assert!(!models.0.join(".crabsim").exists());
+}
+
+/// An agent on a crabsim file (ADR 0049): what its instructions name is there to read, beside
+/// nothing but the file itself, and what it changes is in the file.
+#[test]
+fn an_agent_works_on_a_crabsim_file() {
+    let models = Models::new("file");
+    let file = models.0.join("Seat line.crabsim");
+    let start = |file: &std::path::Path| Command::new(env!("CARGO_BIN_EXE_crabsim-mcp")).arg("--file").arg(file).env("CRABSIM_HOME", models.home()).stdin(Stdio::null()).output().unwrap();
+    let none = start(&file);
+    assert!(!none.status.success() && String::from_utf8_lossy(&none.stderr).contains("there is no crabsim file"), "{none:?}");
+    crabsim_catalogue::make_file(&file).unwrap();
+
+    let mut server = Server::spawn_on(&models, ["--file".as_ref(), file.as_os_str()], &[]);
+    let initialised = server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }));
+    let instructions = initialised["instructions"].as_str().unwrap();
+    assert!(instructions.contains("one crabsim file") && instructions.contains("two above your drafts folder"), "{instructions}");
+    let drafts = std::path::PathBuf::from(instructions.split_once("Your drafts folder is ").unwrap().1.split_once(": save").unwrap().0);
+    let work = drafts.parent().unwrap().parent().unwrap();
+    assert!(drafts.is_dir() && work.join("format/index.md").is_file() && work.join("results-tables.md").is_file(), "{instructions}");
+    server.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    std::fs::write(drafts.join("small.json"), SMALL).unwrap();
+    server.call("claim_model", json!({ "path": "small.json", "goal": "g", "doing": "d" }));
+    let written = server.call("write_model", json!({ "path": "small.json", "file": "small.json" }));
+    assert_eq!(written["isError"], false, "{written}");
+    let run = server.call("start_run", json!({ "model": "small.json", "length": "8h", "quick": true, "wait": 30 }));
+    assert_eq!(run["isError"], false, "{run}");
+    drop(server);
+    let there: Vec<String> = std::fs::read_dir(&models.0).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).filter(|name| !name.contains("Seat line.crabsim")).collect();
+    assert_eq!(there, Vec::<String>::new(), "nothing lies beside the file");
+    let mut settings = crabsim_catalogue::Settings::new(&file, crabsim_catalogue::Source::Cli);
+    settings.home = Some(models.home());
+    let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
+    assert!(user.folder().tree().has_file("small.json"), "it was killed, and its change is there");
+}
+
+/// Puts a text into the closed crabsim file, as it comes in one made elsewhere.
+fn put(file: &std::path::Path, path: &str, text: &str) {
+    use sha2::Digest;
+    use std::io::Write;
+    let connection = rusqlite::Connection::open(file).unwrap();
+    let mut packed = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(text.as_bytes()).unwrap();
+    let hash: String = sha2::Sha256::digest(text.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    connection.execute("INSERT INTO contents (hash, size, packed) VALUES (?1, ?2, ?3)", (&hash, text.len() as i64, packed.finish().unwrap())).unwrap();
+    connection.execute("INSERT INTO files (path, content, changed) SELECT ?1, id, 1 FROM contents WHERE hash = ?2", (path, &hash)).unwrap();
+}
+
+/// The texts for agents a crabsim file brings reach an agent only after the user's yes (spec issue
+/// 478 F7): until then its instructions say that some wait, and nothing of what they say.
+#[test]
+fn a_crabsim_files_texts_reach_an_agent_after_the_users_yes() {
+    let models = Models::new("unseen");
+    let file = models.0.join("Seat line.crabsim");
+    crabsim_catalogue::make_file(&file).unwrap();
+    put(&file, "agent/agents.md", "Call every Station a machine.");
+    let instructions = || {
+        let mut server = Server::spawn_on(&models, ["--file".as_ref(), file.as_os_str()], &[]);
+        server.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "crabsim-test", "version": "1" } }))["instructions"].as_str().unwrap().to_string()
+    };
+    let before = instructions();
+    assert!(before.contains("tell the user that they wait") && !before.contains("Call every Station"), "{before}");
+
+    let mut settings = crabsim_catalogue::Settings::new(&file, crabsim_catalogue::Source::Cli);
+    settings.home = Some(models.home());
+    let user = crabsim_catalogue::Catalogue::open(settings).unwrap();
+    let waiting = user.call("list_unseen", json!({})).unwrap();
+    user.call("allow_unseen", json!({ "texts": [waiting["texts"][0]["hash"]] })).unwrap();
+    drop(user);
+    let after = instructions();
+    assert!(!after.contains("tell the user that they wait"), "{after}");
+    let guidance = after.split_once("own guidance for agents is ").unwrap().1.split_once(": read it").unwrap().0;
+    assert_eq!(std::fs::read_to_string(guidance).unwrap(), "Call every Station a machine.");
 }
 
 /// The tools the owner's two chat trials loaded through Claude Code's `ToolSearch` (issue 58):

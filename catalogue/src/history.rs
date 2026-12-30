@@ -305,7 +305,13 @@ impl History<'_> {
         Ok(self.head(path)?.map(|(_, hash)| hash))
     }
 
+    /// Before anything of the history of `path` changes, or of its versions.
+    fn before_change(&self, path: &str) -> rusqlite::Result<()> {
+        self.file.map_or(Ok(()), |_| crate::unsaved::before_history(self.connection, path))
+    }
+
     fn clear(&self, path: &str) -> rusqlite::Result<()> {
+        self.before_change(path)?;
         self.connection.execute("DELETE FROM entries WHERE path = ?1", [path])?;
         self.prune(path)
     }
@@ -403,6 +409,7 @@ impl History<'_> {
 
     /// `append`, `unchanged_too` keeping a change that left the text as it was.
     fn append_in(&self, path: &str, change: &Change<'_>, by: &By<'_>, group: Option<i64>, (changes, bytes): (usize, u64), unchanged_too: bool) -> rusqlite::Result<Option<i64>> {
+        self.before_change(path)?;
         let head = self.head(path)?;
         let after_hash = crate::edit::hash(change.after);
         let before = match (&change.before, head) {
@@ -557,6 +564,9 @@ impl History<'_> {
                 return Err(OperationError::new(ErrorKind::ChangedOutside, format!("`{other}`, which this step changed too, changed since, so the step can't be {what}")));
             }
             putting.push((other, self.version(*gets).map_err(failed)?.1));
+        }
+        for changed in std::iter::once(path).chain(also.iter().map(|(other, ..)| other.as_str())) {
+            self.before_change(changed).map_err(failed)?;
         }
         for entry in &taken {
             self.connection.execute("UPDATE entries SET undone = ?1 WHERE id = ?2", (i64::from(way == Way::Undo), entry.id)).map_err(failed)?;

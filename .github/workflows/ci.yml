@@ -59,7 +59,7 @@ jobs:
         run: |
           mkdir D:\speed
           $env:TMP = "D:\speed"; $env:TEMP = "D:\speed"
-          cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture how_long
+          cargo test --release -p crabsim-catalogue --lib -- --ignored --nocapture --test-threads 1 how_long
 
   # Opens crabsim's window without a screen and uses it as a person does (ADR 0050).
   window:

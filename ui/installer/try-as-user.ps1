@@ -70,7 +70,8 @@ function Spot($process, [int]$x, [int]$y) {
     [Hand]::ClientToScreen($process.MainWindowHandle, [ref]$spot) | Out-Null
     $spot
 }
-# Waits until the window shows something, which takes a while without a graphics card.
+# Waits until the window shows something, which takes a few seconds without a graphics card. Longer,
+# and it waits for the mouse rather than for its graphics.
 function Wait-Drawn($process) {
     $began = Get-Date
     $pixel = New-Object System.Drawing.Bitmap 1, 1
@@ -81,7 +82,7 @@ function Wait-Drawn($process) {
         $colour = $pixel.GetPixel(0, 0)
         $seconds = [math]::Round(((Get-Date) - $began).TotalSeconds, 1)
     } while ($colour.R + $colour.G + $colour.B -eq 0 -and $seconds -lt 60)
-    Write-Host "It showed something after another $seconds s"
+    Check "the window shows something soon, after $seconds s" ($seconds -lt 10)
     Start-Sleep 2
 }
 function Close-Window($process) {

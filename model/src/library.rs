@@ -64,23 +64,34 @@ pub fn is_library_id(text: &str) -> bool {
 /// The hash of what the version of library `name` in `folder` is, however it was built, in
 /// lowercase hexadecimal digits: every file by its path and content but its built module and the
 /// `Cargo.toml` and `Cargo.lock` crabsim writes at a build. A module without sources is all there is
-/// of its code, so it counts. Ids are worked out from it ([`library_id`]), so it never changes.
+/// of its code, so it counts. Lines end as crabsim writes them, whatever Git made of a models folder on
+/// Windows. Ids are worked out from it ([`library_id`]), so it never changes.
 pub fn version_hash(folder: &TreeFolder, name: &str) -> String {
     let mut but = vec![format!("{name}/Cargo.toml"), format!("{name}/Cargo.lock")];
     if folder.has_folder(&format!("{name}/src")) {
         but.push(format!("{name}.wasm"));
     }
-    hash_of_files(folder, &but)
+    hash_of(folder, &but, |file, bytes| if file.ends_with(".wasm") { bytes } else { with_plain_line_ends(bytes) })
+}
+
+/// `bytes` with each `\r\n` as `\n`.
+fn with_plain_line_ends(bytes: Vec<u8>) -> Vec<u8> {
+    let follows = |place: usize| bytes.get(place + 1) == Some(&b'\n');
+    bytes.iter().enumerate().filter(|(place, byte)| !(**byte == b'\r' && follows(*place))).map(|(_, byte)| *byte).collect()
 }
 
 /// The hash of every file in `folder` but what a build left and those in `but`, by path and content.
 pub fn hash_of_files(folder: &TreeFolder, but: &[String]) -> String {
+    hash_of(folder, but, |_, bytes| bytes)
+}
+
+fn hash_of(folder: &TreeFolder, but: &[String], read_as: impl Fn(&str, Vec<u8>) -> Vec<u8>) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for name in folder.all_files().into_iter().filter(|name| !but.contains(name)) {
         hasher.update(name.as_bytes());
         hasher.update([0]);
-        hasher.update(folder.read(&name).unwrap_or_default());
+        hasher.update(read_as(&name, folder.read(&name).unwrap_or_default()));
         hasher.update([0]);
     }
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()

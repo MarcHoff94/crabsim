@@ -19,6 +19,7 @@ mod scenario_grid;
 mod server_windows;
 mod csv_dialog;
 mod table_window;
+mod update_notes;
 
 use must_do::{status_in_dock, StatusAsk};
 use egui::Vec2;
@@ -1030,6 +1031,8 @@ pub struct Ui {
     theme: Theme,
     /// Opening, saving and sharing crabsim files (spec issue 478, F8).
     pub files: file_windows::Files,
+    /// Whether there is a newer crabsim, and getting it (spec issue 478, F12).
+    pub updates: crate::updates::Updates,
 }
 
 impl Ui {
@@ -1058,6 +1061,7 @@ impl Ui {
         let period_text = format_time(workspace.measuring_period());
         let files = file_windows::Files::new(remembered_file.as_deref());
         let mut ui = Ui {
+            updates: crate::updates::Updates::default(),
             view,
             camera: None,
             camera_moved: false,
@@ -1779,6 +1783,7 @@ pub struct MouseButton {
 /// it in the last pass, for a panel or a window. Answers the objects dragged, and where to.
 pub fn before_panels(ui: &mut Ui, session: &Session, mouse: &Mouse, egui_has_the_mouse: bool) -> Vec<(u32, Point)> {
     file_windows::came(ui, session);
+    update_notes::follow(ui);
     pick_up_changes(ui, session);
     drain_session(ui, session);
     request_details(ui, session);
@@ -1831,6 +1836,8 @@ fn fit_the_model(ui: &mut Ui) {
 pub fn may_close(ui: &mut Ui, session: &Session, asked: bool) -> bool {
     if asked {
         ui.closing = true;
+        // Closed for itself, though an installer was to start at an earlier try.
+        ui.updates.dont_install();
         if table_window::may_have_changed(ui) {
             let wall = ui.clock.elapsed();
             table_window::reset_and_keep(ui, session, wall);
@@ -1847,6 +1854,7 @@ pub fn may_close(ui: &mut Ui, session: &Session, asked: bool) -> bool {
     } else if !ui.workspace.saving() && ui.pending_lines.is_empty() && file_windows::may_close(ui) {
         write_codes_files(ui);
         ui.code_writes.finish();
+        ui.updates.closes();
         return true;
     }
     false
@@ -2315,6 +2323,12 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let wall = ui.clock.elapsed();
     if !ui.workspace.has_folder() {
         ui.canvas = None;
+        if update_notes::any(&ui.updates) {
+            let strip = egui::Panel::top("updates").frame(egui::Frame::new().fill(c32(pal().panel))).show(&mut root, |panel| update_notes::strip(panel, &ui.updates));
+            if let Some(asked) = strip.inner {
+                update_notes::does(ui, asked);
+            }
+        }
         file_windows::start_screen(&ctx, &mut root, ui);
         file_windows::dialogs(&ctx, ui, session);
         ui.over_egui = true;
@@ -2543,7 +2557,8 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let about_the_file = file_windows::Notices::of(&ctx, ui);
     let newer_library = library_windows::Newer::of(ui);
     let mut next_hook = false;
-    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() || about_the_file.any() || newer_library.is_some() {
+    let mut update_asked = None;
+    if error.is_some() || break_hit.is_some() || banner.is_some() || marker.is_some() || rust_wanted.is_some() || model_changed || building.is_some() || run_wants_rust.is_some() || about_the_file.any() || newer_library.is_some() || update_notes::any(&ui.updates) {
         let strip = egui::Panel::top("notices").frame(egui::Frame::new().fill(c32(pal().panel))).show(&mut root, |panel| {
             panel.spacing_mut().item_spacing.y = 0.0;
             if let Some(error) = &error {
@@ -2617,6 +2632,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                     row.colored_label(c32(pal().notice_text), "The model file changed. The run carries on with the model it started with: Reset to use the new one.");
                 });
             }
+            update_asked = update_notes::strip(panel, &ui.updates);
         });
         bottom_of_bars = strip.response.rect.bottom();
     }
@@ -2695,6 +2711,7 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     let mut macros_asked = None;
     let mut theme_asked = None;
     let mut servers_asked = None;
+    let mut update_wish = None;
     let mut layout_asked = None;
     let mut status_asked = false;
     let building = ui.view.allows_building();
@@ -2746,15 +2763,21 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
                         panel.weak("Open a model to see its changes.");
                     }
                     Place::Settings => {
-                        theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
-                        editor_setting(panel, ui);
-                        listing_setting(panel, ui);
-                        if let Some(asked) = library_windows::section(panel, ui) {
-                            library_asked = Some(LibraryAsk::Folders(asked));
-                        }
-                        servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
-                        panel.add_space(10.0);
-                        editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
+                        // Here too: a folder is taken off its list at the panel's right edge.
+                        let beside = egui::Frame::new().inner_margin(egui::Margin { right: 8, ..Default::default() });
+                        beside.show(panel, |panel| {
+                            theme_asked = settings_panel(panel, ui.theme, &mut ui.keys_help);
+                            editor_setting(panel, ui);
+                            listing_setting(panel, ui);
+                            if let Some(asked) = library_windows::section(panel, ui) {
+                                library_asked = Some(LibraryAsk::Folders(asked));
+                            }
+                            servers_asked = server_windows::section(panel, &ui.servers, ui.workspace.has_folder());
+                            panel.add_space(10.0);
+                            update_wish = update_notes::section(panel, &ui.updates);
+                            panel.add_space(10.0);
+                            editors_action = agents_tab(panel, ui.workspace.opened(), ui.editors.as_ref(), ui.editors_note.as_deref());
+                        });
                     }
                 });
             });
@@ -2773,6 +2796,9 @@ pub fn panels(ctx: &egui::Context, ui: &mut Ui, session: &Session) {
     }
     if let Some(asked) = layout_asked {
         layout_windows::does(&ctx, ui, asked);
+    }
+    if let Some(asked) = update_asked.or(update_wish) {
+        update_notes::does(ui, asked);
     }
     if let Some(asked) = servers_asked {
         server_windows::does(&ctx, &mut ui.servers, asked);

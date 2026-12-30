@@ -62,6 +62,7 @@ pub mod table_lookup;
 pub mod table_search;
 pub mod tables;
 pub mod theme;
+pub mod updates;
 pub mod value_types;
 pub mod view;
 pub mod window;

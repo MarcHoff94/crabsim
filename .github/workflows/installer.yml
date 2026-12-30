@@ -1,0 +1,73 @@
+# Builds crabsim's installer for Windows and tries it as a person without admin rights: installing,
+# a double-click on a crabsim file, an update over the open window and removing it
+# (ui/installer/README.md). On a pull request only when it touches what this depends on, since it
+# takes long. `release.yml` runs it for a release.
+name: Installer
+
+on:
+  pull_request:
+    paths:
+      - ui/installer/**
+      - ui/src/**
+      - ui/build.rs
+      - ui/Cargo.toml
+      - ui/logo/crabsim.ico
+      - .github/workflows/installer.yml
+      - .github/workflows/release.yml
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # As it is shipped, but for a pull request, which needn't wait for the slowest optimising.
+  PROFILE: ${{ github.event_name == 'pull_request' && 'ui' || 'release' }}
+
+jobs:
+  installer:
+    name: Installer
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The build takes most of the time, and what is tried after it can fail.
+          cache-on-failure: true
+          key: ${{ env.PROFILE }}
+      - name: Install cargo-about, which gathers the licences
+        run: cargo install --locked cargo-about@0.9.3 --features cli
+      - name: Build the installer
+        run: ./ui/installer/build.ps1 -BuildProfile $env:PROFILE -Output out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: out/crabsim-*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+      - name: Pack it once more as a later version, to try an update
+        run: ./ui/installer/build.ps1 -BuildProfile $env:PROFILE -Output out -As 99.0.0
+      - name: The programs need nothing that Windows doesn't have
+        run: |
+          foreach ($program in "crabsim-ui", "crabsim", "crabsim-mcp") {
+            $needs = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("target/x86_64-pc-windows-msvc/$env:PROFILE/$program.exe"))
+            if ($needs -match "(?i)(vcruntime|msvcp)\d+\w*\.dll") { throw "$program needs $($Matches[0])" }
+          }
+      - name: Try it as a person without admin rights
+        run: ./ui/installer/try.ps1 -First (Get-Item out/crabsim-*-setup.exe) -Next (Get-Item out/later/crabsim-*-setup.exe) -Results tried
+      - name: What the person saw
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tried
+          path: tried
+          retention-days: 7

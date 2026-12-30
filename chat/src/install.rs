@@ -431,7 +431,8 @@ fn go_on(report: &mut dyn FnMut(Progress) -> bool, progress: Progress) -> Result
 }
 
 /// Fetches `url` into `file`, checking it against `sha256`, which `whose` words the source of.
-fn fetch_checked(fetch: &dyn Fetch, url: &str, sha256: &str, file: &Path, what: &str, whose: &str, report: &mut dyn FnMut(Progress) -> bool) -> Result<(), String> {
+/// Nothing is left of a download that fails, is cancelled or doesn't match.
+pub fn fetch_checked(fetch: &dyn Fetch, url: &str, sha256: &str, file: &Path, what: &str, whose: &str, report: &mut dyn FnMut(Progress) -> bool) -> Result<(), String> {
     std::fs::create_dir_all(file.parent().expect("a download has a folder")).map_err(|error| format!("crabsim couldn't make its downloads folder: {error}"))?;
     let mut writer = Hashing { file: std::fs::File::create(file).map_err(|error| format!("crabsim couldn't save the download: {error}"))?, hasher: Sha256::new() };
     let step = format!("Downloading {what}");

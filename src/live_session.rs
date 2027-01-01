@@ -830,7 +830,8 @@ struct SessionThread<'a, C> {
     shown_reported: SimTime,
     buffer: Buffer,
     stopped: Option<Stopped>,
-    /// The first is from Init and always stays.
+    /// The first is from Init, or from where the run was given if that was later, and always stays.
+    /// There is one whenever the run is initialised, so nothing is computed without it.
     checkpoints: Vec<Checkpoint>,
     events_at_last_checkpoint: u64,
     log: Vec<(SimTime, Action)>,
@@ -863,7 +864,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
     ) -> Self {
         run.set_recording(SHOWN);
         run.give_every_write(true);
-        SessionThread {
+        let mut session = SessionThread {
             shown: run.time(),
             shown_reported: run.time(),
             run,
@@ -896,7 +897,12 @@ impl<'a, C: Clock> SessionThread<'a, C> {
             waiting_files: VecDeque::new(),
             waiting_bytes: 0,
             files_sent: 0,
+        };
+        // A run given past Init is computed ahead at once, before any command.
+        if session.run.is_initialised() {
+            session.take_checkpoint();
         }
+        session
     }
 
     fn run(mut self) {
@@ -1108,7 +1114,7 @@ impl<'a, C: Clock> SessionThread<'a, C> {
         }
     }
 
-    /// Does Init if the run needs it, reporting it, and takes the first checkpoint.
+    /// Does Init if the run needs it, reporting it and taking the first checkpoint.
     fn ensure_initialised(&mut self) -> bool {
         if !self.run.is_initialised() {
             match self.run.init() {
@@ -1119,15 +1125,13 @@ impl<'a, C: Clock> SessionThread<'a, C> {
                     self.send_log_lines();
                     self.observe_occurrences(occurrences, decisions);
                     self.observe(SessionOutput::State(self.run.state()));
+                    self.take_checkpoint();
                 }
                 Err(error) => {
                     self.fail(error);
                     return false;
                 }
             }
-        }
-        if self.checkpoints.is_empty() {
-            self.take_checkpoint();
         }
         true
     }

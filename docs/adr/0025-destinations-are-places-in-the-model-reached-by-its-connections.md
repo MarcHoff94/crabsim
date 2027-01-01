@@ -14,3 +14,7 @@ An MU's destination is the name of an instance, or of a class standing for any o
 - **A way that reaches the destination but is blocked is waited for,** as any blocked successor is. Taking another way would send the MU wrong.
 - **What reaches where** is found by searching back from each destination's instances along the connections, once per run, in time growing with destinations times connections. Faster ways to find it on very large models are a topic for later: it is a well-known problem on networks.
 - **Models without destinations pay nothing:** the table is built only for objects whose distribution is by destination.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+A destination may also be a layer, standing for any Station in it, and an exit side's list may name a port, standing for everything reached through it.

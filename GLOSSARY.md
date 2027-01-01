@@ -167,7 +167,7 @@ A file in the project saying where a line has to fit: its **drawings** and its *
 _Avoid_: Layout for where a model's objects stand: say their placement
 
 **Drawing**:
-A CAD file (DXF) in a layout, shown under the model at its real size with its own colours and layers. crabsim checks nothing against it.
+A CAD file (DXF) in a layout, shown under the model at its real size with its own colours and drawing layers. crabsim checks nothing against it. What a CAD program calls its layers is always a **drawing layer** here, since a layer is part of a model (ADR 0052).
 _Avoid_: Layout image, picture (what the user knows about a run)
 
 **Hall**:
@@ -477,6 +477,30 @@ _Avoid_: Linked file, data source
 **Order list**:
 A table a Source works off: which MU class, how many and from when, in the order of its rows.
 _Avoid_: Delivery table, schedule
+
+### Layers
+
+Decided in ADR 0052, not built yet.
+
+**Layer**:
+An object that holds other objects, layers among them: part of a line, or only tables and lists. The model itself is the outermost one, `root`. A layer class can be placed many times, each placed layer inheriting what is inside. A run knows no layers.
+_Avoid_: Submodel, frame, group, drawing layer (a CAD file's)
+
+**Port**:
+A named point on a layer's border that connectors go through. Its first connection makes it an **in port** or an **out port**, never both. It takes no time and holds no MUs. By default the object an MU comes from decides among the ways behind it, or the port decides itself.
+_Avoid_: Door, gate, interface, entrance and exit (a connection's places in an object's order)
+
+**Path** (of an object):
+How an object is named from elsewhere, names joined by dots: `Pair_1.Machine_A` inward, `~.Store` one layer outward, `root.Hall_A.Store` from the top. A bare name means the same layer, and nothing is looked for further out.
+_Avoid_: Address, class path (folders, joined by `/`)
+
+**Floor of its own**:
+What a layer may have instead of lying on the floor around it: another storey or hall, with a layout or none. Nothing around it is checked for it.
+_Avoid_: Level
+
+**Layer setting**:
+An own attribute of a layer, which objects inside take as `layer.<name>`, such as a cycle time set once for two machines.
+_Avoid_: Parameter
 
 ### Libraries
 

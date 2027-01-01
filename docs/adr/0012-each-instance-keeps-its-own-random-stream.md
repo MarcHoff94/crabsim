@@ -14,3 +14,7 @@ An instance's random numbers come from the run's seed and the instance's **strea
 - **`compare_runs`** pairs every figure by observation when both runs used the same seed and number of observations, which is valid whatever the models, and reports per object whether it drew the same random numbers (the same stream in both). `edit_model`'s warning that removing an instance breaks pairing is gone.
 - **The cost:** one stream per object on the model description and the run, read once at Init. Nothing per event. A model file grows by one line per instance, about 8% for the benchmark's 6,006-object model, and `edit_model` on it slows by as much.
 - **What can still break pairing:** changing a stream by hand, or `write_model` with a text whose streams differ, such as a model written afresh. A model built from scratch in two separate files doesn't share streams unless they were copied.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+An object placed by a layer class has no stream written for it at each place. Its random numbers come from the placed layer's stream and its own in the class together. Objects that are put into a layer without a class keep their streams.

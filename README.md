@@ -10,6 +10,22 @@
 
 A discrete-event simulator for any material flow, such as a factory line, written in Rust. A model is made of Sources, Stations, Buffers and Drains that create, work on, hold and take out moveable units (MUs), and Conveyors that carry them along curved and rising paths. Any object can fail at random, be paused or be stopped by hand, and every object keeps statistics such as busy, blocked and failed time, lead time and throughput. Rules, or code of your own, decide where each MU goes and how long it takes, and expectations say what a model must do, so crabsim can check it.
 
+## Download for Windows
+
+**[Get the installer][installer]** (about 54 MB, for 64-bit Windows 10 or later). It needs no admin rights and nothing installed beforehand, not even Rust.
+
+There is no release yet, so for now GitHub hands it out with the run that built it, and only to people signed in, with any GitHub account:
+
+1. Follow the link and open the newest run with a green tick.
+2. Under **Artifacts**, at the foot of that page, click **installer**. You get a zip file. GitHub deletes it after a while, 7 to 90 days, so if it says **Expired**, no newer one has been built yet.
+3. Open the zip file and double-click `crabsim-…-setup.exe` in it. The installer isn't signed yet, so Windows may say "Windows protected your PC": click **More info**, then **Run anyway**.
+
+Start crabsim from the Start menu and click **Open the demo**, or double-click any `.crabsim` file. The window, the command line and the server for AI agents are all in it. To build crabsim yourself instead, go to [Build from source](#build-from-source).
+
+[installer]: https://github.com/MarcHoff94/crabsim/actions/workflows/installer.yml?query=branch%3Amaster+is%3Asuccess
+
+## What it does
+
 An AI agent can do anything you can, through the same operations: build a model, run it and read the results, from its own harness or from a chat in crabsim's window. What it proposes a model must do, you agree or decline.
 
 crabsim exists to simulate long periods as fast as possible: a year of the demo model takes about 1.2 seconds, at about 12.5 million events per second, and a run's memory stays flat however long it is. A live session can also play a run at a chosen speed, step forward and back through it, and take interventions while it plays, which is what the window shows.
@@ -38,13 +54,13 @@ crabsim exists to simulate long periods as fast as possible: a year of the demo 
 
   The plan for what comes next is under "Possible next steps" in `docs/agents/handoff.md`.
 
-## Requirements
+## Build from source
 
-Rust, installed through [rustup](https://rustup.rs). The repo pins its Rust version in `rust-toolchain.toml`, so rustup fetches the right one by itself the first time you build, with the WebAssembly target that code modules are built for. On Windows you also need the Visual Studio C++ build tools, which the rustup installer offers.
+To use crabsim on Windows, [the installer](#download-for-windows) is all you need. To build it you need Rust, installed through [rustup](https://rustup.rs). The repo pins its Rust version in `rust-toolchain.toml`, so rustup fetches the right one by itself the first time you build, with the WebAssembly target that code modules are built for. On Windows you also need the Visual Studio C++ build tools, which the rustup installer offers.
 
 The chat's agent needs its own account, such as a Claude subscription for Claude Code. crabsim installs the agent, and the Node.js it may need, into a folder of its own.
 
-## Quick start
+### Quick start
 
 The commands are for Windows PowerShell, one per line. Run them in the repo's folder.
 
@@ -106,7 +122,7 @@ Hover over any control to see what it does, and press `?` for the list of keys.
 - **Agents:** the Agents section of the Settings panel, behind the gear at the foot of the icons on the left, shows which agent holds which model, its goal and what it's doing, and lets you take the model, revoke the claim or block the agent.
 - **What the model must do** (`t5`, the first tab of the dock under the canvas, which says how many requests wait for you) says where the open model stands: what to do next, the requests waiting for your answer, and a block for each scenario with how its latest runs judged it, what is different in it from the model, and its expectations with their verdicts, what isn't met first. Add a scenario with New scenario, and in it values that differ, such as `Production station except M10`, availability, `94%`, the MU class a Source makes or an attribute of your own, and expectations, ticking the scenarios each counts in. Run checks a scenario, Run all every one, and Open results shows the figures of its last runs. To watch a scenario, choose it under Play beside Init: the canvas runs with its values, and Results shows its figures so far beside its last check. Answer a waiting request with Accept, Ask for changes or Decline, the last two with a comment, and change or take out what it proposes first.
 - **Chat** (`t9`, or Chat in the top bar) talks to an agent beside the model:
-  - **Starting:** the first time, you pick an agent and crabsim installs it, then starts it on the open crabsim file with crabsim's operations. Build `crabsim-mcp` first (see "AI agents" below), since the chat's agent uses it. To give the agent as a command instead, start the window with `--agent`, such as `--agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`, which needs Node.js.
+  - **Starting:** the first time, you pick an agent and crabsim installs it, then starts it on the open crabsim file with crabsim's operations. The chat's agent uses `crabsim-mcp`, which the installer brings. If you build crabsim yourself, build that first (see "AI agents" below). To give the agent as a command instead, start the window with `--agent`, such as `--agent "npx -y @agentclientprotocol/claude-agent-acp@0.113.0"`, which needs Node.js.
   - **Writing:** `@` names an object of the open model, and `/` the agent's own commands. The objects you select go with your message.
   - **What the agent does:** crabsim's operations show in crabsim's words, and before each that changes a model you choose Allow once, Allow for this conversation or Deny. Its requests appear as cards you answer in the chat.
   - **Where it sits:** Pop out puts the chat in a window of its own, such as on a second screen, and Dock brings it back. `C` hides it.
@@ -181,7 +197,7 @@ While a window has a crabsim file open, the command line can read and run in it 
 
 ## AI agents
 
-`crabsim-mcp` is an MCP server over stdio that offers every operation as a tool: building and changing models, running experiments, reading and comparing results, and undoing its own changes. Build it once:
+`crabsim-mcp` is an MCP server over stdio that offers every operation as a tool: building and changing models, running experiments, reading and comparing results, and undoing its own changes. The installer puts it in `%LOCALAPPDATA%\Programs\crabsim`. From source, build it once:
 
 ```powershell
 cargo build --release -p crabsim-mcp
@@ -197,7 +213,7 @@ An agent works in four steps, which the server's instructions give it, starting 
 
 An agent with a shell but no MCP, or an agent in a script, can call the same operations with `crabsim call --agent <name> <operation> '<json>'`, as that agent from one command to the next. `crabsim call --help` gives the process.
 
-The chat in crabsim's window starts an agent with this server already given, on the window's crabsim file, so there's nothing to set up there but building `crabsim-mcp`.
+The chat in crabsim's window starts an agent with this server already given, on the window's crabsim file, so there's nothing to set up there, unless you build crabsim yourself: then build `crabsim-mcp` too.
 
 ## User code
 

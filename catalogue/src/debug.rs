@@ -376,8 +376,7 @@ impl Operation for DebugStart {
                 if observation == 0 || observation > observations {
                     return Err(OperationError::invalid_input(format!("`{id}` has observations 1 to {observations}, not {observation}")));
                 }
-                crate::libraries::same_drafts(catalogue, catalogue.store()?.connection(), id, &model_path)?;
-                let model = crate::libraries::load(catalogue, Some(&model_path), &model_text).map_err(|problems| OperationError::invalid_model(&format!("`{id}`'s model"), &problems))?;
+                let model = crate::libraries::load_to_run_again(catalogue, id, &model_path, &model_text)?;
                 own_code(catalogue, &model_path, &model)?;
                 notes.push("The run's model runs with its code as it is in `code/` now.".to_string());
                 let seed: u64 = seed.parse().map_err(|_| OperationError::invalid_input(format!("`{id}`'s seed `{seed}` isn't a number")))?;

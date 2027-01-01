@@ -498,6 +498,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 ### A model finds its library drafts by looking in `libraries/` each time it is read (2026-12-22, ADR 0040, spec issue 339 PR A2)
 - **Chosen:** every catalogue read of a model file lists the models folder's `libraries/` and looks for `<library>/drafts/<model>/library.json` (`libraries::drafts_of`), so the model reads its drafts in place of the versions they started from. Chosen over recording the drafts in the model file (a format change for something the folder already says) and over a cache (a draft made or removed outside crabsim would be missed).
 - **Cost:** one directory listing and a file check per library in `libraries/`, per model read, before any run starts; nothing per event, since the draft's classes are linked at build as a version's are. Not measured: no library folder in the reference scenarios.
+- **Added 2027-01-01:** where the model has a draft its last check didn't run on, `get_status`, which the window asks for every few seconds, compares the draft's files with the version's (`same_version`), a few small files of each. Not measured; nothing for a model without drafts.
 - **Decided by** the agent-interface specialist building A2; Marcus reviews it in the PR.
 
 ### Observer rows call in the order objects changed, with old and new values (2026-12-21, ADR 0038 as amended, issue 338 PR 1)

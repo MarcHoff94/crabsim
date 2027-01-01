@@ -560,8 +560,9 @@ impl Operation for DescribeModel {
     type Output = DescribeModelOutput;
 
     fn run(catalogue: &Catalogue, input: WhichModel) -> Result<DescribeModelOutput, OperationError> {
+        let run = input.run.clone();
         let (_, text, path) = model_text(catalogue, input.path, input.run)?;
-        let (model, problems) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
+        let (model, problems) = crate::libraries::load_either_what_can_be_read(catalogue, run.as_deref(), &path, &text)?;
         let floor = if problems.is_empty() { floor(catalogue, &model) } else { None };
         Ok(DescribeModelOutput { floor, ..describe(&model, &problems) })
     }
@@ -1202,10 +1203,10 @@ impl Operation for QueryModel {
         // A question about structure is answered from what can be read of a model with problems
         // (spec issue 353); one that follows MUs by their class needs the model valid.
         let by_class = matches!(input.query, Query::Distribution { .. } | Query::Mix { .. } | Query::Paths { mu_class: Some(_), .. });
-        let (model, model_problems) = match crate::libraries::load(catalogue, Some(&path), &text) {
-            Ok(model) => (model, None),
-            Err(problems) if !by_class && serde_json::from_str::<serde_json::Value>(&text).is_ok() => (crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text).0, Some(problems.len())),
-            Err(problems) => {
+        let (model, model_problems) = match crate::libraries::load_either_what_can_be_read(catalogue, run.as_deref(), &path, &text)? {
+            (model, problems) if problems.is_empty() => (model, None),
+            (model, problems) if !by_class && serde_json::from_str::<serde_json::Value>(&text).is_ok() => (model, Some(problems.len())),
+            (_, problems) => {
                 let mut error = OperationError::invalid_model(&what, &problems);
                 error.message += if by_class { ", so MUs can't be followed by their class in it: fix it first" } else { ", so its structure can't be queried: describe_model sums it up anyway" };
                 return Err(error);

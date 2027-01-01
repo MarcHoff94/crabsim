@@ -311,9 +311,9 @@ fn checks(catalogue: &Catalogue, key: &str, name: &str) -> Result<Checks, Operat
                 let verdicts = crate::expectations::verdicts(catalogue, connection, &run, &text, deterministic, length)?.into_iter().map(|result| (result.id.clone(), result)).collect();
                 let on_draft = connection.query_row("SELECT count(*) FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL", [&run], |count| count.get::<_, i64>(0))? > 0;
                 let settings = Settings { length, warm_up: SimTime::from_secs_f64(warm_up), observations };
-                // A draft changed or thrown away since leaves the model's text as it was, but not what
-                // the check ran.
-                let as_ran = !on_draft || crate::libraries::same_drafts(catalogue, connection, &run, key).is_ok();
+                // A draft made, changed or thrown away since leaves the model's text as it was, but not
+                // what the check ran.
+                let as_ran = crate::libraries::same_drafts(catalogue, connection, &run, key)?;
                 let model = crate::libraries::load(catalogue, Some(key), &text).ok();
                 let mut changed_files = crate::run_files::changed_since(connection, catalogue.project(), &run)?;
                 if let Some(model) = &model {

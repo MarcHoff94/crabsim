@@ -359,3 +359,98 @@ fn a_code_change_that_is_refused_leaves_no_draft_behind() {
     ok(&user, "undo_model", json!({ "path": "line.json", "steps": 3 }));
     assert!(place.folder.has(&format!("{draft}/library.json")));
 }
+
+/// The draft of conveyors the model has, holding Belt, which takes 4 seconds, and the class `name`,
+/// which takes `seconds`.
+fn write_draft(place: &Place, name: &str, seconds: u32) {
+    let mut draft = conveyors();
+    draft["classes"].as_array_mut().unwrap().push(json!({ "name": name, "parent": "Station", "attributes": { "process_time": format!("00:00:{seconds:02}") } }));
+    place.folder.write("libraries/conveyors/drafts/line/library.json", &draft.to_string());
+}
+
+/// An agent asks to edit conveyors and the user grants it, which makes the model's draft.
+fn grant_draft(place: &Place, user: &Catalogue) {
+    let agent = place.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "y" }));
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "grant": "conveyors" }] }));
+    ok(user, "answer_request", json!({ "path": "line.json", "request": "r1", "answer": "accept" }));
+    ok(&agent, "release_model", json!({ "path": "line.json" }));
+    agent.wait_for_runs();
+}
+
+/// `LINE` with a line to judge it by, its `Work` of the class `class`.
+fn judged_line(class: &str) -> String {
+    let mut line: Value = serde_json::from_str(LINE).unwrap();
+    line["instances"][1]["class"] = json!(class);
+    line["expectations"] = json!([{ "id": "busy", "text": "Work.working_share since start >= 10%" }]);
+    line.to_string()
+}
+
+#[test]
+fn a_run_on_a_draft_is_read_as_it_ran_whatever_became_of_the_draft() {
+    let place = Place::new("as-it-ran");
+    let user = place.open(Source::Cli);
+    grant_draft(&place, &user);
+    write_draft(&place, "Fast", 9);
+    ok(&user, "write_model", json!({ "path": "line.json", "text": judged_line("conveyors/Fast"), "overwrite": true }));
+    let started = ok(&user, "run_scenarios", json!({ "path": "line.json", "names": ["Without breakdowns"] }));
+    let run = started["runs"][0]["run"].clone();
+    // An experiment with a variant, for its table.
+    let experiment = ok(&user, "start_run", json!({ "model": "line.json", "length": "10min", "deterministic": true, "variants": [{ "label": "b", "commands": "set In.interval 20" }] }))["run"].clone();
+    user.wait_for_runs();
+    let read = || {
+        vec![
+            ok(&user, "run_results", json!({ "run": run })),
+            ok(&user, "compare_runs", json!({ "a": run, "b": run, "objects": ["Work"] })),
+            ok(&user, "find_bottleneck", json!({ "run": run })),
+            ok(&user, "describe_model", json!({ "run": run })),
+            ok(&user, "query_model", json!({ "run": run, "query": { "kind": "downstream", "name": "In" } })),
+            ok(&user, "experiment_table", json!({ "run": experiment })),
+        ]
+    };
+    let status = || ok(&user, "get_status", json!({ "path": "line.json", "full": true }))["scenarios"][0]["verdict"].clone();
+    let as_it_ran = read();
+    assert_eq!(as_it_ran[0]["expectations"][0]["verdict"], "met", "{}", as_it_ran[0]);
+    assert_eq!(status(), "met");
+
+    // Its class renamed in the draft, then the draft published as it was: the run is read as before.
+    write_draft(&place, "Quick", 9);
+    assert_eq!(read(), as_it_ran);
+    assert_eq!(status(), "met");
+    write_draft(&place, "Fast", 9);
+    let agent = place.open(Source::Mcp);
+    ok(&agent, "claim_model", json!({ "path": "line.json", "goal": "x", "doing": "publishing" }));
+    ok(&agent, "edit_model", json!({ "path": "line.json", "changes": [{ "change": "add_request", "reason": "x", "publish": { "library": "conveyors" } }] }));
+    let requests = ok(&user, "get_status", json!({ "path": "line.json", "full": true }))["requests"].clone();
+    let request = requests.as_array().unwrap().last().unwrap()["id"].clone();
+    ok(&user, "answer_request", json!({ "path": "line.json", "request": request, "answer": "accept" }));
+    assert!(!place.folder.has("libraries/conveyors/drafts/line"));
+    assert_eq!(read(), as_it_ran);
+    assert_eq!(status(), "met");
+}
+
+#[test]
+fn a_draft_made_after_a_run_is_not_taken_for_what_it_ran_on() {
+    let place = Place::new("made-after");
+    let user = place.open(Source::Cli);
+    ok(&user, "write_model", json!({ "path": "line.json", "text": judged_line("conveyors/Belt"), "overwrite": true }));
+    let started = ok(&user, "run_scenarios", json!({ "path": "line.json", "names": ["Without breakdowns"] }));
+    let run = started["runs"][0]["run"].clone();
+    user.wait_for_runs();
+    let decisions = || ok(&user, "get_decisions", json!({ "run": run, "object": "Work", "to": "1min" }));
+    let scenario = || ok(&user, "get_status", json!({ "path": "line.json", "full": true }))["scenarios"][0].clone();
+    let as_it_ran = decisions();
+    assert_eq!(scenario()["current"], true);
+
+    // A draft just made is the version the check used.
+    grant_draft(&place, &user);
+    assert_eq!(scenario()["current"], true, "{}", scenario());
+    assert_eq!(scenario()["run"], run);
+
+    // Changed, the model would run otherwise, and the run again goes as it went.
+    let mut draft = conveyors();
+    draft["classes"][0]["attributes"]["process_time"] = json!("00:00:09");
+    place.folder.write("libraries/conveyors/drafts/line/library.json", &draft.to_string());
+    assert_eq!(scenario()["current"], false, "{}", scenario());
+    assert_eq!(decisions(), as_it_ran);
+}

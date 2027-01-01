@@ -2993,6 +2993,41 @@ fn without_animation_an_error_computed_past_the_time_gone_to_isnt_reported_there
     assert_eq!((watched.shown, seen.errors.len()), (secs(25), 1), "it comes when the run gets there");
 }
 
+/// A session given a run past Init computes ahead before its first command, here up to the run's
+/// error, which `settle` makes sure of.
+fn computed_ahead_before_the_first_command() -> Watched {
+    let mut watched = Watched::new(fails_at_25);
+    watched.settle();
+    watched
+}
+
+#[test]
+fn a_run_given_past_init_and_computed_ahead_at_once_reports_its_state_before_start() {
+    let mut watched = computed_ahead_before_the_first_command();
+    let state = watched.state_now();
+    assert_eq!((state.time, state.initialised), (SimTime::ZERO, true));
+}
+
+#[test]
+fn a_run_given_past_init_and_computed_ahead_at_once_goes_back_to_where_it_was_given() {
+    let mut watched = computed_ahead_before_the_first_command();
+    watched.session.start().unwrap();
+    watched.at(12);
+    assert_eq!(watched.time(), secs(12));
+    watched.session.go_back(SimTime::ZERO).unwrap();
+    assert_eq!(watched.time(), SimTime::ZERO);
+}
+
+#[test]
+fn a_run_given_past_init_and_computed_ahead_at_once_races_to_a_time_before_its_error() {
+    let mut watched = computed_ahead_before_the_first_command();
+    watched.session.set_animation(false).unwrap();
+    watched.session.go_to(secs(20)).unwrap();
+    let seen = watched.look();
+    assert_eq!(seen.errors, vec![]);
+    assert_eq!((watched.shown, seen.statuses.last()), (secs(20), Some(&SessionStatus::Halted)));
+}
+
 /// Code that says in the log which MU called it.
 #[derive(Clone)]
 struct LogsEachCall;

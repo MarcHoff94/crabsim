@@ -19,7 +19,9 @@ On Windows, with Inno Setup 6 and `cargo install --locked cargo-about@0.9.3 --fe
 ./ui/installer/build.ps1 -BuildProfile ui    # sooner, to try the installer itself
 ```
 
-GitHub builds and tries it on every pull request that touches it (`.github/workflows/installer.yml`), and on demand under Actions. The installer lies there for 7 days, for whoever is signed in to GitHub.
+GitHub builds and tries it on every pull request that touches it (`.github/workflows/installer.yml`), and on demand under Actions. The installer lies there for whoever is signed in to GitHub: for 7 days from a pull request, for 90 from a run started by hand.
+
+Until the first release, the download in the root `README.md` leads to the runs on `master`. None starts there by itself, so start one after a change people should get, and before the last one is 90 days old: `gh workflow run installer.yml --ref master`.
 
 ## Making a release
 
@@ -29,6 +31,7 @@ Not before the licence is decided and Anthropic answered about subscription logi
 2. Push a tag of that version: `git tag v0.2.0 && git push origin v0.2.0`.
 3. `.github/workflows/release.yml` builds and tries the installer and puts it into a draft on the [releases page](https://github.com/MarcHoff94/crabsim/releases), with a list of what was merged. Only the owner sees it.
 4. Edit what it says, and publish it. From then on every installed crabsim hears of it within a day.
+5. After the first release, point `[installer]` in the root `README.md` to `https://github.com/MarcHoff94/crabsim/releases/latest` and take out the three steps about GitHub's runs, all but the warning.
 
 The installer isn't signed yet, so Windows warns before it runs one that was downloaded with a browser ("Windows protected your PC", then More info and Run anyway).
 

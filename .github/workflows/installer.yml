@@ -53,7 +53,9 @@ jobs:
           name: installer
           path: out/crabsim-*-setup.exe
           if-no-files-found: error
-          retention-days: 7
+          # The README's download leads to the newest run on master, so that one stays as long as
+          # GitHub allows.
+          retention-days: ${{ github.event_name == 'pull_request' && 7 || 90 }}
       - name: Pack it once more as a later version, to try an update
         run: ./ui/installer/build.ps1 -BuildProfile $env:PROFILE -Output out -As 99.0.0
       - name: The programs need nothing that Windows doesn't have

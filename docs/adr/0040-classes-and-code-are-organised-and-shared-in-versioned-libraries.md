@@ -106,3 +106,7 @@ We decided it with the owner on 2026-12-21 in a grilling session of five rounds 
 ## Amended on 2027-01-01 (ADR 0052), not built yet
 
 Names of classes, folders and libraries hold letters, digits, `_` and `-`, no spaces and no dots: `robots/Welding/Robot_cell`. A published version stays as it is and is read with its names converted. A layer class goes into a library with all it holds, if it names nothing outside itself, which is how a group of placed objects is shared.
+
+## Amended on 2027-01-01 (ADR 0053), not built yet
+
+- A run keeps the code of the library drafts and versions it ran on, so its observations can be run again after a draft changed or was published.

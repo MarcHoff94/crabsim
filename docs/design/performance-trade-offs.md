@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A stored run keeps the built code it ran (2027-01-01, ADR 0053, spec issue 510, not built yet)
+- **Chosen:** room in the crabsim file for answers about old runs: each built module a run ran is kept once, until the last run that used it is deleted. Over keeping only its hash, which can't be run again. The user can switch it off.
+- **Cost:** `code-examples/routing`'s module is 62 KB, 21 KB packed, for each build that a run used. Nothing per event. What starting a run and reading the status cost is to be measured while building.
+- **Decided by** the owner in the design round.
+
 ### Vehicles planned without time steps, and fields that cost most (2026-12-30, ADR 0051, spec issue 503, not built yet)
 - **Chosen:** a vehicle's place between two changes of speed is a formula, and events happen only where something changes. Over time steps, which would cost work for every vehicle all the time. Ways around objects are kept once found. Fields are off by default.
 - **Measured** in throwaway programs outside crabsim, in the cloud container, a hall of 70 × 70 m (150 × 150 m for 100 vehicles), every vehicle always driving:

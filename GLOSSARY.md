@@ -877,7 +877,11 @@ A job an agent starts to try its model out before it has passed `validate_model`
 _Avoid_: Test run (a run of crabsim's own tests), draft run
 
 **Results store**:
-The part of a crabsim file that keeps every job's settings, the model it ran and its results, for people and agents alike, until they are forgotten.
+The part of a crabsim file that keeps every job's settings, what it ran on and its results, for people and agents alike, until they are forgotten.
+
+**What a run ran on**:
+Everything a stored run's results rest on: its model, the code modules and library versions or drafts it used, the CSV files its code read, and the crabsim version. crabsim keeps it with the run and says what of it has changed since (ADR 0053).
+_Avoid_: Inputs, snapshot
 
 **Report**:
 A saved comparison recipe in the results store (chosen runs, a reference run, figure columns and user- or agent-attributed narrative sections) whose figures, intervals, paired or Welch differences, verdicts, premises and reproducibility hashes crabsim renders directly into standalone HTML and Markdown under `reports/` (ADR 0039).

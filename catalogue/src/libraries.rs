@@ -16,9 +16,10 @@ use crate::saving::Files;
 use crate::{entry, Catalogue, Effect, Entry, Operation};
 use crate::contents::{contents_of, within, Contents};
 use crate::library_folders::Shelf;
-use crabsim_model::{library_id, version_hash, versions_in, LibraryPlaces, Model, Problem, TreeFolder, LIBRARIES_FOLDER, LIBRARY_FILE};
+use crabsim_model::{FileTree, Stamp, library_id, version_hash, versions_in, LibraryPlaces, Model, Problem, TreeFolder, LIBRARIES_FOLDER, LIBRARY_FILE};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -84,11 +85,88 @@ pub(crate) fn read(catalogue: &Catalogue, path: Option<&str>, text: &str) -> Arc
     read
 }
 
-/// Reads stored run `run`'s model text with its libraries: the project's copies, which are kept
-/// while a stored run names them, and the drafts its model file has there now.
+/// Reads stored run `run`'s model text with its libraries as it ran: the project's copies, which
+/// are kept while a stored run names them, and the drafts it ran on as the run kept them, whatever
+/// has become of them since. A draft the model has now that the run didn't run on isn't read.
 pub(crate) fn load_ran(catalogue: &Catalogue, connection: &rusqlite::Connection, run: &str, text: &str) -> Result<Model, Vec<Problem>> {
-    let path: Option<String> = connection.query_row("SELECT model_path FROM runs WHERE id = ?1", [run], |row| row.get(0)).ok();
-    crabsim_model::load_with_libraries(text, &with_drafts(LibraryPlaces::new(catalogue.project().tree()), path.as_deref()))
+    crabsim_model::load_with_libraries(text, &places_ran(catalogue, connection, run)?)
+}
+
+/// As `load_ran`, keeping on past problems.
+pub(crate) fn load_ran_what_can_be_read(catalogue: &Catalogue, connection: &rusqlite::Connection, run: &str, text: &str) -> (Model, Vec<Problem>) {
+    match places_ran(catalogue, connection, run) {
+        Ok(places) => crabsim_model::load_with_libraries_what_can_be_read(text, &places),
+        Err(problems) => (Model::default(), problems),
+    }
+}
+
+/// Reads `text`, the model `run` ran if there is one and otherwise the file at `path`, as
+/// `load_what_can_be_read`.
+pub(crate) fn load_either_what_can_be_read(catalogue: &Catalogue, run: Option<&str>, path: &str, text: &str) -> Result<(Model, Vec<Problem>), OperationError> {
+    Ok(match run {
+        Some(run) => load_ran_what_can_be_read(catalogue, catalogue.store()?.connection(), run, text),
+        None => load_what_can_be_read(catalogue, Some(path), text),
+    })
+}
+
+/// Where stored run `run`'s model finds its libraries, for reading it and not for running it: of a
+/// draft there is only the `library.json`.
+fn places_ran(catalogue: &Catalogue, connection: &rusqlite::Connection, run: &str) -> Result<LibraryPlaces, Vec<Problem>> {
+    let kept = || -> rusqlite::Result<Vec<(String, u32, String)>> {
+        let mut statement = connection.prepare("SELECT library, version, draft_file FROM run_libraries WHERE run = ?1 AND draft_file IS NOT NULL")?;
+        statement.query_map([run], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    };
+    let kept = kept().map_err(|error| vec![Problem { pointer: String::new(), name: None, message: format!("the library drafts `{run}` ran on can't be read: {error}") }])?;
+    let folder = |name: &str, version: u32| format!("{name}/v{version}");
+    let files = kept.iter().map(|(name, version, text)| (format!("{}/{LIBRARY_FILE}", folder(name, *version)), text.clone())).collect();
+    let tree = TreeFolder::new(Arc::new(KeptDrafts { run: run.to_string(), files }));
+    let places = LibraryPlaces::new(catalogue.project().tree());
+    Ok(kept.iter().fold(places, |places, (name, version, _)| places.and_draft(name, tree.folder(&folder(name, *version)))))
+}
+
+/// The `library.json` of each draft a stored run ran on, as the results store keeps them, by path.
+struct KeptDrafts {
+    run: String,
+    files: BTreeMap<String, String>,
+}
+
+impl KeptDrafts {
+    /// The paths from `folder` of the files in it and its folders.
+    fn inside<'a>(&'a self, folder: &'a str) -> impl Iterator<Item = &'a str> {
+        self.files.keys().filter_map(move |file| if folder.is_empty() { Some(file.as_str()) } else { file.strip_prefix(folder)?.strip_prefix('/') })
+    }
+}
+
+impl FileTree for KeptDrafts {
+    fn read(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.files.get(path).map(|text| text.clone().into_bytes()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+    }
+
+    fn has_file(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    fn has_folder(&self, path: &str) -> bool {
+        self.inside(path).next().is_some()
+    }
+
+    fn files(&self, folder: &str) -> Vec<String> {
+        self.inside(folder).filter(|name| !name.contains('/')).map(str::to_string).collect()
+    }
+
+    fn folders(&self, folder: &str) -> Vec<String> {
+        let mut folders: Vec<String> = self.inside(folder).filter_map(|name| Some(name.split_once('/')?.0.to_string())).collect();
+        folders.dedup();
+        folders
+    }
+
+    fn stamp(&self, path: &str) -> Option<Stamp> {
+        self.files.get(path).map(|text| Stamp { size: text.len() as u64, modified: None })
+    }
+
+    fn place(&self, path: &str) -> PathBuf {
+        Path::new(&format!("{}'s library drafts", self.run)).join(path)
+    }
 }
 
 // --- Library drafts (ADR 0040, spec issue 339, PR A2) ---
@@ -216,20 +294,59 @@ pub(crate) fn write_in(catalogue: &Catalogue, folder: &TreeFolder, name: &str, b
     }
 }
 
-/// Refused when stored run `run` used a library draft that changed since, or is gone: running
-/// one of its observations again would run another model (ADR 0040).
-pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connection, run: &str, path: &str) -> Result<(), OperationError> {
-    let mut statement = connection.prepare("SELECT library, draft_hash FROM run_libraries WHERE run = ?1 AND draft_hash IS NOT NULL")?;
-    let drafts = statement.query_map([run], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-    for (library, hash) in drafts {
+/// Reads stored run `run`'s model text, of the model file at `path`, for running an observation of
+/// it again: with its drafts' folders, which hold their code. Refused when it ran on a library draft
+/// that changed since, or is gone: that would run another model (ADR 0040). A draft the model has
+/// now that the run didn't run on isn't read.
+pub(crate) fn load_to_run_again(catalogue: &Catalogue, run: &str, path: &str, text: &str) -> Result<Model, OperationError> {
+    let drafts = {
+        let store = catalogue.store()?;
+        libraries_ran(store.connection(), run)?
+    };
+    let mut places = places(catalogue);
+    for RanLibrary { library, draft_hash, .. } in drafts {
+        let Some(hash) = draft_hash else { continue };
         let folder = catalogue.project().tree().folder(&draft_folder(path, &library));
-        if !folder.has_file(LIBRARY_FILE) || draft_hash(&folder) != hash {
+        if !is_as_ran(&folder, &hash) {
             return Err(OperationError::invalid_input(format!(
                 "`{run}` ran `{path}`'s draft of library `{library}`, which changed since or is gone, so its observations can't be run again as they ran: start a new run"
             )));
         }
+        places = places.and_draft(library, folder);
     }
-    Ok(())
+    crabsim_model::load_with_libraries(text, &places).map_err(|problems| OperationError::invalid_model(&format!("`{run}`'s model"), &problems))
+}
+
+/// A library a stored run used: of a draft, the version it started from and the hash of its files.
+struct RanLibrary {
+    library: String,
+    version: u32,
+    draft_hash: Option<String>,
+}
+
+fn libraries_ran(connection: &rusqlite::Connection, run: &str) -> rusqlite::Result<Vec<RanLibrary>> {
+    let mut statement = connection.prepare("SELECT library, version, draft_hash FROM run_libraries WHERE run = ?1")?;
+    statement.query_map([run], |row| Ok(RanLibrary { library: row.get(0)?, version: row.get(1)?, draft_hash: row.get(2)? }))?.collect()
+}
+
+/// Whether the draft in `folder` is there and as the one with `hash` was.
+fn is_as_ran(folder: &TreeFolder, hash: &str) -> bool {
+    folder.has_file(LIBRARY_FILE) && draft_hash(folder) == hash
+}
+
+/// Whether the model at `path` would run on the library drafts `run` ran on, as they were. A draft
+/// made since counts as the version the run used until something in it changes.
+pub(crate) fn same_drafts(catalogue: &Catalogue, connection: &rusqlite::Connection, run: &str, path: &str) -> rusqlite::Result<bool> {
+    let places = places_for(catalogue, Some(path));
+    Ok(libraries_ran(connection, run)?.iter().all(|RanLibrary { library, version, draft_hash }| {
+        let now = places.draft(library, *version);
+        match (draft_hash, now) {
+            (Some(hash), Some(now)) => is_as_ran(now, hash),
+            (Some(_), None) => false,
+            (None, Some(now)) => places.find(library, *version).is_some_and(|used| same_version(&used, now, library)),
+            (None, None) => true,
+        }
+    }))
 }
 
 /// Adds `module` to the code modules the `library.json` of the draft in `folder` (relative to the

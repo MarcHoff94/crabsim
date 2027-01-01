@@ -129,8 +129,8 @@ fn shown(row: Value, list: bool) -> Value {
 
 /// The `table` of a model file or of the model a run ran, with that model and its text.
 fn open(catalogue: &Catalogue, path: Option<String>, run: Option<String>, table: &str) -> Result<(OpenTable, Model, String), OperationError> {
-    let (what, text, path) = model_text(catalogue, path, run)?;
-    let (model, _) = crate::libraries::load_what_can_be_read(catalogue, Some(&path), &text);
+    let (what, text, path) = model_text(catalogue, path, run.clone())?;
+    let (model, _) = crate::libraries::load_either_what_can_be_read(catalogue, run.as_deref(), &path, &text)?;
     let table = model.open_table(table).map_err(|why| OperationError::not_found(format!("{what}: {why}")))?;
     Ok((table, model, text))
 }

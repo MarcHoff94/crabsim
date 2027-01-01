@@ -492,12 +492,14 @@ impl Operation for ExportModel {
             (None, Some(run)) => run.clone(),
             _ => return Err(OperationError::invalid_input("give either `path` or `run`, not both and not neither")),
         };
+        let run = input.run.clone();
         let (what, text, path) = model_text(catalogue, input.path, input.run)?;
-        let model = crate::libraries::load(catalogue, Some(&path), &text).map_err(|problems| {
+        let (model, problems) = crate::libraries::load_either_what_can_be_read(catalogue, run.as_deref(), &path, &text)?;
+        if !problems.is_empty() {
             let mut error = OperationError::invalid_model(&what, &problems);
             error.message += ", so it can't be exported: fix it first";
-            error
-        })?;
+            return Err(error);
+        }
         let graph = Graph::of(&model);
         let files: Vec<(String, String)> = match input.format {
             Format::Cypher => vec![(format!("{stem}.cypher"), cypher(&graph, &what))],

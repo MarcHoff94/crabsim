@@ -16,6 +16,11 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 
 ## Trade-offs made
 
+### A stored run keeps the built code it ran (2027-01-01, ADR 0053, spec issue 510, not built yet)
+- **Chosen:** room in the crabsim file for answers about old runs: each built module a run ran is kept once, until the last run that used it is deleted. Over keeping only its hash, which can't be run again. The user can switch it off.
+- **Cost:** `code-examples/routing`'s module is 62 KB, 21 KB packed, for each build that a run used. Nothing per event. What starting a run and reading the status cost is to be measured while building.
+- **Decided by** the owner in the design round.
+
 ### Vehicles planned without time steps, and fields that cost most (2026-12-30, ADR 0051, spec issue 503, not built yet)
 - **Chosen:** a vehicle's place between two changes of speed is a formula, and events happen only where something changes. Over time steps, which would cost work for every vehicle all the time. Ways around objects are kept once found. Fields are off by default.
 - **Measured** in throwaway programs outside crabsim, in the cloud container, a hall of 70 × 70 m (150 × 150 m for 100 vehicles), every vehicle always driving:
@@ -498,6 +503,7 @@ An idea for something faster goes under "Ideas", with what it would gain and wha
 ### A model finds its library drafts by looking in `libraries/` each time it is read (2026-12-22, ADR 0040, spec issue 339 PR A2)
 - **Chosen:** every catalogue read of a model file lists the models folder's `libraries/` and looks for `<library>/drafts/<model>/library.json` (`libraries::drafts_of`), so the model reads its drafts in place of the versions they started from. Chosen over recording the drafts in the model file (a format change for something the folder already says) and over a cache (a draft made or removed outside crabsim would be missed).
 - **Cost:** one directory listing and a file check per library in `libraries/`, per model read, before any run starts; nothing per event, since the draft's classes are linked at build as a version's are. Not measured: no library folder in the reference scenarios.
+- **Added 2027-01-01:** where the model has a draft its last check didn't run on, `get_status`, which the window asks for every few seconds, compares the draft's files with the version's (`same_version`), a few small files of each. Not measured; nothing for a model without drafts.
 - **Decided by** the agent-interface specialist building A2; Marcus reviews it in the PR.
 
 ### Observer rows call in the order objects changed, with old and new values (2026-12-21, ADR 0038 as amended, issue 338 PR 1)

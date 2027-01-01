@@ -22,3 +22,7 @@ Every simulation run started through the operation catalogue writes its results 
 - Results lie in the crabsim file rather than in `.crabsim/results.sqlite`, still SQLite with the same tables. `query_results` reads those alone: the project's files and their history, in the same database, are refused by name.
 - The database's `user_version` is the crabsim file's now. A change to the results' tables raises it, and an older crabsim refuses the whole file, naming the version it needs.
 - The lock files in `.crabsim/processes/` lie in the file's work folder in crabsim's home.
+
+## Amended on 2027-01-01 (ADR 0053), not built yet
+
+- The store also keeps the built code a run ran, once for each content, so a run can be reproduced after its code changed. The user can switch that off.

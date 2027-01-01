@@ -464,7 +464,7 @@ impl Operation for RunResults {
             }
             if class.is_empty() {
                 // A chosen object with no figures, as when every observation failed.
-                let model = crate::libraries::load(catalogue, Some(&model_path), &model_text).ok();
+                let model = crate::libraries::load_ran(catalogue, connection, &id, &model_text).ok();
                 if let Some(index) = model.as_ref().and_then(|model| model.instances.iter().position(|instance| &instance.name == name)) {
                     let model = model.as_ref().expect("loaded above");
                     class = model.instances[index].class.clone();

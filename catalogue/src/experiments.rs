@@ -141,7 +141,7 @@ impl Operation for ExperimentTable {
         }
         drop(statement);
         let base = runs.first().filter(|run| run.id == experiment).ok_or_else(|| OperationError::not_found(format!("the experiment's base run `{experiment}` was forgotten")))?;
-        let model_of = |run: &Stored| crate::libraries::load(catalogue, Some(&run.model_path), &run.model_text);
+        let model_of = |run: &Stored| crate::libraries::load_ran(catalogue, connection, &run.id, &run.model_text);
         let base_model = model_of(base).map_err(|_| OperationError::run_error(format!("the model `{experiment}` ran can't be read back")))?;
 
         // The columns: what was asked for, or each Drain's throughput.

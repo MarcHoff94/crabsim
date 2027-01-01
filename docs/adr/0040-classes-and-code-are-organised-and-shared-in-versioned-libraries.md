@@ -102,3 +102,7 @@ We decided it with the owner on 2026-12-21 in a grilling session of five rounds 
 - Where this ADR says models folder, read the crabsim file, except that a `.crablib` an agent proposes to import lies beside the crabsim file, and an export is written there.
 - `adopt_code` is gone, since nothing changes code from outside. Phase 4's code libraries are read in as a crabsim file is made of their folder, which itself stays as it is.
 - A library can also start from a draft of another: "Publish as my own library" makes the draft version 1 of a new one, with an id of its own.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+Names of classes, folders and libraries hold letters, digits, `_` and `-`, no spaces and no dots: `robots/Welding/Robot_cell`. A published version stays as it is and is read with its names converted. A layer class goes into a library with all it holds, if it names nothing outside itself, which is how a group of placed objects is shared.

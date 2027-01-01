@@ -56,3 +56,7 @@ What we knew before deciding:
 ## Amended on 2026-12-30 (ADR 0051), not built yet
 
 A run reads the hall's outline and pillars, and where objects stand, in a model with a driving area, since vehicles drive around them. Changing them makes such a model's checks outdated. Models without one are as decided here.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+A layer may have a floor of its own, with a layout of its own, so a model can stand in several. What lies on the floor around it is checked against the layout around it, at its real place.

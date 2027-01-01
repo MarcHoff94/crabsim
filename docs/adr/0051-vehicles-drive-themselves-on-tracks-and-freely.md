@@ -50,3 +50,7 @@ What we knew before deciding:
 - **ADR 0028:** MU-driven is what vehicles do on tracks and in driving areas, no longer a kind of conveyor. Its trapezoidal trip stays, and gains hard braking, a reaction time and corners.
 - **ADR 0036:** a pool's vehicles load and unload at any object, without an Assembly or Disassembly station.
 - **ADR 0046:** a run reads the hall, through its model's driving areas.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+Vehicles cross a layer's border freely on the same floor, and enter a layer with a floor of its own through a port that lies in a driving area on both sides. A field sees every vehicle on its floor, not only those of its own driving area, and goes on through a port. A vehicle passing one takes up room on both floors until its rear is through. Right of way follows the same rule.

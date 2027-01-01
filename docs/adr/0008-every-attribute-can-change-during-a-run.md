@@ -19,3 +19,7 @@ Anything a user can set on a class or instance, an attribute, can also be change
 ## Amended on 2026-12-30 (ADR 0051), not built yet
 
 In a model with a driving area, the position and size of an object vehicles drive around can change results, so they can't be changed during a run. Everywhere else they stay visual.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+A layer's settings can change during a run as any attribute can, and the change reaches every object inside that takes its value from them.

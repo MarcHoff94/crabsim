@@ -21,3 +21,7 @@ We changed it while designing how a model is built in the window, on 2026-11-10.
 ## Amended on 2026-11-28, with format version 3
 
 Version 3 (ADR 0030, amended while building spec issue 172's PR 1) made requests hold their draft lines and the user's answers, and the expectations only what is agreed. Unlike version 1, version 2 is still read, its requests and expectations converted, and saved as version 3 on its next change: its connections are those of version 3, and the files and runs made with it are the owner's trials of agreeing, not demos.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+A connection's end may be a port of a layer. Where the object before the port decides, its exits are those to each way behind the port, in the port's order.

@@ -19,3 +19,7 @@ We decided it on 2026-11-12 in a design round (spec issue 96), after the owner t
 - A Station's process time changed during a run, an intervention, ranks the successors again, and replaying it after going back does the same, so going back stays exact.
 - Switching an object's strategy is allowed only before Init or after Reset, until it becomes an intervention with the live-session operations (issue 28, step 7).
 - Weights on connections, such as a transport time, and how many MUs passed each connection come later, with distribution shares on connections after build step 7. The owner wants both, the first as a tool for control strategies.
+
+## Amended on 2027-01-01 (ADR 0052), not built yet
+
+A port of a layer may be set to decide itself. It then counts as one successor and has a distribution of its own, round robin by default.
